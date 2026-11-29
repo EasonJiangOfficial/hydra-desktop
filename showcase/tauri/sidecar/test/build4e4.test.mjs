@@ -149,7 +149,19 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
   assert.match(side, /pendingVoice = own \? voice : null; answerSaid = false; pendingNow\(\);/);
   assert.match(side, /voice\.say\(t\); if \(!answerSaid\) \{ answerSaid = true; pendingNow\(\); \}/);
   assert.match(side, /msg\.e\?\.type === 'tool' && answerSaid\) \{ answerSaid = false; pendingNow\(\); \}/);
-  assert.match(side, /power\.busy\(\); \/\/ the 5 minutes[^\n]*\n    pendingVoice = null; pendingNow\(\);/);
+  const pendingNow = side.match(/^function pendingNow\(\) \{[\s\S]*?^}/m)[0];
+  const endSpokenTurn = side.match(/^    busy = false; turnVoice = null; turnImage = null; addOnTake = false;\n    pendingVoice = null; pendingNow\(\);/m)[0];
+  const voice = {}, events = [];
+  const state = {
+    busy: true, turnVoice: voice, turnImage: null, addOnTake: false,
+    pendingVoice: voice, pendingSent: true, answerSaid: false,
+    yesNoOpen: new Map(), foldWait: null, voiceBusy: false, pendingWanted,
+    send: ({ type, on }) => events.push(['helper', type, on]),
+    ui: ({ kind, on }) => events.push(['overlay', kind, on]),
+  };
+  vm.runInNewContext(`${pendingNow}\n${endSpokenTurn}\npendingNow();`, state);
+  assert.equal(state.pendingVoice, null, 'the turn end drops its pending voice');
+  assert.deepEqual(events, [['helper', 'pending', false], ['overlay', 'pending', false]], 'off goes to the helper and overlay once each');
   assert.match(side, /voiceBusy = m\.state === 'listening' \|\| m\.state === 'processing';\s+if \(m\.state === 'listening'\) \{ emptyTake = true; takeAt = Date\.now\(\); \}\s+stir\(\); pendingNow\(\);/);
   assert.match(side, /yesNoOpen\.set\(id, \{ a, to, voice \}\); pendingNow\(\);/);
   assert.match(side, /yesNoOpen\.delete\(id\); pendingNow\(\);/);

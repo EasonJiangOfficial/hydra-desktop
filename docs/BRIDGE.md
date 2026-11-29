@@ -43,6 +43,7 @@ interface HydraDesktop {
   snapshot(): HydraDesktopState;
   subscribe(fn: (s: HydraDesktopState) => void): () => void; // called at once, then on every change
   wake(): void; sleep(): void; attach(): void;
+  beginChatTurn?(): number; endChatTurn?(id: number): void; // embedded Chat activity, independent of voice controls
   detach(drag?: { x: number; y: number; dragging: true }): void; // build 4, added: drag (the pointer's screen point, in
                        // points, from a press-and-drag on the web orb past ~6 px) brings the desktop orb out under the
                        // cursor; it rides the cursor until the button is let go. An older app ignores drag (plain detach).
@@ -95,6 +96,12 @@ per-launch token and a request id (`id=<n>`, starting at a random point on each 
 that call and is not merged into the state. `setup` and `requestPermission` are answered by the shell (permissions)
 and the sidecar (pairing, Claude); `pair`, `signInClaude` and `unpair` by the sidecar. The pairing code is letters,
 digits and dashes (6 to 20); the device key it is traded for goes to the Keychain only and never to the page.
+
+The embedded Chat composer may call `beginChatTurn()` when it sends a request and `endChatTurn(id)` when the stream
+settles. The marker carries only a page request ID. A start wakes the idle orb silently and holds idle sleep until the
+matching end. An end for an older request leaves the current request active. If the page disappears, the hold expires
+after six minutes. Typed requests and attachments still go through the web turn endpoint, and the voice controls are
+independent of these markers.
 
 ## Voice (W5 voice contract)
 

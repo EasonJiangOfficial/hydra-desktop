@@ -67,7 +67,7 @@ export function toSdkUserContent(content) {
   if (typeof content === 'string') return [{ type: 'text', text: content }];
   return content.map((p) => {
     if (p.type === 'text') return { type: 'text', text: p.text };
-    if (p.type === 'image') return { type: 'image', source: { type: 'base64', media_type: p.mediaType, data: p.data } };
+    if (p.type === 'image' || p.type === 'document') return { type: p.type, source: { type: 'base64', media_type: p.mediaType, data: p.data } };
     return { type: 'text', text: `[${p.type} attachment omitted: not supported here]` };
   });
 }
@@ -444,6 +444,7 @@ function sdkOptions(o, resume, link) {
       return { behavior: 'deny', message: `${name} is not available in Hydra.` };
     },
     includePartialMessages: true,
+    ...(o.persistSession === false ? { persistSession: false, debug: false } : {}),
     pathToClaudeCodeExecutable: o.executable,
     ...(o.spawn ? { spawnClaudeCodeProcess: o.spawn } : {}), // test seam: sees the exact command line
     // No telemetry from Claude Code. With connectors the environment is the claude.ai login's alone (claudeAiEnv);
@@ -463,6 +464,7 @@ function sdkOptions(o, resume, link) {
 }
 /** Starts a spare for a next request with these options, unless one is already waiting for exactly that. */
 export function warmSpare(o, resume) {
+  if (o.persistSession === false) return;
   const key = spareKey(o, resume);
   if (spare?.key === key) { clearTimeout(spare.timer); spare.timer = setTimeout(closeSpare, SPARE_IDLE_MS); spare.timer.unref?.(); return; }
   closeSpare();
@@ -516,7 +518,7 @@ async function* claudeCodeLoop(messages, o) {
   if (!first.length) first.push({ type: 'text', text: 'Continue.' });
 
   // A warm spare if one was started for exactly this; else (or if it turns out dead) a fresh process.
-  const link = { signal: o.signal, onEvent: (event) => channel.push({ kind: 'event', event }), stderr: (d) => { stderrTail = (stderrTail + d).slice(-STDERR_TAIL_CHARS); } };
+  const link = { signal: o.signal, onEvent: (event) => channel.push({ kind: 'event', event }), stderr: (d) => { if (o.persistSession !== false) stderrTail = (stderrTail + d).slice(-STDERR_TAIL_CHARS); } };
   // head: this run's own prompt, always the first message (headDone: its turn got its answer, o.onAnswered).
   const head = toSdkUserMessage(first);
   let run, input, q, warmUsed = false, headDone = false, received = 0; // received: Claude Code's messages so far
@@ -709,8 +711,9 @@ export class ClaudeCodeAgent {
   #running = false;
   #add = null; #early = []; #left = []; #leftSaved = []; #answered = false; #last = null;
   constructor(options) {
-    this.options = options;
-    this.resume = options.resume ?? null;
+    const ephemeral = options.persistSession === false;
+    this.options = ephemeral ? { ...options, keepWarm: false } : options;
+    this.resume = ephemeral ? null : options.resume ?? null;
     this.messages = [...(options.system ? [{ role: 'system', content: options.system }] : []), ...(options.priorMessages ?? [])];
   }
   getMessages() { return [...this.messages]; }
@@ -770,7 +773,7 @@ export class ClaudeCodeAgent {
   async *#run() { try { return yield* this.#session(); } finally { this.#add = null; } }
   async *#session() {
     const o = this.options;
-    const resume = resumeId(this.resume, this.messages);
+    const resume = o.persistSession === false ? null : resumeId(this.resume, this.messages);
     // The live block and trimming apply to what's sent, not to the saved history.
     const loopMsgs = [...(o.transformContext ? await o.transformContext(this.messages, {}) : this.messages)];
     const base = loopMsgs.length;
@@ -786,7 +789,7 @@ export class ClaudeCodeAgent {
       });
     } finally {
       this.messages.push(...loopMsgs.slice(base));
-      if (sessionId) {
+      if (sessionId && o.persistSession !== false) {
         const history = this.messages.filter((m) => m.role !== 'system');
         this.resume = { sessionId, count: history.length, anchor: fingerprint(history.at(-1)) };
         o.onResume?.(this.resume);

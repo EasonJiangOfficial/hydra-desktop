@@ -255,9 +255,11 @@ const run = async (steps, { owner = () => null, on = true } = {}) => {
   const AsyncFunction = (async () => {}).constructor;
   for (const [retrying, changed] of [[{ count: 1 }, false], [null, false], [{ count: 1 }, true]]) {
     const thread = [], said = [];
-    const st = { readyAgent: async () => 'Pick another model on the Model page.', pairingChanged: () => changed, desk: { started() {} }, news: null, retrying, drawPair: 'fixture-pair', turnWords: 'open the page\n\n[added] also the volume',
+    const st = { waitForModel: async () => ({ message: 'Pick another model on the Model page.' }),
+      modelWait: null, turnSignal: new AbortController().signal, pairingSignal: new AbortController().signal,
+      guide: null, pairingChanged: () => changed, desk: { started() {} }, news: null, retrying, drawPair: 'fixture-pair', turnWords: 'open the page\n\n[added] also the volume',
       toThread: (u, a, pair) => thread.push([u, a, pair]), say: (t) => { said.push(t); return 'said'; } };
-    assert.equal(await piece('  const notReady = await readyAgent();', '  busy = true; quiet = false; autoTurn = null;', [], st, AsyncFunction), changed ? undefined : 'said', 'the prompt ends there');
+    assert.equal(await piece('  const prep = modelWait = {};', '  busy = true; quiet = false; autoTurn = null;', [], st, AsyncFunction), changed ? undefined : 'said', 'the prompt ends there');
     assert.deepEqual(said, changed ? [] : ['Pick another model on the Model page.'], 'only the current pairing hears why');
     assert.deepEqual(thread, retrying && !changed ? [['open the page\n\n[added] also the volume', 'Pick another model on the Model page.', 'fixture-pair']] : [], 'only a current retry records its words, bound to its original pairing');
   }

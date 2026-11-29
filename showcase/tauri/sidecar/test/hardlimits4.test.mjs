@@ -179,7 +179,7 @@ await section('high: the Mac speaks the web\'s 457bd57 relay contract (hardTags,
   await ask({ placeholder: 'Pay $5?', choices: ['Allow', "Don't allow"], deletion: false, pay: true });
   assert.deepEqual(sent.map((b) => [b.hard, b.deletion]), [['none', false], ['money', true]], JSON.stringify(sent));
   const schema = fs.readFileSync(path.join(S, 'relayschema.mjs'));
-  assert.equal(crypto.createHash('sha256').update(schema).digest('hex'), '663fd02bc86756d5eb0323223cf126e0297facb5f34087122a20cdcd7005cad1', 'relayschema.mjs is the web\'s relay-schema.ts');
+  assert.equal(crypto.createHash('sha256').update(schema).digest('hex'), 'ead70efa7d5eda2b3ec9445c6307812462715758fe81698acf0bd1f3a05fc611', 'relayschema.mjs is the web\'s relay-schema.ts');
 });
 
 // ---- medium: one-time code and other credential field labels, in many languages.

@@ -21,7 +21,7 @@ const nop = new Proxy(function () {}, {
   apply: () => nop,
 });
 const REAL = new Set(['Promise', 'JSON', 'String', 'Number', 'Boolean', 'Date', 'Math', 'Object', 'Array', 'Error', 'Set', 'Map',
-  'Symbol', 'AbortController', 'console', 'process', 'undefined', 'RegExp', 'Infinity', 'NaN']);
+  'Symbol', 'AbortController', 'AbortSignal', 'console', 'process', 'undefined', 'RegExp', 'Infinity', 'NaN']);
 
 function run({ image, note }) {
   const lines = [], sent = [], uis = [];
@@ -31,9 +31,9 @@ function run({ image, note }) {
   };
   const stubs = {
     config: { model: 'test', provider: 'test' }, intro: null, retryInfo: null, agent, session: null,
-    notePairing: () => null, pairingLife: new AbortController(), localRequestPair: { getStore: () => undefined },
+    notePairing: () => null, pairingLife: new AbortController(), localTurnLife: new AbortController(), localRequestPair: { getStore: () => undefined },
     setTimeout: () => ({}), clearTimeout() {},
-    foldFirst: () => null, readyAgent: async () => null, routeForTurn: () => null, nextMessageLearn() {}, skillsUsed: new Set(),
+    foldFirst: () => null, waitForModel: async () => ({ message: null }), routeForTurn: () => null, nextMessageLearn() {}, skillsUsed: new Set(),
     VOICE_ON: () => false, speech: { stop() {} }, ownTurn: () => false, startProgress: () => ({ pause() {}, resume() {}, touch() {}, stop() {} }),
     stallWatch: () => ({ event() {}, stop() {} }), STALL_MS: 1000, nextTurn: () => 1, logLine: (k, o) => lines.push([k, o]),
     frontWithin: async () => null, whereNow: () => null, frontSoon: null, briefNote: () => null, interruptedAfter: '',

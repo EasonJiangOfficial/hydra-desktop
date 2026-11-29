@@ -161,7 +161,7 @@ function piece(from, to, names, st) {
 
 // ---- 4, 16, 18. A request stopped during the fold wait goes to the thread with its line; why is the abort's reason.
 {
-  const block = side.slice(side.indexOf('const wait = foldWait = new AbortController();'), side.indexOf('const notReady = await readyAgent();'));
+  const block = side.slice(side.indexOf('const wait = foldWait = new AbortController();'), side.indexOf('const prep = modelWait = {};'));
   assert.match(block, /const line = endNote\(\{ how: wait\.signal\.reason === 'sleep' \? 'sleep' : 'stop' \}\)\.line;/, 'never the stale quiet flag');
   assert.doesNotMatch(block, /quiet/);
   assert.match(block, /toThread\(turnWords, line, drawPair\);\n      return;/, 'written to the originating thread');

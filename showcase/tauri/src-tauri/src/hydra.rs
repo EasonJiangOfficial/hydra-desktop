@@ -81,8 +81,12 @@ pub enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, S
 
 /// A call's request id (the page's counter, 1 to 9 digits), or None.
 pub fn call_id(url: &Url) -> Option<u32> {
-    url.query_pairs().find(|(n, _)| n == "id").map(|(_, v)| v.into_owned())
-        .filter(|v| (1..=9).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit())).and_then(|v| v.parse::<u32>().ok())
+    url.query_pairs().find(|(n, _)| n == "id").and_then(|(_, v)| parse_call_id(&v))
+}
+
+fn parse_call_id(v: &str) -> Option<u32> {
+    if !(1..=9).contains(&v.len()) || !v.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    v.parse().ok()
 }
 
 /// A `hydra-desktop://<cmd>?t=<token>[&u=<link>]` call, or None: no token or the wrong one (another frame), a page that
@@ -125,6 +129,12 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
         "settings" => Some(BridgeAct::Sidecar(json!({ "type": "hydra_settings_changed" }))),
         "wake" => Some(BridgeAct::Sidecar(json!({ "type": "agent_power", "on": true, "from": "web" }))),
         "sleep" => Some(BridgeAct::Sidecar(json!({ "type": "agent_power", "on": false, "from": "web" }))),
+        "chat-start" => Some(BridgeAct::Sidecar(json!({ "type": "local_chat_turn", "id": id().filter(|n| *n > 0)?, "active": true }))),
+        "chat-end" => {
+            id().filter(|n| *n > 0)?;
+            let turn = parse_call_id(param("turn")?.as_str()).filter(|n| *n > 0)?;
+            Some(BridgeAct::Sidecar(json!({ "type": "local_chat_turn", "id": turn, "active": false })))
+        }
         // Build 4 E4: an awake orb tap opens a take (asleep it wakes Hydra, mid-take it ends the take).
         "listen" => Some(BridgeAct::Sidecar(json!({ "type": "orb_listen", "from": "web" }))),
         // Dragged out of the window (drag=1 with the pointer's screen point x, y in points): the desktop orb comes out under
@@ -190,6 +200,8 @@ const BRIDGE_JS: &str = r#"(() => {
     subscribe(fn) { subs.add(fn); try { fn({ ...snap }); } catch {} return () => subs.delete(fn); },
     wake: () => call('wake'),
     sleep: () => call('sleep'),
+    beginChatTurn: () => { const id = ++n; call('chat-start', '', id); return id; },
+    endChatTurn: (id) => { if (Number.isInteger(id) && id > 0 && id <= 999999999) call('chat-end', '&turn=' + id); },
     detach: (o) => call('detach', o && o.dragging && Number.isFinite(+o.x) && Number.isFinite(+o.y) ? '&drag=1&x=' + Math.round(+o.x) + '&y=' + Math.round(+o.y) : ''),
     listen: () => call('listen'),
     attach: () => call('attach'),
@@ -484,6 +496,27 @@ mod tests {
         assert_eq!(bridge_token(), bridge_token(), "one secret per launch");
     }
     fn url_escape(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
+
+    #[test]
+    fn chat_activity_only_carries_a_valid_turn_id_from_hydra() {
+        let t = "0123456789abcdef0123456789abcdef";
+        let start: Url = format!("hydra-desktop://chat-start?t={t}&id=7").parse().unwrap();
+        let end: Url = format!("hydra-desktop://chat-end?t={t}&id=9&turn=7").parse().unwrap();
+        for (url, active) in [(start, true), (end, false)] {
+            assert_eq!(bridge_action(&url, t, true), Some(BridgeAct::Sidecar(json!({
+                "type": "local_chat_turn", "id": 7, "active": active
+            }))));
+            assert_eq!(bridge_action(&url, t, false), None);
+            assert_eq!(bridge_action(&url, "different", true), None);
+        }
+        for (cmd, key) in [("chat-start", "id"), ("chat-end", "turn")] {
+            for v in ["", "0", "-1", "1.5", "1000000000"] {
+                let ack = if cmd == "chat-end" { "&id=9" } else { "" };
+                let malformed: Url = format!("hydra-desktop://{cmd}?t={t}&{key}={v}{ack}").parse().unwrap();
+                assert_eq!(bridge_action(&malformed, t, true), None);
+            }
+        }
+    }
 
     #[test]
     fn version_3_calls() {

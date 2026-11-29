@@ -88,7 +88,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0 } = {}) {
     config, VOICE_OK: true, MAC: false, NEEDS_MODEL: false, viewGate: { owner: () => false },
     voiceReady: () => true, phraseListening: () => false, phraseOn: () => false, wakePhraseNow: () => 'Hey Hydra',
     clapTalkOn: () => false, bargeOn: () => false, clapSensitivity: () => 0.5, notchMode: () => 'off',
-    busy, voiceBusy: false, voiceHelperUp: true, saidPending: false, emptyTake: false, addOnTake: false,
+    busy, queued: 0, voiceBusy: false, voiceHelperUp: true, saidPending: false, emptyTake: false, addOnTake: false,
     voicePairing: null, voiceResetPending: null, notePairing: () => null, pairingLife: new AbortController(),
     pending: new Map(), yesNoOpen: new Map(), approvalOpen: 0, askTake: null, takeVia: null, cutTake: false, snap: null,
     resumedAt: -Infinity, talkHowLong: () => 'Try again', VOICE_ON: () => false,

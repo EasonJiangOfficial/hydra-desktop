@@ -385,7 +385,7 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
     while (!signal.aborted) {
       const t0 = Date.now();
       try {
-        const r = await api.req(`/api/agent/relay/next?wait=${waitSecs}&slot=${slot}`, { signal, timeout: (waitSecs + 15) * 1000 });
+        const r = await api.req(`/api/agent/relay/next?wait=${waitSecs}&slot=${slot}`, { signal, timeout: (waitSecs + 15) * 1000, relayFiles: true });
         if (signal.aborted) break;
         if (r.status === 204) {
           fails = 0; onAuth(true);
@@ -619,7 +619,12 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
         if ((await done()).length) emit(ADDITIONS_UNANSWERED);
       }
     } catch (e) {
-      if (!closed) emit({ type: 'error', message: String(e?.message ?? e).slice(0, 500) || 'The Mac could not finish.', ...(e?.code ? { code: String(e.code) } : {}) });
+      if (!closed) {
+        const files = !!turn.input?.attachmentIds?.length;
+        const safe = e?.code === 'attachment_unavailable' || e?.code === 'attachment_model_unsupported' || e?.code === 'mac_signed_out';
+        if (files && !safe) emit({ type: 'error', code: 'attachment_model_failed', message: turnCtrl.signal.aborted ? 'Stopped.' : "Hydra couldn't finish this file message." });
+        else emit({ type: 'error', message: String(e?.message ?? e).slice(0, 500) || 'The Mac could not finish.', ...(e?.code ? { code: String(e.code) } : {}) });
+      }
     } finally {
       clearTimeout(beat);
       outer.removeEventListener('abort', stopTurn);

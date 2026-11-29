@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { attachedTurnContent } from './turn-attachments.mjs';
 // Hydra's server brain (owner: "instead of it relying on my mac why not host it on a vps"): a headless relay device on
 // a Linux server. It runs the same relay client as the Mac (relay.mjs: claimId, seq, live and routine slots, heartbeat,
 // relay approvals, 429/5xx retry, mac_failed for a re-claimed stopped turn) and the same Claude Code turn runner
@@ -25,7 +26,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ClaudeCodeAgent, NOT_CLAUDE_AI, connectorTool } from './claudecode.mjs';
+import { ClaudeCodeAgent, NOT_CLAUDE_AI, claudeAiEnv, connectorTool } from './claudecode.mjs';
 import { z } from 'zod';
 import { HYDRA_ORIGIN, createHydraTools, delay, hydraApi, pairDevice, showTool } from './hydramcp.mjs';
 import { askSummary, authStale, connectorGroup, connectorLevel, createRelay, relaySession, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
@@ -237,7 +238,10 @@ export function createBrainTurn({ hydraTools, api = null, executable, settings =
   return async function brainTurn(turn, h) {
     const { emit, signal, approve, alive = async () => true } = h;
     const p = turnPrompt(turn, SURFACES);
-    if (!p.said) throw new Error('The turn had no words.');
+    const hasFiles = !!turn.input?.attachmentIds?.length;
+    if (!p.said && !hasFiles) throw new Error('The turn had no words.');
+    const onlyFiles = hasFiles && !p.said;
+    const content = hasFiles ? await attachedTurnContent(turn, p, { documents: true, images: true, signal }) : p.text;
     const may = toolFilter(turn.allowedTools);
     const routineCall = turn.routineCallEvidence === true ? routineCallIdentity(turn) : undefined;
     const callFields = (event) => {
@@ -257,8 +261,9 @@ export function createBrainTurn({ hydraTools, api = null, executable, settings =
     if (route.note) emit({ type: 'text', delta: `${route.note} ` });
     if (route.fallback) emit({ type: 'model', model, effort: thinking || 'low', fallback: route.fallback });
     const agent = new ClaudeCodeAgent({
-      model, system: BRAIN_SYSTEM, tools, maxTurns: 24, thinking,
-      executable, env, cwd, signal, connectors: true, disallowedTools: BUILTIN_TOOLS,
+      model, system: BRAIN_SYSTEM, tools: onlyFiles ? [] : tools, maxTurns: 24, thinking,
+      ...(hasFiles ? { persistSession: false } : {}),
+      executable, env: onlyFiles ? claudeAiEnv(env) : env, cwd, signal, connectors: !onlyFiles, disallowedTools: BUILTIN_TOOLS,
       gate: brainGate({ approve, alive, ownerWords: () => `${p.said}\n${h.ownerAdditions?.() ?? ''}`, may, log }), onRateLimit: () => {}, query, spawn,
     });
     const words = (n) => n.replace(/^hydra_/, '').replace(/_/g, ' ');
@@ -268,7 +273,7 @@ export function createBrainTurn({ hydraTools, api = null, executable, settings =
     // What the owner adds on the web or the phone while this runs goes into the same session; a done Hydra holds for
     // his words is answered in it too (relaySession, relay.mjs).
     await relaySession({
-      agent, text: p.text, h, onRound: () => reply.flush(),
+      agent, text: content, h, onRound: () => reply.flush(),
       onEvent: (e) => {
         if (e.type === 'text_delta') reply.push(e.text);
         else if (e.type === 'turn_end') reply.turnEnd(e.stopReason);
