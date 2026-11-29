@@ -98,7 +98,8 @@ enum Patches {
 
 /// What to do when the phone has asked for a frame (`next`). Pure: the helper passes the clock and its state.
 enum Pace {
-    static let gap = 0.066, refineAfter = 0.4, refineQ = 0.85, blackAfter = 1.0
+    static let framesPerSecond: Int32 = 30
+    static let gap = 1.0 / Double(framesPerSecond), refineAfter = 0.4, refineQ = 0.85, blackAfter = 1.0
     enum Act: Equatable { case wait(Double), black, key, patches, refine }
     /// windowsGen > shieldsGen: the window list changed and the sidecar has not said what to hide yet, so no pixels
     /// go; after 1 s the whole frame goes black. Otherwise a key frame when asked, the changed patches, or one refine

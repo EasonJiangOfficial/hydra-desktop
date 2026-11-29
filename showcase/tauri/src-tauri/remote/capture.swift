@@ -1,4 +1,4 @@
-// The live screen: one SCStream on one display, 15 fps at most, cursor shown, 1 pixel per point, long side capped.
+// The live screen: one SCStream on one display, cursor shown, 1 pixel per point, long side capped.
 // The filter leaves out the pill and the windows the sidecar names (password apps), by window id. Each complete frame
 // is kept as a copy with the rects that changed since the last one sent.
 import AppKit
@@ -61,7 +61,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
             size = Capture.frameSize(d, maxLong: maxLong)
             let cfg = SCStreamConfiguration()
             cfg.width = Int(size.width); cfg.height = Int(size.height)
-            cfg.minimumFrameInterval = CMTime(value: 1, timescale: 15)
+            cfg.minimumFrameInterval = CMTime(value: 1, timescale: Pace.framesPerSecond)
             cfg.showsCursor = true
             cfg.pixelFormat = kCVPixelFormatType_32BGRA
             cfg.queueDepth = 3

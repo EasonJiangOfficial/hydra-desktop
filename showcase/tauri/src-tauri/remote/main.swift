@@ -668,8 +668,10 @@ enum SelfTest {
         func pace(_ now: Double, lastSent: Double = 0, lastChange: Double = 0, wg: Int = 1, sg: Int = 1, wAt: Double = 0, key: Bool = false, dirty: Bool = false, q: Double = 0.6, refined: Bool = false) -> Pace.Act {
             Pace.next(now: now, lastSent: lastSent, lastChange: lastChange, windowsGen: wg, shieldsGen: sg, windowsAt: wAt, wantKey: key, dirty: dirty, lastQ: q, refined: refined)
         }
-        if case let .wait(s) = pace(10.03, lastSent: 10, dirty: true) { check(abs(s - 0.036) < 0.001, "15 fps cap waits out the 66 ms") } else { check(false, "15 fps cap") }
-        check(pace(10.07, lastSent: 10, dirty: true) == .patches, "after 66 ms the patches go")
+        if case let .wait(s) = pace(10.03, lastSent: 10, dirty: true) {
+            check(abs(s - (1.0 / 30 - 0.03)) < 0.0001, "motion waits out a 30 fps interval")
+        } else { check(false, "motion waits before the 30 fps interval") }
+        check(pace(10.034, lastSent: 10, dirty: true) == .patches, "a changed frame can go after 34 ms")
         if case .wait = pace(10.5, lastSent: 10, wg: 2, sg: 1, wAt: 10, dirty: true) {} else { check(false, "no pixels before shields") }
         check(pace(11.01, lastSent: 10, wg: 2, sg: 1, wAt: 10, dirty: true) == .black, "black after 1 s with no shields")
         check(pace(11, lastSent: 10, key: true) == .key, "a key frame when asked")
