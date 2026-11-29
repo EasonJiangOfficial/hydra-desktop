@@ -250,7 +250,8 @@ function fakeClock() {
   assert.match(side, /else if \(foldWait\) \{ logLine\('stopped', \{ by, waiting: 'fold' \}\); foldWait\.abort\('sleep'\); \}/, 'sleep ends it');
   assert.match(side, /controller\?\.abort\(\); foldWait\?\.abort\(\);/, 'Stop ends it');
   assert.match(side, /if \(wait\.signal\.aborted\) \{[\s\S]{0,300}return;\n    \}/, 'and the request never runs');
-  assert.match(side, /const on = \(!!foldWait && foldWaitOwn && !voiceBusy && VOICE_ON\(\) && yesNoOpen\.size === 0 && !power\.asleep\) \|\| pendingWanted/, 'never a silent wait (for his own request)');
+  // build4efix2 executes the real pending selector through owner, background, approval and sleep states.
+  assert.match(side, /const on = !power\.asleep && \(\(!!foldWait && foldWaitOwn && !voiceBusy && VOICE_ON\(\) && yesNoOpen\.size === 0\) \|\| pendingWanted/, 'an awake owner gets the pending fold cue');
 }
 
 // ---- 18. A fold keeps the newest 3 screenshots for the re-seeded session.

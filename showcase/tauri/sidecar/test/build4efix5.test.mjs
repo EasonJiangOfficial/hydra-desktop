@@ -99,7 +99,7 @@ const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(setI
 {
   const c = fakeClock(), player = overlayPlayer(c), sent = [], out = [];
   const st = { power: { asleep: false }, yesNoOpen: new Map(), turnVoice: null, voiceBusy: false, askTake: null, send: (m) => sent.push(m),
-    Date: { now: c.now }, setTimeout: (f, ms) => c.setTimer(f, ms), clearTimeout: (h) => h && c.clearTimer(h) };
+    voiceInputEnabled: () => true, Date: { now: c.now }, setTimeout: (f, ms) => c.setTimer(f, ms), clearTimeout: (h) => h && c.clearTimer(h) };
   Object.assign(st, piece('function askPlayed(mark) {', 'function showAsk(', ['askPlayed', 'askArm', 'askTakeEnd'], st));
   player.onPlayed = (_id, mark) => st.askPlayed(mark);
   // HydraVoice as sidekick builds the speaker (LocalVoiceImpl), its server/Mac render stubbed: 1 s of audio a sentence.

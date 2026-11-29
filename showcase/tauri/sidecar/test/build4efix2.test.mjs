@@ -103,8 +103,9 @@ function piece(from, to, names, st) {
   const sent = [];
   const V = { id: 's1', progress: () => 'q1' };
   const st = { power: { asleep: false }, yesNoOpen: new Map(), turnVoice: V, voiceBusy: false, askTake: null, send: (m) => sent.push(m.type),
+    voiceEnabled: true, voiceInputEnabled: () => st.voiceEnabled,
     Date: { now: c.now }, setTimeout: (f, ms) => c.setTimer(f, ms), clearTimeout: (h) => h && c.clearTimer(h) };
-  const { askPlayed, askArm, askTakeEnd } = piece('function askPlayed(mark) {', 'function showAsk(', ['askPlayed', 'askArm', 'askTakeEnd'], st);
+  const { askPlayed, askArm, askTakeEnd, asksAsleep } = piece('function askPlayed(mark) {', 'function showAsk(', ['askPlayed', 'askArm', 'askTakeEnd', 'asksAsleep'], st);
   let marks = 0;
   const ask = (id) => { const m = `q${++marks}`; V.progress = () => m; const a = trackAsk({ id, route: 'overlay', question: 'Can I open ui.elevenlabs.io?', choices: true, voice: V, resolve: () => {}, ...c }); st.yesNoOpen.set(id, { a, voice: V }); return a; };
   ask('a1');
@@ -131,9 +132,29 @@ function piece(from, to, names, st) {
   assert.deepEqual(sent, [], 'not over his own take');
   st.voiceBusy = false; askArm('a3', st.yesNoOpen.get('a3')); c.advance(400);
   assert.deepEqual(sent, ['listen']);
+  // Playback may finish while deafened, or Deafen may arrive before the callback opens its take.
+  sent.length = 0; st.yesNoOpen.clear(); st.askTake = null;
+  const spoken = ask('a4');
+  const w = st.yesNoOpen.get('a4');
+  const overlay = [];
+  w.to = (m) => overlay.push(m);
+  st.voiceEnabled = false; askPlayed('q4'); c.advance(400);
+  assert.ok(Number.isFinite(spoken.heardAt), 'playback records its completion');
+  assert.deepEqual(sent, [], 'deafen blocks playback from arming a take');
+  st.voiceEnabled = true; askArm('a4', w);
+  st.voiceEnabled = false; c.advance(400);
+  assert.deepEqual(sent, [], 'deafen also blocks an already-armed callback');
+  st.voiceEnabled = true; askArm('a4', w); c.advance(400);
+  assert.deepEqual(sent, ['listen'], 'an enabled, awake owner can answer the question');
+  asksAsleep();
+  assert.deepEqual(sent, ['listen', 'listen_cancel'], 'sleep closes the open ask take');
+  assert.deepEqual(overlay, [{ kind: 'cancel_ask', id: 'a4' }]);
+  assert.equal(spoken.open, false, 'sleep cancels the spoken question');
   // Wiring.
   assert.match(side, /resolve: \(v, by\) => \{ if \(by === 'voice' && askTake\?\.id === id\) askTake = null; askTakeEnd\(id\);/, 'answered any way closes it');
-  assert.match(side, /foldWait\?\.abort\(\); for \(const \[k, w\] of yesNoOpen\) \{ w\.took = true; askTakeEnd\(k\); \}/, 'Stop closes it');
+  const stop = side.match(/^  else if \(id === 'stop'\) \{[\s\S]*?^  \}/m)?.[0];
+  assert.match(stop ?? '', /if \(!power\.sleep\('stop'\)\) \{ asksAsleep\(\); speech\.stop\(\); \}/, 'Stop closes the ask even if it is already asleep');
+  assert.match(side, /if \(asleep\) \{ asksAsleep\(\); speech\.stop\(\);/, 'Stop leading to sleep closes it');
   assert.match(side, /if \(w\.voice && w\.voice === voice\) \{ w\.took = true; askTakeEnd\(id\); \}/, 'the turn ending closes it');
   assert.match(side, /else if \(m\.type === 'voice_played'\) askPlayed\(String\(m\.mark \?\? ''\)\);/, "fed by the player's reports");
   // wakeconfirm.test.mjs runs the real idle handler and checks the ask is re-armed only after the take clears.
