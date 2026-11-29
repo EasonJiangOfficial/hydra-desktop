@@ -785,8 +785,11 @@ async function linkedVoiceFixture({ config = {}, settings, saveSettings, watchIm
 
 for (const [caseName, failure, terminal] of [
   ['recovers from advised ChatGPT capacity', {
-    headers: { 'Retry-After': 0 }, error: { code: 'server_is_overloaded', message: 'Synthetic private provider text' },
+    type: 'error', headers: { 'Retry-After': 0 }, error: { code: 'server_is_overloaded', message: 'Synthetic private provider text' },
   }],
+  ['stops a failed ChatGPT response without inner capacity advice', {
+    headers: { 'Retry-After': 0 }, error: { code: 'server_is_overloaded', message: 'Synthetic private provider text' },
+  }, { reason: 'overloaded', line: 'OpenAI is having trouble right now. Try again soon.' }],
   ['shows a temporary ChatGPT throttle', {
     error: { code: 'slow_down', message: 'Please try again in 45.000s.' },
   }, { reason: 'rate_limit', line: 'OpenAI is having trouble right now. Try again soon.' }],
@@ -809,7 +812,8 @@ for (const [caseName, failure, terminal] of [
     const body = JSON.parse(init.body);
     requests.push([url.origin, url.pathname, new Headers(init.headers).get('authorization'), body.model, body.reasoning.effort, body.store]);
     const item = { type: 'message', id: 'msg_fixture', role: 'assistant', content: [{ type: 'output_text', text: 'Synthetic answer.' }] };
-    const events = requests.length === 1 ? [{ type: 'response.failed', headers: failure.headers, response: { error: failure.error } }] : [
+    const firstEvent = failure.type === 'error' ? failure : { type: 'response.failed', headers: failure.headers, response: { error: failure.error } };
+    const events = requests.length === 1 ? [firstEvent] : [
       { type: 'response.output_item.added', output_index: 0, item },
       { type: 'response.output_text.delta', item_id: item.id, content_index: 0, delta: item.content[0].text },
       { type: 'response.output_item.done', output_index: 0, item },

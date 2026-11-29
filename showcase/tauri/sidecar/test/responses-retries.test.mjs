@@ -300,13 +300,51 @@ test('ChatGPT plan slow_down is a rate limit and Stop prevents re-dispatch', () 
 }));
 
 test('ChatGPT plan capacity uses event advice when the inner header is invalid', () => withResponses([sse([{
-  ...upstreamError('response.failed', { code: 'server_is_overloaded', headers: { 'Retry-After': 'invalid' }, message: 'Synthetic private capacity detail' }),
+  ...upstreamError('error', { code: 'server_is_overloaded', headers: { 'Retry-After': 'invalid' }, message: 'Synthetic private capacity detail' }),
   headers: { 'rEtRy-AfTeR': 7 },
 }], { 'retry-after': '40' }), succeeded], async ({ baseUrl, requests }) => {
   const { attempts, done } = run(baseUrl);
   await done;
   assert.equal(requests.length, 1);
   assert.deepEqual(attempts.map(({ reason, delayMs }) => [reason, delayMs]), [['overloaded', 7_000]]);
+}));
+
+test('ChatGPT plan response.failed ignores event-level and HTTP capacity advice', () => withResponses([sse([{
+  ...upstreamError('response.failed', { code: 'server_is_overloaded', headers: { 'Retry-After': 'invalid' }, message: 'Synthetic private capacity detail' }),
+  headers: { 'Retry-After': '7' },
+}], { 'retry-after': '8' }), succeeded], async ({ baseUrl, requests }) => {
+  const { attempts, done } = run(baseUrl);
+  await assert.rejects(done, (error) => {
+    assert.deepEqual(responseFailureFields(error.openAIResponsesFailure), { source: 'stream', status: 200, code: 'server_is_overloaded' });
+    return true;
+  });
+  assert.deepEqual(attempts, []);
+  assert.equal(requests.length, 1);
+}));
+
+const detailedThrottle = (seconds) => `Rate limit reached for gpt-6.2-sol in organization synthetic-fixture on tokens per min (TPM): Limit 30000, Used 22999, Requested 12528. Please try again in ${seconds}s.\nVisit https://platform.openai.com/account/rate-limits to learn more.`;
+
+test('ChatGPT plan rate_limit_exceeded honors the precise clause in a full provider message', () => withResponses([sse([
+  upstreamError('response.failed', { code: 'rate_limit_exceeded', message: detailedThrottle('11.054') }),
+]), succeeded], async ({ baseUrl, requests }) => {
+  const { attempts, done } = run(baseUrl);
+  await done;
+  assert.equal(requests.length, 1);
+  assert.deepEqual(attempts.map(({ reason, delayMs, responseFailure }) => [reason, delayMs, responseFailure.retryAfterMs]), [['rate_limit', 11_054, 11_054]]);
+  assert.doesNotMatch(JSON.stringify(attempts), /synthetic-fixture|Requested 12528/);
+}));
+
+test('ChatGPT plan rate_limit_exceeded never retries before over-budget advice in a full message', () => withResponses([sse([
+  upstreamError('response.failed', { code: 'rate_limit_exceeded', message: detailedThrottle('45.000') }),
+]), succeeded], async ({ baseUrl, requests }) => {
+  const { attempts, done } = run(baseUrl);
+  await assert.rejects(done, (error) => {
+    assert.equal(responseFailureFields(error.openAIResponsesFailure).retryAfterMs, 30_000);
+    assert.doesNotMatch(error.stack, /synthetic-fixture|Requested 12528/);
+    return true;
+  });
+  assert.deepEqual(attempts, []);
+  assert.equal(requests.length, 1);
 }));
 
 test('ChatGPT plan slow_down respects bounded precise advice and suppresses provider text', () => withResponses([sse([
