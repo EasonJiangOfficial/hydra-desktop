@@ -2508,6 +2508,53 @@ test('native current layout targets are read at tool time and stay off historica
   assert.doesNotMatch(side, /Hydra window pathname|hydraPath/);
 });
 
+test('local native layout feedback runs only for its negotiated window document', async () => {
+  const path = '/settings?tab=general';
+  const initial = '/planning';
+  const doc = 'cb5b14359db84cc281f898bb18840da1';
+  const actions = [
+    { kind: 'navigate', href: path, soft: true },
+    { kind: 'refresh' },
+    { kind: 'highlight', selector: '[data-layout-page="settings.general"] [data-block="time-zone"]' },
+  ];
+  const calls = [], pushes = [];
+  let stale = false;
+  const f = fixture({ script: async function* ({ tools, signal }) {
+    const edit = tools.find((tool) => tool.name === 'hydra_edit_layout');
+    const input = { page: path, ops: [{ op: 'resize', id: 'time-zone', h: 8 }] };
+    assert.equal(await edit.execute(input, { signal }), 'Saved.');
+    yield* reply('Saved.');
+  } });
+  f.st.hydraKey = 'fixture';
+  f.st.notePairing = () => 'layout-pair';
+  f.st.hydraPage.report(initial, true, doc);
+  f.st.pushWindowUi = createWindowUi({ show() {}, push: (message) => pushes.push(message), now: () => 1000, page: f.st.hydraPage });
+  f.st.hydraTools = createHydraTools({ windowUi: true, api: { async req(_url, options) {
+    const { id, method } = options.body;
+    if (method === 'tools/list') return Response.json({ id, result: { tools: [{ name: 'edit_layout' }] } });
+    calls.push(options);
+    if (stale) f.st.hydraPage.report('/notes', true, doc);
+    return Response.json({ id, result: { content: [{ type: 'text', text: 'Saved.' }], structuredContent: { ui: actions } } });
+  } } });
+  await f.st.hydraTools.refresh();
+
+  await f.enqueue('Resize the Time zone card in General settings.', { byVoice: true });
+  assert.deepEqual(pushes.map(({ ui: { at, ...ui } }) => ui), actions);
+  assert.deepEqual(pushes.map(({ uiFence }) => uiFence), Array(3).fill({ documentId: doc, path: initial, anchor: 1000 }));
+  assert.equal(calls[0].mcpUi, true);
+  assert.deepEqual(Object.keys(calls[0].toolTurn), ['turnId']);
+
+  stale = true;
+  await f.enqueue('Resize that Settings card.', { byVoice: true });
+  assert.equal(calls[1].mcpUi, true);
+  assert.equal(pushes.length, 3, 'a replacement page receives no stale response');
+  stale = false;
+  f.st.hydraPage.report(null);
+  await f.enqueue('Resize that Settings card again.', { byVoice: true });
+  assert.equal(calls[2].mcpUi, false);
+  assert.equal(pushes.length, 3, 'the prior window cannot receive feedback when no document is admitted');
+});
+
 test('a pending native pathname is discarded if the paired request retires', async () => {
   const reading = Promise.withResolvers();
   let layoutCalls = 0, f;
