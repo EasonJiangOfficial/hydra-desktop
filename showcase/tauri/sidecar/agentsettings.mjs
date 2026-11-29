@@ -173,21 +173,24 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
   function patch(fields, { forModel } = {}) {
     const signal = life.signal;
     const before = saving;
+    const localModels = before?.localModels ?? { previous: new Set(), saved: null };
     edits += 1;
     async function sendPatch() {
       if (signal.aborted) return { ok: false, status: 0 };
-      return write(fields, signal, forModel);
+      const modelChange = settingsOnly && forModel && fields.model ? localModels : null;
+      // Rebase queued model picks only through this batch's confirmed writes. Effort is for the model shown at input.
+      const expected = modelChange?.previous.has(forModel) ? modelChange.saved : forModel;
+      return write(fields, signal, expected, modelChange);
     }
     // A batch stalled offline must not become a delayed write after another device reconnects.
-    const task = (before ? before.then((result) => result.ok ? sendPatch() : result) : sendPatch()).finally(() => {
-      if (saving !== task) return;
-      saving = null;
+    const task = (before ? before.task.then((result) => result.ok ? sendPatch() : result) : sendPatch()).finally(() => {
+      if (saving?.task === task) saving = null;
     });
-    saving = task;
+    saving = { task, localModels };
     return task;
   }
 
-  async function write(fields, signal, forModel) {
+  async function write(fields, signal, forModel, modelChange) {
     try {
       const url = settingsOnly && forModel ? `/api/agent/state?forModel=${encodeURIComponent(forModel)}` : '/api/agent/state';
       const r = await api.req(url, { method: 'PATCH', body: fields, signal, timeout: 20_000 });
@@ -200,6 +203,13 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
       if (signal.aborted || !body || body.ok === false || !body.settings) return { ok: false, status: 0 };
       edits += 1;
       take(body);
+      if (modelChange) {
+        // The PATCH may have committed and then been superseded before the server read its response.
+        if (settingsOf(body).model !== fields.model) return { ok: false, status: 409, message: 'Model settings changed. Try again.' };
+        if (modelChange.saved !== forModel) modelChange.previous.clear();
+        modelChange.previous.add(forModel);
+        modelChange.saved = fields.model;
+      }
       return { ok: true, status: r.status };
     } catch (e) { log('agent_settings', { patch: String(e?.message ?? e).slice(0, 120) }); return { ok: false, status: 0 }; }
   }
@@ -215,7 +225,7 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
   /** Let a pending save settle before the next turn. Use the small read once its server support is known. */
   async function refreshForTurn(signal) {
     if (signal?.aborted) return false;
-    const pending = saving ?? (!known ? inflight : null);
+    const pending = saving?.task ?? (!known ? inflight : null);
     if (!pending && !settingsOnly) return modelServed;
     const deadline = AbortSignal.any([AbortSignal.timeout(3_000), life.signal, ...(signal ? [signal] : [])]);
     if (pending) {

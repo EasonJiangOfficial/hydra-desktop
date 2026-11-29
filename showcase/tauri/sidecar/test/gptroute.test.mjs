@@ -759,7 +759,8 @@ async function linkedVoiceFixture({ config = {}, settings, saveSettings, watchIm
   const watcher = createSettingsWatch({
     api: { async req(url, opts) {
       accesses.push([url, opts.timeout, !!opts.signal]);
-      const r = opts.method === 'PATCH' ? await saveSettings?.(opts.body) : await settings();
+      const r = opts.method === 'PATCH' ? await saveSettings?.(opts.body, url) : await settings();
+      if (r instanceof Response) return r;
       return r ? Response.json({ ...(opts.method === 'PATCH' && { ok: true }), settings: r }, { headers: { 'x-hydra-settings-only': '1' } }) : Response.json({}, { status: 503 });
     } },
     onChange: () => { f.st.agentStale = true; }, onInitialModel: f.rememberNativeSharedBaseline, setTimer: () => null, clearTimer: () => {},
@@ -804,6 +805,71 @@ test('the Mac menu sees saved account changes and its model and effort edits rea
   assert.match(trayLabel(), /Sonnet/);
   await f.prompt(request);
   assert.deepEqual(voiceClaude.map(({ model, thinking }) => [model, thinking]), [[sonnet, 'xhigh']]);
+});
+
+for (const scenario of ['local', 'local-chain', 'external-before-next', 'superseded-response']) {
+  test(`rapid model picks preserve the ${scenario} account choice`, async () => {
+    const sonnet = 'claude-sonnet-5-5', opus = 'claude-opus-5-5', haiku = 'claude-haiku-5-5';
+    const first = Promise.withResolvers();
+    const writes = [];
+    let saved = { model: sonnet, effortLive: 'low' };
+    const { f, voiceClaude } = await linkedVoiceFixture({
+      config: { provider: 'anthropic', model: sonnet },
+      settings: () => saved,
+      async saveSettings(body, url) {
+        const expected = new URL(url, 'http://fixture.test').searchParams.get('forModel');
+        writes.push([expected, body.model]);
+        if (expected !== saved.model) return Response.json({ error: 'settings_changed' }, { status: 409 });
+        if (writes.length === 1) await first.promise;
+        saved = { ...saved, ...body };
+        if (writes.length !== 1 || scenario.startsWith('local')) return saved;
+        const confirmed = saved;
+        saved = { ...saved, model: scenario === 'superseded-response' ? sonnet : haiku };
+        return scenario === 'superseded-response' ? saved : confirmed;
+      },
+    });
+    const firstClick = f.onMenu(`model:openai:${model}`);
+    const secondClick = f.onMenu(`model:anthropic:${opus}`);
+    const thirdClick = scenario === 'local-chain' ? f.onMenu(`model:anthropic:${haiku}`) : undefined;
+    assert.deepEqual(writes, [[sonnet, model]]);
+    first.resolve();
+    await Promise.all([firstClick, secondClick, thirdClick]);
+    const expectedWrites = [[sonnet, model]];
+    if (scenario !== 'superseded-response') expectedWrites.push([model, opus]);
+    if (thirdClick) expectedWrites.push([opus, haiku]);
+    assert.deepEqual(writes, expectedWrites);
+    const selected = scenario === 'local' ? opus : scenario === 'superseded-response' ? sonnet : haiku;
+    assert.equal(saved.model, selected);
+    await f.prompt('Which model should answer next?');
+    assert.equal(f.st.agentSettings.current.model, selected);
+    assert.deepEqual(voiceClaude.map(({ model, thinking }) => [model, thinking]), [[selected, 'low']]);
+  });
+}
+
+test('an effort input queued during a model change remains bound to the model showing its levels', async () => {
+  const sonnet = 'claude-sonnet-5-5';
+  const first = Promise.withResolvers();
+  const writes = [];
+  let saved = { model: sonnet, effortLive: 'low' };
+  const { f } = await linkedVoiceFixture({
+    config: { provider: 'anthropic', model: sonnet },
+    settings: () => saved,
+    async saveSettings(body, url) {
+      const expected = new URL(url, 'http://fixture.test').searchParams.get('forModel');
+      writes.push([expected, body]);
+      if (expected !== saved.model) return Response.json({ error: 'settings_changed' }, { status: 409 });
+      if (body.model) await first.promise;
+      saved = { ...saved, ...body };
+      return saved;
+    },
+  });
+  Object.assign(f.st, { SLOTS: ['default'], isSetting: () => true });
+  const choosingModel = f.onMenu(`model:openai:${model}`);
+  const choosingEffort = f.onMenu('effort_default:max');
+  first.resolve();
+  await Promise.all([choosingModel, choosingEffort]);
+  assert.deepEqual(writes, [[sonnet, { model }], [sonnet, { effortLive: 'max' }]]);
+  assert.deepEqual(saved, { model, effortLive: 'low' });
 });
 
 test('a slow read cannot overwrite a saved preference, and offline changes are not replayed into a new pairing', async () => {
