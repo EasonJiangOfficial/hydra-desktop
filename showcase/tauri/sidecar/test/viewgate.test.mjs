@@ -29,6 +29,11 @@ const tool = (name, fn = async () => `${name} done`) => ({ name, description: ''
   const remote = await guardPhoneMacTool(ambiguous, tool('send_agent', async () => ++ran), async () => ({ text: 'Done on the selected Mac.' })).execute();
   assert.equal(remote, 'Done on the selected Mac.');
   assert.equal(ran, 1, 'another Mac’s result cannot run the original local tool');
+  const selectedChild = { ...ambiguous, parentTurnId: 'synthetic-parent' };
+  const selectedTool = guardPhoneMacTool(selectedChild, tool('open', async () => ++ran), () => {
+    throw new Error('an already selected child must never ask for another Mac');
+  });
+  assert.equal(await selectedTool.execute(), 2, 'the selected child invokes its normal native tool');
 }
 
 // ---- T-D3-1 take over, hand back, 75 s ----

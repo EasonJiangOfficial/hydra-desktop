@@ -11,7 +11,7 @@ export const nativeToolNeedsMac = (name) => !PORTABLE_NATIVE_TOOLS.includes(name
 
 /** Keep the native tool's intent visible to the phone, without running it on an ambiguous Mac. */
 export function guardPhoneMacTool(turn, tool, choose) {
-  if (turn.surface !== 'phone' || turn.context?.phoneMacChoiceRequired !== true || !nativeToolNeedsMac(tool.name)) return tool;
+  if (turn.surface !== 'phone' || turn.parentTurnId || turn.context?.phoneMacChoiceRequired !== true || !nativeToolNeedsMac(tool.name)) return tool;
   return { ...tool, timeoutMs: Math.max(tool.timeoutMs ?? 0, 240_000), execute: async (...args) => {
     if (!choose) return CHOOSE_MAC_MESSAGE;
     const device = await choose();

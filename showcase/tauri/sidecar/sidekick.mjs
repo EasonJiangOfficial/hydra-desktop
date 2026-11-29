@@ -4517,7 +4517,7 @@ async function relayTurn(turn, h) {
   // Busy for the whole turn, including a permitted model fallback. Stop from the phone aborts both attempts.
   const vt = viewGate.turn(h.signal), signal = vt.signal;
   h = { ...h, signal };
-  const chooseMac = turn.context?.phoneMacChoiceRequired === true && nativePhoneMacChoice({ api: hydraHttp, turn, signal, pairBinding: h.pairBinding ?? drawPair });
+  const chooseMac = !isSubturn(turn) && turn.context?.phoneMacChoiceRequired === true && nativePhoneMacChoice({ api: hydraHttp, turn, signal, pairBinding: h.pairBinding ?? drawPair });
   const prepare = async (route) => {
     const runModel = route.model, provider = route.provider ?? sharedModelProvider(runModel) ?? 'anthropic';
     let cc = null;
