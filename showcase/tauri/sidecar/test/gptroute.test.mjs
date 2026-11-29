@@ -15,7 +15,7 @@ import { brainFor, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDe
 import { oneShot } from '../brain.mjs';
 import { resolveEffort } from '../effort.mjs';
 import { createBrainTurn } from '../brain-server.mjs';
-import { createHydraTools, showTool } from '../hydramcp.mjs';
+import { createHydraTools, relayLayoutUi, showTool } from '../hydramcp.mjs';
 import { createMoviePlayerBridge, relayMoviePlayback } from '../movieplayback.mjs';
 import { ClaudeCodeAgent, connectorTool } from '../claudecode.mjs';
 import { credentialTurn } from '../hardlimits-core.mjs';
@@ -137,7 +137,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
     ...voiceTurn, SpeechText, CueFilter, ReplyStream, EchoFilter, FinalText, agentEvents, stallWatch,
     openAIResponseSummary, responseFailureDiagnostic, responseFailureFields,
     brainFor, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
-    relayMoviePlayback,
+    relayMoviePlayback, relayLayoutUi, pushWindowUi: noop,
     OPENAI_CHATGPT_KEY, NotLoggedInError, auth: { getCredentials: async (id) => { assert.equal(id, OPENAI_CHATGPT_KEY); }, resolveCredentials: async (id) => {
       assert.equal(id, OPENAI_CHATGPT_KEY);
       return { accessToken: 'synthetic-plan', accountId: 'synthetic-account' };

@@ -9,7 +9,7 @@ import { baseDir, CONFIG_PATH, DATA_DIR, OLDER_DATA, ROAMIES_DIR } from './datad
 import { noSystemMute, MUTE_NOTICE } from './nosystemmute.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { ClaudeCodeAgent, claudeAiEnv, claudeCodeInstaller, closeSpare, connectorTool } from './claudecode.mjs';
-import { HYDRA_ORIGIN, createHydraTools, hydraApi, pairDevice, pairingBinding, setCapabilities, showTool } from './hydramcp.mjs';
+import { HYDRA_ORIGIN, createHydraTools, hydraApi, pairDevice, pairingBinding, relayLayoutUi, setCapabilities, showTool, watchHydraTools } from './hydramcp.mjs';
 import { MOVIE_PROMPT, createMoviePlayerBridge, isHydraPlayerUrl, relayMoviePlayback } from './movieplayback.mjs';
 import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
 import { avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
@@ -142,6 +142,12 @@ const ob = (msg) => send({ type: 'onboard', msg: msg.kind?.startsWith('chat') ? 
 // The reply being written and spoken goes to the web app's orb card as it streams (reply), as do the audio controls.
 const pushWeb = (msg) => send({ type: 'hydra_push', msg });
 const moviePlayer = createMoviePlayerBridge((message) => send(message));
+let windowUiAt = 0;
+function pushWindowUi(action) {
+  if (action.kind === 'navigate' || action.kind === 'openPanel') send({ type: 'main_show' });
+  windowUiAt = Math.max(Date.now(), windowUiAt + 1);
+  pushWeb({ ui: { ...action, at: windowUiAt } });
+}
 let voiceMuted = false, voiceOnOverlay = false, stopRevision = Date.now();
 let replySeq = 0, replyNow = null, replyAt = 0, replyTimer = null;
 function replyPush(final) {
@@ -428,6 +434,7 @@ const power = createPower({
     menu();
     // Every wake listens at once (E4, wakeActions): the wake chime and a take, no greeting. Woken by the key phrase, the
     // phrase's own take is already listening (the owner is mid-sentence). A clap or the phrase: the orb's wake burst.
+    if (!asleep) refreshHydraTools();
     if (!asleep && voiceInputEnabled()) {
       const notifyWake = () => {
         pushWeb({ woke: { at: Date.now(), from: why } });
@@ -512,6 +519,7 @@ const hydraHttp = hydraApi({ base: HYDRA_ORIGIN, moviePlayback: MAC, getKey: asy
   return request && (request.pairingSignal.aborted || !request.pairBinding || request.pairBinding !== notePairing()) ? null : hydraKey;
 } });
 const hydraTools = createHydraTools({ api: hydraHttp, log: (k, d) => logLine(k, d) });
+let hydraToolsWatch = null, refreshHydraTools = () => {};
 // Hydra's shared agent settings (W5 contract 1): wake phrase, sleep word, model and effort, read at start, on a change
 // push from the Hydra window (refreshSettings) and every 60 s.
 const agentSettings = createSettingsWatch({ api: hydraHttp, log: (k, d) => logLine(k, d), onInitialModel: (model) => { rememberNativeSharedBaseline(model); menu(); },
@@ -1239,8 +1247,10 @@ const livePrompt = (context = '') => {
   const facts = pickFacts(context, 40), total = liveFacts().length;
   lastFactIds = facts.map((f) => f.id);
   const open = commitmentsText(), done = doneTodayText(), working = agents.liveText(), scheduled = jobsText(fmtWhen), learned = skillIndex(), linked = mcp.liveText();
+  const page = localRequestPair.getStore()?.hydraPath;
+  const hydraWindow = page ? `- Hydra window pathname: ${JSON.stringify(page)}. For a layout request about this page, use its canonical path from get_app_map.\n` : '';
   const turn = `Live state (current as of this moment):
-${frontNow ? `${frontNow}\n` : ''}${lookLine(session?.looks, config.look ?? 'hydra', nameOfLook, userName)}${inkLine()}${focusLine()}${crewLine()}${linked ? `- Connections (connection_tools shows a server's tools, use_connection calls one):\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it)`}.
+${frontNow ? `${frontNow}\n` : ''}${hydraWindow}${lookLine(session?.looks, config.look ?? 'hydra', nameOfLook, userName)}${inkLine()}${focusLine()}${crewLine()}${linked ? `- Connections (connection_tools shows a server's tools, use_connection calls one):\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it)`}.
 ${VOICE_OK ? `- Voice: ${!config.voice ? 'off' : voiceReady() ? `on; ${HOTKEYS_OK ? `${userName} holds ${talkWords()} to talk` : `${userName} presses the key they bound to ${BIND.talk} to start talking and again to send (a pause sends too)`}${config.autoListen ? `. Auto-listen is on: after you finish a question or a statement, the mic stays open for ${listenSecs()} seconds so they can answer or add a thought without the wake phrase. If they talk over you, that keeps the take` : ''}${!WAKE_OK ? '. There is no wake word on this computer: to talk they use the talk keys' : ''}${phraseOn() ? `. Wake word is on: ${userName} can also say "${wakePhraseNow()}" to start talking hands-free, and what they say right after it is the request (a request that still starts with "${wakePhraseNow()}" is them waking you, not calling you by another name: never correct it)${config.wakeName ? ` (they chose "${config.wakeName}" as the wake word; your own name is unchanged)` : ''}` : ''}` : `on, but the speech model isn't downloaded yet (${voiceModel.status === 'downloading' ? 'downloading now' : `the Listening page in ${PANEL}`})`}.` : ''}
 - Shortcuts: ${HOTKEYS_OK ? `${keys().write ? `type a question to you: a quick tap of ${writeWords()} (press both and let go), which opens a text field beside the cursor (Enter sends, Shift+Enter adds a line, Esc or another tap closes it)` : `the tap that opens a text field to type a question is turned off (the Ask button in ${PANEL} still opens it; the Shortcuts page there turns the tap back on)`}; show or hide you ${keyWords(keys().summon)}` : `on this Wayland desktop no app can have global shortcuts, so ${userName} binds keys to these commands in their desktop's keyboard settings: ${BIND.summon} (show or hide you), ${BIND.ask} (ask you), ${BIND.list} (the list), ${BIND.talk} (talk) and ${BIND.panel} (the panel)`}${SNAP_OK ? `; ask about an area ${keyWords(keys().snap)}` : ''}${CIRCLE_OK ? "; while holding the talk keys, moving the cursor round something circles it (no clicking; it snaps shut with a click when the circle closes, and loose lines don't count) and you'll see what they circled" : ''}${HOTKEYS_OK ? `; show the list ${keyWords(keys().list)}` : ''}.${HANDS_OK ? '' : ' Asking about an area, reading app windows, finding things on screen by their words and working other apps need the Hydra app, which isn\'t running here; draw there with x, y from a screenshot.'}`;
   const memory = `${open ? `Open commitments:\n${open}` : 'No open commitments.'}${done ? `\nDone today (ticked off on the list or by you; still shown struck through until midnight):\n${done}` : ''}
@@ -2158,9 +2168,11 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     runFrom = agent.getMessages().length;
     if (pairingChanged()) { voice?.abort(); return; }
     ctl.signal.throwIfAborted();
-    if (MAC && request && own && !config.lite && hydraTools.hasMoviePlayback === true) {
+    if (MAC && request && own && !config.lite && (hydraTools.hasMoviePlayback === true || hydraTools.hasLayout === true)) {
       const signal = AbortSignal.any([ctl.signal, pairingSignal]);
-      request.moviePlayback = { signal, page: await moviePlayer.page(signal), requested: false };
+      const { path, movie } = await moviePlayer.context(signal);
+      request.hydraPath = path;
+      if (hydraTools.hasMoviePlayback) request.moviePlayback = { signal, page: movie, requested: false };
       signal.throwIfAborted();
     }
     const run = agent.prompt(content);
@@ -4172,7 +4184,15 @@ function hydraOnline() {
   hydraLink.setKey(hydraKey);
   relay.start();
   remoteView.start(); // RV: polls only while Phone View is on and both permissions hold
-  hydraTools.refresh().then(() => { agentStale = true; panel(); }).catch((e) => logLine('hydra_tools', { error: String(e?.message ?? e).slice(0, 160) }));
+  if (hydraToolsWatch === pairingLife.signal) refreshHydraTools();
+  else {
+    hydraToolsWatch = pairingLife.signal;
+    refreshHydraTools = watchHydraTools({
+      refresh: hydraTools.refresh, signal: hydraToolsWatch, pairBinding: notePairing(),
+      onRefresh: () => { agentStale = true; if (panelOpen) panel(); },
+      onError: () => logLine('hydra_tools', { error: 'refresh_failed' }),
+    });
+  }
   agentSettings.start();
   useTts(tts().id).catch(() => {}); // Hydra's own voice from now on
   noteSync.flush(); // drawings queued for this pairing while offline
@@ -4222,7 +4242,7 @@ function localHydraTools() {
         };
       } : undefined,
     }),
-    showTool({ onUi: (action) => { send({ type: 'main_show' }); pushWeb({ ui: { ...action, at: Date.now() } }); } }),
+    showTool({ onUi: pushWindowUi }),
   ];
 }
 // The desktop risk gate for the owner's claude.ai connectors (Gmail, Calendar...), which bypass Hydra's own gate:
@@ -4337,7 +4357,7 @@ async function relayTurn(turn, h) {
       return inRelay(() => t.execute(a, ctx));
     } })),
     ...hydraTools.tools({ onConfirm: (c) => emit({ type: 'confirm', ...c }), beforeRun: alive, routineCall,
-      playback: relayMoviePlayback(turn, h) }).filter((t) => may('hydra', t.name)),
+      playback: relayMoviePlayback(turn, h), layout: relayLayoutUi(turn, h, drawPair) }).filter((t) => may('hydra', t.name)),
     // A sub-turn's events never reach a window (the brain tells the owner), so it moves none.
     ...(isSubturn(turn) ? [] : [showTool({ onUi: (action) => emit({ type: 'ui', action }) })]),
   ];
@@ -4576,7 +4596,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'draw_image') noteSync.image({ id: String(m.id), part: String(m.part ?? ''), data: m.data, error: m.error });
   else if (m.type === 'draw_images_done') noteSync.imagesDone(String(m.id), m.skipped);
   // "Saved to Notes" clicked: that note in the Hydra window.
-  else if (m.type === 'open_note' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(m.note))) { send({ type: 'main_show' }); pushWeb({ ui: { kind: 'navigate', href: `/notes?note=${m.note}`, at: Date.now() } }); }
+  else if (m.type === 'open_note' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(m.note))) pushWindowUi({ kind: 'navigate', href: `/notes?note=${m.note}` });
   else if (m.type === 'update_status') onUpdateStatus(m);
   // Wayland: the guide or panel copies one of the commands to bind (only those, never other text).
   else if (m.type === 'copy_bind' && Object.hasOwn(BIND, String(m.which))) shellCall({ type: 'clipboard', text: BIND[m.which] }).then((r) => send({ type: onboarding ? 'onboard' : 'panel', msg: { kind: 'copied', which: String(m.which), ok: !!r?.ok } }));

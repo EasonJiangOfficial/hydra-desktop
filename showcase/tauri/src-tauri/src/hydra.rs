@@ -521,6 +521,11 @@ fn movie_target(current: &Url, action: &Value, expected_path: Option<&str>) -> R
     Url::parse(&format!("{HYDRA_ORIGIN}{prefix}/entertainment/play/movie/{id}?{AGENT_PLAY_PARAM}=1")).map_err(|_| invalid)
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn window_path(url: &Url) -> Option<&str> {
+    (is_hydra(url) && is_internal_href(url.path())).then(|| url.path())
+}
+
 #[cfg(target_os = "macos")]
 pub fn movie_request(app: &AppHandle, kind: &str, msg: &Value) {
     let Some(id) = msg.get("id").and_then(Value::as_u64).filter(|n| *n > 0) else { return };
@@ -528,8 +533,8 @@ pub fn movie_request(app: &AppHandle, kind: &str, msg: &Value) {
     let window = app.get_webview_window(MAIN_LABEL);
     let current = window.as_ref().and_then(|window| window.url().ok());
     if kind == "movie_page" {
-        if let Some(url) = current.as_ref().filter(|url| movie_detail(url).is_some()) {
-            answer["pathname"] = json!(url.path());
+        if let Some(path) = current.as_ref().and_then(window_path) {
+            answer["pathname"] = json!(path);
         }
     } else {
         // Sidecar output is dispatched on the main thread, so the page check and navigation are one step.
@@ -912,6 +917,16 @@ mod tests {
         }
         // Top-level navigations (CSP doesn't block them), never a frame (frame-src would).
         assert!(!js.contains("iframe"), "no frame transport");
+    }
+
+    #[test]
+    fn current_window_path_includes_only_hydra_app_pathnames() {
+        let parse = |url: &str| url.parse::<Url>().unwrap();
+        assert_eq!(window_path(&parse(&format!("{HYDRA_ORIGIN}/content/brand?view=grid#block"))), Some("/content/brand"));
+        assert_eq!(window_path(&parse(&format!("{HYDRA_ORIGIN}/entertainment/movie/42"))), Some("/entertainment/movie/42"));
+        assert_eq!(window_path(&parse(&format!("{HYDRA_ORIGIN}/login"))), None);
+        assert_eq!(window_path(&parse(&format!("{HYDRA_ORIGIN}/entertainment/play/movie/42"))), None);
+        assert_eq!(window_path(&parse("https://outside.example/content/brand")), None);
     }
 
     #[test]

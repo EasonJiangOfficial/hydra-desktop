@@ -73,6 +73,12 @@ declare global { interface Window { hydraDesktop?: HydraDesktop } }
 The same updates also fire as a `hydradesktop` event on `window` (`event.detail` is the state). Detect it with
 `if (window.hydraDesktop)`; in a normal browser (the phone) it is absent.
 
+A local request can read the Hydra window's current pathname through the existing private sidecar/window exchange.
+This includes first-party single-page navigation, excludes its query and fragment, and never reads a third-party frame.
+A layout action originating from a paired relay turn reaches only the turn's original Hydra surface. Its active claim
+is attached outside the model's tool arguments and checked again before dispatch. The response uses existing Navigate
+and Highlight actions in order. Refreshes of the tool list run at pairing, on wake, and every ten minutes.
+
 ## Attached and detached (version 2)
 
 - **Attached** (the default, remembered across restarts): no orb floats on the desktop. The web app draws the orb in

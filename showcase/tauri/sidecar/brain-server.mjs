@@ -29,7 +29,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ClaudeCodeAgent, NOT_CLAUDE_AI, claudeAiEnv, connectorTool } from './claudecode.mjs';
 import { z } from 'zod';
-import { HYDRA_ORIGIN, createHydraTools, delay, hydraApi, pairDevice, showTool } from './hydramcp.mjs';
+import { HYDRA_ORIGIN, createHydraTools, delay, hydraApi, pairDevice, relayLayoutUi, showTool } from './hydramcp.mjs';
 import { askSummary, authStale, connectorGroup, connectorLevel, createRelay, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
 import { LIMITS, subturnResultSchema } from './relayschema.mjs';
 import { SAFE, credentialArgs, deletesCall, moneyCall } from './safety.mjs';
@@ -256,7 +256,7 @@ export function createBrainTurn({ hydraTools, api = null, executable, settings =
     };
     const tools = [
       ...hydraTools.tools({ onConfirm: (c) => emit({ type: 'confirm', ...c }), beforeRun: alive, routineCall,
-        playback: relayMoviePlayback(turn, h) }).filter((t) => may('hydra', t.name)),
+        playback: relayMoviePlayback(turn, h), layout: relayLayoutUi(turn, h) }).filter((t) => may('hydra', t.name)),
       showTool({ onUi: (action) => emit({ type: 'ui', action }) }),
       // The Mac only in a live turn the brain holds (a routine or a sub-turn can't make one: the route says not_live).
       ...(api && (turn.surface === 'web' || turn.surface === 'phone') && !turn.parentTurnId && turn.claimId
