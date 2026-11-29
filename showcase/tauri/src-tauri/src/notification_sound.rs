@@ -136,6 +136,11 @@ pub(crate) fn play_with_volume(app: &AppHandle, msg: &Value) {
     let Some(deadline) = REQUEST.lock().unwrap().claim(id, Instant::now()) else {
         return;
     };
+    if msg.get("deferred").and_then(Value::as_bool) == Some(true) {
+        // A cached page understands this legacy reply. It submits the test, and its
+        // existing post-success event brings the row through native delivery.
+        return finish(app, id, "unavailable");
+    }
     let level = msg
         .get("volume")
         .and_then(Value::as_u64)

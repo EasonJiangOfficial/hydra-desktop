@@ -11,16 +11,16 @@ use objc2_foundation::{
     NSString,
 };
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNMutableNotificationContent, UNNotification,
-    UNNotificationDefaultActionIdentifier, UNNotificationPresentationOptions,
-    UNNotificationRequest, UNNotificationResponse, UNUserNotificationCenter,
-    UNUserNotificationCenterDelegate,
+    UNAlertStyle, UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent,
+    UNNotification, UNNotificationDefaultActionIdentifier, UNNotificationPresentationOptions,
+    UNNotificationRequest, UNNotificationResponse, UNNotificationSetting, UNNotificationSettings,
+    UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 use serde_json::{json, Value};
 use std::{
     cell::RefCell,
     ptr::NonNull,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::{Duration, SystemTime},
 };
 use tauri::{AppHandle, Url};
@@ -30,6 +30,7 @@ use crate::hydra::{self, HYDRA_ORIGIN};
 const MAX_BATCH: usize = 20;
 const AUTH_WAIT: Duration = Duration::from_secs(60);
 static PAIRING_GENERATION: AtomicU64 = AtomicU64::new(0);
+static AUTH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     // UNUserNotificationCenter holds its delegate weakly.
@@ -139,6 +140,94 @@ pub fn clear() {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BannerPermission {
+    Ready,
+    Pending,
+    Disabled,
+}
+
+impl BannerPermission {
+    fn from_settings(
+        status: UNAuthorizationStatus,
+        setting: UNNotificationSetting,
+        style: UNAlertStyle,
+    ) -> Self {
+        match status {
+            UNAuthorizationStatus::NotDetermined => Self::Pending,
+            UNAuthorizationStatus::Authorized
+            | UNAuthorizationStatus::Provisional
+            | UNAuthorizationStatus::Ephemeral
+                if setting == UNNotificationSetting::Enabled && style != UNAlertStyle::None =>
+            {
+                Self::Ready
+            }
+            _ => Self::Disabled,
+        }
+    }
+
+    fn status(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Pending => "permission_pending",
+            Self::Disabled => "permission_denied",
+        }
+    }
+}
+
+fn read_permission(reply: impl Fn(BannerPermission) + 'static) {
+    let callback = RcBlock::new(move |settings: NonNull<UNNotificationSettings>| {
+        // The completion handler receives a live, non-null settings object for this call.
+        let settings = unsafe { settings.as_ref() };
+        reply(BannerPermission::from_settings(
+            settings.authorizationStatus(),
+            settings.alertSetting(),
+            settings.alertStyle(),
+        ));
+    });
+    UNUserNotificationCenter::currentNotificationCenter()
+        .getNotificationSettingsWithCompletionHandler(&callback);
+}
+
+fn permission_status(
+    permission: BannerPermission,
+    requested_generation: u64,
+    current_generation: u64,
+) -> &'static str {
+    if requested_generation == current_generation {
+        permission.status()
+    } else {
+        "unpaired"
+    }
+}
+
+pub fn report_permission(app: &AppHandle, msg: &Value) {
+    let Some(id) = msg
+        .get("id")
+        .and_then(Value::as_u64)
+        .and_then(|id| u32::try_from(id).ok())
+    else {
+        return;
+    };
+    if !DELEGATE.with_borrow(Option::is_some) {
+        hydra::answer(app, id, json!({ "status": "unavailable" }));
+        return;
+    }
+    let generation = PAIRING_GENERATION.load(Ordering::Relaxed);
+    let app = app.clone();
+    read_permission(move |permission| {
+        let result_app = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let status = permission_status(
+                permission,
+                generation,
+                PAIRING_GENERATION.load(Ordering::Relaxed),
+            );
+            hydra::answer(&result_app, id, json!({ "status": status }));
+        });
+    });
+}
+
 pub fn show(app: &AppHandle, msg: &Value) {
     if !DELEGATE.with_borrow(Option::is_some) {
         return;
@@ -158,7 +247,42 @@ pub fn show(app: &AppHandle, msg: &Value) {
     let generation = PAIRING_GENERATION.load(Ordering::Relaxed);
     let submitted = SystemTime::now();
     let app = app.clone();
+    read_permission(move |permission| {
+        let main = app.clone();
+        let banners = banners.clone();
+        let _ = app.run_on_main_thread(move || {
+            if !batch_is_current(generation, submitted) {
+                return;
+            }
+            match permission {
+                BannerPermission::Ready => deliver_banners(banners),
+                BannerPermission::Pending => {
+                    request_permission(main, banners, generation, submitted)
+                }
+                BannerPermission::Disabled => {}
+            }
+        });
+    });
+}
+
+fn batch_is_current(generation: u64, submitted: SystemTime) -> bool {
+    PAIRING_GENERATION.load(Ordering::Relaxed) == generation
+        && submitted.elapsed().is_ok_and(|age| age <= AUTH_WAIT)
+}
+
+fn request_permission(
+    app: AppHandle,
+    banners: Vec<Banner>,
+    generation: u64,
+    submitted: SystemTime,
+) {
+    // The consent UI is shared by the app. While the initial request is unanswered,
+    // later batches remain in the inbox without opening additional permission requests.
+    if AUTH_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+        return;
+    }
     let callback = RcBlock::new(move |allowed: Bool, error: *mut NSError| {
+        AUTH_IN_FLIGHT.store(false, Ordering::Release);
         if !error.is_null() {
             eprintln!("native notifications: authorization request failed");
         }
@@ -167,14 +291,8 @@ pub fn show(app: &AppHandle, msg: &Value) {
         }
         let banners = banners.clone();
         let _ = app.run_on_main_thread(move || {
-            if !submitted.elapsed().is_ok_and(|age| age <= AUTH_WAIT)
-                || PAIRING_GENERATION.load(Ordering::Relaxed) != generation
-            {
-                return;
-            }
-            let center = UNUserNotificationCenter::currentNotificationCenter();
-            for banner in banners {
-                add_banner(&center, banner);
+            if batch_is_current(generation, submitted) {
+                deliver_banners(banners);
             }
         });
     });
@@ -183,6 +301,13 @@ pub fn show(app: &AppHandle, msg: &Value) {
             UNAuthorizationOptions::Alert,
             &callback,
         );
+}
+
+fn deliver_banners(banners: Vec<Banner>) {
+    let center = UNUserNotificationCenter::currentNotificationCenter();
+    for banner in banners {
+        add_banner(&center, banner);
+    }
 }
 
 fn add_banner(center: &UNUserNotificationCenter, banner: Banner) {
@@ -345,6 +470,49 @@ mod tests {
                 .as_str(),
             format!("{HYDRA_ORIGIN}/?inbox=1")
         );
+    }
+
+    #[test]
+    fn a_revoked_request_cannot_report_previous_native_permission() {
+        use UNAuthorizationStatus as Auth;
+        use UNNotificationSetting as Setting;
+        let permissions = [
+            (
+                Auth::NotDetermined,
+                Setting::Disabled,
+                UNAlertStyle::None,
+                "permission_pending",
+            ),
+            (
+                Auth::Denied,
+                Setting::Disabled,
+                UNAlertStyle::None,
+                "permission_denied",
+            ),
+            (
+                Auth::Authorized,
+                Setting::Disabled,
+                UNAlertStyle::Banner,
+                "permission_denied",
+            ),
+            (
+                Auth::Authorized,
+                Setting::Enabled,
+                UNAlertStyle::None,
+                "permission_denied",
+            ),
+            (
+                Auth::Authorized,
+                Setting::Enabled,
+                UNAlertStyle::Banner,
+                "ready",
+            ),
+        ];
+        for (auth, setting, style, expected) in permissions {
+            let permission = BannerPermission::from_settings(auth, setting, style);
+            assert_eq!(permission_status(permission, 7, 7), expected);
+            assert_eq!(permission_status(permission, 7, 8), "unpaired");
+        }
     }
 
     #[test]

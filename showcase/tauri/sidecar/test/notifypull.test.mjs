@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createNotificationPull, DESKTOP_NOTIFICATIONS } from '../notifypull.mjs';
+import { createNotificationPull, DESKTOP_NOTIFICATIONS, notificationTestPreview } from '../notifypull.mjs';
 
 const EPOCH = Date.parse('2026-11-27T12:00:00Z');
 const uuid = (n) => `03e8aebb-5a66-429e-9150-${String(n).padStart(12, '0')}`;
@@ -216,4 +216,34 @@ test('reschedules fetch failures and tolerates a single malformed row among vali
   assert.deepEqual(h.banners, []);
   await h.advance(30_000);
   assert.equal(h.banners[0].length, 2);
+});
+
+test('the legacy preflight defers only when the new Mac is paired', () => {
+  assert.deepEqual(notificationTestPreview(123, true, 100), { type: 'notification_sound_volume', id: 123, deferred: true });
+  assert.deepEqual(notificationTestPreview(124, false, 65), { type: 'notification_sound_volume', id: 124, volume: 65 });
+  assert.deepEqual(notificationTestPreview(125, false, 0), { type: 'notification_sound_volume', id: 125, volume: 0 });
+});
+
+test('an audible arrival during a long voice turn gets its own 30-second window', async () => {
+  const h = harness({ busy: true });
+  h.replies.push(response([row(1)]), response([row(2, { created_at: new Date(EPOCH + 30_000).toISOString() })]));
+  h.pull.start();
+  await settled();
+  await h.advance(30_000);
+  assert.deepEqual(h.cues, []);
+  await h.advance(900);
+  h.state.busy = false;
+  await h.advance(100);
+  assert.deepEqual(h.cues, [31_000]);
+});
+
+test('a recent quiet arrival cannot renew an older cue deadline', async () => {
+  const h = harness({ busy: true });
+  h.replies.push(response([row(1)]), response([row(2, { audible: false, created_at: new Date(EPOCH + 30_000).toISOString() })]));
+  h.pull.start();
+  await settled();
+  await h.advance(30_900);
+  h.state.busy = false;
+  await h.advance(100);
+  assert.deepEqual(h.cues, []);
 });

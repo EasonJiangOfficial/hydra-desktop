@@ -7,7 +7,7 @@ import { attachedTurnContent } from './turn-attachments.mjs';
 // out: {type:'menu', items} {type:'ui', msg} {type:'overlays', ids}
 import { baseDir, CONFIG_PATH, DATA_DIR, OLDER_DATA, ROAMIES_DIR } from './datadir.mjs';
 import { noSystemMute, MUTE_NOTICE } from './nosystemmute.mjs';
-import { createNotificationPull } from './notifypull.mjs';
+import { createNotificationPull, notificationTestPreview } from './notifypull.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { loginChatGPTWithLocalCallback } from './chatgpt-login.mjs';
 import { ClaudeCodeAgent, claudeAiEnv, claudeCodeInstaller, closeSpare, connectorTool } from './claudecode.mjs';
@@ -4703,8 +4703,11 @@ async function onBridge(m) {
     } else if (m.cmd === 'signInChatGPT') answer(await signInChatGPTFromSettings());
     else if (m.cmd === 'unpair') { await unpairHere(); answer(null); }
     else if (m.cmd === 'testNotificationSound' && MAC) {
-      // Read the live local settings. Only the shell picks the sound and reports playback to the page.
-      send({ type: 'notification_sound_volume', id, volume: config.sound ? volumeNow() : 0 });
+      send(notificationTestPreview(id, !!notePairing(), config.sound ? volumeNow() : 0));
+    } else if (m.cmd === 'notificationsChanged' && MAC) {
+      if (!notePairing()) return answer({ status: 'unpaired' });
+      notificationPull.testSent();
+      send({ type: 'notification_delivery_status', id });
     }
   } catch (e) { answer({ ok: false, error: String(e?.message ?? e).slice(0, 200) }); }
 }
@@ -4784,7 +4787,6 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'voice_played') { chatVoice?.played(m.mark); askPlayed(String(m.mark ?? '')); }
   else if (m.type?.startsWith('voice')) onVoice(m);
   else if (m.type === 'snap') areaSnap();
-  else if (m.type === 'notification_test_sent') notificationPull?.testSent();
   else if (m.type === 'notification_system_wake') notificationPull?.wake();
   else if (m.type === 'write_tap') onWriteTap();
   // The take after a wake (an older overlay still asks for it): listen, silently, unless something runs.

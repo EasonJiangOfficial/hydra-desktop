@@ -102,7 +102,7 @@ pub fn bridge_token() -> &'static str {
 /// What a bridge call does: tell the sidecar something, open a link in the default browser, or (version 3, answered
 /// through the push channel with the call's id) report setup or ask macOS for a permission.
 #[derive(Debug, PartialEq)]
-pub enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64 }, OpenDesktopSettings, NotificationsChanged, Page { path: String, document_id: Option<String> } }
+pub enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64 }, OpenDesktopSettings, NotificationsChanged(u32), Page { path: String, document_id: Option<String> } }
 
 pub(super) fn is_settings_page(url: &Url) -> bool {
     is_hydra(url) && matches!(url.path(), "/settings" | "/settings/")
@@ -197,7 +197,7 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
         }
         "notifications-changed" if url.path().is_empty() && url.fragment().is_none()
             && url.username().is_empty() && url.password().is_none() && url.port().is_none()
-            && url.query_pairs().count() == 2 && id().is_some_and(|n| n > 0) => Some(BridgeAct::NotificationsChanged),
+            && url.query_pairs().count() == 2 => Some(BridgeAct::NotificationsChanged(id().filter(|n| *n > 0)?)),
         "desktop-settings" if url.path().is_empty() && url.fragment().is_none()
             && url.username().is_empty() && url.password().is_none() && url.port().is_none()
             && url.query_pairs().count() == 2 && id().is_some_and(|n| n > 0) => Some(BridgeAct::OpenDesktopSettings),
@@ -268,7 +268,11 @@ const BRIDGE_JS: &str = r#"(() => {
   let reportedPath = '', softAnchor = null;
   let snap = { state: 'Asleep', wake: 'off', micLevel: 0, outputLevel: 0, detached: false, muted: false, paused: false, deafened: false, reply: null, heard: null, chatSpeech: null, ui: null };
   let notificationSoundClick = null;
+  let latestNotificationTest = null;
   const hasDesktopSettings = __HYDRA_DESKTOP_SETTINGS__;
+  if (hasDesktopSettings) window.addEventListener?.('hydra:notification-test-sent', () => {
+    latestNotificationTest = ask('notifications-changed', '', 3000).catch(() => ({ status: 'unavailable' }));
+  });
   let settingsFocus = null;
   Object.defineProperty(window, '__hydraDesktopSettingsClosed', { value: () => {
     const prior = settingsFocus;
@@ -365,7 +369,9 @@ const BRIDGE_JS: &str = r#"(() => {
     signInChatGPT: () => ask('chatgpt', '', 600000),
     requestPermission: (kind) => ask('perm', '&kind=' + encodeURIComponent(String(kind)), 150000),
     unpair: () => ask('unpair').then(() => undefined),
-    ...(__HYDRA_DESKTOP_SETTINGS__ ? { notificationsChanged: () => call('notifications-changed') } : {}),
+    ...(hasDesktopSettings ? {
+      notificationDeliveryStatus: () => latestNotificationTest ?? Promise.resolve({ status: 'unavailable' }),
+    } : {}),
     async testNotificationSound() {
       // The trusted click must still be dispatching (including keyboard activation of the button).
       if (!notificationSoundClick?.event.eventPhase) return { status: 'unavailable' };
@@ -489,10 +495,10 @@ pub fn open_main(app: &AppHandle) {
                     Some(BridgeAct::OpenDesktopSettings) if current.as_ref().is_some_and(is_settings_page) => desktop_settings::open(&nav_app),
                     Some(BridgeAct::OpenDesktopSettings) => {}
                     #[cfg(target_os = "macos")]
-                    Some(BridgeAct::NotificationsChanged) if current.as_ref().is_some_and(is_settings_page) => {
-                        crate::to_sidecar(&nav_app, &json!({ "type": "notification_test_sent" }));
+                    Some(BridgeAct::NotificationsChanged(id)) if current.as_ref().is_some_and(is_settings_page) => {
+                        crate::to_sidecar(&nav_app, &json!({ "type": "bridge_req", "cmd": "notificationsChanged", "id": id }));
                     }
-                    Some(BridgeAct::NotificationsChanged) => {}
+                    Some(BridgeAct::NotificationsChanged(_)) => {}
                     Some(BridgeAct::Page { path, document_id }) => {
                         if let Some(msg) = current.as_ref().and_then(|here| page_report(&path, here, document_id.as_deref())) {
                             crate::to_sidecar(&nav_app, &msg);
@@ -1113,7 +1119,7 @@ mod tests {
     fn notifications_changed_only_accepts_a_token_and_request_id() {
         let t = "0123456789abcdef0123456789abcdef";
         let valid: Url = format!("hydra-desktop://notifications-changed?t={t}&id=14").parse().unwrap();
-        assert_eq!(bridge_action(&valid, t, true), Some(BridgeAct::NotificationsChanged));
+        assert_eq!(bridge_action(&valid, t, true), Some(BridgeAct::NotificationsChanged(14)));
         assert_eq!(bridge_action(&valid, t, false), None);
         assert_eq!(bridge_action(&valid, "guessed", true), None);
         for suffix in ["", "&id=0", "&id=14#fragment", "&id=14&url=/planning", "&id=14&volume=100"] {

@@ -7,6 +7,12 @@ const CUE_GAP_MS = 10_000;
 const CUE_LENGTH_MS = 450;
 const CUE_WAIT_MS = 30_000;
 const MAX_AGE_MS = 60 * 60_000;
+// A legacy page asks before it stores its test row. The paired Mac owns the cue;
+// the legacy click player remains available when no device can pull that row.
+export function notificationTestPreview(id, paired, volume) {
+  return { type: 'notification_sound_volume', id, ...(paired ? { deferred: true } : { volume }) };
+}
+
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 function freshRows(rows, now, seen) {
@@ -82,7 +88,7 @@ export function createNotificationPull({
     if (!fresh.length) return;
     banner(bannersFor(fresh));
     // The server has already applied quiet hours and the per-kind preferences to these fields.
-    if (fresh.some((row) => row.audible === true) && sound() && at - lastCueAt >= CUE_GAP_MS) cueUntil ??= at + CUE_WAIT_MS;
+    if (fresh.some((row) => row.audible === true) && sound() && at - lastCueAt >= CUE_GAP_MS) cueUntil = at + CUE_WAIT_MS;
     if (canSpeak()) {
       for (const row of fresh) {
         const line = [row.title, row.body].filter((s) => typeof s === 'string' && s.trim()).join('. ').trim();

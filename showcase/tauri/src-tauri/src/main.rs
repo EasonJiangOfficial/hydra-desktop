@@ -1944,6 +1944,8 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         #[cfg(target_os = "macos")]
         Some("notify_clear") => notify::clear(),
         #[cfg(target_os = "macos")]
+        Some("notification_delivery_status") => notify::report_permission(app, &msg),
+        #[cfg(target_os = "macos")]
         Some("notify_cue") => {
             if let Some(volume) = msg.get("volume").and_then(Value::as_u64).filter(|v| (1..=100).contains(v)) {
                 if !voice::notification_cue(app) {

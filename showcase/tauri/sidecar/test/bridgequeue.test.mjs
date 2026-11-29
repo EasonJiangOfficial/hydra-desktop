@@ -22,7 +22,8 @@ function page({ origin = 'https://hydra-olive-one.vercel.app', framed = false, m
   // No document.createElement: a frame transport would throw here.
   const events = new Map();
   const document = { addEventListener(type, fn) { events.set(type, fn); } };
-  const win = { location, document, Date: { now }, setTimeout: timers, clearTimeout, CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } }, dispatchEvent() {} };
+  const windowEvents = new Map();
+  const win = { location, document, addEventListener: (type, fn) => windowEvents.set(type, fn), Date: { now }, setTimeout: timers, clearTimeout, CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } }, dispatchEvent(e) { windowEvents.get(e.type)?.(e); } };
   win.window = win; win.top = framed ? {} : win;
   vm.createContext(win);
   const script = js.replace('__HYDRA_TOKEN__', TOKEN)
@@ -115,15 +116,31 @@ assert.ok(new Set(firsts).size > 1, `random starting ids: ${firsts}`);
 assert.ok(firsts.every((n) => n < 1e9), 'ids stay 9 digits');
 
 
-// Native delivery owns the tested alert on new Mac builds. No href, sound or code is accepted from the page.
+// Both the shipped and new web page announce a successful POST with this event.
+// The new method reads the result and does not request a second pull.
 {
   const p = page({ mac: true });
-  p.bridge.notificationsChanged('file:///bad.wav');
-  const call = parse(p.navs[0][0]);
+  assert.equal((await p.bridge.notificationDeliveryStatus()).status, 'unavailable');
+  assert.equal(p.navs.length, 0);
+  const preview = p.click(() => p.bridge.testNotificationSound());
+  const preflight = parse(p.navs[0][0]);
+  assert.equal(preflight.cmd, 'test-notification-sound');
+  p.win.__hydraDesktopPush({ ack: Number(preflight.id) });
+  p.win.__hydraDesktopPush({ res: { id: Number(preflight.id), result: { status: 'unavailable' } } });
+  assert.equal((await preview).status, 'unavailable');
+  p.win.dispatchEvent({ type: 'hydra:notification-test-sent' });
+  const call = parse(p.navs[1][0]);
   assert.equal(call.cmd, 'notifications-changed');
   assert.deepEqual([...call.q.keys()], ['t', 'id']);
   p.win.__hydraDesktopPush({ ack: Number(call.id) });
-  assert.equal(page({ mac: false }).bridge.notificationsChanged, undefined);
+  const report = p.bridge.notificationDeliveryStatus();
+  p.win.__hydraDesktopPush({ res: { id: Number(call.id), result: { status: 'permission_denied' } } });
+  assert.equal((await report).status, 'permission_denied');
+  assert.equal(p.navs.length, 2);
+  const other = page({ mac: false });
+  other.win.dispatchEvent({ type: 'hydra:notification-test-sent' });
+  assert.equal(other.bridge.notificationDeliveryStatus, undefined);
+  assert.equal(other.navs.length, 0);
 }
 
 // Send a test is optional on older shells and can run only once inside a trusted click.
