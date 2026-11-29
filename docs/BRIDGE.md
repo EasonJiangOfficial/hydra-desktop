@@ -215,7 +215,7 @@ commit before rerunning the check.
   “Hydra” stops the rest of the reply and opens a take. You can continue in the same sentence or wait a moment before
   speaking. Other words interrupt only when Interrupt by talking is on. macOS echo cancellation may briefly lower
   other apps' audio while Hydra speaks and while you answer. Tap the orb to interrupt when the Mac cannot use local
-  recognition with echo cancellation, or when the current reply contains the wake name. Hydra never mutes the Mac.
+  recognition with echo cancellation, or while Hydra is saying its own name. Hydra never mutes the Mac.
 - `reply.text` is only the final answer (words before a tool are left out), without emote tags like `[wave]`.
 
 `wake` is additive: `state` keeps its four values, so a page that reads only `state` works as before. A page that

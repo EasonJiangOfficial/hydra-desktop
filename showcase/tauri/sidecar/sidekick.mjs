@@ -42,7 +42,7 @@ import { feedbackOf, foldInput, rateTarget, foldPrompt, lessonInput, lessonPromp
 import { briefNote } from './brief.mjs';
 import { CHECK_MS, DEFAULT_DISTRACTIONS, check as focusCheck, parseDistractions, startBlock } from './focus.mjs';
 import { saveCardImage } from './cardimage.mjs';
-import { wakeName } from './wakename.mjs';
+import { speechMentionsHydra, wakeName } from './wakename.mjs';
 import { cleanSleepWord, createPower, DEFAULT_SLEEP_WORD, heardSleepWord, isExplicitWake } from './power.mjs';
 import { cleanDeviceKey, cleanHydraUrl, createHydraLink, HYDRA_KEY_SECRET } from './hydralink.mjs';
 import { SystemVoice, systemStatus } from './sysvoice.mjs';
@@ -548,9 +548,7 @@ const speech = createSpeaker({
   LocalVoiceImpl: HydraVoice, localStatus: systemStatus, keepWarmMs: 24 * 3600_000, fillers: FILLERS,
   beatStore: { read: (name) => readJson(path.join(BEAT_DIR, `${name}.json`)), write: (name, data) => writeJson(path.join(BEAT_DIR, `${name}.json`), data) },
   emit: (m) => ui(m),
-  onSpokenText: (id, text, guideEpoch) => {
-    if (!guideEpoch) nativeSpeech({ id, spokenText: text });
-  },
+  nameEchoRisk: MAC ? speechMentionsHydra : null,
   log: (kind, data) => logLine(kind, data),
   // Once in a while, not on every reply: the text is there either way.
   onProblem: (what) => {

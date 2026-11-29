@@ -506,7 +506,6 @@ enum WakeWord {
     /// What was said after the phrase ("" if nothing yet), or nil when the phrase isn't there.
     static func match(_ text: String) -> String? { scan(text).rest }
 
-    private static var interruptNames: Set<String> { Set(defaultNames + names) }
     private static let interruptGreetings: Set<String> = ["hey", "hi", "hello"]
     private static let interruptFillers: Set<String> = ["um", "uh", "erm", "er", "hm", "hmm"]
 
@@ -516,7 +515,7 @@ enum WakeWord {
         var i = 0
         while i < min(2, words.count), interruptFillers.contains(words[i].word) { i += 1 }
         if i < words.count, interruptGreetings.contains(words[i].word) { i += 1 }
-        guard i < words.count, interruptNames.contains(words[i].word.precomposedStringWithCompatibilityMapping) else { return nil }
+        guard i < words.count, defaultNames.contains(words[i].word.precomposedStringWithCompatibilityMapping) else { return nil }
         let rest = String(text[words[i].range.upperBound...].drop(while: { !$0.isLetter && !$0.isNumber }))
         return (rest.trimmingCharacters(in: .whitespacesAndNewlines), i + 1)
     }
@@ -524,15 +523,6 @@ enum WakeWord {
     static func interruptionGreeting(_ text: String) -> Bool {
         let words = tokens(text).map(\.word)
         return words.count == 1 && interruptGreetings.contains(words[0])
-    }
-
-    /// The synth's own transcript flags names that could leak through acoustic cancellation.
-    static func mentionsInterruptName(_ text: String) -> Bool {
-        let names = interruptNames
-        return tokens(text).contains { token in
-            let word = token.word.precomposedStringWithCompatibilityMapping
-            return names.contains { Spoken.same(word, $0) }
-        }
     }
 
     /// What follows the first n words of the text: the wake phrase as first heard, once a later reading of it no
@@ -788,7 +778,7 @@ final class Voice {
     static func wakeHeld(hold: Bool, speaking: Bool) -> Bool { hold && speaking }
     /// A chunk of Hydra's voice: it plays in the mic's engine when that runs with echo cancellation (the echo
     /// reference), opening the mic for it when it can; else on an output-only engine.
-    func play(id: String, pcm: Data, rate: Double) {
+    func play(id: String, pcm: Data, rate: Double, nameEcho: Bool?) {
         guard out.accepts(id) else { return }
         if phase == .barge, bargeReply != id { endBarge("new playback") }
         var mac14 = false
@@ -796,7 +786,7 @@ final class Voice {
         // Second verify pass: the owner's log had 79 replies "output only (no echo reference)" and not one try at echo
         // cancellation, so talking over Hydra could never stop it there. Each reply now logs, once, why it plays where it does.
         let now = uptime()
-        let why = Self.echoAtPlay(macOS14: mac14, busy: out.busy, bargeWanted: bargeOn || (echoTextID == id && !echoTextHasName), bargeBroken: bargeBroken, asleep: asleep, phase: "\(phase)",
+        let why = Self.echoAtPlay(macOS14: mac14, busy: out.busy, bargeWanted: bargeOn || nameEcho != nil, bargeBroken: bargeBroken, asleep: asleep, phase: "\(phase)",
                                   test: dryRun || LiveTest.url != nil, echoNow: hub.echoCancel, micAllowed: out.volume > 0 && authorized(), echoFails: hub.echoFails, echoAllowed: hub.echoAllowed(now: now))
         if why == nil, !hub.echoCancel, #available(macOS 14, *) {
             let opens = hub.opens
@@ -807,7 +797,7 @@ final class Voice {
             lastPlayId = id
             log("Hydra's voice for this reply: \(hub.echoCancel ? "in the mic's engine (echo cancellation: talking over it can stop it)" : "output only, talking over it can't stop it: \(why ?? "echo cancellation didn't start")")")
         }
-        out.play(id: id, pcm: pcm, rate: rate)
+        out.play(id: id, pcm: pcm, rate: rate, nameEcho: nameEcho ?? true)
         listenOverSpeech()
     }
     private var lastPlayId = ""
@@ -856,23 +846,19 @@ final class Voice {
     private var gate = BargeGate()
     private var bargeReply: String?
     private var bargeRetryAt = 0.0
-    private var echoTextID: String?, echoTextHasName = false
-
-    func speechText(id: String, text: String) {
-        if echoTextID != id { echoTextID = id; echoTextHasName = false }
-        echoTextHasName = echoTextHasName || WakeWord.mentionsInterruptName(text)
-    }
-
-    private var nameEcho: Bool { bargeReply != echoTextID || echoTextHasName }
+    private var bargeHadEchoRisk = false
 
     private func listenOverSpeech() {
         let now = uptime()
         guard phase == .idle || phase == .wake else { return }
         guard !asleep, !bargeBroken, !dryRun, LiveTest.url == nil, hub.running, hub.echoCancel, out.audibleReference,
-              now >= bargeRetryAt, echoTextID == out.replyID, bargeOn || !echoTextHasName else { return }
+              now >= bargeRetryAt else { return }
+        let blocked = out.nameEchoBlocked(now: now)
+        guard bargeOn || !blocked else { return }
         if phase == .wake { stopWake() }
         guard authorized() else { return }
         bargeReply = out.replyID
+        bargeHadEchoRisk = blocked
         _ = gate.onset(now: now)
         phase = .barge
         best = ""; woke = false; bargeWoke = false; heardAt = now
@@ -888,9 +874,22 @@ final class Voice {
         !asleep && !bargeBroken && hub.running && hub.echoCancel && !out.paused && out.volume > 0 && bargeReply == out.replyID
     }
 
+    private func currentBargeEcho(now: Double) -> Bool? {
+        guard bargeStillValid else { endBarge("playback or mic changed"); return nil }
+        let blocked = out.nameEchoBlocked(now: now)
+        if (blocked && !bargeOn) || (!blocked && bargeHadEchoRisk) {
+            // A late recogniser result from the risky clip must not trigger during the first safe clip.
+            endBarge("playback echo window changed")
+            listenOverSpeech()
+            return nil
+        }
+        bargeHadEchoRisk = blocked
+        return blocked
+    }
+
     private func heardOverVoice(_ text: String, confirmed: Bool = false) {
-        guard bargeStillValid else { endBarge("playback or mic changed"); return }
         let now = uptime()
+        guard let nameEcho = currentBargeEcho(now: now) else { return }
         if text != best { best = text; heardAt = now }
         switch gate.heard(text, now: now, strict: wakeHold, generic: bargeOn, nameEcho: nameEcho, confirmed: confirmed) {
         case .take: bargeTake(text)
@@ -1151,7 +1150,7 @@ final class Voice {
             if paused || (now - wakeAt > Self.wakeRecycle && quiet) || now - wakeAt > Self.wakeRecycle * 2 { recycleWake(now) }
         case .barge:
             if chord && !prevChord && !blocked { endBarge("the talk keys"); arm(now); return }
-            guard bargeStillValid else { endBarge("playback or mic changed"); return }
+            guard let nameEcho = currentBargeEcho(now: now) else { return }
             switch gate.tick(now: now, nameEcho: nameEcho) {
             case .drop:
                 if out.audibleReference { gate.rearm(now: now) }
@@ -2182,10 +2181,9 @@ Thread.detachNewThread {
         // Hydra's voice, played here (W5 contract 6): 16-bit mono PCM chunks of a reply, stop, pause, volume.
         case "play":
             let id = msg["id"] as? String ?? "", rate = msg["rate"] as? Double ?? HydraOut.rate
-            if let b64 = msg["pcm"] as? String, let pcm = Data(base64Encoded: b64) { DispatchQueue.main.async { voice.play(id: id, pcm: pcm, rate: rate) } }
-        case "play_text":
-            if let id = msg["id"] as? String, let text = msg["text"] as? String {
-                DispatchQueue.main.async { voice.speechText(id: id, text: text) }
+            let nameEcho = msg["nameEcho"] as? Bool
+            if let b64 = msg["pcm"] as? String, let pcm = Data(base64Encoded: b64) {
+                DispatchQueue.main.async { voice.play(id: id, pcm: pcm, rate: rate, nameEcho: nameEcho) }
             }
         case "play_stop": DispatchQueue.main.async { voice.stopPlayback() }
         // After an ask's question (W5): "played" comes back once all of it has played.

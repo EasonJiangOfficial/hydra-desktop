@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import * as powerModule from '../power.mjs';
+import { addOnTo, askForTake } from '../voiceturn.mjs';
 
 function fakeClock() {
   let now = 0;
@@ -70,6 +71,8 @@ test('a late hands-free wake cannot make a tap wake provisional', () => {
 const sidekick = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
 const powerSource = sidekick.match(/^let [^\n]*pendingWake = null,[\s\S]*?^const power = createPower\(\{[\s\S]*?^\}\);/m)[0];
 const voiceSource = sidekick.match(/^const micPick = [^\n]*\n([\s\S]*?^function onVoice\(m\) \{[\s\S]*?^\})/m)[1];
+const spokenSource = sidekick.match(/^async function onSpoken\([\s\S]*?^\}/m)[0];
+const addOnSource = sidekick.match(/^function addOn\([\s\S]*?^\}/m)[0];
 const voiceInputSource = sidekick.match(/^const voiceInputEnabled = [^\n]+/m)?.[0] ?? '';
 const stopMenu = sidekick.match(/^  else if \(id === 'stop'\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
 const sleepWordSource = sidekick.match(/^const sleepWordNow = [^\n]+/m)[0];
@@ -79,9 +82,9 @@ const wakeRoutes = sidekick.match(/^  else if \(m\.type === 'agent_power'\)[\s\S
 const panelWake = sidekick.match(/^  else if \(id === 'power:wake'\) [^\n]*/m)[0];
 const cancelRoute = sidekick.match(/^  else if \(m\.type === 'listen_cancel'\)[\s\S]*?\} \/\/ Esc while the mic is on/m)[0];
 
-function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0 } = {}) {
+function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken = false } = {}) {
   const clock = fakeClock();
-  const said = [], logged = [], sent = [], spoken = [], hushed = [], refreshed = [], speechActions = [];
+  const said = [], logged = [], sent = [], spoken = [], hushed = [], refreshed = [], speechActions = [], additions = [], requests = [];
   const noop = () => {};
   const config = { voice: true };
   const state = {
@@ -110,17 +113,20 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0 } = {}) {
       if (wakeCueDelay && message.type === 'cue' && message.name === 'wake') clock.advance(wakeCueDelay);
     },
     onSpoken: (words) => { power.talked(); spoken.push(words); },
+    addOnTo, askForTake, turnWords: 'previous request', turnIntent: 'previous request', requestPair: null,
+    agent: { addInput: (value) => { additions.push(value); return true; } },
+    enqueue: (value) => { requests.push(value); }, takeSnap: () => null,
     asksAsleep: noop, interruptQuietly: noop, nativeNow: noop, ui: noop, menu: noop, pushWeb: noop, refreshHydraTools: noop,
     stir: () => refreshed.push(['stir', state.voiceBusy]), pendingNow: () => refreshed.push(['pendingNow', state.voiceBusy]),
     namedInterruptedVoices: new WeakSet(), turnVoice: {}, saidCap: null, pendingVoice: {},
-    turnProgress: { stop: () => speechActions.push('progress') }, noteInterrupted: () => speechActions.push('note'),
+    turnProgress: { stop: () => speechActions.push('progress'), resume: noop }, noteInterrupted: () => speechActions.push('note'),
     speech: { playbackId: null, stop() { this.playbackId = null; speechActions.push('stop'); } }, warmUp: noop, hush: (on) => hushed.push(on), whereNow: noop, micPick: noop, askArm: noop,
     problem: () => ({ text: 'Recognition failed' }),
   };
   const routeSource = `function route(m) { if (false) {}\n${wakeRoutes}\n${cancelRoute}\n}`;
   const menuSource = `function menuAction(id) { if (false) {}\n${panelWake}\n${stopMenu}\n}`;
   const { power, onVoice, route, menuAction, voiceConfig, setDeafened, setMuted } = runInNewContext(
-    `${wakeSource}\n${voiceInputSource}\n${powerSource}\n${sleepWordSource}\n${voiceConfigSource}\n${voiceSource}\n${routeSource}\n${menuSource}\n({ power, onVoice, route, menuAction, voiceConfig,
+    `${wakeSource}\n${voiceInputSource}\n${powerSource}\n${sleepWordSource}\n${voiceConfigSource}\n${voiceSource}\n${realSpoken ? spokenSource + addOnSource : ""}\n${routeSource}\n${menuSource}\n({ power, onVoice, route, menuAction, voiceConfig,
       setDeafened: typeof setVoiceDeafened === 'function' ? setVoiceDeafened : null,
       setMuted: typeof setVoiceMuted === 'function' ? setVoiceMuted : null });`, state);
   const voiceState = (state, mode = 'handsfree') => onVoice({
@@ -141,7 +147,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0 } = {}) {
   power.sleep();
   sent.length = 0;
   speechActions.length = 0;
-  return { clock, power, route, menuAction, voiceConfig, setDeafened, setMuted, onVoice, voiceState, silentCancel, finishEmpty, finishWords, said, logged, sent, spoken, state, hushed, refreshed, speechActions };
+  return { clock, power, route, menuAction, voiceConfig, setDeafened, setMuted, onVoice, voiceState, silentCancel, finishEmpty, finishWords, said, logged, sent, spoken, state, hushed, refreshed, speechActions, additions, requests };
 }
 
 test('voice configuration follows the account sleep word and keeps the Mac fallback', () => {
@@ -258,6 +264,27 @@ test('a named take from the old playback cannot cut a newly starting reply', () 
   r.onVoice({ type: 'voice_state', state: 'idle', take: 'named-take' });
   assert.deepEqual(r.spoken, ['open Finder']);
   assert.equal(r.state.speech.playbackId, 'second-reply');
+});
+
+test('a named follow-up gets to the agent or queues once while that turn has a pending approval', () => {
+  for (const acceptsAddition of [true, false]) {
+    const r = sidecar({ busy: true, realSpoken: true });
+    r.power.wake('phrase');
+    r.power.talked();
+    r.state.speech.playbackId = 'spoken';
+    if (!acceptsAddition) r.state.agent.addInput = () => false;
+    const approval = { a: { voiced: false } };
+    r.state.yesNoOpen.set('existing-tool-approval', approval);
+    r.onVoice({ type: 'voice_take_started', take: 'new-take' });
+    r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'barge_name', take: 'new-take', playback: 'spoken' });
+    r.onVoice({ type: 'voice', text: 'open Finder', take: 'new-take' });
+    r.onVoice({ type: 'voice', text: 'open Finder', take: 'new-take' });
+    r.onVoice({ type: 'voice_state', state: 'idle', take: 'new-take' });
+    assert.deepEqual(r.additions.map((line) => line.endsWith('open Finder')), acceptsAddition ? [true] : []);
+    assert.deepEqual(r.requests, acceptsAddition ? [] : ['open Finder']);
+    assert.equal(r.state.yesNoOpen.get('existing-tool-approval'), approval);
+    assert.equal(r.state.busy, true);
+  }
 });
 
 test('a late named event from the retired helper cannot cut or reopen listening under Deafen', () => {

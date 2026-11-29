@@ -116,6 +116,43 @@ struct PlayMarks {
     }
 }
 
+/// Output frames that could say the wake name. The player cursor follows rendered frames, so PCM queued far ahead
+/// cannot suppress interruption to the audio playing now. Keep a short acoustic tail after risky PCM drains.
+struct PlaybackEcho {
+    static let tail = 0.65
+    static let lookAhead = 0.05
+    private var risks: [Range<Int64>] = []
+    private var end: Int64 = 0
+    private var tailUntil = -Double.infinity
+
+    mutating func append(frames: Int64, risk: Bool) -> Int64 {
+        let start = end
+        end += frames
+        if risk { risks.append(start ..< end) }
+        return end
+    }
+
+    mutating func played(through frame: Int64, risk: Bool, now: Double) {
+        risks.removeAll { $0.upperBound <= frame }
+        if risk { tailUntil = max(tailUntil, now + Self.tail) }
+    }
+
+    func blocks(at frame: Int64?, now: Double, rate: Double, outputLatency: Double = 0) -> Bool {
+        if now < tailUntil { return true }
+        guard let frame else { return !risks.isEmpty }
+        let lag = Int64((Self.tail + max(0, outputLatency)) * rate)
+        let lead = Int64(Self.lookAhead * rate)
+        return risks.contains { $0.lowerBound <= frame + lead && $0.upperBound > frame - lag }
+    }
+
+    /// A restart resets the player's sample clock. Keep any risk from the frame that could have been sounding.
+    mutating func reset(wasRisky: Bool, now: Double) {
+        if wasRisky { tailUntil = max(tailUntil, now + Self.tail) }
+        risks.removeAll()
+        end = 0
+    }
+}
+
 /// The player. attach(engine) puts it in the barge-in mic's engine before that starts; otherwise play() makes an
 /// output-only engine of its own. Main thread only.
 final class HydraOut {
@@ -142,6 +179,17 @@ final class HydraOut {
     /// A mark of the reply playing now has played: (reply id, mark).
     var onPlayed: (String, String) -> Void = { _, _ in }
     private var marks = PlayMarks()
+    private var echo = PlaybackEcho()
+
+    func nameEchoBlocked(now: Double) -> Bool {
+        let frame = player?.lastRenderTime.flatMap { player?.playerTime(forNodeTime: $0)?.sampleTime }
+        return echo.blocks(at: frame, now: now, rate: HydraOut.rate, outputLatency: host?.outputNode.presentationLatency ?? 0)
+    }
+
+    private func resetEcho(now: Double) {
+        let risky = nameEchoBlocked(now: now)
+        echo.reset(wasRisky: risky, now: now)
+    }
 
     func attach(_ eng: AVAudioEngine) {
         detach()
@@ -163,6 +211,7 @@ final class HydraOut {
     func detach() {
         guard let eng = host else { return }
         generation += 1
+        resetEcho(now: uptime())
         player?.stop()
         eng.mainMixerNode.removeTap(onBus: 0)
         if let p = player { eng.detach(p) }
@@ -174,7 +223,7 @@ final class HydraOut {
     }
 
     /// One chunk of a reply (id): a new id drops the last reply's audio first.
-    func play(id: String, pcm: Data, rate: Double) {
+    func play(id: String, pcm: Data, rate: Double, nameEcho: Bool) {
         guard accepts(id) else { return }
         if id != current { stop(); current = id }
         if player == nil && !startOwn() { onFail("no output"); return }
@@ -184,7 +233,14 @@ final class HydraOut {
         guard !f.isEmpty, let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(f.count)) else { return }
         buf.frameLength = AVAudioFrameCount(f.count)
         f.withUnsafeBufferPointer { src in buf.floatChannelData![0].update(from: src.baseAddress!, count: f.count) }
+        if pending == 0, p.isPlaying {
+            // After an underrun the node clock can include silence that was never scheduled as PCM.
+            // Start a new timeline before queuing the next buffer.
+            p.stop()
+            echo.reset(wasRisky: false, now: uptime())
+        }
         pending += 1; marks.schedule()
+        let through = echo.append(frames: Int64(f.count), risk: nameEcho)
         let gen = generation
         // Called once the buffer has really been played out (not just handed to the output), so a mark after it is
         // reported when it was heard.
@@ -192,6 +248,7 @@ final class HydraOut {
             DispatchQueue.main.async {
                 guard let self, self.generation == gen else { return }
                 self.pending = max(0, self.pending - 1)
+                self.echo.played(through: through, risk: nameEcho, now: uptime())
                 for m in self.marks.playedOne() { self.onPlayed(id, m) }
                 if self.pending == 0 { self.idle() }
             }
@@ -214,6 +271,7 @@ final class HydraOut {
     func stop() {
         guard pending > 0 || current != nil else { return }
         generation += 1
+        resetEcho(now: uptime())
         player?.stop()
         pending = 0; current = nil; marks.reset()
         onBands([Float](repeating: 0, count: Spectrum.count))
@@ -288,6 +346,22 @@ enum OutTest {
         check("never again", m.playedOne().isEmpty, &bad)
         m.schedule(); _ = m.add("q2"); m.reset()
         check("a stopped reply's mark is dropped", m.playedOne().isEmpty && m.add("q3") == "q3", &bad)
+        // All buffers are queued before the introduction sounds. Use the same sample clock as HydraOut.
+        var timeline = PlaybackEcho()
+        _ = timeline.append(frames: 10_000, risk: false)
+        let spokenNameEnd = timeline.append(frames: 1_000, risk: true)
+        _ = timeline.append(frames: 20_000, risk: false)
+        let canInterrupt: (Int64, Double) -> Bool = { frame, now in
+            var gate = BargeGate()
+            _ = gate.onset(now: now - 0.1)
+            return gate.heard("Hydra, open Finder", now: now, generic: false,
+                              nameEcho: timeline.blocks(at: frame, now: now, rate: 1000)) == .named
+        }
+        check("a queued mention does not block the long introduction", canInterrupt(5_000, 5), &bad)
+        check("Hydra cannot wake itself in the sounding name buffer", !canInterrupt(10_400, 10.4), &bad)
+        timeline.played(through: spokenNameEnd, risk: true, now: 11)
+        check("the acoustic tail rejects a delayed pickup of the name", !canInterrupt(11_500, 11.5), &bad)
+        check("the owner can interrupt the unrelated conclusion", canInterrupt(13_000, 13), &bad)
         let pcm = Data([0x00, 0x80, 0xff, 0x7f, 0x00, 0x00])
         let s = Resample.int16(pcm)
         check("16-bit PCM reads as -1...1", s.count == 3 && s[0] == -1 && abs(s[1] - 32767 / 32768) < 1e-6 && s[2] == 0, &bad)

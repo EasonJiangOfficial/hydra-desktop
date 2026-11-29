@@ -293,7 +293,6 @@ enum TriggerTest {
         var playbackEcho = BargeGate()
         _ = playbackEcho.onset(now: 0)
         check("the player's name is suppressed even with generic barge enabled",
-              WakeWord.mentionsInterruptName("This is Hydra’s reply.") &&
               playbackEcho.heard("Hydra.", now: 1, nameEcho: true) == .none)
         _ = playbackEcho.heard("Hydra", now: 1.2, generic: false)
         check("a new playback reference can invalidate a tentative name", playbackEcho.tick(now: 1.6, nameEcho: true) == .none)

@@ -313,15 +313,13 @@ pub(crate) fn play_cmd(msg: &Value) -> Option<Value> {
         return Some(out);
     }
     let id = msg.get("id").and_then(Value::as_str).filter(|i| (1..=64).contains(&i.len()))?;
-    if let Some(text) = msg.get("spokenText").and_then(Value::as_str).filter(|t| !t.is_empty() && t.len() <= 50_000) {
-        return Some(json!({ "cmd": "play_text", "id": id, "text": text }));
-    }
     if let Some(mark) = msg.get("mark").and_then(Value::as_str).filter(|m| (1..=64).contains(&m.len())) {
         return Some(json!({ "cmd": "play_mark", "id": id, "mark": mark }));
     }
     let pcm = msg.get("pcm").and_then(Value::as_str).filter(|p| !p.is_empty() && p.len() <= 16_000_000)?;
     let rate = msg.get("rate").and_then(Value::as_f64).filter(|r| (8000.0..=96000.0).contains(r)).unwrap_or(44100.0);
-    Some(json!({ "cmd": "play", "id": id, "pcm": pcm, "rate": rate }))
+    let echo = msg.get("nameEcho").and_then(Value::as_bool);
+    Some(json!({ "cmd": "play", "id": id, "pcm": pcm, "rate": rate, "nameEcho": echo }))
 }
 
 /// The orb's spectrum from the helper (24 bands, 0..1) for the Hydra window: cleaned, or None.

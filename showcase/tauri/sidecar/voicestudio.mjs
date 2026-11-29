@@ -120,12 +120,12 @@ export class StudioVoice {
         let m;
         try { m = JSON.parse(e.data); } catch { return; }
         if (m.type === 'start') { this.rate = Number(m.sample_rate) || STUDIO_RATE; this.odd = null; }
-        else if (m.type === 'done') { const said = this.saying; this.saying = null; this.busy = false; this.clear(); said?.(); this.pump(); }
+        else if (m.type === 'done') { const said = this.saying; this.saying = null; this.speakingText = null; this.busy = false; this.clear(); said?.(); this.pump(); }
         else if (m.type === 'error') this.fail(/voice|profile/i.test(String(m.detail ?? '')) && /not found|unknown|missing/i.test(String(m.detail ?? '')) ? 'voice' : 'error', m.detail);
         return;
       }
       const pcm = this.whole(e.data);
-      if (pcm.length) { this.heard = true; this.arm(this.limit, 'timeout'); this.onAudio?.(pcm, this.rate); }
+      if (pcm.length) { this.heard = true; this.arm(this.limit, 'timeout'); this.onAudio?.(pcm, this.rate, this.speakingText); }
     };
     ws.onerror = () => this.fail(this.state === 'opening' ? 'offline' : 'closed');
     // 1008 while starting up: VoiceStudio refuses sockets until it's ready.
@@ -156,7 +156,7 @@ export class StudioVoice {
     if (this.state !== 'open' || this.busy) return;
     const [text, done] = this.queue.shift() ?? [];
     if (text == null) { if (this.ending) this.finish(); return; }
-    this.busy = true; this.saying = done;
+    this.busy = true; this.saying = done; this.speakingText = text;
     this.limit = this.sent++ ? this.sentenceTimeout : this.firstSentenceTimeout;
     this.ws.send(JSON.stringify({ text, ...(this.voice ? { voice: this.voice } : {}) }));
     this.arm(this.limit, 'timeout');
