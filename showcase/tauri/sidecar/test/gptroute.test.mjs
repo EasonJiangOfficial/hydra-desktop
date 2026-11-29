@@ -15,7 +15,7 @@ import { brainFor, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDe
 import { oneShot } from '../brain.mjs';
 import { resolveEffort } from '../effort.mjs';
 import { createBrainTurn } from '../brain-server.mjs';
-import { createHydraTools, relayLayoutUi, showTool } from '../hydramcp.mjs';
+import { createHydraTools, createWindowSequence, relayLayoutUi, relayMcpHooks, showTool } from '../hydramcp.mjs';
 import { createMoviePlayerBridge, relayMoviePlayback } from '../movieplayback.mjs';
 import { ClaudeCodeAgent, connectorTool } from '../claudecode.mjs';
 import { credentialTurn } from '../hardlimits-core.mjs';
@@ -32,6 +32,7 @@ import { SAFE, credentialArgs } from '../safety.mjs';
 import * as voiceTurn from '../voiceturn.mjs';
 import { createViewGate } from '../viewgate.mjs';
 import { oneYesNoAtATime } from '../tools.mjs';
+import { createHydraPage, createWindowUi } from '../webpage.mjs';
 
 assert.ok(fs.realpathSync(os.homedir()).startsWith(fs.realpathSync(os.tmpdir()) + path.sep), 'run with a temp HOME');
 const model = 'gpt-6.2-sol';
@@ -56,7 +57,7 @@ function sidekick(stubs) {
     has: (_, key) => typeof key === 'string' && (key in stubs || !(key in globalThis)),
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
-  const signatures = ['function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
+  const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
   const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};')].join('\n');
@@ -138,7 +139,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
     ...voiceTurn, SpeechText, CueFilter, ReplyStream, EchoFilter, FinalText, agentEvents, stallWatch,
     openAIResponseSummary, responseFailureDiagnostic, responseFailureFields,
     brainFor, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
-    relayMoviePlayback, relayLayoutUi, pushWindowUi: noop,
+    relayMoviePlayback, relayLayoutUi, relayMcpHooks, createWindowSequence, pushWindowUi: noop,
     fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, routineModelPick, routineSettingsUnavailable, routineUnavailable, runRoutineModel,
     OPENAI_CHATGPT_KEY, NotLoggedInError, auth: { getCredentials: async (id) => { assert.equal(id, OPENAI_CHATGPT_KEY); }, resolveCredentials: async (id) => {
       assert.equal(id, OPENAI_CHATGPT_KEY);
@@ -151,7 +152,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
     limits: createLimits(), limitFrom, firstFree, untilWords, PROVIDER_LABELS: labels, viewGate,
     config: { provider, model, ...config }, agentSettings: { current: { model, effortLive: 'low' }, served: new Set(), refreshForTurn: async () => true },
     Agent: fakeAgent(script, runs), ClaudeCodeAgent: Claude, tools: [], hydraLink: { tools: () => [] },
-    leanTools: (t) => t, localHydraTools: () => [], hydraTools: { tools: () => [] },
+    leanTools: (t) => t, hydraTools: { tools: () => [] }, hydraPage: createHydraPage(), createWindowSequence, showTool,
     oauthOn: new Map([['openai', chatgpt]]), refreshAuth: noop, claudeCodeRoute: async () => ({}),
     relayAsker: noop, noteSync: { turnEnded: (turn) => lifecycle.push(['turnEnded', turn]) },
     system: () => '', getModel: () => ({}), forProvider: () => [], thinkingFor: () => 'low',
@@ -179,6 +180,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
   st.chatgptCredentials = real.chatgptCredentials;
   st.sharedChatGPT = real.sharedChatGPT;
   st.migrateNativeDefault = real.migrateNativeDefault;
+  st.localHydraTools = real.localHydraTools;
   st.readyAgent = async () => { if (!st.agent) real.makeAgent(provider === 'anthropic' ? { env: {} } : null); return null; };
   return { ...real, logs, ui, sent, spoken, runs, lifecycle, stopSignals, time, viewGate, st };
 }
@@ -1273,11 +1275,12 @@ test('a same-provider Hybrid GPT alternate keeps the shared subscription while a
 test('Desktop links routine tool events to MCP only when the server advertises support', async () => {
   for (const enabled of [false, true]) {
     const approvalId = randomUUID();
-    const calls = [];
-    const api = { async req(url, { body }) {
+    const calls = [], requests = [];
+    const api = { async req(url, { body, toolTurn, mcpUi }) {
       if (url.startsWith('/api/agent/relay/approval?')) return Response.json({ status: 'approved' });
       const result = body.method === 'tools/list' ? { tools: [{ name: 'remember' }] } : (() => {
         calls.push(body.params);
+        requests.push({ toolTurn, mcpUi });
         return body.params.arguments.approvalId
           ? { content: [{ type: 'text', text: 'Saved' }] }
           : { structuredContent: { needsApproval: true, approvalId, summary: 'Save a note', danger: false } };
@@ -1299,6 +1302,7 @@ test('Desktop links routine tool events to MCP only when the server advertises s
     assert.deepEqual(toolEvents.map((e) => e.status ?? e.type), ['start', 'confirm', 'done']);
     const origin = calls[0]._meta?.['hydra/routine-call'];
     assert.equal(calls[1].arguments.approvalId, approvalId);
+    assert.deepEqual(requests, Array(2).fill({ toolTurn: { turnId: turn.id, claimId: turn.claimId }, mcpUi: false }));
     if (enabled) {
       assert.match(origin.callId, /^[0-9a-f-]{36}$/);
       assert.deepEqual(origin, { turnId: turn.id, claimId: turn.claimId, callId: toolEvents[0].callId });
@@ -1359,6 +1363,52 @@ test('Desktop Claude reports one receipt when its SDK echoes a fallback-ID Mac j
     ['hydra_mac_do', 'start', origin.callId],
     ['hydra_mac_do', 'done', origin.callId],
   ]);
+});
+
+test('the local voice entry point binds app actions to its own fresh turn ID', async () => {
+  const calls = [], shown = [], fences = [];
+  const documentId = 'cb5b14359db84cc281f898bb18840da1';
+  const actions = [{ kind: 'navigate', href: '/planning', soft: true }, { kind: 'refresh' }];
+  const f = fixture({ script: async function* ({ tools, signal }) {
+    const edit = tools.find((tool) => tool.name === 'hydra_edit_example');
+    assert.equal(await edit.execute({}, { signal }), 'Saved.');
+    yield* reply('Saved.');
+  } });
+  f.st.hydraKey = 'synthetic-test-device-key';
+  f.st.notePairing = () => 'synthetic-pair-binding';
+  f.st.hydraPage.report('/planning', true, documentId);
+  f.st.pushWindowUi = createWindowUi({
+    show: () => shown.push('foreground'),
+    push: (m) => { shown.push(m.ui); fences.push(m.uiFence); },
+    now: () => 1000, page: f.st.hydraPage,
+  });
+  f.st.hydraTools = createHydraTools({ windowUi: true, api: { async req(_url, opts) {
+    const { id, method } = opts.body;
+    if (method === 'tools/call') calls.push(opts);
+    const result = method === 'tools/list' ? { tools: [{ name: 'edit_example' }] }
+      : { content: [{ type: 'text', text: 'Saved.' }], structuredContent: { ui: actions } };
+    return Response.json({ jsonrpc: '2.0', id, result });
+  } } });
+  await f.st.hydraTools.refresh();
+  await f.enqueue('Save an example', { byVoice: true });
+  await f.enqueue('Save another example', { byVoice: true });
+  assert.equal(calls.length, 2);
+  assert.notEqual(calls[0].toolTurn.turnId, calls[1].toolTurn.turnId);
+  for (const { toolTurn, mcpUi, pairBinding } of calls) {
+    assert.equal(mcpUi, true);
+    assert.equal(pairBinding, 'synthetic-pair-binding');
+    assert.deepEqual(Object.keys(toolTurn), ['turnId']);
+    assert.match(toolTurn.turnId, /^[0-9a-f-]{36}$/);
+  }
+  assert.deepEqual(shown, [
+    'foreground', { ...actions[0], at: 1000 }, { ...actions[1], at: 1001 },
+    'foreground', { ...actions[0], at: 1002 }, { ...actions[1], at: 1003 },
+  ]);
+  assert.deepEqual(fences, [
+    { documentId, path: '/planning', anchor: 1000 }, undefined,
+    { documentId, path: '/planning', anchor: 1002 }, undefined,
+  ]);
+  assert.equal(f.st.localMcpTurn, null);
 });
 
 test('relay follows up once and in order when the gg Agent has no addInput', async () => {

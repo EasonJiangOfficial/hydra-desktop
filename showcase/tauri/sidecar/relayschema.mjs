@@ -25,7 +25,7 @@ export const LIMITS = Object.freeze({
 });
 
 /** The URL params the shared kit DetailDrawer reads (DESIGN.md section 7). */
-export const panelParamSchema = z.enum(["tx", "day", "account", "task", "goal", "deal", "category", "routine", "taxline", "note", "exercise", "template", "workout"]);
+export const panelParamSchema = z.enum(["tx", "day", "account", "task", "goal", "deal", "category", "routine", "taxline", "note", "exercise", "template", "workout", "event", "business", "avatar"]);
 export const PANEL_PARAMS = panelParamSchema.options;
 /** The scope: "all" or any entity slug (businesses the owner adds, 0170_businesses.sql). */
 export const scopeSchema = z.string().regex(/^(all|[a-z0-9][a-z0-9-]{0,39})$/, "all, or an entity slug");
@@ -59,7 +59,8 @@ export const internalHref = z
   }, "A path inside Hydra, like /money/transactions?tx=...");
 
 export const uiActionSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("navigate"), href: internalHref }).strict(),
+  z.object({ kind: z.literal("navigate"), href: internalHref, soft: z.literal(true).optional() }).strict(),
+  z.object({ kind: z.literal("refresh") }).strict(),
   z.object({ kind: z.literal("playMovie"), id: z.number().int().min(1).max(999_999_999), current: z.literal(true).optional() }).strict(),
   z
     .object({ kind: z.literal("openPanel"), param: panelParamSchema, value: z.string().min(1).max(LIMITS.panelValue).regex(/^[\w-]+$/) })
@@ -200,6 +201,9 @@ export const relayApprovalSchema = z.object({
  */
 export const CAPABILITIES_HEADER = "x-hydra-capabilities";
 export const RELAY_WORKER_FRESH_MS = 45_000;
+export const TURN_HEADER = "x-hydra-turn";
+export const TURN_CLAIM_HEADER = "x-hydra-turn-claim";
+export const toolTurnIdSchema = z.uuid().transform((id) => id.toLowerCase());
 export const capabilitiesSchema = z.preprocess(
   (v) => {
     try {
@@ -216,6 +220,8 @@ export const capabilitiesSchema = z.preprocess(
       modelRoute: z.literal(1).optional().catch(undefined),
       moviePlayback: z.literal(1).optional().catch(undefined),
       routineModels: z.literal(1).optional().catch(undefined),
+      // ui 1: reads app window actions from an MCP tool result.
+      ui: z.literal(1).optional().catch(undefined),
       // Filtered entry by entry: an unknown name, a non-string or a long list beside "chatgpt" never drops it.
       signedIn: z
         .array(z.unknown())

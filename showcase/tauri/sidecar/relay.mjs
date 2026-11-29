@@ -422,7 +422,7 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
     while (!signal.aborted) {
       const t0 = Date.now();
       try {
-        const pairBinding = slot === 'routine' ? await api.pairBinding?.() : undefined;
+        const pairBinding = await api.pairBinding?.();
         const r = await api.req(`/api/agent/relay/next?wait=${waitSecs}&slot=${slot}`, {
           signal, timeout: (waitSecs + 15) * 1000, relayFiles: true, modelRoute,
           ...(pairBinding !== undefined && { pairBinding }),
@@ -454,8 +454,8 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
   }
 
   async function serve(turn, outer, slot, binding) {
-    // Bind the negotiated receipt and settings read to the same device that acquired the claim.
-    const pairBinding = turn.surface === 'routine' && (turn.routineModels === 1 || turn.model !== undefined) ? binding : undefined;
+    // The turn's receipts, tools and settings stay with the device that acquired the claim.
+    const pairBinding = binding;
     const turnCtrl = new AbortController();
     const stopTurn = () => turnCtrl.abort();
     outer.addEventListener('abort', stopTurn, { once: true });
@@ -465,7 +465,7 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
     const before = failed.get(turn.id);
     if (before !== undefined && now() - before < failedMs) {
       log('relay_refused', { id: turn.id, why: 'failed_before', slot });
-      await api.req('/api/agent/relay/events', { method: 'POST', body: { turnId: turn.id, ...(claimId ? { claimId } : {}), seq: 1, events: [MAC_FAILED] }, timeout: 20_000 }).catch(() => {});
+      await api.req('/api/agent/relay/events', { method: 'POST', body: { turnId: turn.id, ...(claimId ? { claimId } : {}), seq: 1, events: [MAC_FAILED] }, timeout: 20_000, ...(pairBinding !== undefined && { pairBinding }) }).catch(() => {});
       outer.removeEventListener('abort', stopTurn);
       current.delete(slot);
       return;

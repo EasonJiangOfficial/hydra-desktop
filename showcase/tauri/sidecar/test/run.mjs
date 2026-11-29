@@ -8,6 +8,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
+const webCheckout = process.env.HYDRA_WEB_CHECKOUT;
+const webCommit = process.env.HYDRA_WEB_RELAY_COMMIT;
+if (webCheckout || webCommit) {
+  if (!webCheckout || !webCommit) throw new Error('Set HYDRA_WEB_CHECKOUT and HYDRA_WEB_RELAY_COMMIT together for release parity.');
+  const parity = spawnSync(process.execPath, [path.join(dir, 'relay-schema-parity.mjs'), webCheckout, webCommit], { stdio: 'inherit' });
+  if (parity.status !== 0) process.exit(parity.status ?? 1);
+}
 const FIRST = [
   'reply.test.mjs',
   'store.test.mjs',

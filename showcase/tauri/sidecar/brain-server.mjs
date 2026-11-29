@@ -30,7 +30,7 @@ import { fileURLToPath } from 'node:url';
 import { ClaudeCodeAgent, NOT_CLAUDE_AI, claudeAiEnv, connectorTool } from './claudecode.mjs';
 import { z } from 'zod';
 import { negotiatedDefaultRoutine, routineModelPick, routineSettingsUnavailable, runRoutineModel } from './routine-model.mjs';
-import { HYDRA_ORIGIN, createHydraTools, delay, hydraApi, pairDevice, relayLayoutUi, showTool } from './hydramcp.mjs';
+import { HYDRA_ORIGIN, createHydraTools, delay, hydraApi, pairDevice, relayLayoutUi, relayMcpHooks, showTool } from './hydramcp.mjs';
 import { askSummary, authStale, connectorGroup, connectorLevel, createRelay, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
 import { LIMITS, subturnResultSchema } from './relayschema.mjs';
 import { SAFE, credentialArgs, deletesCall, moneyCall } from './safety.mjs';
@@ -265,10 +265,11 @@ export function createBrainTurn({ hydraTools, api = null, executable, settings =
     const picked = pinned ? { model: pinned.model, thinking: pinned.effort } : brainFor(shared, turn.surface);
     const selected = { ...gptRoute({ model: picked.model, server: true }), thinking: picked.thinking };
     const run = async (route, _connection, markWork = () => {}) => {
+      const appUi = relayMcpHooks(turn, emit, h.pairBinding);
       const tools = [
-        ...hydraTools.tools({ onConfirm: (c) => emit({ type: 'confirm', ...c }), beforeRun: alive, routineCall,
-          playback: relayMoviePlayback(turn, h), layout: relayLayoutUi(turn, h) }).filter((t) => may('hydra', t.name)),
-        showTool({ onUi: (action) => emit({ type: 'ui', action }) }),
+        ...hydraTools.tools({ ...appUi, onConfirm: (c) => emit({ type: 'confirm', ...c }), beforeRun: alive, routineCall,
+          playback: relayMoviePlayback(turn, h), layout: relayLayoutUi(turn, h, h.pairBinding) }).filter((t) => may('hydra', t.name)),
+        showTool({ onUi: (action) => emit({ type: 'ui', action }), windowSequence: appUi.windowSequence }),
         // The Mac only in a live turn the brain holds (a routine or a sub-turn can't make one: the route says not_live).
         ...(api && (turn.surface === 'web' || turn.surface === 'phone') && !turn.parentTurnId && turn.claimId
           ? [askMacTool({ api, turn, alive, signal, log, deadline: h.deadline, ...askMac })] : []),
@@ -352,7 +353,7 @@ export async function main(argv, { env = process.env, out = (s) => console.log(s
     fs.mkdirSync(p.work, { recursive: true, mode: 0o700 });
     // The key is read again for every request: pairing again while this runs takes effect at once, no restart.
     const api = hydraApi({ base: brainBase(env), getKey: async () => readKey(p) ?? key, moviePlayback: true, routineModels: true, ...(fetchImpl ? { fetchImpl } : {}) });
-    const hydraTools = createHydraTools({ api, log: logLine });
+    const hydraTools = createHydraTools({ api, log: logLine, windowUi: true });
     let toolsAt = 0;
     // Hydra's agent settings (model, effort), read again for every turn.
     const agentSettings = createSettingsWatch({ api, log: logLine });

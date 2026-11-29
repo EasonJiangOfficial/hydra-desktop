@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
-import { ADDITIONS_UNANSWERED, HOLD_MAX, INPUT_PREFIX, TOO_MANY_ADDED, createRelay, isSubturn, relaySession, toolFilter, turnPrompt } from '../relay.mjs';
+import { ADDITIONS_UNANSWERED, HOLD_MAX, INPUT_PREFIX, TOO_MANY_ADDED, cleanEvent, createRelay, isSubturn, relaySession, toolFilter, turnPrompt } from '../relay.mjs';
 import { ADDED_PREFIX, PANEL_PARAMS, internalHref, relayApprovalSchema, relayBatchSchema, relayEventsAnswerSchema, relaySubturnSchema, subturnResultSchema } from '../relayschema.mjs';
 import { ClaudeCodeAgent } from '../claudecode.mjs';
 import { BRAIN_SYSTEM, MAC_OFFLINE_TEXT, MAC_UNSURE_TEXT, askMacTool, createBrainTurn } from '../brain-server.mjs';
@@ -298,6 +298,27 @@ const askMac = (hydra, parent, o = {}) => askMacTool({ api: hydra.api('brain-1',
 }
 
 // ---- 6. The web's relay schema, byte for byte, and its navigation rules shared with the Rust bridge.
+{
+  const shown = [];
+  const show = showTool({ onUi: (action) => shown.push(action) });
+  const value = '00000000-0000-4000-8000-000000000001';
+  for (const param of ['tx', 'day', 'account', 'task', 'goal', 'deal', 'category', 'routine', 'taxline', 'note']) {
+    const action = { kind: 'openPanel', param, value };
+    const event = { type: 'ui', action };
+    assert.ok(show.parameters.safeParse(action).success, `the tool advertises the ${param} panel`);
+    await show.execute(action);
+    assert.deepEqual(shown.pop(), action);
+    assert.deepEqual(cleanEvent(event), [event]);
+  }
+  for (const [param, value] of [['wallet', '1'], ['Note', '1'], ['note', ''], ['note', 'a b'], ['note', 'a'.repeat(101)], ['note', '1&task=2']]) {
+    const action = { kind: 'openPanel', param, value };
+    await assert.rejects(show.execute(action));
+    assert.deepEqual(cleanEvent({ type: 'ui', action }), []);
+  }
+  assert.deepEqual(shown, [], 'refused panels never reach the window');
+}
+
+// ---- 7. The relay schema navigation rules shared with the Rust bridge.
 {
   const shell = fs.readFileSync(new URL('../../src-tauri/src/hydra.rs', import.meta.url), 'utf8');
   const panelBlock = /^const PANEL_PARAMS: [^=]+=\s*&?\[([\s\S]*?)\];/m.exec(shell);

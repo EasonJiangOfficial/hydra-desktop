@@ -12,8 +12,8 @@ listening state. An unchanged pairing keeps the existing helper.
 
 ```ts
 type Perm = 'granted' | 'denied' | 'not_determined';
-type UiAction = { kind: 'navigate'; href: string } | { kind: 'openPanel'; param: string; value: string }
-  | { kind: 'setScope'; scope: 'all' | 'personal' | 'ugc' } | { kind: 'highlight'; selector: string };
+type UiAction = { kind: 'navigate'; href: string; soft?: true } | { kind: 'openPanel'; param: string; value: string }
+  | { kind: 'setScope'; scope: string } | { kind: 'highlight'; selector: string } | { kind: 'refresh' };
 interface HydraDesktopState {
   state: 'Asleep' | 'Listening' | 'Thinking' | 'Speaking';
   wake: 'phrase' | 'off'; // version 3, added: 'phrase' while awake and idle, when only the key phrase listens (say
@@ -68,6 +68,7 @@ interface HydraDesktop {
   refreshSettings?(): void; // version 3, added (W5): the agent settings changed (PATCH /api/agent/state); the Mac reads
                             // them again now instead of at its next 60 s read
   testNotificationSound?(): Promise<{ status: 'played' | 'muted' | 'unavailable' }>;
+  page?(pathname: string, windowUi?: 1): void; // AC7. Pass an empty string to clear the last pathname.
 }
 declare global { interface Window { hydraDesktop?: HydraDesktop } }
 ```
@@ -144,6 +145,39 @@ settles. The marker carries only a page request ID. A start wakes the idle orb s
 matching end. An end for an older request leaves the current request active. If the page disappears, the hold expires
 after six minutes. Typed requests and attachments still go through the web turn endpoint, and the voice controls are
 independent of these markers.
+
+## App window actions
+
+A page that supports extended actions can call `page?.(pathname, 1)` with the current Hydra pathname.
+The shell checks the token, app origin, current pathname and route limits. The page calls `page?.('', 1)`
+on an excluded route so the sidecar clears its previous context. Context contains only the accepted
+pathname. Queries, fragments, page titles and player state stay out of the bridge report.
+
+The numeric `1` advertises support for soft navigation, refresh and the extended panels in this document.
+A full document load resets the advertisement. The bridge also sends an opaque document ID with the report.
+The shell delivers soft navigation and its dependent panel, scope and highlight actions only to that document
+while its app controller is subscribed. The window adapter keeps legacy hard navigation available.
+
+Before releasing a relay schema change, set `HYDRA_WEB_CHECKOUT` to a trusted local Hydra web checkout that
+already contains the approved commit. Set `HYDRA_WEB_RELAY_COMMIT` to its full commit SHA. The normal sidecar
+test command runs parity before the suite.
+
+```sh
+cd showcase/tauri/sidecar
+HYDRA_WEB_CHECKOUT=/absolute/path/to/Hydra HYDRA_WEB_RELAY_COMMIT='<full-web-commit>' npm test
+```
+
+The sidecar suite can run without the companion checkout. Release QA needs the companion path for parity.
+Run only the parity check from the Desktop checkout root with the following command.
+
+```sh
+node showcase/tauri/sidecar/test/relay-schema-parity.mjs /absolute/path/to/Hydra '<full-web-commit>'
+```
+
+The verifier reads the exact web schema Git blob from that checkout and compares it byte for byte with
+`relayschema.mjs`. A missing blob or a difference fails the check. Keep the web repository separate from
+the public Desktop checkout. When the accepted Web contract changes, copy the schema from its exact approved
+commit before rerunning the check.
 
 ## Voice (W5 voice contract)
 
