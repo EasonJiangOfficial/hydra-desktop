@@ -4382,8 +4382,25 @@ async function relayTurn(turn, h) {
   } finally { asking.live = false; noteSync.turnEnded(drawTurn); }
   } finally { vt.done(); } // RV
 }
-// The bridge's promise calls (hydra.rs): setup, pair, signInClaude, unpair. The answer goes back through the push
+// The bridge's promise calls (hydra.rs): setup, pair, provider sign-in, unpair. The answer goes back through the push
 // channel with the call's id; it never carries the device key or the pairing code.
+let bridgeChatGPTSignIn = null;
+function signInChatGPTFromSettings() {
+  bridgeChatGPTSignIn ??= (async () => {
+    const failure = { ok: false, error: 'ChatGPT sign-in did not finish.' };
+    try {
+      await refreshAuth();
+      if (!oauthOn.get('openai')) {
+        await oauthLogin('openai');
+        await refreshAuth();
+      }
+      return oauthOn.get('openai') ? { ok: true } : failure;
+    } catch {
+      return failure;
+    }
+  })().finally(() => { bridgeChatGPTSignIn = null; });
+  return bridgeChatGPTSignIn;
+}
 async function onBridge(m) {
   const id = Number(m.id);
   if (!Number.isInteger(id) || id < 1) return;
@@ -4403,7 +4420,8 @@ async function onBridge(m) {
       await refreshAuth();
       if (!oauthOn.get('anthropic')) { await oauthLogin('anthropic'); await refreshAuth(); }
       answer(oauthOn.get('anthropic') ? { ok: true } : { ok: false, error: 'Claude sign-in did not finish.' });
-    } else if (m.cmd === 'unpair') { await unpairHere(); answer(null); }
+    } else if (m.cmd === 'signInChatGPT') answer(await signInChatGPTFromSettings());
+    else if (m.cmd === 'unpair') { await unpairHere(); answer(null); }
     else if (m.cmd === 'testNotificationSound' && MAC) {
       // Read the live local settings. Only the shell picks the sound and reports playback to the page.
       send({ type: 'notification_sound_volume', id, volume: config.sound ? volumeNow() : 0 });

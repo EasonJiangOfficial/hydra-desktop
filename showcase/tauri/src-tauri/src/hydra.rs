@@ -157,6 +157,9 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
             req("pair", json!({ "code": code }))
         }
         "claude" => req("signInClaude", json!({})),
+        "chatgpt" if url.path().is_empty() && url.fragment().is_none()
+            && url.username().is_empty() && url.password().is_none() && url.port().is_none()
+            && url.query_pairs().count() == 2 && id().is_some_and(|n| n > 0) => req("signInChatGPT", json!({})),
         "unpair" => req("unpair", json!({})),
         "test-notification-sound"
             if url.path().is_empty() && url.fragment().is_none() && url.username().is_empty()
@@ -293,6 +296,7 @@ const BRIDGE_JS: &str = r#"(() => {
     setup: () => ask('setup'),
     pair: (code) => ask('pair', '&code=' + encodeURIComponent(String(code))),
     signInClaude: () => ask('claude', '', 600000),
+    signInChatGPT: () => ask('chatgpt', '', 600000),
     requestPermission: (kind) => ask('perm', '&kind=' + encodeURIComponent(String(kind)), 150000),
     unpair: () => ask('unpair').then(() => undefined),
     async testNotificationSound() {
@@ -374,6 +378,12 @@ pub fn open_main(app: &AppHandle) {
                 let current = nav_app.get_webview_window(MAIN_LABEL).and_then(|w| w.url().ok());
                 let on_hydra = current.as_ref().is_some_and(is_hydra);
                 match bridge_action(url, bridge_token(), on_hydra) {
+                    Some(BridgeAct::Sidecar(msg)) if msg["cmd"] == "signInChatGPT" => {
+                        if current.as_ref().is_some_and(is_settings_page) { crate::to_sidecar(&nav_app, &msg); }
+                        else if let Some(id) = call_id(url) {
+                            answer(&nav_app, id, json!({ "ok": false, "error": "ChatGPT sign-in did not finish." }));
+                        }
+                    }
                     Some(BridgeAct::Sidecar(msg)) => crate::to_sidecar(&nav_app, &msg),
                     Some(BridgeAct::Open(link)) => open_in_browser(&link),
                     Some(BridgeAct::Setup(id)) => crate::bridge_setup(&nav_app, id),
@@ -902,6 +912,25 @@ mod tests {
         }
         // Top-level navigations (CSP doesn't block them), never a frame (frame-src would).
         assert!(!js.contains("iframe"), "no frame transport");
+    }
+
+    #[test]
+    fn chatgpt_sign_in_accepts_only_the_authenticated_settings_request_shape() {
+        let t = "fixture";
+        let call = |suffix: &str, trusted: bool| {
+            bridge_action(&format!("hydra-desktop://chatgpt{suffix}").parse().unwrap(), t, trusted)
+        };
+        assert_eq!(call("?t=fixture&id=7", true), Some(BridgeAct::Sidecar(
+            json!({ "type": "bridge_req", "id": 7, "cmd": "signInChatGPT" })
+        )));
+        assert_eq!(call("?t=fixture&id=7", false), None);
+        for suffix in ["?t=guess&id=7", "?t=fixture&id=0", "?t=fixture", "?t=fixture&id=7&id=8",
+            "/different?t=fixture&id=7", "?t=fixture&id=7#other", "?t=fixture&id=7&key=fixture"] {
+            assert_eq!(call(suffix, true), None, "{suffix}");
+        }
+        assert!(is_settings_page(&format!("{HYDRA_ORIGIN}/settings?tab=agent").parse().unwrap()));
+        assert!(!is_settings_page(&format!("{HYDRA_ORIGIN}/planning").parse().unwrap()));
+        assert!(bridge_js(t).contains("signInChatGPT: () => ask('chatgpt', '', 600000)"));
     }
 
     #[test]

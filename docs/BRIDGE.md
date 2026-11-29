@@ -60,6 +60,7 @@ interface HydraDesktop {
   setup(): Promise<{ paired: boolean; claude: 'signed_in' | 'signed_out'; permissions: { mic: Perm; accessibility: Perm; screen: Perm }; version: string }>;
   pair(code: string): Promise<{ ok: true } | { ok: false; error: string }>; // the one-time code from POST /api/agent/devices/pair
   signInClaude(): Promise<{ ok: true } | { ok: false; error: string }>;
+  signInChatGPT?(): Promise<{ ok: true } | { ok: false; error: string }>; // from Settings, uses Hydra's own ChatGPT sign-in
   requestPermission(kind: 'mic' | 'accessibility' | 'screen'): Promise<Perm>; // the prompt or Settings; the new state (2 min max)
   unpair(): Promise<void>; // forgets the device key here (the web revokes it on the server, after asking)
   refreshSettings?(): void; // version 3, added (W5): the agent settings changed (PATCH /api/agent/state); the Mac reads
