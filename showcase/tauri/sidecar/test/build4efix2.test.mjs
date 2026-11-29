@@ -320,12 +320,15 @@ function piece(from, to, names, st) {
 // ---- 15. A new conversation drops the fold's kept screenshots.
 {
   const old = { messages: [] }, fresh = { messages: [] };
+  let contextChanges = 0;
   const st = { session: old, newSession: () => fresh, config: {}, liveBlocks: new Map(), pruneSessions() {},
+    contextChanged: () => { contextChanges += 1; },
     agent: null, pendingFold: null, lastInput: null, quizDone: null, lastRequest: null, foldFails: 1, foldImages: ['fixture-image'] };
   const { freshSession } = piece('function freshSession(', 'const toolT', ['freshSession'], st);
   await freshSession(null);
   assert.equal(st.session, fresh);
   assert.equal(st.foldImages, null);
+  assert.equal(contextChanges, 1, 'a new conversation refreshes its context report');
 }
 
 // ---- 20. A brace in the model's preamble doesn't fail the fold.

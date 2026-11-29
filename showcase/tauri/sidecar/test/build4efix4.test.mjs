@@ -339,7 +339,7 @@ const agentWith = (query, o = {}) => new ClaudeCodeAgent({ model: 'claude-opus-5
   }
   assert.doesNotMatch(side, /session\.messages\.pop\(\)/, 'never a blind pop of the last message');
   // build4efix5: the cut is found by the run's tag (runStart), never an index taken before the run.
-  assert.match(side, /syncSession\(retryNext \? runStart\(agent\?\.getMessages\?\.\(\) \?\? \[\], runTag, runFrom\) : undefined\);\n    \/\/ Its history is saved without the run the retry repeats: no later sync may write that run back\.\n    if \(retryNext\) agent = null;/);
+  assert.match(side, /syncSession\(retryNext \? runStart\(agent\?\.getMessages\?\.\(\) \?\? \[\], runTag, runFrom\) : undefined\);\n      contextChanged\(\);\n    \}\n    \/\/ Its history is saved without the run the retry repeats: no later sync may write that run back\.\n    if \(retryNext\) agent = null;/);
 }
 
 // ---- 10 (low, principle 5). jsonOf takes the first balanced object that is the answer (has its keys), not the first
