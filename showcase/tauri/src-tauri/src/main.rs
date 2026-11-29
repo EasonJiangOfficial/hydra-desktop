@@ -353,6 +353,9 @@ fn orb_state(app: AppHandle, window: WebviewWindow, msg: Value) {
 
 #[tauri::command]
 fn sidecar_send(app: AppHandle, msg: Value) {
+    // These messages originate in the shell after verifying the bundled Settings view.
+    if msg["type"].as_str().is_some_and(|kind| kind.starts_with("desktop_settings_")) { return; }
+    if msg["type"] == "menu" && matches!(msg["id"].as_str(), Some("phoneview" | "phoneview:end" | "phoneview:retry-off")) { return; }
     to_sidecar(&app, &msg);
 }
 
@@ -1958,6 +1961,12 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
                 to_panel(app, m);
             }
         }
+        #[cfg(target_os = "macos")]
+        Some("desktop_settings") => {
+            if let Some(m) = msg.get("msg") {
+                hydra::desktop_settings::push(app, m);
+            }
+        }
         Some("panel_show") => show_panel(app, None, false),
         Some("main_show") => {
             hydra::open_main(app);
@@ -2186,6 +2195,16 @@ fn main() {
             move |invoke: tauri::ipc::Invoke<Wry>| {
                 if invoke.message.webview().label() == hydra::MAIN_LABEL {
                     invoke.resolver.reject("Hydra's window has no app commands");
+                    return true;
+                }
+                #[cfg(target_os = "macos")]
+                if invoke.message.webview().label() == hydra::desktop_settings::LABEL {
+                    if invoke.message.command() == hydra::desktop_settings::EVENT {
+                        let handler: fn(tauri::ipc::Invoke<Wry>) -> bool =
+                            tauri::generate_handler![hydra::desktop_settings::desktop_settings_event];
+                        return handler(invoke);
+                    }
+                    invoke.resolver.reject("Desktop Settings only accepts its own controls");
                     return true;
                 }
                 app_commands(invoke)

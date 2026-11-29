@@ -17,8 +17,8 @@ const SESSION_FILE = /^\d{8}-\d{6}-[a-z0-9]{6}\.json$/;
 const KEEP_SESSIONS = 60;
 
 const chains = new Map();
-/** Atomic JSON write. `backup` keeps the previous version as <file>.bak. */
-export function writeJson(file, data, { backup = false } = {}) {
+/** Atomic JSON write. `backup` keeps the previous version. `verify` flushes the parent and reports failures. */
+export function writeJson(file, data, { backup = false, verify = false } = {}) {
   const run = async () => {
     await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     const tmp = `${file}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`;
@@ -31,10 +31,14 @@ export function writeJson(file, data, { backup = false } = {}) {
     }
     if (backup && existsSync(file)) await fs.copyFile(file, `${file}.bak`).catch(() => {});
     await fs.rename(tmp, file);
+    if (verify) {
+      const dir = await fs.open(path.dirname(file), 'r');
+      try { await dir.sync(); } finally { await dir.close(); }
+    }
   };
   const next = (chains.get(file) ?? Promise.resolve()).then(run, run);
   chains.set(file, next.catch(() => {}));
-  return next.catch((e) => console.error(`[store] write ${path.basename(file)} failed`, e));
+  return verify ? next : next.catch((e) => console.error(`[store] write ${path.basename(file)} failed`, e));
 }
 
 /** Resolves once every write queued so far has landed (or failed), so quitting never cuts one off. */

@@ -5,7 +5,7 @@ import { attachedTurnContent } from './turn-attachments.mjs';
 //
 // in:  {type:'menu', id} {type:'answer', id, text} {type:'ui_ready'}
 // out: {type:'menu', items} {type:'ui', msg} {type:'overlays', ids}
-import { CONFIG_PATH, DATA_DIR, OLDER_DATA, ROAMIES_DIR } from './datadir.mjs';
+import { baseDir, CONFIG_PATH, DATA_DIR, OLDER_DATA, ROAMIES_DIR } from './datadir.mjs';
 import { noSystemMute, MUTE_NOTICE } from './nosystemmute.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { ClaudeCodeAgent, claudeAiEnv, claudeCodeInstaller, closeSpare, connectorTool } from './claudecode.mjs';
@@ -79,10 +79,11 @@ import { createMcp, createMcpTools } from './mcp.mjs';
 // device key and the log are read when used.
 import { createViewGate } from './viewgate.mjs';
 import { createRemoteView } from './remoteview.mjs';
+import { createPhoneViewConsent } from './phoneview-consent.mjs';
 import { setHandsStep } from './tools.mjs';
 const viewGate = createViewGate({ onStop: () => onMenu('stop') });
 const remoteView = createRemoteView({ api: { req: (...a) => hydraHttp.req(...a) }, pairing: () => notePairing(), gate: viewGate, home: os.homedir(), macName: os.hostname().replace(/\.local$/, ''),
-  enabled: () => process.platform === 'darwin' && !!process.env.ROAMIES_REMOTE && !!config.phoneView, onStop: () => viewGate.stop(), agentBusy: () => busy,
+  enabled: () => process.platform === 'darwin' && !!process.env.ROAMIES_REMOTE && phoneConsent.state().on, onStop: () => viewGate.stop(), agentBusy: () => busy,
   log: (k, d) => { logLine(k, d); if (d.event === 'live' || d.event === 'end' || d.event === 'peer') menu(); } });
 setHandsStep((ev) => viewGate.step(ev));
 let rvTurn = null; // RV: the local turn, busy for the phone view until it ends (relay turns: relayTurn)
@@ -291,11 +292,15 @@ const MODEL_DIR = modelDir();
 const voiceModel = { status: !NEEDS_MODEL || isReady(MODEL_DIR) ? 'ready' : 'missing', done: 0, total: totalBytes(), error: null };
 const voiceReady = () => voiceModel.status === 'ready';
 let config = { ...DEFAULTS };
+let phoneViewOnDisk = false;
 let diagnosing = false; // a diagnostics file is being made (diagnostics.mjs)
 let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel, helpers, permissions, microphones
 {
+  // The backup can safely recover other settings. An old remote opt-in must come from the primary file.
+  try { phoneViewOnDisk = JSON.parse(readFileSync(CONFIG_PATH, 'utf8'))?.phoneView === true; } catch { /* default off */ }
   const saved = readJson(CONFIG_PATH, { backup: true }); // an unreadable file is set aside, never overwritten
   if (saved && typeof saved === 'object' && !Array.isArray(saved)) config = { ...DEFAULTS, ...saved };
+  config.phoneView = phoneViewOnDisk;
   config.look = 'hydra'; // one character
   delete config.skipAllow; // the old setting that skipped asks is gone: every ask asks
   // Before voices were per look: the one picked becomes the current look's.
@@ -313,7 +318,23 @@ let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel,
 let routed = null, defaultPick = null, pendingNativeModel = null;
 let turnWords = ''; // what they said this turn, verbatim: attached to every handoff (route, agents)
 let turnIntent = ''; // raw request for the connector guard, before display/system-line filtering
-const saveConfig = () => writeJson(CONFIG_PATH, routed && defaultPick ? { ...config, provider: defaultPick.provider, model: defaultPick.model } : config, { backup: true });
+const configToSave = () => routed && defaultPick ? { ...config, provider: defaultPick.provider, model: defaultPick.model } : config;
+const saveConfig = () => writeJson(CONFIG_PATH, configToSave(), { backup: true });
+const phoneConsent = createPhoneViewConsent({
+  // This location is outside Data and already protected against writes by Hydra's tools.
+  revocation: path.join(baseDir(), 'Library', 'Preferences', 'com.easonjiang.hydra.phone-view-off'),
+  clearPreference: () => { config.phoneView = false; },
+  async write(on) {
+    config.phoneView = on;
+    await writeJson(CONFIG_PATH, { ...configToSave(), phoneView: on }, { backup: true, verify: true });
+    const saved = JSON.parse(await fs.readFile(CONFIG_PATH, 'utf8'));
+    if (saved.phoneView !== on) throw new Error('Phone View settings readback differs');
+  },
+  onChange(activeChanged) {
+    if (activeChanged) remoteView.refresh();
+    menu();
+  },
+});
 
 // ---------- sleep and wake (power.mjs) ----------
 // Hands-free triggers (owner: "allow it to be triggered if I clap or I say a key phrase"; "allow me to interup the agent
@@ -338,7 +359,7 @@ function setOrbMode(detached, from = 'panel', drag = null) {
   send({ type: 'orb_mode', detached: !!detached });
   const x = Number(drag?.x), y = Number(drag?.y);
   if (detached && drag && Number.isFinite(x) && Number.isFinite(y)) { ui({ kind: 'orb_drag', x, y }); send({ type: 'orb_drag' }); }
-  menu(); if (panelOpen) panel();
+  menu();
 }
 // Paired, Hydra's own settings decide (W6: one source, every surface); an older server that doesn't send a field, or
 // not paired: this Mac's own value.
@@ -523,7 +544,7 @@ const speech = createSpeaker({
     if (what?.provider === 'voicestudio') {
       if (Date.now() - voiceProblemAt < 60_000) return;
       voiceProblemAt = Date.now();
-      if (panelOpen) panel();
+      panel();
       return say(`${what.message} Replies are text until then; I won't switch to a paid voice on my own.`, 'concerned');
     }
     if (Date.now() - voiceProblemAt < 10 * 60_000) return;
@@ -1784,11 +1805,11 @@ function chatGPTUsageHelp() {
 }
 const linked = (p) => ({ code: p.code, copy: p.copy });
 const OS_LINE = `${MAC ? `macOS ${macVersion}` : LINUX ? distro || 'Linux' : `${os.type()} ${os.release()}`} (${process.platform} ${os.arch()})`;
-// from: 'panel' or the setup guide, whichever asked; it hears how the copy went.
+// Only the bundled surface that asked hears how the copy went.
 async function copyProblem(from) {
   const ok = !!lastProblem && await copyText(detailsText(lastProblem, { version: VERSION, os: OS_LINE }), shellCall).catch(() => false);
   logLine('problem_copied', { code: lastProblem?.code ?? null, ok });
-  send({ type: from === 'panel' ? 'panel' : 'onboard', msg: { kind: 'copied', which: 'problem', ok } });
+  send({ type: from === 'panel' || from === 'desktop_settings' ? from : 'onboard', msg: { kind: 'copied', which: 'problem', ok } });
 }
 
 async function pruneLogs() {
@@ -2921,9 +2942,16 @@ async function saveDiagnostics() {
   }
 }
 
-// The right-click menu: the basics. Everything else (memory, model, settings, updates) is in the panel.
+const phoneViewAvailable = () => MAC && !!process.env.ROAMIES_REMOTE && remoteView.available();
+function setPhoneView(on) {
+  if (!phoneViewAvailable() || (on && viewGate.owner())) return;
+  return phoneConsent.set(on);
+}
+
+// The right-click menu: the basics. The panel and Desktop Settings hold the preferences.
 function menu() {
   const current = getModel(config.model);
+  const phone = phoneConsent.state();
   const status = busy ? `${lookName()} is working…` : loggingIn ? `Signing in to ${PROVIDER_LABELS[loggingIn]}…` : current ? `${current.name} · ${PROVIDER_LABELS[config.provider] ?? config.provider}` : 'Not signed in';
   const items = [
     { id: 'status', label: status, enabled: false },
@@ -2936,7 +2964,12 @@ function menu() {
     { id: 'ask', label: `Ask ${lookName()}…`, enabled: !busy },
     ...(SNAP_OK ? [{ id: 'snap', label: 'Ask About an Area…', accel: keys().snap }] : []),
     { id: 'stop', label: 'Stop', enabled: busy || !!pendingLocalStop },
-    ...(MAC && process.env.ROAMIES_REMOTE && remoteView.available() ? [{ id: 'phoneview', label: 'Phone View', checked: !!config.phoneView }, { id: 'phoneview:end', label: 'End Phone View', enabled: remoteView.live() }] : []), // RV
+    ...(phoneViewAvailable() ? [
+      { id: 'phoneview', label: 'Phone View', checked: phone.on, enabled: !phone.saving },
+      { id: 'phoneview:end', label: 'End Phone View', enabled: remoteView.live() },
+      ...(phone.issue ? [{ id: 'phoneview:status', label: phone.issue, enabled: false }] : []),
+      ...(phone.unsavedOptOut ? [{ id: 'phoneview:retry-off', label: 'Retry saving Off', enabled: !phone.saving }] : []),
+    ] : []),
     { id: 'diagnostics', label: 'Save Diagnostics…', enabled: !diagnosing },
     ...(update.available ? [{ sep: true }, { id: 'install_update', label: update.page ? `Get Hydra ${update.available}…` : update.installing ? `Installing ${update.available}…` : `Install Update ${update.available} and Restart`, enabled: !update.installing }] : []),
     { sep: true },
@@ -2949,17 +2982,59 @@ function menu() {
 // ---------- panel ----------
 // The panel that opens from the menu bar or tray icon: what's going on, memory and settings. It asks for the
 // state when it opens and gets it again after each change, at most once per tick, only while it's open.
-let panelOpen = false, panelQueued = false, panelAt = 0;
+let panelOpen = false, desktopSettingsOpen = false, panelQueued = false, panelAt = 0;
+let trayClapMeter = false, desktopClapMeter = false;
+function setPanelClapMeter(on, desktop) {
+  const was = trayClapMeter || desktopClapMeter;
+  if (desktop) desktopClapMeter = on; else trayClapMeter = on;
+  const now = trayClapMeter || desktopClapMeter;
+  if (was !== now) send({ type: 'voice_clap_meter', on: now });
+}
 function panel() {
-  if (!panelOpen || panelQueued) return;
+  if ((!panelOpen && !desktopSettingsOpen) || panelQueued) return;
   panelQueued = true;
-  setImmediate(() => { panelQueued = false; if (panelOpen) { send({ type: 'panel', msg: { kind: 'state', state: { ...panelState(), tab: panelTab } } }); panelTab = null; } });
+  setImmediate(() => {
+    panelQueued = false;
+    if (panelOpen) { send({ type: 'panel', msg: { kind: 'state', state: { ...panelState(), tab: panelTab } } }); panelTab = null; }
+    if (desktopSettingsOpen) send({ type: 'desktop_settings', msg: { kind: 'state', state: panelState(true) } });
+  });
 }
 // Opens the panel on a page (the one-time tab rides on its next state).
 let panelTab = null;
 function openPanel(tab) { panelTab = tab; send({ type: 'panel_show' }); if (panelOpen) panel(); }
-const panelNote = (text, bad = false, p = null) => panelOpen && send({ type: 'panel', msg: { kind: 'note', text, bad, ...(p ? linked(p) : {}) } });
-function panelState() {
+function panelNotice(msg) {
+  if (panelOpen) send({ type: 'panel', msg });
+  if (desktopSettingsOpen) send({ type: 'desktop_settings', msg });
+}
+function localSettingsInput() {
+  if (!desktopSettingsOpen) return false;
+  if (!viewGate.owner()) return true;
+  send({ type: 'desktop_settings', msg: { kind: 'note', text: 'End Phone View to change Desktop Settings.', bad: true } });
+  return false;
+}
+let desktopPrompt = null;
+function askDesktopSetting({ prompt, placeholder, value, mask }) {
+  if (desktopPrompt || !localSettingsInput()) return Promise.resolve(null);
+  const id = `s${randomUUID().replaceAll('-', '')}`;
+  return new Promise((resolve) => {
+    const finish = (text) => {
+      clearTimeout(timer);
+      desktopPrompt = null;
+      if (desktopSettingsOpen) send({ type: 'desktop_settings', msg: { kind: 'dismiss_setting', id } });
+      resolve(text);
+    };
+    const timer = setTimeout(() => finish(null), ASK_DEADLINE_MS);
+    desktopPrompt = { id, finish };
+    send({ type: 'desktop_settings', msg: { kind: 'edit_setting', id, prompt, placeholder, value, mask } });
+  });
+}
+const panelNote = (text, bad = false, p = null) => panelNotice({ kind: 'note', text, bad, ...(p ? linked(p) : {}) });
+function refreshPanelSettings() {
+  if (VOICE_OK) send({ type: 'voice_mics' });
+  Promise.all([refreshAuth(), signedIn.get('local') && syncLocal(), tts().local && speech.checkLocal()])
+    .catch(() => {}).finally(() => { panel(); refreshCatalogs(); });
+}
+function panelState(settingsOnly = false) {
   const current = getModel(config.model);
   const doing = activity.doing();
   return {
@@ -3001,15 +3076,17 @@ function panelState() {
         note: !on || !r ? '' : !r.ok ? downNote(x, r.reason) : r.models.length ? '' : noModelsNote(x, r.all, true) };
     }),
     loggingIn,
-    recent: activity.recent,
-    usage: usageToday.requests ? { requests: usageToday.requests, tokens: usageToday.tokens } : null,
-    facts: listFacts().slice().reverse().map((f) => ({ id: f.id, text: f.text, ...(f.supersededBy ? { replaced: true } : {}) })),
+    ...(settingsOnly ? { phoneView: phoneViewAvailable() ? { ...phoneConsent.state(), live: remoteView.live() } : null } : {
+      recent: activity.recent,
+      usage: usageToday.requests ? { requests: usageToday.requests, tokens: usageToday.tokens } : null,
+      facts: listFacts().slice().reverse().map((f) => ({ id: f.id, text: f.text, ...(f.supersededBy ? { replaced: true } : {}) })),
+      // Memory's Recently deleted tab: what can be put back (store.mjs), newest first.
+      deleted: listBin().map((x) => ({ id: x.id, kind: binKind(x.kind), title: x.title, when: fmtWhen(x.at) })),
+      commitments: openCommitments().map((c) => ({ id: c.id, text: c.text, due: c.due ?? null, when: c.due ? `${fmtWhen(c.due)}${c.repeat ? ` · repeats ${repeatLabel(c.repeat)}` : ''}` : '', overdue: !!(c.due && c.due < Date.now()), repeat: c.repeat ?? null })),
+    }),
     jobs: listJobs().map(jobRow),
     connections: mcp.status(),
     skills: listSkills().map((k) => ({ slug: k.slug, name: k.name, description: k.description })), learnSkills: config.learnSkills !== false,
-    // Memory's Recently deleted tab: what can be put back (store.mjs), newest first.
-    deleted: listBin().map((x) => ({ id: x.id, kind: binKind(x.kind), title: x.title, when: fmtWhen(x.at) })),
-    commitments: openCommitments().map((c) => ({ id: c.id, text: c.text, due: c.due ?? null, when: c.due ? `${fmtWhen(c.due)}${c.repeat ? ` · repeats ${repeatLabel(c.repeat)}` : ''}` : '', overdue: !!(c.due && c.due < Date.now()), repeat: c.repeat ?? null })),
     look: config.look ?? 'hydra', looks: LOOKS.map(([id, label]) => [id, label]), name: lookName(),
     size: sizeNow(), sizes: SIZES,
     replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
@@ -3252,9 +3329,9 @@ function onVoice(m) {
       panelNote('Got your claps. Clapping twice wakes me in this room now.');
     } else if (m.soft) panelNote('Those sounds were too soft to be claps. Try again, a bit louder.', true);
     else panelNote(`I heard ${Number(m.heard) || 0} clap${m.heard === 1 ? '' : 's'}, not two. Try again, a bit louder.`, true);
-    clapCalibrating = false; if (panelOpen) panel();
+    clapCalibrating = false; panel();
   }
-  else if (m.type === 'voice_clap_level' && panelOpen) send({ type: 'panel', msg: { kind: 'clap_level', db: Number(m.db) || -120, floor: Number(m.floor) || -120, needs: Number(m.needs) || -40 } });
+  else if (m.type === 'voice_clap_level') panelNotice({ kind: 'clap_level', db: Number(m.db) || -120, floor: Number(m.floor) || -120, needs: Number(m.needs) || -40 });
   else if (m.type === 'voice_play_failed') { nativeFailed = true; logLine('voice_native', { failed: String(m.why ?? '') }); nativeNow(); }
   else if (m.type === 'voice_mics') { mics = cleanMics(m); panel(); }
   else if (m.type === 'voice_lang') { langInfo = { id: String(m.id ?? ''), engine: String(m.engine ?? ''), online: !!m.online }; logLine('speech_lang', langInfo); panel(); }
@@ -3342,10 +3419,14 @@ function onWriteTap() {
 async function onMenu(id, via, localTurnId) {
   // Escape reaches every overlay. A duplicate from a retired submission cannot stop a newer one.
   if (localTurnId !== undefined && (id !== 'stop' || via !== 'esc' || localTurnId !== pendingLocalStop?.id)) return;
+  const askSetting = via === 'desktop-settings' ? askDesktopSetting : ask;
+  const settingProblem = (text) => via === 'desktop-settings'
+    ? send({ type: 'desktop_settings', msg: { kind: 'note', text, bad: true } }) : say(text, 'concerned');
   if (id === 'show') ui({ kind: 'summon', show: true });
   else if (id === 'ask') await typeToAsk();
-  else if (id === 'phoneview') { config.phoneView = !config.phoneView; saveConfig(); remoteView.refresh(); menu(); } // RV
-  else if (id === 'phoneview:end') remoteView.endNow(); // RV
+  else if (id === 'phoneview') await setPhoneView(!phoneConsent.state().on); // RV
+  else if (id === 'phoneview:retry-off' && phoneConsent.state().unsavedOptOut) await setPhoneView(false);
+  else if (id === 'phoneview:end' && phoneViewAvailable()) remoteView.endNow(); // RV
   // Esc the phone typed (to close a menu during Take over) also fires the global Esc: not a Stop. RV
   else if (id === 'stop' && via === 'esc' && remoteView?.phoneEsc?.()) logLine('stopped', { by: 'esc', ignored: 'phone' });
   else if (id === 'stop') { cancelLocalTurns('stop'); viewGate.stop({ quiet: true }); if (voicePaused) setPaused(false); const cancelled = busy; if (busy || modelWait) logLine('stopped', { by: via === 'esc' ? 'esc' : 'stop' }); endIntro(); controller?.abort(); foldWait?.abort(); for (const [k, w] of yesNoOpen) { w.took = true; askTakeEnd(k); } speech.stop(); ink.stop(cancelled); }
@@ -3489,7 +3570,7 @@ async function onMenu(id, via, localTurnId) {
   else if (id === 'brieftodoist' && HANDS_OK) { config.briefTodoist = !config.briefTodoist; saveConfig(); menu(); }
   else if (id === 'focusstop') stopFocus(true);
   else if (id === 'distractions' && HANDS_OK) {
-    const typed = await ask({ prompt: 'What distracts you? Sites or apps, separated by commas (empty for my usual list).', placeholder: distractionList().join(', ') });
+    const typed = await askSetting({ prompt: 'What distracts you? Sites or apps, separated by commas (empty for my usual list).', placeholder: distractionList().join(', ') });
     if (typed == null) return;
     const list = parseDistractions(typed);
     config.distractions = list.length ? list : null; saveConfig(); menu();
@@ -3497,17 +3578,17 @@ async function onMenu(id, via, localTurnId) {
   }
   else if (id === 'syncsetup') {
     const hint = suggestFolders()[0] ?? '';
-    const typed = await ask({ prompt: `Sync memory with your other computer: the path of a folder both computers sync (iCloud Drive, OneDrive, Dropbox, Google Drive)${hint ? `. Found: ${hint}` : ''}`, placeholder: hint || 'Folder path' });
+    const typed = await askSetting({ prompt: `Sync memory with your other computer: the path of a folder both computers sync (iCloud Drive, OneDrive, Dropbox, Google Drive)${hint ? `. Found: ${hint}` : ''}`, placeholder: hint || 'Folder path' });
     if (typed == null) return;
     const r = checkFolder(typed.trim() || hint);
-    if (!r.ok) { say(r.why === 'empty' ? 'I need a folder path for that.' : r.why, 'concerned'); return; }
+    if (!r.ok) { settingProblem(r.why === 'empty' ? 'I need a folder path for that.' : r.why); return; }
     // A passphrase, the same on every computer: the folder only ever holds encrypted copies (sync.mjs).
-    const pass = await ask({ prompt: `A passphrase for this sync folder (at least ${MIN_PASSPHRASE} characters). Use the same one on your other computer: everything in the folder is encrypted with it.`, placeholder: 'Sync passphrase', mask: true });
+    const pass = await askSetting({ prompt: `A passphrase for this sync folder (at least ${MIN_PASSPHRASE} characters). Use the same one on your other computer: everything in the folder is encrypted with it.`, placeholder: 'Sync passphrase', mask: true });
     if (pass == null) return;
     const prep = await prepareFolder(r.dir, pass).catch((e) => ({ error: `I couldn't write to that folder (${String(e?.code ?? e?.message ?? e).slice(0, 40)}).` }));
-    if (prep.error) { say(prep.error, 'concerned'); return; }
+    if (prep.error) { settingProblem(prep.error); return; }
     try { await secrets.set(SYNC_KEY, prep.key.toString('base64')); config.syncKeySaved = true; } catch {
-      say(`I couldn't save the sync key${MAC ? ' in your Keychain' : LINUX ? ' in your keyring' : ''}, so I won't sync. Try again in a moment.`, 'concerned'); return;
+      settingProblem(`I couldn't save the sync key${MAC ? ' in your Keychain' : LINUX ? ' in your keyring' : ''}, so I won't sync. Try again in a moment.`); return;
     }
     syncKey = prep.key;
     if (!config.syncDevice) config.syncDevice = newDevice();
@@ -3554,10 +3635,10 @@ async function onMenu(id, via, localTurnId) {
     config.wakePhrase = r.phrase; saveConfig();
     // Paired: saved in Hydra too (one source for every surface), or the server's would come back.
     if (hydraKey && !hydraRevoked) { const p = await agentSettings.patch({ wakePhrase: r.phrase }); if (!p.ok) panelNote(`Saved on this Mac. Hydra didn't take it (${p.status || 'offline'}), so its own phrase still counts.`, true); }
-    agentStale = true; voiceConfig(); menu(); if (panelOpen) panel();
+    agentStale = true; voiceConfig(); menu();
   }
-  else if (id === 'clapcal' && MAC) { clapCalibrating = true; send({ type: 'voice_clap_calibrate' }); if (panelOpen) panel(); }
-  else if (id.startsWith('clapmeter:') && MAC) send({ type: 'voice_clap_meter', on: id === 'clapmeter:on' });
+  else if (id === 'clapcal' && MAC) { clapCalibrating = true; send({ type: 'voice_clap_calibrate' }); panel(); }
+  else if (id.startsWith('clapmeter:') && MAC) setPanelClapMeter(id === 'clapmeter:on', via === 'desktop-settings');
   else if (id === 'orb:detach') setOrbMode(true, 'menu');
   else if (id === 'orb:attach') setOrbMode(false, 'menu');
   else if (id === 'orb:offer' && orbDetached()) {
@@ -3572,7 +3653,7 @@ async function onMenu(id, via, localTurnId) {
     if (typed == null) return;
     const r = cleanSleepWord(typed);
     if (!r.ok) { say(r.why, 'concerned'); return; }
-    config.sleepWord = r.phrase; saveConfig(); voiceConfig(); if (panelOpen) panel();
+    config.sleepWord = r.phrase; saveConfig(); voiceConfig(); panel();
   }
   else if (id.startsWith('clapsens:')) {
     const k = Number(id.slice(9));
@@ -3580,15 +3661,15 @@ async function onMenu(id, via, localTurnId) {
       config.clapSensitivity = Math.round(k * 100) / 100; saveConfig();
       const level = Object.keys(CLAP_LEVELS).reduce((a, b) => (Math.abs(CLAP_LEVELS[b] - k) < Math.abs(CLAP_LEVELS[a] - k) ? b : a));
       if (hydraKey && !hydraRevoked) await agentSettings.patch({ clapSensitivity: level });
-      voiceConfig(); if (panelOpen) panel();
+      voiceConfig(); panel();
     }
   }
   else if (id === 'hydra_url') {
-    const typed = await ask({ prompt: 'Hydra address (empty to clear)', placeholder: 'https://', value: config.hydraUrl || '' });
+    const typed = await askSetting({ prompt: 'Hydra address (empty to clear)', placeholder: 'https://', value: config.hydraUrl || '' });
     if (typed == null) return;
     const r = cleanHydraUrl(typed);
-    if (!r.ok) { say(r.why, 'concerned'); return; }
-    config.hydraUrl = r.url; saveConfig(); agentStale = true; if (panelOpen) panel();
+    if (!r.ok) { settingProblem(r.why); return; }
+    config.hydraUrl = r.url; saveConfig(); agentStale = true; panel();
   }
   else if (id === 'signin_link') {
     // Hydra's email sign-in link opens in the default browser; pasted here, it signs in the Hydra window instead.
@@ -3601,11 +3682,11 @@ async function onMenu(id, via, localTurnId) {
     send({ type: 'main_show', url: u.href });
   }
   else if (id === 'hydra_key') {
-    const typed = await ask({ prompt: 'Hydra device key (empty to remove)', mask: true });
+    const typed = await askSetting({ prompt: 'Hydra device key (empty to remove)', mask: true });
     if (typed == null) return;
     const r = cleanDeviceKey(typed);
-    if (!r.ok) { say(r.why, 'concerned'); return; }
-    try { await storePairing(r.key || null); } catch (e) { say(`I couldn't save the key: ${e.message}`, 'concerned'); }
+    if (!r.ok) { settingProblem(r.why); return; }
+    try { await storePairing(r.key || null); } catch (e) { settingProblem(`I couldn't save the key: ${e.message}`); }
   }
   else if (id === 'voicedl') startVoiceDownload();
   else if (id === 'voice') {
@@ -3928,7 +4009,7 @@ function pairingAuth(ok, status) {
   hydraRevoked = !ok;
   if (hydraRevoked) revokePairing(); else hydraOnline();
   logLine('hydra_auth', { stale: hydraRevoked, status });
-  if (panelOpen) panel();
+  panel();
 }
 
 function storePairing(key) {
@@ -3945,7 +4026,7 @@ function storePairing(key) {
     hydraRevoked = false;
     if (key) hydraOnline(); else useTts(tts().id).catch(() => {});
     agentStale = true;
-    if (panelOpen) panel();
+    panel();
   });
   pairingChanges = change.catch(() => {});
   return change;
@@ -3965,7 +4046,7 @@ function hydraOnline() {
   hydraLink.setKey(hydraKey);
   relay.start();
   remoteView.start(); // RV: polls only while Phone View is on and both permissions hold
-  hydraTools.refresh().then(() => { agentStale = true; if (panelOpen) panel(); }).catch((e) => logLine('hydra_tools', { error: String(e?.message ?? e).slice(0, 160) }));
+  hydraTools.refresh().then(() => { agentStale = true; panel(); }).catch((e) => logLine('hydra_tools', { error: String(e?.message ?? e).slice(0, 160) }));
   agentSettings.start();
   useTts(tts().id).catch(() => {}); // Hydra's own voice from now on
   noteSync.flush(); // drawings queued for this pairing while offline
@@ -3983,7 +4064,7 @@ function applyHydraSettings(next, before) {
   }
   if (next.model !== before.model || next.effortLive !== before.effortLive) { agentStale = true; logLine('agent_model', { model: next.model, effort: next.effortLive }); }
   voiceConfig();
-  if (panelOpen) panel();
+  panel();
 }
 // Hydra's tools for the local voice agent: a gated one waits for the owner's yes in Hydra; the UI tool moves the window.
 function localHydraTools() {
@@ -4193,10 +4274,30 @@ async function unpairHere() {
 createInterface({ input: process.stdin }).on('line', (line) => {
   let m;
   try { m = JSON.parse(line); } catch { return; }
+  if (m.type === 'desktop_settings_action') {
+    if (!desktopSettingsOpen || !m.action) return;
+    // Phone control can dispatch native-looking events. This surface is for the local owner.
+    const endingPhoneView = m.action.type === 'menu' && m.action.id === 'phoneview:end';
+    if (!endingPhoneView && !localSettingsInput()) return;
+    m = { ...m.action, via: 'desktop-settings', from: 'desktop_settings' };
+  }
   if (m.type === 'menu') onMenu(m.id, m.via, m.localTurnId).catch((e) => console.error('menu', e));
-  else if (m.type === 'panel_open') { panelOpen = true; panelAt = Date.now(); logLine('panel_open', {}); if (VOICE_OK) send({ type: 'voice_mics' }); Promise.all([refreshAuth(), signedIn.get('local') && syncLocal(), tts().local && speech.checkLocal()]).catch(() => {}).finally(() => { panel(); refreshCatalogs(); }); }
+  else if (m.type === 'panel_open') { panelOpen = true; panelAt = Date.now(); logLine('panel_open', {}); refreshPanelSettings(); }
   else if (m.type === 'diagnostics') { shellInfo?.(m); shellInfo = null; }
-  else if (m.type === 'panel_closed') { panelOpen = false; logLine('panel_closed', { why: String(m.why ?? ''), ms: Date.now() - panelAt }); }
+  else if (m.type === 'panel_closed') { panelOpen = false; setPanelClapMeter(false, false); logLine('panel_closed', { why: String(m.why ?? ''), ms: Date.now() - panelAt }); }
+  else if (m.type === 'desktop_settings_open') { desktopSettingsOpen = true; panel(); refreshPanelSettings(); }
+  else if (m.type === 'desktop_settings_closed') {
+    desktopSettingsOpen = false;
+    desktopPrompt?.finish(null);
+    setPanelClapMeter(false, true);
+  }
+  else if (m.type === 'desktop_settings_answer' && desktopPrompt?.id === m.id) {
+    if (m.text === null) desktopPrompt.finish(null);
+    else if (typeof m.text === 'string' && m.text.length <= 2000 && localSettingsInput()) desktopPrompt.finish(m.text);
+  }
+  else if (m.type === 'desktop_settings_phone_view' && typeof m.on === 'boolean' && localSettingsInput()) {
+    setPhoneView(m.on)?.catch((e) => console.error('phone view setting', e));
+  }
   else if (m.type === 'panel_key' && typeof m.provider === 'string' && typeof m.key === 'string') {
     const id = typeof m.kind === 'string' ? m.kind : m.provider;
     const label = PROVIDER_LABELS[m.provider] ?? m.provider;
@@ -4264,8 +4365,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (typeof m.paused === 'boolean') setPaused(m.paused);
   }
   else if (m.type === 'bridge_req') onBridge(m).catch((e) => console.error('bridge', e.message));
-  else if (m.type === 'voice_barge_available') { bargeUnavailable = false; if (panelOpen) panel(); }
-  else if (m.type === 'voice_barge_unavailable') { bargeUnavailable = true; logLine('barge', { unavailable: true }); if (panelOpen) panel(); }
+  else if (m.type === 'voice_barge_available') { bargeUnavailable = false; panel(); }
+  else if (m.type === 'voice_barge_unavailable') { bargeUnavailable = true; logLine('barge', { unavailable: true }); panel(); }
   // Talking over Hydra (barge-in): the helper already cut its voice off; the next turn knows what was heard.
   else if (m.type === 'hydra_settings_changed') agentSettings.refresh({ fresh: agentSettings.settingsOnly });
   // The player played an ask's question to its end (its mark): the voice helper on the Mac, else the overlay.
@@ -4326,6 +4427,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   closeSpare();
   Promise.race([flushWrites(), new Promise((r) => setTimeout(r, 3000))]).finally(() => process.exit(0));
 });
+if (MAC && process.env.ROAMIES_REMOTE) phoneConsent.restore(phoneViewOnDisk).catch((e) => console.error('phone view restore', e));
 
 // Once: "Mute Mac while talking" goes off for good, and an owner an older build muted is told how to unmute (nosystemmute.mjs).
 // Before the first await: a ui_ready already in the pipe is handled at that await, and must find the notice set.

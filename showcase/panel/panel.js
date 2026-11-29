@@ -7,11 +7,16 @@
   'use strict';
   const $ = (id) => document.getElementById(id);
   const TAURI = window.__TAURI__?.core?.invoke;
+  const DESKTOP_SETTINGS = window.__hydraDesktopSettingsPanel === true
+    || (!TAURI && new URLSearchParams(location.search).has('desktop-settings'));
   const invoke = TAURI ?? preview();
-  const send = (msg) => invoke('sidecar_send', { msg }).catch(() => {});
-  const hide = () => invoke('panel_hide').catch(() => {});
+  const send = (msg) => invoke(DESKTOP_SETTINGS ? 'desktop_settings_event' : 'sidecar_send', { msg }).catch(() => {});
+  const hide = () => DESKTOP_SETTINGS ? send({ type: 'close' }) : invoke('panel_hide').catch(() => {});
   // An action from the menu's list. away: it happens on the desktop, so the panel steps aside first.
-  const act = (id, away = false) => { if (away) hide(); send({ type: 'menu', id }); };
+  const act = (id, away = false) => {
+    if (away && !DESKTOP_SETTINGS) hide();
+    send({ type: 'menu', id, ...(away && DESKTOP_SETTINGS ? { away } : {}) });
+  };
 
   let state = null, tab = 'home', deferred = false;
   // What's open in the panel itself: a key field (provider id, 'fish' or 'gemini'), the row action waiting for its
@@ -123,9 +128,9 @@
   // The tab picked on a page: the one kept from before when it's still offered, else the first.
   const pageTab = (page, tabs, first = tabs[0][0]) => (tabs.some(([id]) => id === ui.tabs[page]) ? ui.tabs[page] : first);
   const tabPanel = (id, on, ...kids) => el('div', { className: 'tabpanel', role: 'tabpanel', id, 'aria-labelledby': `tab-${on}` }, ...kids);
-  const toggle = (label, hint, on, onflip, k) => el('div', { className: 'setting' },
+  const toggle = (label, hint, on, onflip, k, disabled = false) => el('div', { className: 'setting' },
     el('span', { id: `lbl-${k}` }, label, info(hint)),
-    el('button', { className: 'px switch', type: 'button', role: 'switch', 'aria-checked': String(!!on), 'aria-labelledby': `lbl-${k}`, 'data-k': k, on: { click: onflip } }));
+    el('button', { className: 'px switch', type: 'button', role: 'switch', disabled, 'aria-checked': String(!!on), 'aria-labelledby': `lbl-${k}`, 'data-k': k, on: { click: onflip } }));
   // tips: { value: text } shown in a tooltip on hover or keyboard focus, and read out as the option's description.
   const picks = (label, list, value, pick, k, tips = null) => el('div', { className: 'picks', role: 'radiogroup', 'aria-label': label },
     list.map(([v, text]) => el('button', {
@@ -237,6 +242,13 @@
   const closeB = $('head-close');
   closeB.innerHTML = pix('x');
   closeB.addEventListener('click', hide);
+  if (DESKTOP_SETTINGS) {
+    $('frame').classList.add('in-window');
+    $('title').textContent = 'This Mac';
+    document.querySelector('.side').setAttribute('aria-label', 'Desktop Settings');
+    quitB.hidden = true;
+    closeB.setAttribute('aria-label', 'Close Desktop Settings');
+  }
   function mark(page, why) {
     const b = $(`nav-${page}`);
     b.classList.toggle('flag', !!why);
@@ -875,7 +887,7 @@
           el('small', { textContent: `${j.next}${j.repeat ? ` · ↻ ${j.repeat}` : ''}` }),
           j.last ? el('small', { className: j.bad ? 'late' : '', textContent: j.last, title: j.last }) : null),
         el('span', { className: 'row-btns' },
-          link('Run now', () => act(`job:run:${j.id}`), { k: `job:run:${j.id}`, aria: `Run ${j.title} now` }),
+          DESKTOP_SETTINGS ? null : link('Run now', () => act(`job:run:${j.id}`), { k: `job:run:${j.id}`, aria: `Run ${j.title} now` }),
           link(j.paused ? 'Resume' : 'Pause', () => act(`job:${j.paused ? 'resume' : 'pause'}:${j.id}`), { k: `job:pause:${j.id}`, aria: `${j.paused ? 'Resume' : 'Pause'} ${j.title}` }),
           armed('Remove', 'Confirm', `job:remove:${j.id}`, `job:remove:${j.id}`, `Remove ${j.title}`))))) : el('p', { className: 'empty', textContent: 'No scheduled jobs yet.' }));
   }
@@ -904,7 +916,17 @@
   // What I may do, and when I start.
   function generalPage() {
     return [
-      group('General', 'What I may do, and when I start.', null,
+      group('General', DESKTOP_SETTINGS ? null : 'What I may do, and when I start.', null,
+        DESKTOP_SETTINGS && state.phoneView ? [
+          toggle('Phone View', null, state.phoneView.on, (e) => {
+            if (e.isTrusted) send({ type: 'phone_view', on: !state.phoneView.on });
+          }, 'phoneview', state.phoneView.saving),
+          state.phoneView.issue ? el('p', { className: 'empty', role: 'status', textContent: state.phoneView.issue }) : null,
+          state.phoneView.unsavedOptOut ? el('div', { className: 'links' },
+            link('Retry saving Off', (e) => { if (e.isTrusted) act('phoneview:retry-off'); }, { k: 'phoneview:retry-off', disabled: state.phoneView.saving })) : null,
+          state.phoneView.live ? el('div', { className: 'links' },
+            link('End Phone View', (e) => { if (e.isTrusted) act('phoneview:end'); }, { k: 'phoneview:end' })) : null,
+        ] : null,
         toggle('Sound effects', null, state.sound, () => act('sound'), 'sound'),
         state.notch != null ? group('Where I appear', 'Beside your cursor, or from the top of the screen.', null,
           picks('Where I appear', [['off', 'Beside the cursor'], ['drop', 'Capsule'], ...(state.notchReal ? [['spread', 'Notch']] : [])], state.notch, (x) => act(`notch_${x}`), 'notch',
@@ -928,7 +950,7 @@
     const clap = CLAP.reduce((best, [v]) => (Math.abs(+v - (h.clap ?? 0.5)) < Math.abs(+best - (h.clap ?? 0.5)) ? v : best), '0.5');
     return [
       group('Agent', 'Asleep after 5 minutes without talk. A double clap or the wake phrase wakes it. The sleep word and the other triggers are on the Listening page.', null,
-        el('div', { className: 'setting' },
+        DESKTOP_SETTINGS ? null : el('div', { className: 'setting' },
           el('span', {}, h.asleep ? 'Asleep' : 'Listening'),
           h.asleep ? btn('Wake', () => act('power:wake'), { kind: 'primary', k: 'power:wake' }) : btn('Sleep', () => act('power:sleep'), { k: 'power:sleep' })),
         toggle('Detached orb', 'Off: the orb lives in the Hydra window, and the menu bar icon shows its state while that window is hidden. On: it floats on the desktop, bottom right.', h.detached, () => act(h.detached ? 'orb:attach' : 'orb:detach'), 'orbmode'),
@@ -948,10 +970,10 @@
           el('span', { className: 'val', textContent: h.olderData })) : null,
         el('div', { className: 'setting' },
           el('span', {}, 'Address', info(h.url || 'Not set')),
-          el('span', { className: 'row-btns' }, el('span', { className: 'val', textContent: h.url ? h.url.replace(/^https:\/\//, '') : 'Not set' }), link(h.url ? 'Change' : 'Add', () => act('hydra_url', true), { k: 'hydra_url', aria: 'Set the Hydra address' }))),
+          el('span', { className: 'row-btns' }, el('span', { className: 'val', textContent: h.url ? h.url.replace(/^https:\/\//, '') : 'Not set' }), link(h.url ? 'Change' : 'Add', () => act('hydra_url', !DESKTOP_SETTINGS), { k: 'hydra_url', aria: 'Set the Hydra address' }))),
         el('div', { className: 'setting' },
           el('span', {}, 'Device key', info(`Kept in ${where()}.`)),
-          el('span', { className: 'row-btns' }, el('span', { className: 'val', textContent: h.link === 'ready' ? 'Saved' : 'Not set' }), link(h.link === 'ready' ? 'Change' : 'Add', () => act('hydra_key', true), { k: 'hydra_key', aria: 'Set the Hydra device key' }))),
+          el('span', { className: 'row-btns' }, el('span', { className: 'val', textContent: h.link === 'ready' ? 'Saved' : 'Not set' }), link(h.link === 'ready' ? 'Change' : 'Add', () => act('hydra_key', !DESKTOP_SETTINGS), { k: 'hydra_key', aria: 'Set the Hydra device key' }))),
         el('div', { className: 'setting' },
           el('span', {}, 'Sign-in link', info("Hydra's email sign-in link opens in your browser. Paste it here to sign in the Hydra window.")),
           link('Paste', () => act('signin_link', true), { k: 'signin_link', aria: 'Paste a Hydra sign-in link' })),
@@ -1015,7 +1037,8 @@
       for (const n of pane.children) { n.style.setProperty('--i', Math.min(i++, 10)); for (const li of n.querySelectorAll('.list > li')) li.style.setProperty('--i', Math.min(i++, 10)); }
       clearTimeout(render.t); render.t = setTimeout(() => pane.classList.remove('enter'), 600);
     }
-    if (keep) (document.querySelector(`.pane [data-k="${CSS.escape(keep)}"]`) ?? document.getElementById(keep))?.focus();
+    if (keep) (document.querySelector(`.pane [data-k="${CSS.escape(keep)}"]`) ?? document.getElementById(keep)
+      ?? (['phoneview:end', 'phoneview:retry-off'].includes(keep) ? pane.querySelector('[data-k="phoneview"]') : null))?.focus();
     meterWanted(tab === 'hydra' && !!state.voice?.mac);
   }
   // The live clap level runs only while the Agent page shows.
@@ -1038,7 +1061,11 @@
     closeAsk(null, false);
     askHeld = null;
     const question = m.prompt || m.placeholder || '';
-    const answer = (text) => { const id = m.id; closeAsk(id, true); send({ type: 'answer', id, text }); };
+    const answer = (text) => {
+      const id = m.id;
+      if (!DESKTOP_SETTINGS) closeAsk(id, true);
+      send({ type: DESKTOP_SETTINGS ? 'settings_answer' : 'answer', id, text });
+    };
     const choices = Array.isArray(m.choices) && m.choices.length ? m.choices.map(String) : null;
     const input = choices ? null : el('input', { type: m.mask ? 'password' : 'text', value: m.value || '', placeholder: m.prompt ? (m.placeholder || '') : '', 'aria-label': question, autocomplete: 'off', spellcheck: false, maxLength: 2000,
       on: { keydown: (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); answer(input.value); } else if (e.key === 'Escape') { e.stopPropagation(); answer(null); } } } });
@@ -1076,17 +1103,17 @@
   }
 
   // ---------------------------------------------------------------- sidebar and keys
-  const TABS = Object.keys(PANES);
+  const TABS = Object.keys(PANES).filter((t) => !DESKTOP_SETTINGS || (t !== 'home' && t !== 'memory'));
   const navi = (t) => $(`nav-${t}`);
   function show(name, focus = false) {
     // Pages that became Abilities tabs (and Memory's old Skills tab) open that tab.
     if (ABILITY_TABS.some(([id]) => id === name)) { ui.tabs.abilities = name; name = 'abilities'; }
-    if (!PANES[name]) name = name === 'settings' ? 'model' : 'home';
+    if (!TABS.includes(name)) name = DESKTOP_SETTINGS ? 'general' : name === 'settings' ? 'model' : 'home';
     const changed = name !== tab;
     if (!changed && !focus) return;
     tab = name;
     disarm(); ui.key = null; ui.rec = null;
-    for (const t of TABS) {
+    for (const t of Object.keys(PANES)) {
       if (t === name) navi(t).setAttribute('aria-current', 'page'); else navi(t).removeAttribute('aria-current');
       $(`pane-${t}`).hidden = t !== name;
     }
@@ -1098,6 +1125,7 @@
   }
   document.querySelector('.side').addEventListener('animationend', (e) => e.target.classList.remove('ping'));
   for (const t of TABS) navi(t).addEventListener('click', () => show(t));
+  if (DESKTOP_SETTINGS) for (const t of ['home', 'memory']) navi(t).closest('li').hidden = true;
   // Up and down walk the sidebar (Home and End jump to its ends); Tab goes on into the page.
   document.querySelector('.side').addEventListener('keydown', (e) => {
     const i = TABS.indexOf(e.target.dataset?.page);
@@ -1182,11 +1210,17 @@
   }, true);
 
   window.__panel = (m) => {
+    if (DESKTOP_SETTINGS && (m.kind === 'ask' || m.kind === 'cancel_ask')) return;
+    if (DESKTOP_SETTINGS && m.kind === 'settings_restarting') { requestSettings(false); return; }
+    if (DESKTOP_SETTINGS && m.kind === 'edit_setting') { askSheet(m); return; }
+    if (DESKTOP_SETTINGS && m.kind === 'dismiss_setting') { closeAsk(m.id, true); return; }
     if (m.kind === 'state') {
       const first = !state; state = m.state;
+      clearTimeout(loadTimer);
+      if (DESKTOP_SETTINGS && first) for (const t of TABS) navi(t).disabled = false;
       if (ui.arm && !document.querySelector(`[data-k="${CSS.escape(ui.arm)}"]`)) ui.arm = null;
       render(null, first);
-      if (m.state.tab) show(m.state.tab, true); // opened for a reason (asked with nothing signed in: the Model page)
+      if (!DESKTOP_SETTINGS && m.state.tab) show(m.state.tab, true); // opened for a reason (asked with nothing signed in: the Model page)
     }
     else if (m.kind === 'note') note(m.text, m.bad, m.copy);
     else if (m.kind === 'ask') askSheet(m);
@@ -1198,7 +1232,26 @@
       note(m.ok ? 'Copied. Paste it into a new custom shortcut.' : "Couldn't copy it. Select the command and copy it instead.", !m.ok);
     }
   };
-  send({ type: 'panel_open' });
+  let loadTimer;
+  function requestSettings(sendRequest = true) {
+    state = null;
+    closeAsk(null, false);
+    show('general');
+    for (const t of TABS) navi(t).disabled = true;
+    const pane = $('pane-general');
+    pane.replaceChildren(el('p', { className: 'empty', role: 'status', textContent: 'Loading…' }));
+    if (sendRequest) send({ type: 'panel_open' });
+    clearTimeout(loadTimer);
+    loadTimer = setTimeout(() => {
+      if (state) return;
+      pane.replaceChildren(el('p', { className: 'empty', role: 'alert', textContent: 'Desktop Settings unavailable.' }),
+        el('div', { className: 'links' }, btn('Try again', () => requestSettings())));
+    }, 5000);
+  }
+  if (DESKTOP_SETTINGS) {
+    closeB.focus();
+    requestSettings();
+  } else send({ type: 'panel_open' });
   // The first show: the window was made hidden, so the switch-on is played here (main.rs's call may land
   // before this script has run).
   window.__panelOpen();
@@ -1311,13 +1364,29 @@
     if (q.get('v')) s.version = q.get('v');
     if (q.get('from')) s.whatsNewFrom = q.get('from');
     if (q.get('tab')) setTimeout(() => { if (q.get('mtab')) ui.mtab = q.get('mtab'); if (q.get('atab')) ui.tabs.abilities = q.get('atab'); if (q.get('ltab')) ui.tabs.listening = q.get('ltab'); show(q.get('tab')); }, 0);
-    setTimeout(() => window.__panel({ kind: 'state', state: s }), 0);
+    if (DESKTOP_SETTINGS && !q.has('phone-unavailable')) s.phoneView = {
+      on: q.has('phone-on'), live: q.has('phone-live'), saving: q.has('phone-saving'),
+      unsavedOptOut: q.has('phone-warning'),
+      issue: q.has('phone-warning') ? 'Phone View is off for this session. Hydra could not save the opt-out.'
+        : q.has('phone-marker-warning') ? 'Phone View is off. Hydra could not update the settings file.' : null,
+    };
+    if (!DESKTOP_SETTINGS || !q.has('settings-error')) setTimeout(() => window.__panel({ kind: 'state', state: s }), Number(q.get('settings-delay') ?? 0));
     return async (cmd, args) => {
-      if (cmd !== 'sidecar_send') return null;
+      if (cmd !== 'sidecar_send' && cmd !== 'desktop_settings_event') return null;
       console.log('[preview] would send', JSON.stringify(args.msg));
       // A look change comes back as new state, as from the sidecar, so the Roamie's reaction can be seen.
       if (args.msg?.type === 'copy_problem') setTimeout(() => window.__panel({ kind: 'copied', which: 'problem', ok: q.get('copy') !== 'fail' }), 150);
       const id = args.msg?.id ?? '';
+      if (args.msg?.type === 'phone_view' && s.phoneView) { s.phoneView.on = args.msg.on; if (!s.phoneView.on) s.phoneView.live = false; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id === 'phoneview:end' && s.phoneView) { s.phoneView.live = false; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
+      if (id === 'phoneview:retry-off' && s.phoneView?.unsavedOptOut) {
+        s.phoneView.saving = true;
+        window.__panel({ kind: 'state', state: s });
+        setTimeout(() => {
+          Object.assign(s.phoneView, { saving: false, issue: null, unsavedOptOut: false });
+          window.__panel({ kind: 'state', state: s });
+        }, 300);
+      }
       if (id.startsWith('size:')) { s.size = id.slice(5); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('tts:')) { s.tts = id.slice(4); s.studio = s.tts === 'voicestudio' ? STUDIO[q.get('studio')] ?? STUDIO.on : null; setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }
       if (id.startsWith('studiovoice:') && s.studio) { s.studio.voice = id.slice(12) === 'default' ? null : id.slice(12); setTimeout(() => window.__panel({ kind: 'state', state: s }), 120); }

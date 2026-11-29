@@ -68,6 +68,7 @@ html, body { height: 100%; background: transparent; }
 .head-quit { flex: none; margin-inline-start: auto; font-size: var(--t-small); color: var(--ink-3); }
 .head-close { flex: none; margin-inline-start: 0; }
 .head-close svg { display: block; }
+.in-window .head-close { margin-inline-start: auto; }
 
 /* ---------- look tiles: each look, live ---------- */
 .looks { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }

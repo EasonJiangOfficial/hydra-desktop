@@ -15,6 +15,10 @@ mod playback;
 #[path = "notification_sound.rs"]
 pub(crate) mod notification_sound;
 
+#[cfg(target_os = "macos")]
+#[path = "desktop_settings.rs"]
+pub(crate) mod desktop_settings;
+
 pub const MAIN_LABEL: &str = "main";
 pub const HYDRA_ORIGIN: &str = "https://hydra-olive-one.vercel.app";
 pub const AUTH_ORIGIN: &str = "https://vtspmnippnixoqtomfxi.supabase.co";
@@ -82,7 +86,11 @@ pub fn bridge_token() -> &'static str {
 /// What a bridge call does: tell the sidecar something, open a link in the default browser, or (version 3, answered
 /// through the push channel with the call's id) report setup or ask macOS for a permission.
 #[derive(Debug, PartialEq)]
-pub enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64 } }
+pub enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64 }, OpenDesktopSettings }
+
+pub(super) fn is_settings_page(url: &Url) -> bool {
+    is_hydra(url) && matches!(url.path(), "/settings" | "/settings/")
+}
 
 /// A call's request id (the page's counter, 1 to 9 digits), or None.
 pub fn call_id(url: &Url) -> Option<u32> {
@@ -141,6 +149,9 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
             }
             Some(BridgeAct::TestNotificationSound { id, deadline_ms: deadline.parse().ok()? })
         }
+        "desktop-settings" if url.path().is_empty() && url.fragment().is_none()
+            && url.username().is_empty() && url.password().is_none() && url.port().is_none()
+            && url.query_pairs().count() == 2 && id().is_some_and(|n| n > 0) => Some(BridgeAct::OpenDesktopSettings),
         // W5 contract 1: the owner changed the agent settings in this window; the Mac reads them again now.
         "settings" => Some(BridgeAct::Sidecar(json!({ "type": "hydra_settings_changed" }))),
         "wake" => Some(BridgeAct::Sidecar(json!({ "type": "agent_power", "on": true, "from": "web" }))),
@@ -176,12 +187,20 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
 pub fn bridge_js(token: &str) -> String {
     BRIDGE_JS.replace("__HYDRA_TOKEN__", token)
         .replace("__HYDRA_NOTIFICATION_WINDOW_MS__", &NOTIFICATION_TEST_WINDOW_MS.to_string())
+        .replace("__HYDRA_DESKTOP_SETTINGS__", if cfg!(target_os = "macos") { "true" } else { "false" })
 }
 const BRIDGE_JS: &str = r#"(() => {
   if (location.origin !== 'https://hydra-olive-one.vercel.app' || window.hydraDesktop || window.top !== window) return;
   const T = '__HYDRA_TOKEN__';
   let snap = { state: 'Asleep', wake: 'off', micLevel: 0, outputLevel: 0, detached: false, muted: false, paused: false, reply: null, heard: null, ui: null };
   let notificationSoundClick = null;
+  const hasDesktopSettings = __HYDRA_DESKTOP_SETTINGS__;
+  let settingsFocus = null;
+  Object.defineProperty(window, '__hydraDesktopSettingsClosed', { value: () => {
+    const prior = settingsFocus;
+    settingsFocus = null;
+    if (prior?.isConnected) prior.focus({ preventScroll: true });
+  } });
   const subs = new Set(), waiting = new Map();
   // Request ids start at a random point on each page load, so an answer meant for the page before a reload never
   // resolves a call on this one (they stay 9 digits, as the app checks).
@@ -224,6 +243,7 @@ const BRIDGE_JS: &str = r#"(() => {
   });
   Object.defineProperty(window, 'hydraDesktop', { value: Object.freeze({
     version: 3,
+    desktopSettings: hasDesktopSettings,
     get state() { return snap.state; },
     get detached() { return snap.detached; },
     get micLevel() { return snap.micLevel; },
@@ -277,6 +297,16 @@ const BRIDGE_JS: &str = r#"(() => {
       ? { event: e, deadline: Date.now() + __HYDRA_NOTIFICATION_WINDOW_MS__ }
       : null;
     if (!e.isTrusted || e.defaultPrevented || e.button !== 0) return;
+    if (hasDesktopSettings && /^\/settings\/?$/.test(location.pathname)) {
+      const button = e.target?.closest?.('button[data-hydra-desktop-settings]:enabled');
+      if (button) {
+        e.preventDefault();
+        const prior = document.activeElement;
+        settingsFocus ??= prior && prior !== document.body && prior !== document.documentElement ? prior : button;
+        call('desktop-settings');
+        return;
+      }
+    }
     const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
     if (!a) return;
     let u; try { u = new URL(a.href, location.href); } catch { return; }
@@ -312,7 +342,8 @@ pub fn open_main(app: &AppHandle) {
             Nav::Allow => true,
             Nav::Bridge(_) => {
                 // Only while the window shows Hydra itself, and only with the main frame's secret.
-                let on_hydra = nav_app.get_webview_window(MAIN_LABEL).and_then(|w| w.url().ok()).is_some_and(|u| is_hydra(&u));
+                let current = nav_app.get_webview_window(MAIN_LABEL).and_then(|w| w.url().ok());
+                let on_hydra = current.as_ref().is_some_and(is_hydra);
                 match bridge_action(url, bridge_token(), on_hydra) {
                     Some(BridgeAct::Sidecar(msg)) => crate::to_sidecar(&nav_app, &msg),
                     Some(BridgeAct::Open(link)) => open_in_browser(&link),
@@ -322,6 +353,9 @@ pub fn open_main(app: &AppHandle) {
                     Some(BridgeAct::TestNotificationSound { id, deadline_ms }) => notification_sound::request(&nav_app, id, deadline_ms),
                     #[cfg(not(target_os = "macos"))]
                     Some(BridgeAct::TestNotificationSound { id, .. }) => answer(&nav_app, id, json!({ "status": "unavailable" })),
+                    #[cfg(target_os = "macos")]
+                    Some(BridgeAct::OpenDesktopSettings) if current.as_ref().is_some_and(is_settings_page) => desktop_settings::open(&nav_app),
+                    Some(BridgeAct::OpenDesktopSettings) => {}
                     None => {}
                 }
                 // Tell the page this call was caught, so its queue sends the next one (a navigation sent before the
@@ -351,6 +385,8 @@ pub fn open_main(app: &AppHandle) {
             w.on_window_event(move |e| {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = e {
                     api.prevent_close();
+                    #[cfg(target_os = "macos")]
+                    desktop_settings::close(w2.app_handle());
                     let _ = w2.hide();
                 }
             });
@@ -554,6 +590,29 @@ mod tests {
         }
         assert_eq!(bridge_token().len(), 32);
         assert_eq!(bridge_token(), bridge_token(), "one secret per launch");
+    }
+
+    #[test]
+    fn desktop_settings_open_is_argument_free_and_only_for_hydra_settings() {
+        let token = "test-bridge-token";
+        let current = |url: &str| is_settings_page(&Url::parse(url).unwrap());
+        let call = |query: &str, on_hydra| {
+            let url = Url::parse(&format!("hydra-desktop://desktop-settings{query}")).unwrap();
+            bridge_action(&url, token, on_hydra)
+        };
+        assert!(current("https://hydra-olive-one.vercel.app/settings"));
+        assert!(current("https://hydra-olive-one.vercel.app/settings/?scope=ugc"));
+        for url in ["https://hydra-olive-one.vercel.app/login", "https://hydra-olive-one.vercel.app/settings/other",
+                   "https://example.com/settings", "https://hydra-olive-one.vercel.app:8443/settings"] {
+            assert!(!current(url), "{url}");
+        }
+        assert_eq!(call("?t=test-bridge-token&id=1", true), Some(BridgeAct::OpenDesktopSettings));
+        assert_eq!(call("?t=test-bridge-token&id=1", false), None);
+        for query in ["?t=wrong&id=1", "?t=test-bridge-token", "?t=test-bridge-token&id=0", "?t=test-bridge-token&id=1#other",
+                      "?t=test-bridge-token&id=1&on=1", "/other?t=test-bridge-token&id=1", "?t=test-bridge-token&t=test-bridge-token"] {
+            assert_eq!(call(query, true), None, "{query}");
+        }
+        assert!(clean_push(&json!({ "desktopSettings": { "phoneView": true, "providerKey": "fixture" } })).is_none());
     }
     fn url_escape(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
 

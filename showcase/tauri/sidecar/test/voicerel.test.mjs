@@ -113,7 +113,8 @@ const res = (status, body) => ({ status, ok: status >= 200 && status < 300, head
   assert.match(helper, /case "clap_calibrate": DispatchQueue\.main\.async \{ voice\.calibrateClaps\(\) \}/);
   assert.match(voice, /Some\("clap_calibrated"\) \| Some\("clap_level"\) => \{/);
   assert.match(side, /m\.type === 'voice_clap_calibrated'\) \{\n    if \(m\.ok && Number\.isFinite\(m\.peakDb\) && Number\.isFinite\(m\.riseDb\)\) \{\n      config\.clapCalibration = /);
-  assert.match(side, /m\.type === 'voice_clap_level' && panelOpen\) send\(\{ type: 'panel', msg: \{ kind: 'clap_level'/);
+  assert.match(side, /m\.type === 'voice_clap_level'\) panelNotice\(\{ kind: 'clap_level'/);
+  assert.match(side, /function panelNotice\(msg\) \{\n  if \(panelOpen\) send\(\{ type: 'panel', msg \}\);\n  if \(desktopSettingsOpen\) send\(\{ type: 'desktop_settings', msg \}\);/);
   assert.match(panel, /function meterWanted\(on\) \{ if \(on !== !!ui\.meter\) \{ ui\.meter = on; act\(on \? 'clapmeter:on' : 'clapmeter:off'\); \} \}/, 'the meter runs only while the Agent page shows');
   assert.match(panel, /el\('div', \{ className: 'clapmeter', id: 'clapmeter', role: 'meter'/);
   // Custom controls only: the panel draws its own (no checkbox, radio or range of the system's own look).

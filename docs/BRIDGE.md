@@ -36,6 +36,7 @@ interface HydraDesktopState {
 }
 interface HydraDesktop {
   version: 3;
+  readonly desktopSettings?: boolean; // available on Mac builds with the bundled This Mac sheet
   readonly state: HydraDesktopState['state'];
   readonly micLevel: number;
   readonly outputLevel: number;
@@ -104,6 +105,16 @@ completed successfully. `muted` means the local settings silence it. If the meth
 `unavailable`, the Mac could not play the bell through this bridge. The queue, local settings check, and playback
 share a five-second window from the click. The caller requests a silent test push to
 avoid a second chime and handles notification delivery separately.
+
+On `/settings`, render the `button[data-hydra-desktop-settings]` only when `window.hydraDesktop.desktopSettings === true`.
+A trusted activation opens the bundled This Mac sheet attached to the main macOS window. Closing it returns focus to
+the Settings page. The hosted page gets no commands, settings values, credentials or Phone View status from the sheet.
+
+Phone View uses the same Mac preference for the sheet and the tray. Turning it off stops the current view before
+saving. A local revocation marker can keep it off if the settings file is read-only. Starting from a saved opt-in
+requires an intact primary settings file, no revocation marker, and a successful write and readback. When neither
+location can be written, both local controls show that the opt-out was not saved and offer Retry saving Off. If both
+locations are repaired after Hydra closes, it cannot recover a revocation that had nowhere to be recorded.
 
 The embedded Chat composer may call `beginChatTurn()` when it sends a request and `endChatTurn(id)` when the stream
 settles. The marker carries only a page request ID. A start wakes the idle orb silently and holds idle sleep until the
