@@ -134,10 +134,11 @@ export function createWindowSequence() {
   };
 }
 
-function textOf(res, handled = new Set(), sequence) {
+function textOf(res, handled = new Set(), sequence, skipShow = false) {
   if (!Array.isArray(res?.content)) return '';
   return res.content.filter((c) => c?.type === 'text' && typeof c.text === 'string').filter(({ text }) => {
     if (!text.startsWith('show: ')) return true;
+    if (skipShow) return false;
     // Legacy show can only repeat an undelivered action the old window interprets as intended.
     try {
       const action = toUiAction(JSON.parse(text.slice(6)));
@@ -272,9 +273,11 @@ export function createHydraTools({ api, log = () => {}, windowUi = false }) {
           const sequence = windowSequence?.() ?? defaultSequence;
           const meta = { ...(origin && { [ROUTINE_CALL_META]: origin }), ...(presentation?.page && { [MOVIE_PAGE_META]: presentation.page.path }),
             ...(layoutCall && { [LAYOUT_TURN_META]: layoutCall.claim }) };
+          let delivery;
           let sentUi = false;
           const call = (args) => {
-            sentUi = !plays && negotiated && acceptsWindowUi();
+            if (!plays) delivery ??= onUi?.captureDelivery?.();
+            sentUi = !plays && negotiated && acceptsWindowUi() && (!delivery || (delivery.start !== null && delivery.isCurrent()));
             return mcpCall(api, 'tools/call', {
               name: t.name, arguments: args, ...(Object.keys(meta).length && { _meta: meta }),
             }, signal, { ui: sentUi, pairBinding, ...(requestContext && { toolTurn }) });
@@ -332,7 +335,7 @@ export function createHydraTools({ api, log = () => {}, windowUi = false }) {
           const actions = res?.structuredContent?.ui;
           if (forwardUi && Array.isArray(actions) && !needsApproval(res)) {
             for (const raw of actions.slice(0, LIMITS.batch)) {
-              if (signal?.aborted) break;
+              if (signal?.aborted || (delivery && !delivery.isCurrent())) break;
               const action = toUiAction(raw);
               if (!action) continue;
               if (requiresWindowUi(action) && !(sentUi && acceptsWindowUi())) {
@@ -345,7 +348,7 @@ export function createHydraTools({ api, log = () => {}, windowUi = false }) {
               }
               // A failed window push must never make a completed write appear safe to retry.
               try {
-                if ((await onUi(action, sequence)) === false) sequence.missed(action);
+                if ((await onUi(action, sequence, delivery)) === false) sequence.missed(action);
                 else {
                   sequence.sent(action);
                   handled.add(JSON.stringify(action));
@@ -356,7 +359,7 @@ export function createHydraTools({ api, log = () => {}, windowUi = false }) {
               }
             }
           }
-          return textOf(res, handled, sequence) || 'Done.';
+          return textOf(res, handled, sequence, delivery && !delivery.isCurrent()) || 'Done.';
         },
       }));
     },
@@ -437,7 +440,8 @@ export function showTool({ onUi, windowSequence }) {
       if (!action || requiresWindowUi(action)) throw new Error('That is not something the Hydra window can show. navigate needs a path starting with / (no spaces), openPanel a param and an id of letters, digits, _ or -, setScope all or an entity slug (lowercase letters, digits and -), highlight a selector up to 200 characters.');
       const sequence = windowSequence?.();
       if (sequence?.blocksRelative(action)) throw new Error('Navigate to the page before applying this window action.');
-      if ((await onUi(action, sequence)) !== false) sequence?.sent(action);
+      if ((await onUi(action, sequence)) === false) throw new Error('Hydra could not show that in the current window.');
+      sequence?.sent(action);
       return 'Shown.';
     },
   };

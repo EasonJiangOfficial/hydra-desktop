@@ -17,7 +17,7 @@ function startBridge({ origin = ORIGIN, pathname = '/money/transactions', isTop 
   const location = { origin, pathname, href: origin + pathname + '?private=1#ignore' };
   window.top = isTop ? window : {};
   runInNewContext(injected, {
-    window, location, crypto: { randomUUID: () => documentId },
+    URL, window, location, crypto: { randomUUID: () => documentId },
     document: { addEventListener() {} }, CustomEvent: class {},
     setTimeout() { return 1; }, clearTimeout() {},
   });
@@ -63,7 +63,7 @@ test('soft navigation and its relative steps carry the same binding while refres
   for (const action of [soft, refresh, ...dependent]) push(action, seq);
   const uiFence = { path: '/notes', documentId: DOC, anchor: 1000 };
   assert.deepEqual(events, [
-    'show', { ui: { ...soft, at: 1000 }, uiFence }, { ui: { ...refresh, at: 1001 } },
+    'show', { ui: { ...soft, at: 1000 }, uiFence }, { ui: { ...refresh, at: 1001 }, uiFence: { path: '/notes', documentId: DOC } },
     ...dependent.map((action, i) => ({ ui: { ...action, at: 1002 + i }, uiFence })),
   ]);
   page.report('/computer', true, REPLACEMENT);
@@ -162,7 +162,7 @@ test('an old or newly capable replacement drops a queued soft navigation and its
   window.__hydraDesktopPush({ ...panel, reply: { id: 'synthetic', text: 'Saved.', final: true } }, false, fence);
   assert.equal(window.hydraDesktop.snapshot().reply.text, 'Saved.');
   assert.deepEqual(applied, []);
-  window.__hydraDesktopPush({ ui: { kind: 'refresh', at: 103 } }, true, null);
+  window.__hydraDesktopPush({ ui: { kind: 'refresh', at: 103 } }, true, { documentId: REPLACEMENT, path: '/computer' });
   window.__hydraDesktopPush({ ui: { kind: 'navigate', href: '/notes', at: 104 } }, false, null);
   assert.deepEqual(applied, ['refresh', 'navigate']);
 });
@@ -193,4 +193,43 @@ test('only the admitting route and subscriber can consume a soft navigation chai
   subscribe();
   window.__hydraDesktopPush(panel, false, fence);
   assert.deepEqual(applied, ['navigate', 'openPanel']);
+});
+
+test('a dispatch target fences refresh and legacy UI by the live document and route', () => {
+  const { window, location, subscribe } = startBridge({ pathname: '/planning' });
+  const applied = [];
+  subscribe(({ ui }) => { if (ui) applied.push(ui.kind); });
+  window.hydraDesktop.page('/planning', 1);
+  const fence = { path: '/planning', documentId: DOC };
+  window.__hydraDesktopPush({ ui: { kind: 'refresh', at: 201 } }, true, fence);
+  assert.deepEqual(applied, ['refresh']);
+
+  location.pathname = '/notes';
+  window.__hydraDesktopPush({ ui: { kind: 'highlight', selector: '#task', at: 202 } }, false, fence);
+  assert.deepEqual(applied, ['refresh'], 'the pathname is checked at delivery even before the next report');
+  location.pathname = '/planning';
+  window.__hydraDesktopPush({ ui: { kind: 'openPanel', param: 'event', value: 'item', at: 203 } }, true, fence);
+  assert.deepEqual(applied, ['refresh', 'openPanel']);
+
+  const replacement = startBridge({ pathname: '/planning', documentId: REPLACEMENT });
+  replacement.subscribe(({ ui }) => { if (ui) applied.push(ui.kind); });
+  replacement.window.hydraDesktop.page('/planning', 1);
+  replacement.window.__hydraDesktopPush({ ui: { kind: 'refresh', at: 204 } }, true, fence);
+  replacement.window.__hydraDesktopPush({ ui: { kind: 'navigate', href: '/notes', at: 205 } }, false);
+  assert.deepEqual(applied, ['refresh', 'openPanel', 'navigate'], 'legacy navigation stays available');
+});
+
+test('a soft navigation can refresh its own destination and loses its anchor on an unrelated route', () => {
+  const { window, location, subscribe } = startBridge({ pathname: '/planning' });
+  const applied = [];
+  subscribe(({ ui }) => { if (ui) applied.push(ui.kind); });
+  window.hydraDesktop.page('/planning', 1);
+  const fence = { path: '/planning', documentId: DOC, anchor: 301 };
+  window.__hydraDesktopPush({ ui: { kind: 'navigate', soft: true, href: '/notes', at: 301 } }, true, fence);
+  location.pathname = '/notes';
+  window.__hydraDesktopPush({ ui: { kind: 'refresh', at: 302 } }, true, fence);
+  assert.deepEqual(applied, ['navigate', 'refresh']);
+  location.pathname = '/computer';
+  window.__hydraDesktopPush({ ui: { kind: 'openPanel', param: 'note', value: 'item', at: 303 } }, false, fence);
+  assert.deepEqual(applied, ['navigate', 'refresh']);
 });

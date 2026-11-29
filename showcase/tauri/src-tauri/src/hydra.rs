@@ -329,7 +329,7 @@ const BRIDGE_JS: &str = r#"(() => {
       if (path === '' || (typeof path === 'string' && path.length <= 500 && path === location.pathname)) {
         windowUi = windowUiVersion === 1 && documentId !== null;
         reportedPath = windowUi ? path : '';
-        if (!reportedPath) softAnchor = null;
+        if (!reportedPath || (softAnchor && !softAnchor.paths.includes(reportedPath))) softAnchor = null;
         call('page', '&path=' + encodeURIComponent(path) + (windowUi ? '&ui=1&doc=' + documentId : ''));
       }
     },
@@ -340,15 +340,16 @@ const BRIDGE_JS: &str = r#"(() => {
     if (m?.ui) {
       const soft = m.ui.kind === 'navigate' && m.ui.soft === true;
       const activeDocument = windowUi && subs.size && fence?.documentId === documentId;
-      const matchesAnchor = soft
-        ? fence?.anchor === m.ui.at && fence?.path === reportedPath && reportedPath === location.pathname
-        : fence?.anchor === softAnchor;
-      if ((requiresWindowUi && !windowUi) || ((soft || fence) && !(activeDocument && matchesAnchor))) {
+      const sameRoute = fence?.path === reportedPath && reportedPath === location.pathname;
+      const matchingFence = soft ? sameRoute && fence?.anchor === m.ui.at
+        : fence?.anchor === undefined ? sameRoute
+        : fence.anchor === softAnchor?.at && softAnchor.paths.includes(location.pathname);
+      if ((soft || requiresWindowUi || fence) && !(activeDocument && matchingFence)) {
         m = { ...m };
         delete m.ui;
         if (!Object.keys(m).length) return;
       } else if (m.ui.kind === 'navigate') {
-        softAnchor = soft ? fence.anchor : null;
+        softAnchor = soft ? { at: fence.anchor, paths: [fence.path, new URL(m.ui.href, location.origin).pathname] } : null;
       }
     }
     const update = { ...snap, ...m };
@@ -724,14 +725,19 @@ fn requires_window_ui(action: &Value) -> bool {
 
 fn clean_ui_fence(msg: &Value, action: &Value) -> Option<Value> {
     let fence = msg.get("uiFence")?.as_object()?;
-    if fence.len() != 3 { return None; }
     let id = fence.get("documentId")?.as_str().filter(|id| valid_document_id(id))?;
     let path = fence.get("path")?.as_str().filter(|path| is_report_path(path) && is_internal_href(path))?;
-    let anchor = fence.get("anchor")?.as_u64().filter(|n| (1..=9_007_199_254_740_991).contains(n))?;
-    let stamp = action.get("at")?.as_u64()?;
-    match action.get("kind").and_then(Value::as_str) {
-        Some("navigate") if action.get("soft") == Some(&Value::Bool(true)) && stamp == anchor => {}
-        Some("openPanel" | "setScope" | "highlight") if stamp > anchor => {}
+    let stamp = action.get("at")?.as_u64().filter(|n| (1..=9_007_199_254_740_991).contains(n))?;
+    let kind = action.get("kind").and_then(Value::as_str);
+    let soft = kind == Some("navigate") && action.get("soft") == Some(&Value::Bool(true));
+    let Some(anchor) = fence.get("anchor") else {
+        return (fence.len() == 2 && !soft).then(|| json!({ "documentId": id, "path": path }));
+    };
+    if fence.len() != 3 { return None; }
+    let anchor = anchor.as_u64().filter(|n| (1..=9_007_199_254_740_991).contains(n))?;
+    match kind {
+        Some("navigate") if soft && stamp == anchor => {}
+        Some("openPanel" | "setScope" | "highlight" | "refresh") if stamp > anchor => {}
         _ => return None,
     }
     Some(json!({ "documentId": id, "path": path, "anchor": anchor }))
@@ -746,7 +752,7 @@ pub fn push(app: &AppHandle, msg: &Value) {
     // A document can be replaced between validation in the sidecar and delivery here.
     let mut fence = Value::Null;
     if let Some(action) = out.get("ui") {
-        if msg.get("uiFence").is_some() || action.get("soft") == Some(&Value::Bool(true)) {
+        if msg.get("uiFence").is_some() || requires_window_ui(action) {
             if let Some(binding) = clean_ui_fence(msg, action) {
                 fence = binding;
             } else if let Some(fields) = out.as_object_mut() {
@@ -1257,18 +1263,19 @@ mod tests {
     }
 
     #[test]
-    fn soft_navigation_fence_only_binds_its_own_later_relative_actions() {
+    fn soft_navigation_fence_binds_its_own_later_relative_actions_and_refresh() {
         let valid = json!({ "documentId": "cb5b14359db84cc281f898bb18840da1", "path": "/planning", "anchor": 1 });
         let msg = json!({ "uiFence": valid });
         let soft = json!({ "kind": "navigate", "href": "/planning", "soft": true, "at": 1 });
         let relative = json!({ "kind": "openPanel", "param": "note", "value": "one", "at": 2 });
         assert_eq!(clean_ui_fence(&msg, &soft), Some(valid.clone()));
         assert_eq!(clean_ui_fence(&msg, &relative), Some(valid.clone()));
+        assert_eq!(clean_ui_fence(&msg, &json!({ "kind": "refresh", "at": 2 })), Some(valid.clone()));
         for action in [
             json!({ "kind": "navigate", "href": "/planning", "soft": true, "at": 2 }),
             json!({ "kind": "openPanel", "param": "note", "value": "one", "at": 1 }),
             json!({ "kind": "navigate", "href": "/planning", "at": 2 }),
-            json!({ "kind": "refresh", "at": 2 }),
+            json!({ "kind": "refresh", "at": 1 }),
         ] {
             assert_eq!(clean_ui_fence(&msg, &action), None);
         }
@@ -1278,6 +1285,33 @@ mod tests {
             assert_eq!(clean_ui_fence(&json!({ "uiFence": invalid }), &soft), None);
         }
         assert_eq!(clean_ui_fence(&json!({}), &soft), None);
+    }
+
+    #[test]
+    fn dispatch_fence_validates_document_path_and_stamp_without_a_soft_anchor() {
+        let valid = json!({ "documentId": "cb5b14359db84cc281f898bb18840da1", "path": "/planning" });
+        let msg = json!({ "uiFence": valid });
+        for action in [
+            json!({ "kind": "refresh", "at": 2 }),
+            json!({ "kind": "navigate", "href": "/notes", "at": 2 }),
+            json!({ "kind": "openPanel", "param": "event", "value": "one", "at": 2 }),
+        ] {
+            assert_eq!(clean_ui_fence(&msg, &action), Some(valid.clone()));
+        }
+        for action in [
+            json!({ "kind": "refresh", "at": 0 }), json!({ "kind": "refresh", "at": 9_007_199_254_740_992u64 }),
+            json!({ "kind": "navigate", "href": "/notes", "soft": true, "at": 2 }),
+        ] {
+            assert_eq!(clean_ui_fence(&msg, &action), None);
+        }
+        let action = json!({ "kind": "refresh", "at": 2 });
+        for invalid in [
+            json!({ "documentId": "different", "path": "/planning" }),
+            json!({ "documentId": valid["documentId"], "path": "/login" }),
+            json!({ "documentId": valid["documentId"], "path": "/planning", "forged": true }),
+        ] {
+            assert_eq!(clean_ui_fence(&json!({ "uiFence": invalid }), &action), None);
+        }
     }
 
     #[test]

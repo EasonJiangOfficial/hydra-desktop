@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as mcp from '../hydramcp.mjs';
 import { cleanEvent, createRelay } from '../relay.mjs';
+import { createHydraPage, createWindowUi } from '../webpage.mjs';
 
 const TURN = 'cd6cfc8a-4c4f-4f1a-98ba-19de3387fb55';
 const CLAIM = '448460aa-8cad-4303-b0d2-2306e96ae4c7';
@@ -87,6 +88,82 @@ test('a live claim keeps its original device binding through a pairing change', 
     assert.deepEqual(requests, [first, first]);
   } finally {
     await relay.stop();
+  }
+});
+
+const firstDocument = 'a'.repeat(32), secondDocument = 'b'.repeat(32);
+
+async function documentFixture(run, options = {}) {
+  const page = createHydraPage();
+  page.report('/planning', true, firstDocument);
+  const emitted = [];
+  const onUi = createWindowUi({ page, show() {}, push: (message) => emitted.push(message) });
+  const { tools } = fixture(run);
+  await tools.refresh();
+  const sequence = mcp.createWindowSequence();
+  const [edit] = tools.tools({
+    onUi, acceptsWindowUi: page.acceptsWindowUi, windowSequence: () => sequence, ...options,
+  });
+  return { page, emitted, onUi, sequence, edit };
+}
+
+test('a pending mutation can finish after a document reload or route change without moving the new page', async () => {
+  for (const replacement of [['/planning', secondDocument], ['/notes', firstDocument], ['/notes', secondDocument]]) {
+    const pending = Promise.withResolvers(), dispatched = Promise.withResolvers();
+    const f = await documentFixture(() => { dispatched.resolve(); return pending.promise; });
+    const request = f.edit.execute({});
+    await dispatched.promise;
+    f.page.report(replacement[0], true, replacement[1]);
+    pending.resolve({ content: text('Saved.').concat(text('show: {"kind":"navigate","href":"/planning"}')),
+      structuredContent: { ui: [navigate, { kind: 'highlight', selector: '#tasks' }, refresh] } });
+    assert.equal(await request, 'Saved.');
+    assert.deepEqual(f.emitted, [], `stale result for ${replacement.join(' ')}`);
+  }
+});
+
+test('parallel results keep their own UI target and a fresh refresh survives a late stale response', async () => {
+  const pending = Promise.withResolvers(), dispatched = Promise.withResolvers();
+  const f = await documentFixture(({ body }) => {
+    if (body.params.arguments.old) { dispatched.resolve(); return pending.promise; }
+    return { content: text('Fresh.'), structuredContent: { ui: [refresh, { kind: 'highlight', selector: '#new' }] } };
+  });
+  const prior = f.edit.execute({ old: true });
+  await dispatched.promise;
+  f.page.report('/notes', true, secondDocument);
+  pending.resolve({ content: text('Saved.'), structuredContent: { ui: [navigate, panel] } });
+  const next = f.edit.execute({});
+  assert.deepEqual(await Promise.all([prior, next]), ['Saved.', 'Fresh.']);
+  assert.deepEqual(f.emitted.map(({ ui, uiFence }) => [ui.kind, uiFence]), [
+    ['refresh', { documentId: secondDocument, path: '/notes' }],
+    ['highlight', { documentId: secondDocument, path: '/notes' }],
+  ]);
+});
+
+test('approved retry retains its first document while the following invocation can refresh the new page', async () => {
+  const f = await documentFixture(({ body }) => {
+    if (body.params.arguments.approvalId || body.params.arguments.fresh) {
+      return { content: text('Saved.'), structuredContent: { ui: [refresh] } };
+    }
+    return { structuredContent: { needsApproval: true, approvalId: CLAIM, summary: 'Save?' } };
+  }, { waitFor: async () => { f.page.report('/notes', true, secondDocument); return 'approved'; } });
+  assert.equal(await f.edit.execute({}), 'Saved.');
+  assert.deepEqual(f.emitted, []);
+  assert.equal(await f.edit.execute({ fresh: true }), 'Saved.');
+  assert.deepEqual(f.emitted.map(({ ui, uiFence }) => [ui.kind, uiFence]), [
+    ['refresh', { documentId: secondDocument, path: '/notes' }],
+  ]);
+});
+
+test('a refused pure show does not report success after its document changes', async () => {
+  for (const [pathname, documentId] of [['/planning', secondDocument], ['/notes', firstDocument]]) {
+    const f = await documentFixture(() => ({}));
+    assert.equal(f.onUi(navigate, f.sequence), true);
+    f.page.report(pathname, true, documentId);
+    const show = mcp.showTool({ onUi: f.onUi, windowSequence: () => f.sequence });
+    await assert.rejects(show.execute({ kind: 'openPanel', param: 'note', value: 'fixture' }), /could not show/i);
+    assert.equal(f.emitted.length, 1);
+    assert.equal(await show.execute({ kind: 'navigate', href: '/planning' }), 'Shown.');
+    assert.equal(f.emitted.length, 2);
   }
 });
 

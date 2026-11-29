@@ -1405,8 +1405,8 @@ test('the local voice entry point binds app actions to its own fresh turn ID', a
     'foreground', { ...actions[0], at: 1002 }, { ...actions[1], at: 1003 },
   ]);
   assert.deepEqual(fences, [
-    { documentId, path: '/planning', anchor: 1000 }, undefined,
-    { documentId, path: '/planning', anchor: 1002 }, undefined,
+    { documentId, path: '/planning', anchor: 1000 }, { documentId, path: '/planning', anchor: 1000 },
+    { documentId, path: '/planning', anchor: 1002 }, { documentId, path: '/planning', anchor: 1002 },
   ]);
   assert.equal(f.st.localMcpTurn, null);
 });

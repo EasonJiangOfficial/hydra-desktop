@@ -155,8 +155,10 @@ pathname. Queries, fragments, page titles and player state stay out of the bridg
 
 The numeric `1` advertises support for soft navigation, refresh and the extended panels in this document.
 A full document load resets the advertisement. The bridge also sends an opaque document ID with the report.
-The shell delivers soft navigation and its dependent panel, scope and highlight actions only to that document
-while its app controller is subscribed. The window adapter keeps legacy hard navigation available.
+The sidecar captures the reported document and pathname when it first sends a tool call and keeps them through
+approval. The shell delivers actions for that operation only while that document and its app subscription still
+match. Soft navigation can carry its own dependent panel, scope, highlight and refresh to its destination. The
+window adapter keeps legacy hard navigation available.
 
 Before releasing a relay schema change, set `HYDRA_WEB_CHECKOUT` to a trusted local Hydra web checkout that
 already contains the approved commit. Set `HYDRA_WEB_RELAY_COMMIT` to its full commit SHA. The normal sidecar
