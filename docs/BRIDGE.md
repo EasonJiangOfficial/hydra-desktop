@@ -29,6 +29,15 @@ interface HydraDesktopState {
   stopRevision?: number; // native Stop event. Current page stops its own live Chat request once per new value
   reply: { id: string; text: string; final: boolean } | null; // version 3: the reply being written and spoken (null once the owner talks again)
   heard: { text: string; final: boolean } | null;              // version 3: the owner's words as recognised
+  chatSpeech?: {
+    id: number;
+    playing?: boolean;
+    interrupted?: true;
+    interruptedAt?: number;
+    approvalScope?: string | null;
+    heard?: { take: string; text: string };
+    unavailable?: true;
+  } | null;
   ui: (UiAction & { at: number }) | null;                       // version 3: the Mac agent moves the window (check isSafePath)
   bands?: number[];    // version 3, added (W5): 24 values 0..1, Hydra's voice while it speaks, the mic while a take
                        // listens, at most 30 a second; all 0 when it stops. Absent from an older app.
@@ -49,6 +58,10 @@ interface HydraDesktop {
   nativeContext?(): Promise<unknown>; // numeric usage and fold status for the local voice session
   wake(): void; sleep(): void; attach(): void;
   beginChatTurn?(): number; endChatTurn?(id: number): void; // embedded Chat activity, independent of voice controls
+  chatSpeechVersion?: 1;
+  queueChatSpeech?(id: number, text: string): void;
+  stopChatSpeech?(id: number, listen: boolean): void;
+  setChatSpeechApproval?(id: number, scope: string | null): void;
   detach(drag?: { x: number; y: number; dragging: true }): void; // build 4, added: drag (the pointer's screen point, in
                        // points, from a press-and-drag on the web orb past ~6 px) brings the desktop orb out under the
                        // cursor; it rides the cursor until the button is let go. An older app ignores drag (plain detach).
@@ -145,6 +158,14 @@ settles. The marker carries only a page request ID. A start wakes the idle orb s
 matching end. An end for an older request leaves the current request active. If the page disappears, the hold expires
 after six minutes. Typed requests and attachments still go through the web turn endpoint, and the voice controls are
 independent of these markers.
+
+With chatSpeechVersion 1, embedded Chat sends bounded reply text with its current activity ID. The native app renders
+the audio using its selected voice. Ending the stream flushes speech. Replacing or stopping the managed reply retires
+its audio. A named interruption or a scoped tap cuts only that reply and returns any final words to its Chat stream
+through the sticky chatSpeech snapshot. The web app sends its visible approval scope before capture and rechecks
+that same scope when final words arrive. The snapshot keeps the latest state for the Chat ID. Only the native app
+plays managed Chat speech. Deafen prevents capture without muting
+speech. A take always requires the Mac's existing microphone and speech permissions.
 
 ## App window actions
 

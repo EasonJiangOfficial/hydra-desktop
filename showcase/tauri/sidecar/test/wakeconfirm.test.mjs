@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import * as powerModule from '../power.mjs';
-import { addOnTo, askForTake } from '../voiceturn.mjs';
+import { addOnTo, askForTake, bindAskForTake } from '../voiceturn.mjs';
+import { createChatVoice } from '../chatvoice.mjs';
 
 function fakeClock() {
   let now = 0;
@@ -91,7 +92,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     ...powerModule,
     createPower: (options) => powerModule.createPower({ ...options, ...clock }),
     Date: { now: clock.now }, setTimeout: clock.setTimer, clearTimeout: clock.clearTimer,
-    config, agentSettings: { current: {} }, servedNow: (field) => Object.hasOwn(state.agentSettings.current, field),
+    config, chatVoice: null, agentSettings: { current: {} }, servedNow: (field) => Object.hasOwn(state.agentSettings.current, field),
     VOICE_OK: true, MAC: false, NEEDS_MODEL: false, viewGate: { owner: () => false, stop: noop },
     voiceReady: () => true, phraseListening: () => false, phraseOn: () => false, wakePhraseNow: () => 'Hey Hydra',
     clapTalkOn: () => false, bargeOn: () => false, clapSensitivity: () => 0.5, notchMode: () => 'off',
@@ -113,7 +114,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
       if (wakeCueDelay && message.type === 'cue' && message.name === 'wake') clock.advance(wakeCueDelay);
     },
     onSpoken: (words) => { power.talked(); spoken.push(words); },
-    addOnTo, askForTake, turnWords: 'previous request', turnIntent: 'previous request', requestPair: null,
+    addOnTo, askForTake, bindAskForTake, turnWords: 'previous request', turnIntent: 'previous request', requestPair: null,
     agent: { addInput: (value) => { additions.push(value); return true; } },
     enqueue: (value) => { requests.push(value); }, takeSnap: () => null,
     asksAsleep: noop, interruptQuietly: noop, nativeNow: noop, ui: noop, menu: noop, pushWeb: noop, refreshHydraTools: noop,
@@ -284,6 +285,59 @@ test('a named follow-up gets to the agent or queues once while that turn has a p
     assert.deepEqual(r.requests, acceptsAddition ? [] : ['open Finder']);
     assert.equal(r.state.yesNoOpen.get('existing-tool-approval'), approval);
     assert.equal(r.state.busy, true);
+  }
+});
+
+test('an embedded Chat take returns text only to that Chat and never answers a native approval', () => {
+  const r = sidecar({ busy: true, realSpoken: true });
+  r.power.wake('phrase');
+  r.power.talked();
+  r.clock.advance(40);
+  r.state.speech.playbackId = 'web-chat-playback';
+  r.state.chatVoice = createChatVoice({
+    speak: () => ({ id: 'web-chat-playback', say() {} }), stopVoice: () => r.state.speech.stop(),
+    playbackId: () => r.state.speech.playbackId, canSpeak: () => true, canListen: () => true,
+    send() {}, now: r.clock.now,
+  });
+  const nativeApproval = { a: { voiced: true, heardAt: 1, open: true, question: 'Can I open Finder?',
+    answer: () => assert.fail('embedded words must not reach the native approval') } };
+  r.state.yesNoOpen.set('native-approval', nativeApproval);
+  r.state.chatVoice.begin(88);
+  r.state.chatVoice.queue(88, 'current web reply');
+  r.state.chatVoice.setApproval(88, 'web-approval');
+  r.clock.advance(40);
+  r.onVoice({ type: 'voice_take_started', take: 'chat-take', capturedAt: 80 });
+  r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'barge_name', take: 'chat-take', playback: 'web-chat-playback', capturedAt: 80 });
+  r.onVoice({ type: 'voice', text: 'yes', take: 'chat-take' });
+  r.onVoice({ type: 'voice', text: 'repeated', take: 'chat-take' });
+  assert.deepEqual(r.state.chatVoice.snapshot(), {
+    id: 88, interrupted: true, interruptedAt: 80, approvalScope: 'web-approval', heard: { take: 'chat-take', text: 'yes' },
+  });
+  assert.deepEqual(r.additions, []);
+  assert.deepEqual(r.requests, []);
+  assert.equal(r.state.yesNoOpen.get('native-approval'), nativeApproval);
+});
+
+test('a native named or tap take cannot approve a successor, even with identical timestamps and id', () => {
+  for (const via of ['barge_name', 'orb']) {
+    for (const change of ['none-at-start', 'successor', 'no-change']) {
+      const r = sidecar({ busy: true, realSpoken: true });
+      r.power.wake('phrase');
+      r.power.talked();
+      r.state.speech.playbackId = 'spoken';
+      const answers = [];
+      const approval = (name) => ({
+        a: { voiced: true, open: true, heardAt: r.clock.now(), question: 'Can I open Finder?',
+          answer: (value) => { answers.push([name, value]); } },
+        to() {},
+      });
+      if (change !== 'none-at-start') r.state.yesNoOpen.set('id', approval('prior'));
+      r.onVoice({ type: 'voice_take_started', take: 'bound-take' });
+      if (change !== 'no-change') r.state.yesNoOpen.set('id', approval('successor'));
+      r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via, take: 'bound-take', playback: 'spoken' });
+      r.onVoice({ type: 'voice', text: 'yes', take: 'bound-take' });
+      assert.deepEqual(answers, change === 'no-change' ? [['prior', 'yes']] : []);
+    }
   }
 });
 

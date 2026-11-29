@@ -169,7 +169,7 @@ const pcmOf = (secs, rate = 44100) => Buffer.alloc(Math.round(secs * rate) * 2).
   assert.match(mainSwift, /case "play_mark": if let id = msg\["id"\] as\? String, let m = msg\["mark"\] as\? String \{ DispatchQueue\.main\.async \{ voice\.out\.mark\(id: id, mark: m\) \} \}/);
   assert.match(mainSwift, /voice\.out\.onPlayed = \{ emit\(\["type": "played", "id": \$0, "mark": \$1\]\) \}/);
   assert.match(hostJs, /Roamie\.voiceOut\.onPlayed = \(id, mark\) => send\(\{ type: 'voice_played', id, mark \}\);/);
-  assert.match(side, /else if \(m\.type === 'voice_played'\) askPlayed\(String\(m\.mark \?\? ''\)\);/);
+  assert.match(side, /else if \(m\.type === 'voice_played'\) \{ chatVoice\?\.played\(m\.mark\); askPlayed\(String\(m\.mark \?\? ''\)\);/);
   assert.ok(side.indexOf("else if (m.type === 'voice_played')") < side.indexOf("else if (m.type?.startsWith('voice'))"), 'the input gate never swallows playback completion');
 }
 

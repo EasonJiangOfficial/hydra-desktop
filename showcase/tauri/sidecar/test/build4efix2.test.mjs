@@ -156,7 +156,7 @@ function piece(from, to, names, st) {
   assert.match(stop ?? '', /if \(!power\.sleep\('stop'\)\) \{ asksAsleep\(\); speech\.stop\(\); \}/, 'Stop closes the ask even if it is already asleep');
   assert.match(side, /if \(asleep\) \{ asksAsleep\(\); speech\.stop\(\);/, 'Stop leading to sleep closes it');
   assert.match(side, /if \(w\.voice && w\.voice === voice\) \{ w\.took = true; askTakeEnd\(id\); \}/, 'the turn ending closes it');
-  assert.match(side, /else if \(m\.type === 'voice_played'\) askPlayed\(String\(m\.mark \?\? ''\)\);/, "fed by the player's reports");
+  assert.match(side, /else if \(m\.type === 'voice_played'\) \{ chatVoice\?\.played\(m\.mark\); askPlayed\(String\(m\.mark \?\? ''\)\);/, "fed by the player's reports");
   // wakeconfirm.test.mjs runs the real idle handler and checks the ask is re-armed only after the take clears.
   assert.doesNotMatch(side, /afterVoice: true/, 'no take on a plain quiet gap');
   assert.doesNotMatch(side, /askAudio|CHARS_PER_SEC|voiceEndsAt/, 'no estimate from chunk lengths anywhere');

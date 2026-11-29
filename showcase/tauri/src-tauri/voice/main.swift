@@ -1256,14 +1256,18 @@ final class Voice {
     /// "ask"). Any other take (the owner's keys, a clap, the phrase) clears it, as does the owner taking this one over.
     private var askTake = false
     private var currentTake: String?
+    private var currentTakeAt = 0
+    private var currentChatCapture: String?
     private func beginTake() {
         let id = UUID().uuidString
         currentTake = id
-        emit(["type": "take_started", "take": id])
+        currentTakeAt = Int(Date().timeIntervalSince1970 * 1000)
+        currentChatCapture = nil
+        emit(["type": "take_started", "take": id, "capturedAt": currentTakeAt])
     }
     /// Whether a cancel closes the take open now: an ask's cancel (onlyAsk) only the take an ask opened.
     static func cancels(onlyAsk: Bool, askTake: Bool) -> Bool { !onlyAsk || askTake }
-    private func showListening(_ mode: String, _ now: Double, via: String, armed: Bool = false, playback: String? = nil) {
+    private func showListening(_ mode: String, _ now: Double, via: String, armed: Bool = false, playback: String? = nil, capture: String? = nil) {
         if !armed || currentTake == nil { beginTake() }
         listenAt = now; heardAt = now; voiceAt = now
         takeBands = true
@@ -1273,7 +1277,7 @@ final class Voice {
                 self.startAudio()
             }
         }
-        quietEmpty = via == "wake" || via == "barge_name"
+        quietEmpty = via == "wake" || via == "barge_name" || via == "chat_speech"
         takeVia = via
         // The listen chime (cue.swift) only for the owner's own triggers; never the pending loop while he talks.
         Cue.pending(false)
@@ -1282,8 +1286,9 @@ final class Voice {
         let cursor = Self.cursorShows(via: via) && !wave.off
         if cursor { wave.show() } else { wave.hide() }
         // wave: the cursor shows the listening, so the app shows no listening bubble.
-        var state: [String: Any] = ["type": "state", "state": "listening", "mode": mode, "via": via, "wave": cursor, "ask": askTake, "take": currentTake ?? ""]
+        var state: [String: Any] = ["type": "state", "state": "listening", "mode": mode, "via": via, "wave": cursor, "ask": askTake, "take": currentTake ?? "", "capturedAt": currentTakeAt]
         if let playback { state["playback"] = playback }
+        if let capture { currentChatCapture = capture; state["capture"] = capture }
         emit(state)
         if !best.isEmpty { emit(["type": "partial", "text": best, "take": currentTake ?? ""]) }
     }
@@ -1317,6 +1322,7 @@ final class Voice {
         guard phase == .finishing else { return }
         let take = currentTake ?? ""
         currentTake = nil
+        currentChatCapture = nil
         // An error or final result can land before the tail timer fires; its stop must still happen.
         stopAudio()
         finishTimer?.invalidate(); finishTimer = nil
@@ -1355,6 +1361,7 @@ final class Voice {
     private func cancel() {
         let take = currentTake ?? ""
         currentTake = nil
+        currentChatCapture = nil
         stopAudio()
         rec?.cancel(); rec = nil
         finishTimer?.invalidate(); finishTimer = nil
@@ -1369,7 +1376,14 @@ final class Voice {
     /// The shell saw ⌃⌥S: that ⌃⌥ was a shortcut, not a request to talk.
     /// Start listening hands-free without a key press (after an area snap). Ends on a pause or a tap.
     /// via: what opened it (the cue plays for an orb tap, not for auto-listen or the take after a wake).
-    func listenNow(wait: Double? = nil, via: String = "listen", ask: Bool = false) {
+    func listenNow(wait: Double? = nil, via: String = "listen", ask: Bool = false, capture: String? = nil) {
+        if let capture {
+            if phase == .wake { stopWake() }
+            guard !asleep, authorized(), [.idle, .barge].contains(phase) else {
+                emit(["type": "chat_listen_unavailable", "capture": capture])
+                return
+            }
+        }
         if phase == .wake { stopWake() }
         // A clap, or the wake a clap asked the sidecar for, replaces the one-word take the talk-over check opened.
         // Leaving that take open made this return, and the clap did nothing.
@@ -1386,7 +1400,11 @@ final class Voice {
         nothingWait = min(15, max(3, wait ?? 8))
         phase = .handsFree
         blocked = true // the snap shortcut's keys may still be held: don't read them as a tap
-        showListening("handsfree", uptime(), via: via, armed: true)
+        showListening("handsfree", uptime(), via: via, armed: true, capture: capture)
+    }
+
+    func cancelChat(take: String?, capture: String?) {
+        if take != nil && take == currentTake || capture != nil && capture == currentChatCapture { cancel() }
     }
 
     func externalCancel(onlyAsk: Bool = false) {
@@ -2145,10 +2163,21 @@ Thread.detachNewThread {
         guard let data = line.data(using: .utf8), let msg = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
         switch msg["cmd"] as? String {
         case "cancel": let onlyAsk = msg["only"] as? String == "ask"; DispatchQueue.main.async { voice.externalCancel(onlyAsk: onlyAsk) }
+        case "cancel_chat":
+            let take = msg["take"] as? String, capture = msg["capture"] as? String
+            DispatchQueue.main.async { voice.cancelChat(take: take, capture: capture) }
         case "listen":
             let wait = msg["wait"] as? Double, via = (msg["via"] as? String).flatMap { ["orb", "wake"].contains($0) ? $0 : nil } ?? "listen"
             let after = msg["afterVoice"] as? Bool == true, ask = msg["via"] as? String == "ask"
-            DispatchQueue.main.async { if after { voice.listenAfterVoice(wait: wait, via: via) } else { voice.listenNow(wait: wait, via: via, ask: ask) } }
+            if msg["via"] as? String == "chat_speech" {
+                guard let capture = msg["capture"] as? String, UUID(uuidString: capture) != nil else { continue }
+                DispatchQueue.main.async { voice.listenNow(wait: wait, via: "chat_speech", capture: capture) }
+            } else {
+                DispatchQueue.main.async {
+                    if after { voice.listenAfterVoice(wait: wait, via: via) }
+                    else { voice.listenNow(wait: wait, via: via, ask: ask) }
+                }
+            }
         case "finish": DispatchQueue.main.async { voice.externalFinish() }
         // Hydra's cues (cue.swift): the wake chime, and the soft loop while it works.
         case "cue": if let n = msg["name"] as? String, ["wake", "listen"].contains(n) { DispatchQueue.main.async { Cue.play(n) } }

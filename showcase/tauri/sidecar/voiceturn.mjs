@@ -335,19 +335,30 @@ export function trackAsk({ id, route, question, approvalTarget, choices = false,
   };
 }
 
-/** The open yes/no a take's words answer, or null: one Hydra said aloud, still open, whose question had finished
- *  playing when the take started (a take that began before that, or while it was held, never heard it: "okay thanks"
- *  then meant something else), and the words a clear yes or no to it. asks: [[id, { a }]] as sidekick's yesNoOpen.
- *  Returns { id, w, said }. */
-export function askForTake(asks, { text, takeAt }) {
-  if (!Number.isFinite(takeAt)) return null;
+function canAnswerVoiceAsk(w, takeAt) {
+  const from = w?.a?.heardAt;
+  return Number.isFinite(takeAt) && w?.a?.voiced && w.a.open && Number.isFinite(from) && takeAt >= from;
+}
+
+/** Bind only the sole voiced approval the take could have heard when capture started. */
+export function bindAskForTake(asks, takeAt) {
+  let bound = null;
   for (const [id, w] of asks) {
-    const from = w?.a?.heardAt;
-    if (!w?.a?.voiced || !w.a.open || !Number.isFinite(from) || !(takeAt >= from)) continue;
-    const said = spokenAnswer(text, w.a.question);
-    return said ? { id, w, said } : null;
+    if (!canAnswerVoiceAsk(w, takeAt)) continue;
+    if (bound) return null;
+    bound = { id, w };
   }
-  return null;
+  return bound;
+}
+
+/** A final voice answer can only apply to the same still-open approval, including across reused IDs. */
+export function askForTake(asks, { text, takeAt, binding = bindAskForTake(asks, takeAt) }) {
+  if (!binding) return null;
+  const { id, w } = binding;
+  const current = typeof asks.get === 'function' ? asks.get(id) : new Map(asks).get(id);
+  if (current !== w || !canAnswerVoiceAsk(w, takeAt)) return null;
+  const said = spokenAnswer(text, w.a.question);
+  return said ? { id, w, said } : null;
 }
 
 /** One short sentence for a tool or task that timed out or failed. A bare timeout is "That timed out.";
