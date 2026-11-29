@@ -35,9 +35,12 @@ export function createWindowUi({ show, push, page, now = Date.now }) {
       if (!path || !sequence) return false;
       uiFence = { documentId: page.documentId(), path, anchor: stamp };
     } else if (isRelativeWindowAction(action) || (action.kind === 'refresh' && delivery)) {
-      const anchor = delivery ? delivery.anchor() : sequence?.desktopAnchor();
+      const anchor = delivery?.anchor() ?? (isRelativeWindowAction(action) ? sequence?.desktopAnchor() : undefined);
       if (anchor) {
-        if (anchor.fence.documentId !== page.documentId() || ![anchor.fence.path, anchor.destination].includes(page.route())) return false;
+        if (anchor.fence.documentId !== page.documentId() || ![anchor.fence.path, anchor.destination].includes(page.route())) {
+          sequence?.invalidateNavigation();
+          return false;
+        }
         uiFence = anchor.fence;
       }
     }

@@ -123,15 +123,20 @@ test('a pending mutation can finish after a document reload or route change with
 
 test('parallel results keep their own UI target and a fresh refresh survives a late stale response', async () => {
   const pending = Promise.withResolvers(), dispatched = Promise.withResolvers();
+  const fresh = Promise.withResolvers(), freshDispatched = Promise.withResolvers();
   const f = await documentFixture(({ body }) => {
     if (body.params.arguments.old) { dispatched.resolve(); return pending.promise; }
-    return { content: text('Fresh.'), structuredContent: { ui: [refresh, { kind: 'highlight', selector: '#new' }] } };
+    freshDispatched.resolve();
+    return fresh.promise;
   });
   const prior = f.edit.execute({ old: true });
   await dispatched.promise;
   f.page.report('/notes', true, secondDocument);
-  pending.resolve({ content: text('Saved.'), structuredContent: { ui: [navigate, panel] } });
   const next = f.edit.execute({});
+  await freshDispatched.promise;
+  pending.resolve({ content: text('Saved.'), structuredContent: { ui: [navigate, panel] } });
+  await prior;
+  fresh.resolve({ content: text('Fresh.'), structuredContent: { ui: [refresh, { kind: 'highlight', selector: '#new' }] } });
   assert.deepEqual(await Promise.all([prior, next]), ['Saved.', 'Fresh.']);
   assert.deepEqual(f.emitted.map(({ ui, uiFence }) => [ui.kind, uiFence]), [
     ['refresh', { documentId: secondDocument, path: '/notes' }],
@@ -165,6 +170,49 @@ test('a refused pure show does not report success after its document changes', a
     assert.equal(await show.execute({ kind: 'navigate', href: '/planning' }), 'Shown.');
     assert.equal(f.emitted.length, 2);
   }
+});
+
+test('a suppressed soft navigation blocks a later relative show in its turn until hard navigation', async () => {
+  const pending = Promise.withResolvers(), dispatched = Promise.withResolvers();
+  const f = await documentFixture(() => { dispatched.resolve(); return pending.promise; });
+  const prior = f.edit.execute({});
+  await dispatched.promise;
+  f.page.report('/notes', true, secondDocument);
+  pending.resolve({ content: text('Saved.'), structuredContent: { ui: [navigate] } });
+  assert.equal(await prior, 'Saved.');
+  const show = mcp.showTool({ onUi: f.onUi, windowSequence: () => f.sequence });
+  const action = { kind: 'openPanel', param: 'note', value: 'fixture' };
+  await assert.rejects(show.execute(action), /navigate to the page/i);
+  assert.deepEqual(f.emitted, []);
+  assert.equal(await show.execute({ kind: 'navigate', href: '/notes' }), 'Shown.');
+  assert.equal(await show.execute(action), 'Shown.');
+  assert.deepEqual(f.emitted.map(({ ui }) => ui.kind), ['navigate', 'openPanel']);
+});
+
+test('a later tool cannot put a relative action onto the replacement of its navigation document', async () => {
+  const f = await documentFixture(({ body }) => body.params.arguments.first
+    ? { content: text('First saved.'), structuredContent: { ui: [navigate] } }
+    : { content: text('Second saved.').concat(text('show: {"kind":"openPanel","param":"note","value":"fixture"}')),
+      structuredContent: { ui: [{ kind: 'openPanel', param: 'note', value: 'fixture' }, refresh] } });
+  assert.equal(await f.edit.execute({ first: true }), 'First saved.');
+  f.page.report('/notes', true, secondDocument);
+  assert.equal(await f.edit.execute({}), 'Second saved.');
+  assert.deepEqual(f.emitted.map(({ ui }) => ui.kind), ['navigate', 'refresh']);
+  assert.deepEqual(f.emitted.at(-1).uiFence, { documentId: secondDocument, path: '/notes' });
+});
+
+test('a later explicit hard navigation stays effective when the old soft response arrives last', async () => {
+  const pending = Promise.withResolvers(), dispatched = Promise.withResolvers();
+  const f = await documentFixture(() => { dispatched.resolve(); return pending.promise; });
+  const prior = f.edit.execute({});
+  await dispatched.promise;
+  f.page.report('/notes', true, secondDocument);
+  const show = mcp.showTool({ onUi: f.onUi, windowSequence: () => f.sequence });
+  assert.equal(await show.execute({ kind: 'navigate', href: '/notes' }), 'Shown.');
+  pending.resolve({ content: text('Saved.'), structuredContent: { ui: [navigate] } });
+  assert.equal(await prior, 'Saved.');
+  assert.equal(await show.execute({ kind: 'openPanel', param: 'note', value: 'fixture' }), 'Shown.');
+  assert.deepEqual(f.emitted.map(({ ui }) => ui.kind), ['navigate', 'openPanel']);
 });
 
 test('approval gates forward only the successful call and keep its original trusted device-local turn', async () => {

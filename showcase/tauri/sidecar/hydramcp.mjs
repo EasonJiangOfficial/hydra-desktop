@@ -118,18 +118,32 @@ export function requiresWindowUi(action) {
 export const isRelativeWindowAction = (a) => ['openPanel', 'setScope', 'highlight'].includes(a.kind);
 
 export function createWindowSequence() {
-  let waitingForNavigation = false;
-  let desktopAnchor = null;
+  const clear = { waitingForNavigation: false, desktopAnchor: null };
+  const blocked = { waitingForNavigation: true, desktopAnchor: null };
+  let current = clear, order = 0, lastChange = 0;
+  const controls = (read, change) => ({
+    desktopAnchor: () => read().desktopAnchor,
+    bindDesktopAnchor: (desktopAnchor) => change({ waitingForNavigation: false, desktopAnchor }),
+    blocksRelative: (action) => read().waitingForNavigation && isRelativeWindowAction(action),
+    invalidateNavigation: () => change(blocked),
+    missed(action) { if (action.kind === 'navigate' && action.soft === true) change(blocked); },
+    sent(action) {
+      if (action.kind === 'navigate' && !action.soft) change(clear);
+    },
+  });
   return {
-    desktopAnchor: () => desktopAnchor,
-    bindDesktopAnchor: (anchor) => { desktopAnchor = anchor; },
-    blocksRelative: (a) => waitingForNavigation && isRelativeWindowAction(a),
-    missed(a) { if (a.kind === 'navigate' && a.soft === true) waitingForNavigation = true; },
-    sent(a) {
-      if (a.kind === 'navigate' && !a.soft) {
-        waitingForNavigation = false;
-        desktopAnchor = null;
-      }
+    ...controls(() => current, (next) => { current = next; lastChange = ++order; }),
+    forCall() {
+      // A concurrent response has its own starting navigation. Only the latest dispatched
+      // navigation decision becomes the starting point for subsequent calls.
+      let snapshot = current;
+      const started = ++order;
+      return controls(() => snapshot, (next) => {
+        snapshot = next;
+        if (started < lastChange) return;
+        current = next;
+        lastChange = started;
+      });
     },
   };
 }
@@ -270,12 +284,12 @@ export function createHydraTools({ api, log = () => {}, windowUi = false }) {
           const origin = routineCall?.(ctx?.toolInvocationId ?? ctx?.toolCallId);
           const { pairBinding: receiptBinding, ...toolTurn } = requestContext?.() ?? {};
           const pairBinding = layoutCall?.pairBinding ?? localTarget?.pairBinding ?? receiptBinding;
-          const sequence = windowSequence?.() ?? defaultSequence;
           const meta = { ...(origin && { [ROUTINE_CALL_META]: origin }), ...(presentation?.page && { [MOVIE_PAGE_META]: presentation.page.path }),
             ...(layoutCall && { [LAYOUT_TURN_META]: layoutCall.claim }) };
-          let delivery;
+          let delivery, sequence;
           let sentUi = false;
           const call = (args) => {
+            sequence ??= (windowSequence?.() ?? defaultSequence).forCall();
             if (!plays) delivery ??= onUi?.captureDelivery?.();
             sentUi = !plays && negotiated && acceptsWindowUi() && (!delivery || (delivery.start !== null && delivery.isCurrent()));
             return mcpCall(api, 'tools/call', {
@@ -335,10 +349,10 @@ export function createHydraTools({ api, log = () => {}, windowUi = false }) {
           const actions = res?.structuredContent?.ui;
           if (forwardUi && Array.isArray(actions) && !needsApproval(res)) {
             for (const raw of actions.slice(0, LIMITS.batch)) {
-              if (signal?.aborted || (delivery && !delivery.isCurrent())) break;
+              if (signal?.aborted) break;
               const action = toUiAction(raw);
               if (!action) continue;
-              if (requiresWindowUi(action) && !(sentUi && acceptsWindowUi())) {
+              if ((delivery && !delivery.isCurrent()) || (requiresWindowUi(action) && !(sentUi && acceptsWindowUi()))) {
                 sequence.missed(action);
                 continue;
               }
@@ -438,7 +452,7 @@ export function showTool({ onUi, windowSequence }) {
     execute: async (a) => {
       const action = toUiAction(a);
       if (!action || requiresWindowUi(action)) throw new Error('That is not something the Hydra window can show. navigate needs a path starting with / (no spaces), openPanel a param and an id of letters, digits, _ or -, setScope all or an entity slug (lowercase letters, digits and -), highlight a selector up to 200 characters.');
-      const sequence = windowSequence?.();
+      const sequence = windowSequence?.()?.forCall();
       if (sequence?.blocksRelative(action)) throw new Error('Navigate to the page before applying this window action.');
       if ((await onUi(action, sequence)) === false) throw new Error('Hydra could not show that in the current window.');
       sequence?.sent(action);
