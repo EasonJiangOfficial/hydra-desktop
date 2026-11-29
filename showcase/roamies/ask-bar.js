@@ -28,6 +28,9 @@
 .ab.on { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity .2s cubic-bezier(.2, .8, .2, 1); }
 .ab-in { display: flex; align-items: flex-start; gap: 8px; padding: 9px 12px; background: transparent; color: var(--ink); }
 .ab-mark { flex: none; width: 6px; height: 6px; margin-top: 6px; border-radius: 50%; background: var(--accent); }
+.ab-field { display: grid; flex: 1; min-width: 0; }
+.ab-paste-status { font: 400 14px/18px system-ui, -apple-system, "Helvetica Neue", sans-serif; overflow-wrap: anywhere; }
+.ab-paste-status:empty { display: none; }
 .ab-in .ab-text { display: block; flex: 1; min-width: 0; height: 18px; box-sizing: border-box; margin: 0; padding: 0; border: 0; border-radius: 0;
   resize: none; overflow-x: hidden; overflow-y: hidden; overflow-wrap: anywhere; overscroll-behavior: contain;
   scrollbar-width: thin; scrollbar-color: var(--line-hi) transparent; appearance: none; -webkit-appearance: none;
@@ -46,7 +49,7 @@
   style.textContent = css;
   document.head.appendChild(style);
 
-  let el = null, ta = null, on = false, draft = '', pick = false, at = [0, 0], size = [320, 38], cursor = null, openedAt = 0, cb = {};
+  let el = null, ta = null, status = null, on = false, draft = '', pick = false, at = [0, 0], size = [320, 38], cursor = null, openedAt = 0, cb = {}, paste = null;
   const bounds = () => { const S = R.safe ?? { top: 0, right: 0, bottom: 0, left: 0 }; return { l: S.left + 8, t: S.top + 8, r: innerWidth - S.right - 8, b: innerHeight - S.bottom - 8 }; };
   const put = (p) => { at = p; el.style.transform = `translate(${p[0]}px, ${p[1]}px)`; };
   const over = (x, y) => x >= at[0] && x <= at[0] + size[0] && y >= at[1] && y <= at[1] + size[1];
@@ -65,14 +68,37 @@
     if (held()) put([Math.max(B.l, Math.min(at[0], B.r - size[0])), Math.max(B.t, Math.min(at[1], B.b - size[1]))]);
     else follow();
   };
+  const pasteStatus = (text) => { status.textContent = text; fit(); };
   const build = () => {
     el = document.createElement('div'); el.className = 'ab';
     const inner = document.createElement('div'); inner.className = 'ab-in';
     const mark = document.createElement('span'); mark.className = 'ab-mark'; mark.setAttribute('aria-hidden', 'true');
+    const field = document.createElement('div'); field.className = 'ab-field';
+    status = document.createElement('span'); status.className = 'ab-paste-status'; status.setAttribute('role', 'status');
     ta = document.createElement('textarea'); ta.className = 'ab-text'; ta.rows = 1; ta.dir = 'auto'; // typing Arabic or Hebrew runs right to left
     ta.autocomplete = 'off'; ta.spellcheck = false; ta.setAttribute('autocapitalize', 'off'); ta.setAttribute('enterkeyhint', 'send');
-    ta.addEventListener('input', fit);
-    ta.addEventListener('keydown', (e) => { if (on) cb.onKey?.(e); });
+    ta.addEventListener('input', () => { if (!paste) pasteStatus(''); else fit(); });
+    ta.addEventListener('keydown', (e) => {
+      if (!on) return;
+      if (paste && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); return; }
+      cb.onKey?.(e);
+    });
+    ta.addEventListener('paste', (e) => {
+      if (!on || !e.isTrusted || !cb.onMedia) return;
+      const files = Array.from(e.clipboardData?.files ?? []);
+      if (!files.some((file) => /^(image|video)\//.test(file.type) || /\.(jpe?g|png|gif|webp|hei[cf]|mp4|mov|m4v|webm)$/i.test(file.name))) return;
+      e.preventDefault();
+      if (paste) { pasteStatus('Already attaching.'); return; }
+      const transfer = paste = new AbortController();
+      pasteStatus('');
+      const done = (message) => {
+        if (paste !== transfer) return;
+        paste = null;
+        ta.readOnly = false;
+        pasteStatus(message);
+      };
+      void cb.onMedia(files, transfer.signal).then(() => done(''), () => done('Open Hydra Chat to attach this file.'));
+    });
     ta.addEventListener('blur', () => {
       if (!on) return;
       // A stray blur while it opens (the window is still becoming the one that takes keys): ask for them again.
@@ -83,7 +109,8 @@
     });
     // A click anywhere on it takes the keys back (the overlay has to be made the key window first: the host does it).
     el.addEventListener('pointerdown', (e) => { if (e.target !== ta) e.preventDefault(); cb.onPress?.(); });
-    inner.append(mark, ta);
+    field.append(ta, status);
+    inner.append(mark, field);
     el.append(inner);
     document.body.append(el);
   };
@@ -91,10 +118,11 @@
   const api = {
     get isOpen() { return on; },
     get value() { return ta ? ta.value : ''; },
-    open({ placeholder = '', value = '', label = '', cursor: c = null, onKey, onPress, onLeft } = {}) {
+    open({ placeholder = '', value = '', label = '', cursor: c = null, onKey, onPress, onLeft, onMedia } = {}) {
       if (!el) build();
-      cb = { onKey, onPress, onLeft };
+      cb = { onKey, onPress, onLeft, onMedia };
       const back = !value && draft;
+      status.textContent = '';
       ta.value = back ? draft : String(value); ta.placeholder = placeholder;
       draft = '';
       if (label) ta.setAttribute('aria-label', label);
@@ -113,8 +141,18 @@
     // The cursor moved (every sample the host gets).
     ptr(x, y) { cursor = [x, y]; if (on) follow(); },
     focus() { if (!on) return; ta.focus({ preventScroll: true }); if (pick) { pick = false; ta.select(); } },
+    holdCaption() {
+      if (!on || !paste) throw new Error('Chat paste expired');
+      ta.readOnly = true;
+      pasteStatus('Attaching…');
+      return ta.value;
+    },
     close() {
       if (!el || !on) return;
+      paste?.abort();
+      paste = null;
+      ta.readOnly = false;
+      status.textContent = '';
       on = false; draft = ''; pick = false; cb = {};
       el.classList.remove('on');
       ta.blur(); // what was typed stays while it fades out; the next open clears it

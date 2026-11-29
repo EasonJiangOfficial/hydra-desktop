@@ -356,9 +356,44 @@ fn sidecar_send(app: AppHandle, msg: Value) {
     to_sidecar(&app, &msg);
 }
 
+/// From a user paste in the bundled Ask bar to the signed-in main chat. No OS clipboard or filesystem access.
+#[tauri::command]
+async fn chat_paste(app: AppHandle, window: WebviewWindow, packet: Value) -> Value {
+    let unavailable = Value::Bool(false);
+    #[cfg(target_os = "macos")]
+    {
+        let kind = packet["type"].as_str().unwrap_or("");
+        if !is_overlay(window.label())
+            || !window.url().is_ok_and(|u| u.scheme() == "tauri" && u.host_str() == Some("localhost") && u.path() == "/desktop.html")
+            || !matches!(kind, "begin" | "chunk" | "finish" | "show" | "cancel")
+            || (kind != "cancel" && (!TYPING.load(Ordering::Relaxed) || !window.is_focused().unwrap_or(false)))
+        {
+            return unavailable;
+        }
+        let encoded = packet.to_string();
+        if encoded.len() > 360_000 { return unavailable; }
+        let Some(main) = app.get_webview_window(hydra::MAIN_LABEL) else { return unavailable };
+        if !main.url().is_ok_and(|u| hydra::is_hydra(&u)) { return unavailable; }
+        let (done, mut answer) = tauri::async_runtime::channel(1);
+        // Check again in the target frame, in case the main view navigated while the evaluation was queued.
+        let script = format!(
+            "location.origin === {:?} && window.top === window && (window.__hydraDesktopChatPaste?.({encoded}) ?? false)",
+            hydra::HYDRA_ORIGIN,
+        );
+        if main.eval_with_callback(script, move |result| {
+            let _ = done.try_send(serde_json::from_str::<Value>(&result).unwrap_or(Value::Bool(false)));
+        }).is_err() {
+            return unavailable;
+        }
+        answer.recv().await.unwrap_or(unavailable)
+    }
+    #[cfg(not(target_os = "macos"))]
+    { let _ = (app, window, packet); unavailable }
+}
+
 /// The input bubble needs keystrokes: make the overlay key while typing, then hand focus back.
 #[tauri::command]
-fn set_typing(app: AppHandle, window: WebviewWindow, on: bool) {
+fn set_typing(app: AppHandle, window: WebviewWindow, on: bool, focus_chat: Option<bool>) {
     let was = TYPING.swap(on, Ordering::Relaxed);
     let _ = window.set_focusable(on);
     // COSMIC: the unmanaged overlay can't get the keyboard, so it's an ordinary window while typing (linux.rs).
@@ -366,7 +401,7 @@ fn set_typing(app: AppHandle, window: WebviewWindow, on: bool) {
     if linux::unmanaged_overlay() && was != on {
         linux::set_unmanaged(&window, !on, on);
     }
-    let _ = was;
+    let _ = (was, focus_chat);
     if on {
         let _ = window.set_focus();
         #[cfg(target_os = "linux")]
@@ -389,12 +424,19 @@ fn set_typing(app: AppHandle, window: WebviewWindow, on: bool) {
         }
     } else {
         #[cfg(target_os = "macos")]
-        let _ = app.run_on_main_thread(|| unsafe {
-            use objc2::runtime::AnyObject;
-            use objc2::{class, msg_send};
-            let ns_app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-            let _: () = msg_send![ns_app, deactivate];
-        });
+        {
+            if focus_chat == Some(true) && was && is_overlay(window.label()) {
+                // The Ask bar confirmed its media draft reached the main webview.
+                hydra::open_main(&app);
+                return;
+            }
+            let _ = app.run_on_main_thread(|| unsafe {
+                use objc2::runtime::AnyObject;
+                use objc2::{class, msg_send};
+                let ns_app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                let _: () = msg_send![ns_app, deactivate];
+            });
+        }
     }
     let _ = &app;
 }
@@ -2106,7 +2148,7 @@ fn second_launch(app: &AppHandle, args: &[String]) {
 }
 
 fn app_commands(invoke: tauri::ipc::Invoke<Wry>) -> bool {
-    let handler: fn(tauri::ipc::Invoke<Wry>) -> bool = tauri::generate_handler![buddy, ink_wait, set_hot, set_hit_rects, sidecar_send, set_typing, perm_status, perm_request, perm_guide, screen_check, open_settings, onboarding_finish, guide_close, panel_hide, esc_watch, relaunch, focus_guide, guide_aside, drag_window, orb_state];
+    let handler: fn(tauri::ipc::Invoke<Wry>) -> bool = tauri::generate_handler![buddy, ink_wait, set_hot, set_hit_rects, sidecar_send, chat_paste, set_typing, perm_status, perm_request, perm_guide, screen_check, open_settings, onboarding_finish, guide_close, panel_hide, esc_watch, relaunch, focus_guide, guide_aside, drag_window, orb_state];
     handler(invoke)
 }
 
