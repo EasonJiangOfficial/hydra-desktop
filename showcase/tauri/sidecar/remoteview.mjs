@@ -437,7 +437,7 @@ export function createRemoteView({
         if (e.resume === me.resuming) me.resuming = null;
         me.display = e.display; me.frame = { w: e.w, h: e.h }; me.gen = e.gen;
         me.inflight.clear(); me.lost.clear(); me.asked = 0;
-        me.dragFrom = null; me.lastPoint = null; me.dragged = false; me.windowDrag = false;
+        me.dragFrom = null; me.lastPoint = null; me.dragged = false; me.windowDrag = false; me.pressRequest = null;
         if (me.live) ctl(me, { t: 'geom', gen: me.gen, display: e.display, w: px(e.w), h: px(e.h) });
         shields(me, me.winList);
         if (me.resuming !== null) break;
@@ -480,6 +480,18 @@ export function createRemoteView({
         // retry runs before any later input (a down retried after its up would hold the Mac's button down).
         const was = me.sent.get(e.n);
         me.sent.delete(e.n);
+        if (e.windowDragLost === true && was?.windowDrag && !was.late) {
+          me.deadPress = true;
+          me.dragFrom = null;
+          me.lastPoint = null;
+          me.dragged = false;
+          me.windowDrag = false;
+          me.motionReceipt = null;
+          invalidateMotion(me);
+          was.done('refused');
+          if (!was.reported) refused(me, e.n, 'changed');
+          break;
+        }
         if (e.why === 'changed' && was && !was.proof && !was.retried && !was.late) { was.done('retry'); break; }
         if (was?.press && was.press === me.dragFrom && !was.late) me.motionReceipt = null;
         // A press the helper refused: its drag and its up are dropped, as for one the sidecar refused.
@@ -580,6 +592,14 @@ export function createRemoteView({
     me.lastPoint = null;
     me.dragged = false;
     me.windowDrag = false;
+    if (me.pressRequest != null) {
+      for (const [id, a] of me.asks) {
+        if (a.m.t !== 'down' || a.m.n !== me.pressRequest) continue;
+        me.asks.delete(id);
+        ctl(me, { t: 'ask-cancelled', id });
+      }
+    }
+    me.pressRequest = null;
     me.helper.send({ cmd: 'cancelPress' });
   }
 
@@ -661,7 +681,7 @@ export function createRemoteView({
       case 'pause':
         if (me.paused) break;
         me.paused = true; me.resuming = null; me.displayRevision += 1; me.asks.clear(); me.helper.send({ cmd: 'pause' });
-        me.dragFrom = null; me.lastPoint = null; me.dragged = false; me.windowDrag = false;
+        me.dragFrom = null; me.lastPoint = null; me.dragged = false; me.windowDrag = false; me.pressRequest = null;
         me.hiddenTimer = later(me, () => end(me, 'hidden'), HIDDEN_MS);
         break;
       case 'resume':
@@ -789,12 +809,13 @@ export function createRemoteView({
     if (!me.live || !leaseActive(me)) return;
     const unchangedDisplay = () => displayReady(me) && me.displayRevision === displayRevision;
     if (!unchangedDisplay() || (motionCurrent && !motionCurrent())) return refused(me, m.n, 'changed');
+    if (m.t === 'up') me.pressRequest = null;
     // The rest of a press that was refused or is waiting for a yes: never a drag or a button up on its own.
     if (me.deadPress && (m.t === 'move' || m.t === 'up')) {
       if (m.t === 'up') { me.deadPress = false; me.windowDrag = false; }
       return;
     }
-    if (m.t === 'down') { me.deadPress = true; me.windowDrag = false; }
+    if (m.t === 'down') { me.deadPress = true; me.windowDrag = false; me.pressRequest = m.n; }
     // A proved native title-bar press moves its window by AXPosition. Up only clears that hold. If the
     // helper refused the down, a proofless up still cannot click or drop onto anything.
     if (m.t === 'up' && me.windowDrag) return act(me, m, true);
@@ -891,7 +912,8 @@ export function createRemoteView({
     if (m.t === 'up') { me.lastPoint = null; me.dragFrom = null; me.dragged = false; me.windowDrag = false; }
     if (me.sent.size > 64) me.sent.delete(me.sent.keys().next().value);
     return new Promise((resolve) => {
-      const was = { m, retried, proof, press: m.t === 'move' ? me.dragFrom : null, late: false, done: (r) => { clock.clearTimeout(t); resolve(r); } };
+      const windowDrag = m.t === 'move' && me.windowDrag;
+      const was = { m, retried, proof, windowDrag, press: m.t === 'move' ? me.dragFrom : null, late: false, done: (r) => { clock.clearTimeout(t); resolve(r); } };
       // No answer in time (a helper stuck in an AX call): the queue goes on; a late 'changed' is not retried then.
       const t = later(me, () => {
         was.late = true;
@@ -902,7 +924,7 @@ export function createRemoteView({
       me.sent.set(m.n, was);
       // The tail rides along (this input in it): the helper checks a paste's clipboard with it when the field's value
       // cannot be read, and, once the cursor moved, counts its digits then (remote/card.swift).
-      me.helper.send({ cmd: 'input', ...m, shieldsGen: me.winGen, ...(proof == null ? {} : { proof }), ...(approved ? { approved: true } : {}), ...(me.tail ? { tail: me.tail } : {}), ...(me.moved && (m.t === 'text' || m.t === 'key') ? { moved: true } : {}) });
+      me.helper.send({ cmd: 'input', ...m, shieldsGen: me.winGen, ...(proof == null ? {} : { proof }), ...(approved ? { approved: true } : {}), ...(windowDrag ? { windowDrag: true } : {}), ...(me.tail ? { tail: me.tail } : {}), ...(me.moved && (m.t === 'text' || m.t === 'key') ? { moved: true } : {}) });
     });
   }
 

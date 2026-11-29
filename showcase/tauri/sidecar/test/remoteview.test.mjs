@@ -773,11 +773,67 @@ const contract = (peer) => { for (const m of peer.sent) assert.ok(macMessageSche
   assert.equal(r.helper.count('quit'), 0);
   r.view.stop();
 }
+// The owner, OS or app moves/resizes/closes the proved window before the next sample.
+{
+  const r = rig();
+  await r.live();
+  const h = r.helper;
+  h.hits.all = { role: 'AXWindow', label: 'Untitled', app: 'TextEdit', windowDrag: true };
+  const send = h.send;
+  let fail = true;
+  h.send = (m) => {
+    if (!(fail && m.cmd === 'input' && m.t === 'move')) return send(m);
+    fail = false;
+    h.answer = false;
+    send(m);
+    h.answer = true;
+    queueMicrotask(() => h.emit({ ev: 'refused', n: m.n, why: 'changed', windowDragLost: true }));
+  };
+  r.peer.phone({ t: 'down', n: 1, x: 0.25, y: 0.2 });
+  r.peer.phone({ t: 'move', n: 2, x: 0.45, y: 0.2 });
+  r.peer.phone({ t: 'move', n: 3, x: 0.7, y: 0.2 });
+  r.peer.phone({ t: 'up', n: 4, x: 0.7, y: 0.2 });
+  await flush();
+  assert.deepEqual(h.cmds.filter((m) => m.cmd === 'input').map((m) => m.n), [1, 2], 'lost window drag cannot retry or continue as hover');
+  assert.equal(h.last('input').windowDrag, true, 'the native move requires the previously verified window');
+  assert.deepEqual(r.peer.of('refused'), [{ t: 'refused', n: 2, why: 'changed' }]);
+  r.peer.phone({ t: 'down', n: 5, x: 0.25, y: 0.2 });
+  r.peer.phone({ t: 'move', n: 6, x: 0.45, y: 0.2 });
+  r.peer.phone({ t: 'up', n: 7, x: 0.45, y: 0.2 });
+  await flush();
+  assert.deepEqual(h.cmds.filter((m) => m.cmd === 'input').map((m) => m.n), [1, 2, 5, 6, 7]);
+  r.view.stop();
+}
+// Cancel races a pending AX check. It can remove the eventual ask for its down, never the earlier click's ask.
+{
+  const r = rig();
+  await r.live();
+  const h = r.helper;
+  h.hits.all = { role: 'AXButton', label: 'Place order', labels: ['Place order', 'Checkout'], app: 'Safari' };
+  r.peer.phone({ t: 'click', n: 1, b: 'l', c: 1, x: 0.25, y: 0.2 });
+  await flush();
+  const first = r.peer.of('ask').at(-1);
+  assert.ok(first);
+  r.peer.phone({ t: 'down', n: 2, x: 0.45, y: 0.2 });
+  r.peer.phone({ t: 'cancel' });
+  await flush();
+  const gesture = r.peer.of('ask').at(-1);
+  assert.notEqual(gesture.id, first.id);
+  assert.deepEqual(r.peer.of('ask-cancelled'), [{ t: 'ask-cancelled', id: gesture.id }]);
+  r.peer.phone({ t: 'answer', id: gesture.id, yes: true });
+  await flush();
+  assert.equal(h.count('input'), 0, 'even a queued Yes cannot replay a canceled drag approval');
+  r.peer.phone({ t: 'answer', id: first.id, yes: true });
+  await flush();
+  assert.equal(h.last('input').n, 1);
+  assert.equal(h.last('input').approved, true);
+  r.view.stop();
+}
 // ---- T-D2-8 remoteschema.mjs is the web's src/lib/agent/remote-schema.ts (feat/rv-remote-view-web, unit W1),
 // byte for byte (including `idle`, `here`, and partial/unknown input outcomes). The hash was taken from the WEB file with shasum -a 256
 // (never from this copy). When the web repo sits next to this one (RV_WEB_SCHEMA), the copy is compared with it too.
 {
-  const WEB_SHA256 = '2543fb1ec6520ff9d9924310c54491c57cbc99b0bb8886b3ba7939e4f14ee106';
+  const WEB_SHA256 = '3af2bac08380773ac43b4784594d36c9149db596fe59aa9dc9feb681102fa300';
   if (process.env.RV_WEB_SCHEMA && fs.existsSync(process.env.RV_WEB_SCHEMA)) {
     assert.ok(fs.readFileSync(process.env.RV_WEB_SCHEMA).equals(fs.readFileSync(new URL('../remoteschema.mjs', import.meta.url))), 'remoteschema.mjs differs from the web head\'s remote-schema.ts');
   }

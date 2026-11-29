@@ -442,7 +442,11 @@ final class Remote {
         }
     }
 
-    func refuse(_ n: Any, _ why: String) { Out.event(["ev": "refused", "n": n, "why": why]) }
+    func refuse(_ n: Any, _ why: String, windowDragLost: Bool = false) {
+        var event: [String: Any] = ["ev": "refused", "n": n, "why": why]
+        if windowDragLost { event["windowDragLost"] = true }
+        Out.event(event)
+    }
 
     func canMoveWindow(_ target: Hit.Target, at point: CGPoint, generation: Int?) -> Bool {
         let display = displayFrame
@@ -471,6 +475,9 @@ final class Remote {
         var completed = false
         defer { if !completed && (t == "up" || t == "click") { cancelPress() } }
         let generation = m["shieldsGen"] as? Int
+        if t == "move" && (m["windowDrag"] as? Bool) == true && windowDrag == nil {
+            return refuse(n, "changed", windowDragLost: true)
+        }
         // The window list changed after the sidecar checked this input (or a display switch is under way): its
         // shields may be stale.
         if !inputDisplayMatches(generation) { return refuse(n, "changed") }
@@ -480,7 +487,7 @@ final class Remote {
             if t == "move" {
                 guard drag.move(to: p, permit: { self.canMoveWindow(drag.target, at: p, generation: generation) }) else {
                     windowDrag = nil
-                    return refuse(n, "changed")
+                    return refuse(n, "changed", windowDragLost: true)
                 }
                 return Out.event(["ev": "done", "n": n, "dragged": true])
             }

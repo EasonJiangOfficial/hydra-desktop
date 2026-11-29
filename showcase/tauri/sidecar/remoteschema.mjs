@@ -117,6 +117,7 @@ export const macMessageSchema = z.discriminatedUnion("t", [
     step: z.object({ rect, kind: z.string().max(32), display: z.number().int() }).optional(),
   }),
   z.object({ t: z.literal("ask"), id: z.string().min(1).max(64), label: z.string().max(200), app: z.string().max(120), why: z.literal("money") }),
+  z.object({ t: z.literal("ask-cancelled"), id: z.string().min(1).max(64) }),
   z.object({ t: z.literal("refused"), n: count, why: z.enum(REFUSED) }),
   // The Mac locked or unlocked during the session (hello carries the state at the start).
   z.object({ t: z.literal("locked"), locked: z.boolean() }),
