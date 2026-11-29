@@ -4,6 +4,8 @@
 // every 60 s; the server brain per turn), so nothing hard-codes a model. Defaults (the contract's, used until the server
 // answers): Opus 5.5, live low, routine medium. An older server may not send the voice fields: `served` says which
 // ones it did, and the Mac keeps its own values for the rest. PATCH /api/agent/state saves a change made on the Mac.
+import { EFFORTS } from './models';
+
 const MODEL_PROVIDERS = Object.freeze({
   'claude-opus-5-5': 'anthropic', 'claude-sonnet-5-5': 'anthropic', 'claude-haiku-5-5': 'anthropic',
   'gpt-6.2-astra': 'openai', 'gpt-6.2-sol': 'openai', 'grok-4.7': 'xai',
@@ -11,7 +13,7 @@ const MODEL_PROVIDERS = Object.freeze({
 export const MODELS = Object.keys(MODEL_PROVIDERS);
 export const sharedModelProvider = (model) => typeof model === 'string' && Object.hasOwn(MODEL_PROVIDERS, model) ? MODEL_PROVIDERS[model] : null;
 const CLAUDE_FALLBACK = 'claude-opus-5-5';
-export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+export { EFFORTS };
 export const sharedEfforts = (model) => sharedModelProvider(model) === 'anthropic' ? EFFORTS : EFFORTS.slice(0, -1);
 /** The clap sensitivity as the server keeps it, and as the voice helper takes it (0 only loud claps ... 1 soft ones). */
 export const CLAP_LEVELS = Object.freeze({ low: 0.2, medium: 0.5, high: 0.8 });
@@ -122,6 +124,21 @@ export function cleanAvatar(raw) {
   if (!voiceId) return null;
   return { name: a.name.trim().slice(0, 40), voiceId, curse: a.curse === true, slang: a.slang === true, styleNotes: typeof a.styleNotes === 'string' ? a.styleNotes : '' };
 }
+/** Only the paired server's complete, fresh settings view can select a negotiated Default routine. */
+export async function readRoutineSettings(api, { signal, pairBinding } = {}) {
+  if (!api || !pairBinding || signal?.aborted) return null;
+  try {
+    const result = await api.req('/api/agent/state?settingsOnly=1', { signal, pairBinding, timeout: 3000, redirect: 'error' });
+    if (!result.ok || result.headers?.get('x-hydra-settings-only') !== '1') return null;
+    const raw = await result.json();
+    if (signal?.aborted) return null;
+    const { model, effortRoutine } = raw?.settings ?? {};
+    return sharedModelProvider(model) && sharedEfforts(model).includes(effortRoutine) ? { model, effortRoutine } : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The model and thinking level for one turn: a routine thinks at effort_routine, everything else at effort_live. */
 export const brainFor = (settings, surface) => ({ model: settings.model, thinking: surface === 'routine' ? settings.effortRoutine : settings.effortLive });
 
@@ -240,6 +257,13 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
     if (deadline.aborted) return false;
     return settingsOnly ? refresh({ fresh: true, timeout: 3_000, signal: deadline }) : modelServed;
   }
+  async function readRoutineForTurn({ signal, pairBinding }) {
+    if (saving) return null;
+    const at = generation, edit = edits;
+    const scope = signal ? AbortSignal.any([life.signal, signal]) : life.signal;
+    const result = await readRoutineSettings(api, { signal: scope, pairBinding });
+    return at === generation && edit === edits && !saving && !scope.aborted ? result : null;
+  }
   return {
     get current() { return current; },
     get avatar() { return avatar; },
@@ -250,6 +274,7 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
     get served() { return served; },
     refresh,
     refreshForTurn,
+    readRoutineForTurn,
     patch,
     start() { running = true; return refresh(); },
     stop({ reset = false } = {}) {

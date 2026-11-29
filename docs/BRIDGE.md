@@ -12,8 +12,8 @@ listening state. An unchanged pairing keeps the existing helper.
 
 ```ts
 type Perm = 'granted' | 'denied' | 'not_determined';
-type UiAction = { kind: 'navigate'; href: string } | { kind: 'openPanel'; param: string; value: string }
-  | { kind: 'setScope'; scope: 'all' | 'personal' | 'ugc' } | { kind: 'highlight'; selector: string };
+type UiAction = { kind: 'navigate'; href: string; soft?: true } | { kind: 'openPanel'; param: string; value: string }
+  | { kind: 'setScope'; scope: string } | { kind: 'highlight'; selector: string } | { kind: 'refresh' };
 interface HydraDesktopState {
   state: 'Asleep' | 'Listening' | 'Thinking' | 'Speaking';
   wake: 'phrase' | 'off'; // version 3, added: 'phrase' while awake and idle, when only the key phrase listens (say
@@ -21,6 +21,7 @@ interface HydraDesktopState {
                           // state 'Listening' with wake 'off'. Absent from an older app: treat as 'off'.
   micLevel: number;    // 0..1, the owner's microphone while he talks (0 otherwise)
   outputLevel: number; // 0..1, Hydra's voice while it speaks (0 otherwise)
+  contextRevision?: number; // the local voice session's context or fold changed
   detached: boolean;   // version 2: true when the orb floats on the desktop instead of living in this window
   muted: boolean;      // version 3: Hydra's voice is silent (replies still stream as text)
   paused?: boolean;    // legacy voice control; current builds leave it false
@@ -45,6 +46,7 @@ interface HydraDesktop {
   readonly detached: boolean;
   snapshot(): HydraDesktopState;
   subscribe(fn: (s: HydraDesktopState) => void): () => void; // called at once, then on every change
+  nativeContext?(): Promise<unknown>; // numeric usage and fold status for the local voice session
   wake(): void; sleep(): void; attach(): void;
   beginChatTurn?(): number; endChatTurn?(id: number): void; // embedded Chat activity, independent of voice controls
   detach(drag?: { x: number; y: number; dragging: true }): void; // build 4, added: drag (the pointer's screen point, in
@@ -60,17 +62,34 @@ interface HydraDesktop {
   setup(): Promise<{ paired: boolean; claude: 'signed_in' | 'signed_out'; permissions: { mic: Perm; accessibility: Perm; screen: Perm }; version: string }>;
   pair(code: string): Promise<{ ok: true } | { ok: false; error: string }>; // the one-time code from POST /api/agent/devices/pair
   signInClaude(): Promise<{ ok: true } | { ok: false; error: string }>;
+  signInChatGPT?(): Promise<{ ok: true } | { ok: false; error: string }>; // from Settings, uses Hydra's own ChatGPT sign-in
   requestPermission(kind: 'mic' | 'accessibility' | 'screen'): Promise<Perm>; // the prompt or Settings; the new state (2 min max)
   unpair(): Promise<void>; // forgets the device key here (the web revokes it on the server, after asking)
   refreshSettings?(): void; // version 3, added (W5): the agent settings changed (PATCH /api/agent/state); the Mac reads
                             // them again now instead of at its next 60 s read
   testNotificationSound?(): Promise<{ status: 'played' | 'muted' | 'unavailable' }>;
+  page?(pathname: string, windowUi?: 1): void; // AC7. Pass an empty string to clear the last pathname.
 }
 declare global { interface Window { hydraDesktop?: HydraDesktop } }
 ```
 
 The same updates also fire as a `hydradesktop` event on `window` (`event.detail` is the state). Detect it with
 `if (window.hydraDesktop)`; in a normal browser (the phone) it is absent.
+
+The chat reads `nativeContext()` when its Context popover opens and again when `contextRevision` changes. The active
+paired Mac returns counts for its local voice session using `desktopContextSchema` from the shared relay contract.
+The embedded chat's typed relay turn has its own context report. Native context reads send no request to a model.
+
+A local layout tool can read the Hydra window's current pathname through the existing private sidecar/window exchange.
+It checks the page at tool invocation, omits the query and fragment, and sends the pathname only to Hydra's layout API
+as the explicit target. The path does not enter the native prompt or survive the local request.
+A layout action originating from a paired relay turn reaches only the turn's original Hydra surface. Its active claim
+is attached outside the model's tool arguments and checked again before dispatch. The response uses existing Navigate
+and Highlight actions in order. Refreshes of the tool list run at pairing, on wake, and every ten minutes.
+Routine runners declare `routineModels: 1` and report which model, effort and billing route an accepted claim uses.
+A negotiated Default reads the model and Routine effort together through the scoped settings endpoint before running.
+If an established Default fallback changes the model, the receipt also carries the requested model and reason. An
+older server can continue sending Default routines without the new receipt fields.
 
 ## Attached and detached (version 2)
 
@@ -126,6 +145,41 @@ settles. The marker carries only a page request ID. A start wakes the idle orb s
 matching end. An end for an older request leaves the current request active. If the page disappears, the hold expires
 after six minutes. Typed requests and attachments still go through the web turn endpoint, and the voice controls are
 independent of these markers.
+
+## App window actions
+
+A page that supports extended actions can call `page?.(pathname, 1)` with the current Hydra pathname.
+The shell checks the token, app origin, current pathname and route limits. The page calls `page?.('', 1)`
+on an excluded route so the sidecar clears its previous context. Context contains only the accepted
+pathname. Queries, fragments, page titles and player state stay out of the bridge report.
+
+The numeric `1` advertises support for soft navigation, refresh and the extended panels in this document.
+A full document load resets the advertisement. The bridge also sends an opaque document ID with the report.
+The sidecar captures the reported document and pathname when it first sends a tool call and keeps them through
+approval. The shell delivers actions for that operation only while that document and its app subscription still
+match. Soft navigation can carry its own dependent panel, scope, highlight and refresh to its destination. The
+window adapter keeps legacy hard navigation available.
+
+Before releasing a relay schema change, set `HYDRA_WEB_CHECKOUT` to a trusted local Hydra web checkout that
+already contains the approved commit. Set `HYDRA_WEB_RELAY_COMMIT` to its full commit SHA. The normal sidecar
+test command runs parity before the suite.
+
+```sh
+cd showcase/tauri/sidecar
+HYDRA_WEB_CHECKOUT=/absolute/path/to/Hydra HYDRA_WEB_RELAY_COMMIT='<full-web-commit>' npm test
+```
+
+The sidecar suite can run without the companion checkout. Release QA needs the companion path for parity.
+Run only the parity check from the Desktop checkout root with the following command.
+
+```sh
+node showcase/tauri/sidecar/test/relay-schema-parity.mjs /absolute/path/to/Hydra '<full-web-commit>'
+```
+
+The verifier reads the exact web schema Git blob from that checkout and compares it byte for byte with
+`relayschema.mjs`. A missing blob or a difference fails the check. Keep the web repository separate from
+the public Desktop checkout. When the accepted Web contract changes, copy the schema from its exact approved
+commit before rerunning the check.
 
 ## Voice (W5 voice contract)
 

@@ -1,11 +1,12 @@
 import { z } from "zod";
 import { hardTagSchema } from "./hard-limits";
+import { BILLING_MODES, EFFORTS, FALLBACKS } from "./models";
 
 /**
  * The relay wire contract (W3 contract and its fixes, 2026-11-22): the ONE source of every shape and
  * limit the Mac posts. The server validates with these; Hydra Desktop copies this file verbatim into
  * its tests (and its event validation), so a shape mismatch fails a test on both sides.
- * Keep it plain JavaScript inside a .ts file (only `zod`, no type syntax) so it runs as .mjs too.
+ * Keep the schema in plain JavaScript syntax for the matching Desktop .mjs modules.
  */
 
 export const LIMITS = Object.freeze({
@@ -24,7 +25,7 @@ export const LIMITS = Object.freeze({
 });
 
 /** The URL params the shared kit DetailDrawer reads (DESIGN.md section 7). */
-export const panelParamSchema = z.enum(["tx", "day", "account", "task", "goal", "deal", "category", "routine", "taxline", "note", "exercise", "template", "workout"]);
+export const panelParamSchema = z.enum(["tx", "day", "account", "task", "goal", "deal", "category", "routine", "taxline", "note", "exercise", "template", "workout", "event", "business", "avatar"]);
 export const PANEL_PARAMS = panelParamSchema.options;
 /** The scope: "all" or any entity slug (businesses the owner adds, 0170_businesses.sql). */
 export const scopeSchema = z.string().regex(/^(all|[a-z0-9][a-z0-9-]{0,39})$/, "all, or an entity slug");
@@ -58,8 +59,9 @@ export const internalHref = z
   }, "A path inside Hydra, like /money/transactions?tx=...");
 
 export const uiActionSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("navigate"), href: internalHref }).strict(),
+  z.object({ kind: z.literal("navigate"), href: internalHref, soft: z.literal(true).optional() }).strict(),
   z.object({ kind: z.literal("playMovie"), id: z.number().int().min(1).max(999_999_999), current: z.literal(true).optional() }).strict(),
+  z.object({ kind: z.literal("refresh") }).strict(),
   z
     .object({ kind: z.literal("openPanel"), param: panelParamSchema, value: z.string().min(1).max(LIMITS.panelValue).regex(/^[\w-]+$/) })
     .strict(),
@@ -67,11 +69,34 @@ export const uiActionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("highlight"), selector: z.string().min(1).max(LIMITS.selector) }).strict(),
 ]);
 
-/** Usage is optional and lenient: snake_case counts are kept, anything else (other keys, bad values) is dropped. */
-const count = z.number().int().min(0).optional().catch(undefined);
+/** Context is a snapshot from the last model request. The cumulative usage counters below serve billing. */
+const tokens = z.int().nonnegative();
+export const contextUsageSchema = z.object({
+  model: z.string().min(1).max(100),
+  used: tokens,
+  capacity: tokens.positive(),
+  source: z.literal("request").optional(),
+  rows: z.partialRecord(z.enum(["messages", "system_prompt", "system_tools", "mcp_tools", "mcp_instructions", "custom_agents", "memory_files", "skills"]), tokens),
+  free: tokens.optional(),
+  buffer: tokens.optional(),
+  compactions: tokens.optional(),
+});
+
+export const desktopContextSchema = z.object({
+  model: z.string().min(1).max(100),
+  usage: contextUsageSchema.nullable(),
+  estimatedMessages: tokens.optional(),
+  foldCount: tokens,
+  foldedAt: tokens.optional(),
+  foldStatus: z.enum(["pending", "failed"]).optional(),
+});
+
+/** Usage is optional and lenient: older Web servers drop the added context field and still accept done. */
+const count = tokens.optional().catch(undefined);
 export const usageSchema = z.preprocess(
   (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : undefined),
-  z.object({ input_tokens: count, output_tokens: count, cache_read_input_tokens: count, cache_creation_input_tokens: count }).optional(),
+  z.object({ input_tokens: count, output_tokens: count, cache_read_input_tokens: count, cache_creation_input_tokens: count,
+    context: contextUsageSchema.optional().catch(undefined) }).optional(),
 );
 
 /** Optional audit context set by the paired relay, outside the model's tool arguments. */
@@ -95,14 +120,16 @@ export const relayEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ui"), action: uiActionSchema }).strict(),
   z.object({ type: z.literal("confirm"), id: z.uuid(), summary: z.string().min(1).max(LIMITS.confirmSummary), danger: z.boolean(), callId: z.uuid().optional() }).strict(),
   z.object({ type: z.literal("done"), usage: usageSchema }).strict(),
-  // Who answered this turn (models.ts): once per turn, from whichever runtime ran it. fallback: why it is not the model
-  // the owner picked (not connected, the provider failed before any tool or text, or the server runs Claude only).
+  // Who answered this turn (models.ts). Named routines may follow the original report with an authorized fallback.
+  // A negotiated Default fallback carries the requested Brain model captured by its worker before the run.
   z
     .object({
       type: z.literal("model"),
       model: z.string().min(1).max(100),
-      effort: z.enum(["low", "medium", "high", "xhigh", "max"]),
-      fallback: z.enum(["not_connected", "provider_error", "server_claude_only"]).optional(),
+      effort: z.enum(EFFORTS),
+      billing: z.enum(BILLING_MODES).optional(),
+      fallback: z.enum(FALLBACKS).optional(),
+      requestedModel: z.string().min(1).max(100).optional(),
     })
     .strict(),
   z.object({ type: z.literal("error"), message: z.string().min(1).max(LIMITS.errorMessage), code: z.string().max(LIMITS.errorCode).optional() }).strict(),
@@ -174,6 +201,9 @@ export const relayApprovalSchema = z.object({
  */
 export const CAPABILITIES_HEADER = "x-hydra-capabilities";
 export const RELAY_WORKER_FRESH_MS = 45_000;
+export const TURN_HEADER = "x-hydra-turn";
+export const TURN_CLAIM_HEADER = "x-hydra-turn-claim";
+export const toolTurnIdSchema = z.uuid().transform((id) => id.toLowerCase());
 export const capabilitiesSchema = z.preprocess(
   (v) => {
     try {
@@ -189,6 +219,8 @@ export const capabilitiesSchema = z.preprocess(
       attachments: z.literal(1).optional().catch(undefined),
       modelRoute: z.literal(1).optional().catch(undefined),
       moviePlayback: z.literal(1).optional().catch(undefined),
+      routineModels: z.literal(1).optional().catch(undefined),
+      ui: z.literal(1).optional().catch(undefined),
       // Filtered entry by entry: an unknown name, a non-string or a long list beside "chatgpt" never drops it.
       signedIn: z
         .array(z.unknown())

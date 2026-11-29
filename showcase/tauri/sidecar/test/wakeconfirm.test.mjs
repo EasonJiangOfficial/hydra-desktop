@@ -110,7 +110,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0 } = {}) {
       if (wakeCueDelay && message.type === 'cue' && message.name === 'wake') clock.advance(wakeCueDelay);
     },
     onSpoken: (words) => { power.talked(); spoken.push(words); },
-    asksAsleep: noop, interruptQuietly: noop, nativeNow: noop, ui: noop, menu: noop, pushWeb: noop,
+    asksAsleep: noop, interruptQuietly: noop, nativeNow: noop, ui: noop, menu: noop, pushWeb: noop, refreshHydraTools: noop,
     stir: () => refreshed.push(['stir', state.voiceBusy]), pendingNow: () => refreshed.push(['pendingNow', state.voiceBusy]),
     speech: { stop: noop }, warmUp: noop, hush: (on) => hushed.push(on), whereNow: noop, micPick: noop, askArm: noop,
     problem: () => ({ text: 'Recognition failed' }),

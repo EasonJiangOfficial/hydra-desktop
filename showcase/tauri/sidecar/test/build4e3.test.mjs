@@ -20,6 +20,7 @@ const { ClaudeCodeAgent, contextOf, renderTranscript, resumeId } = await import(
 const { agentEvents } = await import('../agentstream.mjs');
 const { parseBrain, parseSkill } = await import('../brain.mjs');
 const { BUILTIN_TOOLS } = await import('../brain-server.mjs');
+const { cleanEvent, relaySession, requestContext } = await import('../relay.mjs');
 const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
 const brainSrc = fs.readFileSync(new URL('../brain-server.mjs', import.meta.url), 'utf8');
 
@@ -114,7 +115,7 @@ assert.ok(est > 34_000 && est < 38_000, `about 36K estimated tokens (${est})`);
   assert.match(mc, /planFold\(session\.messages, \{ trigger, scale: li\?\.measured && est \? chat \/ est : 1, foldCap: FOLD_CAP \}\)/);
   assert.match(mc, /logLine\('compact_check', \{ session: session\.id, chat, fixed: li\?\.fixed \?\? null, total: li\?\.total \?\? null/, 'compact_check shows chat, fixed and total');
   assert.ok(!/tokens/.test(mc.split('\n').find((l) => l.includes('const chat')) ?? ''), 'not the whole prompt');
-  assert.match(side, /else if \(e\.type === 'context_usage'\) \{\n\s+lastInput = \{ session: session\?\.id, chat: e\.chat, fixed: e\.fixed, total: lastSeen \|\| e\.chat \+ e\.fixed, measured: true \};/, 'Claude Code\'s count sets the chat');
+  assert.match(side, /else if \(e\.type === 'context_usage'\) \{\n\s+if \(e\.chat !== null\) lastInput = \{ session: session\?\.id, chat: e\.chat, fixed: e\.fixed, total: lastSeen \|\| e\.chat \+ e\.fixed, measured: true \};/, 'Claude Code\'s message row sets the measured chat');
   assert.match(side, /if \(!lastInput && session\) \{ const chat = approxTokens\(session\.messages\); lastInput = \{ session: session\.id, chat, fixed: null,/, 'no count: our estimate, unmeasured');
   assert.ok(!/lastInput = \{ session: session\?\.id, tokens: seen/.test(side), 'a call\'s whole prompt is never the chat');
   assert.match(side, /if \(!floorLogged\) \{ floorLogged = true; logLine\('context_floor'/, 'the fixed floor is logged once per process');
@@ -133,6 +134,10 @@ assert.ok(est > 34_000 && est < 38_000, `about 36K estimated tokens (${est})`);
 const SESSION = 'sess-e3';
 const ev = (event) => ({ type: 'stream_event', event, parent_tool_use_id: null, session_id: SESSION });
 const usage775 = {
+  model: 'claude-opus-5-5-20261125[1m]',
+  totalTokens: 727_685,
+  maxTokens: 770_685,
+  rawMaxTokens: 1_000_000,
   categories: [
     { id: 'system_prompt', name: 'System prompt', tokens: 9_000, kind: 'used' },
     { id: 'mcp_tools', name: 'MCP tools', tokens: 596_000, kind: 'used' },
@@ -156,6 +161,9 @@ function fake(getContextUsage) {
     async function* run() {
       await inputs.next();
       yield { type: 'system', subtype: 'init', session_id: SESSION };
+      yield { type: 'system', subtype: 'compact_boundary', uuid: 'fold-1', session_id: SESSION };
+      yield { type: 'system', subtype: 'compact_boundary', uuid: 'fold-1', session_id: SESSION };
+      yield { type: 'system', subtype: 'api_retry', attempt: 1, session_id: SESSION };
       yield ev({ type: 'message_start', message: { id: 'm1', usage: { input_tokens: 5, cache_read_input_tokens: 776_712 } } });
       yield ev({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Here.' } });
       yield { type: 'assistant', parent_tool_use_id: null, message: { id: 'm1', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'Here.' }] } };
@@ -177,6 +185,7 @@ const runOnce = async (f, extra = {}) => {
   for await (const e of agentEvents(a.prompt('show me the orbs'))) out.push(e);
   return out;
 };
+const testStream = (run) => Object.assign(run(), { then: () => {} });
 {
   const f = fake(async () => usage775);
   const events = await runOnce(f, { connectors: true, gate: async () => false });
@@ -186,6 +195,11 @@ const runOnce = async (f, extra = {}) => {
   assert.equal(cu[0].fixed, 9_000 + 596_000 + 2_000, 'fixed: every other used row (no buffer, no free space)');
   assert.ok(cu[0].fixed >= 596_000);
   assert.equal(cu[0].deferred, 50_000, 'deferred rows apart');
+  assert.deepEqual(cu[0].report, {
+    model: 'claude-opus-5-5', used: 727_685, capacity: 770_685,
+    rows: { system_prompt: 9000, mcp_tools: 596_000, mcp_instructions: 2000, messages: 120_685 },
+    free: 10_000, buffer: 33_000, compactions: 1,
+  }, 'the SDK denominator and exclusive categories survive, and a repeated boundary and API retry add no folds');
   assert.deepEqual(cu[0].top.map((t) => t.name), ['mcp__claude_ai_Ahrefs__a', 'mcp__claude_ai_X__t5', 'mcp__claude_ai_X__t4', 'mcp__claude_ai_X__t3', 'mcp__gg__draw'], 'the 5 biggest MCP tools');
   assert.deepEqual(f.calls.contextAsks, [{ detail: 'summary' }], "asked once, 'summary' (no extra token-count calls)");
   assert.equal(events.at(-1).type, 'agent_done', 'then the run ends as usual');
@@ -202,11 +216,64 @@ const runOnce = async (f, extra = {}) => {
   assert.ok(listed.result.tools.every((t) => t._meta['anthropic/alwaysLoad'] === true), 'Hydra\'s tools keep alwaysLoad');
 }
 {
+  const legacy = contextOf({ ...usage775, categories: usage775.categories.map(({ id: _id, ...row }) => row) }, 'claude-opus-5-5');
+  assert.equal(legacy.chat, null, 'older SDK cannot safely identify the message-only row by name');
+  assert.equal(legacy.report.capacity, 770_685, 'it still knows the exact reported window');
+  assert.deepEqual(legacy.report.rows, {});
+  assert.equal(contextOf({ ...usage775, model: 'claude-haiku-4-5' }, 'claude-opus-5-5').report, undefined, 'a different model window is unavailable');
+}
+{
+  const route = { provider: 'openai', model: 'gpt-6.2-sol', accountId: 'fixture' };
+  const first = { inputTokens: 50, cacheWrite: 60_000, outputTokens: 300 };
+  const last = { inputTokens: 21, cacheRead: 21_000, cacheWrite: 4, outputTokens: 756 };
+  const expectLast = { model: route.model, source: 'request', used: 21_025, capacity: 272_000, rows: {} };
+  assert.deepEqual(requestContext(last, route), expectLast);
+  assert.equal(requestContext(last, { ...route, accountId: undefined }).capacity, 1_050_000, 'the API route has its own window');
+  assert.equal(requestContext({ inputTokens: 0, outputTokens: 10 }, route), undefined, 'a missing normalized count is not zero occupancy');
+  assert.equal(requestContext(last, { ...route, model: 'unknown' }), undefined, 'no registry fallback window');
+  const terminal = [];
+  const agent = { prompt: () => testStream(async function* () {
+    yield { type: 'turn_end', usage: first };
+    yield { type: 'turn_end', usage: last };
+    yield { type: 'agent_done', totalUsage: { inputTokens: 71, cacheRead: 21_000, cacheWrite: 60_004 } };
+  }) };
+  await relaySession({ agent, text: 'Test input', contextRoute: route, h: { emit: (ev) => terminal.push(...cleanEvent(ev)) } });
+  assert.deepEqual(terminal[0].usage.context, expectLast, 'uses the latest request instead of adding both requests');
+}
+{
+  let run = 0;
+  const terminal = [];
+  const report = contextOf(usage775, 'claude-opus-5-5').report;
+  const agent = {
+    prompt: () => testStream(async function* () {
+      run++;
+      yield { type: 'context_usage', report: { ...report, used: 20_000 + run, compactions: run === 1 ? 2 : 1 } };
+    }),
+    unanswered: () => run === 1 ? ['added words'] : [],
+  };
+  await relaySession({ agent, text: 'Test input', h: { emit: (ev) => terminal.push(...cleanEvent(ev)) } });
+  assert.deepEqual(terminal[0].usage.context, { ...report, used: 20_002, compactions: 3 }, 'a follow-up keeps both successful folds and only the newest window');
+}
+{
   // Without connectors: no built-in at all, ToolSearch denied.
   const f = fake(async () => usage775);
   await runOnce(f);
   assert.deepEqual(f.calls.options.tools, []);
   assert.equal((await f.calls.options.canUseTool('ToolSearch', {}, {})).behavior, 'deny');
+}
+{
+  const f = fake(async () => usage775);
+  const agent = new ClaudeCodeAgent({ model: 'claude-opus-5-5', executable: '/bin/claude', cwd: '/', env: {}, query: f.query, tools: [] });
+  const terminal = [];
+  await relaySession({ agent, text: 'Test input', h: {
+    emit: () => {},
+    done: async (value) => { terminal.push(...cleanEvent({ type: 'done', usage: value.usage })); return []; },
+  } });
+  assert.equal(terminal.length, 1);
+  assert.equal(terminal[0].usage.context.capacity, 770_685, 'the real relay completion carries the last context snapshot');
+  assert.equal(terminal[0].usage.context.compactions, 1);
+  assert.ok(terminal[0].usage.cache_read_input_tokens > terminal[0].usage.context.used, 'the cumulative usage is separate');
+  assert.ok(!JSON.stringify(terminal[0]).includes('Ahrefs'), 'tool names stay off the relay telemetry');
 }
 {
   // A rejecting getContextUsage, a CLI without it, or one that never answers: no event, a normal end.

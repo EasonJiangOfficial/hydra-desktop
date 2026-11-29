@@ -308,7 +308,11 @@ assert.doesNotMatch(fs.readFileSync(new URL('../notesync.mjs', import.meta.url),
   const fin = promptSrc.lastIndexOf('} finally {');
   assert.ok(fin > 0 && promptSrc.indexOf('noteSync.turnEnded(drawTurn)', fin) > fin, 'turnEnded runs in the finally');
   assert.equal(promptSrc.slice(0, fin).includes('noteSync.turnEnded('), false, 'and only there');
-  assert.match(side, /\} finally \{ asking\.live = false; noteSync\.turnEnded\(drawTurn\); \}/);
+  assert.match(relaySrc, /\} finally \{\s+asking\.live = false;\s+credentials = null;\s+connection\.credentials = null;\s+\}/,
+    'each relay attempt retires its ask and credentials');
+  assert.match(relaySrc, /\} finally \{\s+noteSync\.turnEnded\(drawTurn\);\s+vt\.done\(\);\s+\}$/,
+    'the relay request closes its note and view once, after all attempts');
+  assert.equal((relaySrc.match(/noteSync\.turnEnded\(drawTurn\)/g) ?? []).length, 1);
   assert.match(side, /noteSync\.flush\(\); \/\/ drawings queued for this pairing while offline/);
   assert.match(side, /m\.type === 'open_note' && \/\^\[0-9a-f\]\{8\}/, 'only a note id opens a page');
   assert.match(side, /href: `\/notes\?note=\$\{m\.note\}`/);

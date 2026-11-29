@@ -15,13 +15,14 @@ import { brainFor, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDe
 import { oneShot } from '../brain.mjs';
 import { resolveEffort } from '../effort.mjs';
 import { createBrainTurn } from '../brain-server.mjs';
-import { createHydraTools, showTool } from '../hydramcp.mjs';
+import { createHydraTools, createWindowSequence, relayLayoutUi, relayMcpHooks, showTool } from '../hydramcp.mjs';
 import { createMoviePlayerBridge, relayMoviePlayback } from '../movieplayback.mjs';
 import { ClaudeCodeAgent, connectorTool } from '../claudecode.mjs';
 import { credentialTurn } from '../hardlimits-core.mjs';
 import { createLimits, firstFree, limitFrom, untilWords } from '../limits.mjs';
 import { cleanEvent, connectorGroup, connectorLevel, createLocalSync, createRelay, INPUT_PREFIX, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from '../relay.mjs';
 import { relayBatchSchema } from '../relayschema.mjs';
+import { fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, routineModelPick, routineSettingsUnavailable, routineUnavailable, runRoutineModel } from '../routine-model.mjs';
 import { explain, openAIResponseSummary, responseFailureDiagnostic, responseFailureFields } from '../errors.mjs';
 import { createPower, heardSleepWord, SLEEP_AFTER_MS } from '../power.mjs';
 import { findModelMention } from '../route.mjs';
@@ -31,6 +32,7 @@ import { SAFE, credentialArgs } from '../safety.mjs';
 import * as voiceTurn from '../voiceturn.mjs';
 import { createViewGate } from '../viewgate.mjs';
 import { oneYesNoAtATime } from '../tools.mjs';
+import { createHydraPage, createWindowUi } from '../webpage.mjs';
 
 assert.ok(fs.realpathSync(os.homedir()).startsWith(fs.realpathSync(os.tmpdir()) + path.sep), 'run with a temp HOME');
 const model = 'gpt-6.2-sol';
@@ -55,7 +57,7 @@ function sidekick(stubs) {
     has: (_, key) => typeof key === 'string' && (key in stubs || !(key in globalThis)),
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
-  const signatures = ['function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
+  const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
   const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};')].join('\n');
@@ -137,7 +139,8 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
     ...voiceTurn, SpeechText, CueFilter, ReplyStream, EchoFilter, FinalText, agentEvents, stallWatch,
     openAIResponseSummary, responseFailureDiagnostic, responseFailureFields,
     brainFor, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
-    relayMoviePlayback,
+    relayMoviePlayback, relayLayoutUi, relayMcpHooks, createWindowSequence, pushWindowUi: noop,
+    fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, routineModelPick, routineSettingsUnavailable, routineUnavailable, runRoutineModel,
     OPENAI_CHATGPT_KEY, NotLoggedInError, auth: { getCredentials: async (id) => { assert.equal(id, OPENAI_CHATGPT_KEY); }, resolveCredentials: async (id) => {
       assert.equal(id, OPENAI_CHATGPT_KEY);
       return { accessToken: 'synthetic-plan', accountId: 'synthetic-account' };
@@ -149,7 +152,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
     limits: createLimits(), limitFrom, firstFree, untilWords, PROVIDER_LABELS: labels, viewGate,
     config: { provider, model, ...config }, agentSettings: { current: { model, effortLive: 'low' }, served: new Set(), refreshForTurn: async () => true },
     Agent: fakeAgent(script, runs), ClaudeCodeAgent: Claude, tools: [], hydraLink: { tools: () => [] },
-    leanTools: (t) => t, localHydraTools: () => [], hydraTools: { tools: () => [] },
+    leanTools: (t) => t, hydraTools: { tools: () => [] }, hydraPage: createHydraPage(), createWindowSequence, showTool,
     oauthOn: new Map([['openai', chatgpt]]), refreshAuth: noop, claudeCodeRoute: async () => ({}),
     relayAsker: noop, noteSync: { turnEnded: (turn) => lifecycle.push(['turnEnded', turn]) },
     system: () => '', getModel: () => ({}), forProvider: () => [], thinkingFor: () => 'low',
@@ -177,6 +180,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
   st.chatgptCredentials = real.chatgptCredentials;
   st.sharedChatGPT = real.sharedChatGPT;
   st.migrateNativeDefault = real.migrateNativeDefault;
+  st.localHydraTools = real.localHydraTools;
   st.readyAgent = async () => { if (!st.agent) real.makeAgent(provider === 'anthropic' ? { env: {} } : null); return null; };
   return { ...real, logs, ui, sent, spoken, runs, lifecycle, stopSignals, time, viewGate, st };
 }
@@ -553,13 +557,13 @@ test('the embedded bridge serializes Chat start and end through the existing ack
   assert.equal(navigations[2].hostname, 'settings');
 });
 
-async function relayRun(f, { inputs = [], runTurn = f.relayTurn, turnFields = {} } = {}) {
+async function relayRun(f, { inputs = [], runTurn = f.relayTurn, turnFields = {}, acceptBatch = () => true } = {}) {
   const turn = { id: randomUUID(), claimId: randomUUID(), surface: 'phone', input: { text: request }, history: [], ...turnFields };
-  const events = [];
+  const events = [], batches = [];
   let offered = false, status = 'claimed', sourceSignal, onRelayDone;
   const ended = new Promise((resolve) => { onRelayDone = resolve; });
   const response = (body) => ({ ok: true, status: 200, json: async () => body });
-  const api = { req: async (url, opts) => {
+  const api = { pairBinding: async () => f.st.notePairing() ?? 'fixture-routine-pair', req: async (url, opts) => {
     if (url.startsWith('/api/agent/relay/next')) {
       assert.equal(opts.modelRoute, true);
       if (!offered) { offered = true; return response({ turn }); }
@@ -568,6 +572,8 @@ async function relayRun(f, { inputs = [], runTurn = f.relayTurn, turnFields = {}
     }
     assert.equal(url, '/api/agent/relay/events');
     const b = relayBatchSchema.parse(opts.body);
+    batches.push(b);
+    if (!acceptBatch(b.events)) return { status: 409 };
     const unread = inputs.filter((i) => i.seq > b.inputsSeen);
     for (const e of b.events) {
       if (e.type === 'done' && unread.length) continue;
@@ -577,13 +583,13 @@ async function relayRun(f, { inputs = [], runTurn = f.relayTurn, turnFields = {}
     return response({ status, inputs: unread });
   } };
   const relay = createRelay({
-    api, slots: ['live'], flushMs: 1, minPollMs: 1, inputBeatMs: 2, modelRoute: true,
+    api, slots: [turn.surface === 'routine' ? 'routine' : 'live'], flushMs: 1, minPollMs: 1, inputBeatMs: 2, modelRoute: true,
     runTurn: (t, h) => { sourceSignal = h.signal; return runTurn(t, h); },
     log: (kind, fields) => { f.logs.push({ ...fields, kind }); if (kind === 'relay_done') onRelayDone(); },
   });
   relay.start();
   try { await ended; } finally { await relay.stop(); }
-  return { events, turn, sourceSignal };
+  return { events, batches, turn, sourceSignal };
 }
 const logsOf = (f, kind) => f.logs.filter((l) => l.kind === kind);
 const eventsOf = (ui, type) => ui.filter((e) => e.type === type);
@@ -600,7 +606,11 @@ test('a Desktop claim keeps its selected ChatGPT model and effort through overlo
       yield retry(1, 2000, 'overloaded');
       await wait(18);
     }
-    yield* reply(round === 1 ? 'First answer.' : 'Second answer.');
+    yield { type: 'text_delta', text: round === 1 ? 'First answer.' : 'Second answer.' };
+    const usage = round === 1 ? { inputTokens: 60_000, outputTokens: 30 }
+      : { inputTokens: 21, cacheRead: 21_000, cacheWrite: 4, outputTokens: 10 };
+    yield { type: 'turn_end', stopReason: 'end_turn', usage };
+    yield { type: 'agent_done', totalUsage: usage };
   } });
   const { events } = await relayRun(f, {
     turnFields: { surface: 'desktop', modelRoute: picked }, inputs: [{ seq: 1, text: 'And tomorrow?' }],
@@ -610,6 +620,7 @@ test('a Desktop claim keeps its selected ChatGPT model and effort through overlo
   ]);
   assert.deepEqual(eventsOf(events, 'model'), [{ type: 'model', model: picked.model, effort: picked.effort }]);
   assert.equal(events.at(-1).type, 'done');
+  assert.deepEqual(events.at(-1).usage.context, { model: picked.model, used: 21_025, capacity: 272_000, source: 'request', rows: {} });
 });
 
 test('a newly claimed text or image turn runs the selected Claude model even when shared settings still say ChatGPT', async () => {
@@ -1264,11 +1275,12 @@ test('a same-provider Hybrid GPT alternate keeps the shared subscription while a
 test('Desktop links routine tool events to MCP only when the server advertises support', async () => {
   for (const enabled of [false, true]) {
     const approvalId = randomUUID();
-    const calls = [];
-    const api = { async req(url, { body }) {
+    const calls = [], requests = [];
+    const api = { async req(url, { body, toolTurn, mcpUi }) {
       if (url.startsWith('/api/agent/relay/approval?')) return Response.json({ status: 'approved' });
       const result = body.method === 'tools/list' ? { tools: [{ name: 'remember' }] } : (() => {
         calls.push(body.params);
+        requests.push({ toolTurn, mcpUi });
         return body.params.arguments.approvalId
           ? { content: [{ type: 'text', text: 'Saved' }] }
           : { structuredContent: { needsApproval: true, approvalId, summary: 'Save a note', danger: false } };
@@ -1290,6 +1302,7 @@ test('Desktop links routine tool events to MCP only when the server advertises s
     assert.deepEqual(toolEvents.map((e) => e.status ?? e.type), ['start', 'confirm', 'done']);
     const origin = calls[0]._meta?.['hydra/routine-call'];
     assert.equal(calls[1].arguments.approvalId, approvalId);
+    assert.deepEqual(requests, Array(2).fill({ toolTurn: { turnId: turn.id, claimId: turn.claimId }, mcpUi: false }));
     if (enabled) {
       assert.match(origin.callId, /^[0-9a-f-]{36}$/);
       assert.deepEqual(origin, { turnId: turn.id, claimId: turn.claimId, callId: toolEvents[0].callId });
@@ -1352,6 +1365,52 @@ test('Desktop Claude reports one receipt when its SDK echoes a fallback-ID Mac j
   ]);
 });
 
+test('the local voice entry point binds app actions to its own fresh turn ID', async () => {
+  const calls = [], shown = [], fences = [];
+  const documentId = 'cb5b14359db84cc281f898bb18840da1';
+  const actions = [{ kind: 'navigate', href: '/planning', soft: true }, { kind: 'refresh' }];
+  const f = fixture({ script: async function* ({ tools, signal }) {
+    const edit = tools.find((tool) => tool.name === 'hydra_edit_example');
+    assert.equal(await edit.execute({}, { signal }), 'Saved.');
+    yield* reply('Saved.');
+  } });
+  f.st.hydraKey = 'synthetic-test-device-key';
+  f.st.notePairing = () => 'synthetic-pair-binding';
+  f.st.hydraPage.report('/planning', true, documentId);
+  f.st.pushWindowUi = createWindowUi({
+    show: () => shown.push('foreground'),
+    push: (m) => { shown.push(m.ui); fences.push(m.uiFence); },
+    now: () => 1000, page: f.st.hydraPage,
+  });
+  f.st.hydraTools = createHydraTools({ windowUi: true, api: { async req(_url, opts) {
+    const { id, method } = opts.body;
+    if (method === 'tools/call') calls.push(opts);
+    const result = method === 'tools/list' ? { tools: [{ name: 'edit_example' }] }
+      : { content: [{ type: 'text', text: 'Saved.' }], structuredContent: { ui: actions } };
+    return Response.json({ jsonrpc: '2.0', id, result });
+  } } });
+  await f.st.hydraTools.refresh();
+  await f.enqueue('Save an example', { byVoice: true });
+  await f.enqueue('Save another example', { byVoice: true });
+  assert.equal(calls.length, 2);
+  assert.notEqual(calls[0].toolTurn.turnId, calls[1].toolTurn.turnId);
+  for (const { toolTurn, mcpUi, pairBinding } of calls) {
+    assert.equal(mcpUi, true);
+    assert.equal(pairBinding, 'synthetic-pair-binding');
+    assert.deepEqual(Object.keys(toolTurn), ['turnId']);
+    assert.match(toolTurn.turnId, /^[0-9a-f-]{36}$/);
+  }
+  assert.deepEqual(shown, [
+    'foreground', { ...actions[0], at: 1000 }, { ...actions[1], at: 1001 },
+    'foreground', { ...actions[0], at: 1002 }, { ...actions[1], at: 1003 },
+  ]);
+  assert.deepEqual(fences, [
+    { documentId, path: '/planning', anchor: 1000 }, { documentId, path: '/planning', anchor: 1000 },
+    { documentId, path: '/planning', anchor: 1002 }, { documentId, path: '/planning', anchor: 1002 },
+  ]);
+  assert.equal(f.st.localMcpTurn, null);
+});
+
 test('relay follows up once and in order when the gg Agent has no addInput', async () => {
   const f = fixture({ script: async function* (_, round) {
     if (round === 1) await wait(18);
@@ -1391,6 +1450,7 @@ test('a terminal SDK error closes the relay without a success event', async () =
   assert.match(events.at(-1).message, /Fixture model error/);
   assert.equal(toolsOf(events).at(-1)?.[1], 'done', 'the retry indicator closes on an error');
   assert.equal(f.runs[0].finished, true);
+  assert.equal(f.lifecycle.filter(([event]) => event === 'turnEnded').length, 1, 'the relay note is retired once on error');
 });
 
 test('a terminal SDK error ends spoken progress and reports the failure', async () => {
@@ -2148,4 +2208,292 @@ test('a backup model retry cannot adopt a replacement device pairing', async () 
   await f.st.running;
   assert.equal(f.runs.length, 1);
   assert.deepEqual(eventsOf(f.ui, 'error').map((e) => e.message), ['The device pairing changed. Ask again.']);
+});
+
+const namedRoutine = (model, effort, ifUnavailable = 'stop') => ({ surface: 'routine', model, effort, ifUnavailable, routineModels: 1 });
+
+test('named Fable and negotiated Default run the actual Claude model and report their actual effort', async () => {
+  const claudeRuns = [];
+  const Claude = fakeAgent(async function* () { yield* reply('Routine done.'); }, claudeRuns);
+  const f = fixture({ Claude });
+  f.st.agentSettings.current = { model: 'claude-sonnet-5-5', effortRoutine: 'max' };
+  f.st.notePairing = () => 'routine-test-pair';
+  f.st.agentSettings.readRoutineForTurn = async () => f.st.agentSettings.current;
+  for (const [turnFields, picked, effort] of [
+    [namedRoutine('claude-fable-5-2', 'xhigh'), 'claude-fable-5-2', 'xhigh'],
+    [{ surface: 'routine', routineModels: 1 }, 'claude-sonnet-5-5', 'max'],
+  ]) {
+    const { events, batches } = await relayRun(f, { turnFields });
+    const receipt = { type: 'model', model: picked, effort, billing: 'plan' };
+    assert.deepEqual(batches[0].events, [receipt]);
+    assert.deepEqual(eventsOf(events, 'model'), [receipt]);
+    assert.deepEqual([claudeRuns.at(-1).model, claudeRuns.at(-1).thinking], [picked, effort]);
+    assert.equal(events.at(-1).type, 'done');
+  }
+  const { events } = await relayRun(f, { turnFields: { surface: 'routine' } });
+  assert.deepEqual(eventsOf(events, 'model'), [], 'older server has its exact legacy wire shape');
+  assert.equal(events.at(-1).type, 'done');
+});
+
+test('a routine quota fallback starts only after an accepted standalone receipt', async () => {
+  for (const mode of ['accepted', 'refused', 'used', 'stop']) {
+    let approvedFallback = false;
+    const claudeRuns = [];
+    const Claude = fakeAgent(async function* () {
+      assert.equal(approvedFallback, true);
+      yield* reply('Finished on Claude.');
+    }, claudeRuns);
+    const f = fixture({ Claude, script: async function* () {
+      if (mode === 'used') yield { type: 'tool_call_start', name: 'hydra_get_app_map', toolCallId: 'fixture' };
+      throw Object.assign(new Error('quota detail fixture'), { status: 429 });
+    } });
+    const { events, batches } = await relayRun(f, {
+      turnFields: namedRoutine('gpt-6.2-sol', 'high', mode === 'stop' ? 'stop' : 'claude'),
+      acceptBatch(batch) {
+        if (batch.some(({ fallback }) => fallback)) {
+          assert.equal(batch.length, 1, 'fallback receipt is sent alone');
+          if (mode === 'refused') return false;
+          approvedFallback = true;
+        }
+        return true;
+      },
+    });
+    assert.deepEqual(batches[0].events, [{ type: 'model', model: 'gpt-6.2-sol', effort: 'high', billing: 'plan' }]);
+    assert.equal(f.runs.length, 1);
+    assert.equal(claudeRuns.length, mode === 'accepted' ? 1 : 0);
+    if (mode === 'accepted') {
+      assert.deepEqual(eventsOf(events, 'model').at(-1), { type: 'model', model: 'claude-opus-5-5', effort: 'high', billing: 'plan', fallback: 'quota' });
+      assert.equal(events.at(-1).type, 'done');
+    }
+    if (mode === 'used' || mode === 'stop') {
+      assert.equal(events.at(-1).code, 'model_quota');
+      assert.equal(events.some(({ fallback }) => fallback), false);
+      assert.equal(JSON.stringify(events).includes('quota detail fixture'), false);
+    }
+  }
+});
+
+test('a named Grok routine uses only the paired official key for its turn', async () => {
+  const key = 'synthetic-routine-key';
+  const f = fixture({ script: async function* (options) {
+    assert.equal(options.apiKey, undefined);
+    assert.equal((await options.resolveCredentials()).apiKey, key);
+    yield* reply('Finished on Grok.');
+  } });
+  const fetches = [];
+  f.st.notePairing = () => 'paired-turn-fixture';
+  f.st.hydraHttp = { req: async (path, options) => { fetches.push({ path, options }); return Response.json({ key }); } };
+  f.st.credsFor = () => assert.fail('must never read or fall back to the local provider key');
+  const { events } = await relayRun(f, { turnFields: namedRoutine('grok-4.7', 'xhigh') });
+  assert.equal(fetches.length, 1);
+  assert.equal(fetches[0].path, '/api/agent/relay/keys/xai');
+  assert.equal(fetches[0].options.pairBinding, 'paired-turn-fixture');
+  assert.equal(fetches[0].options.redirect, 'error');
+  assert.deepEqual(eventsOf(events, 'model'), [{ type: 'model', model: 'grok-4.7', effort: 'xhigh', billing: 'api' }]);
+  assert.equal(events.at(-1).type, 'done');
+  assert.equal(JSON.stringify([events, f.logs]).includes(key), false);
+  assert.equal((await f.runs[0].resolveCredentials()).apiKey, undefined, 'the key is discarded on exit');
+});
+
+test('named routine contract on the Linux brain preserves Claude selection and blocks a non-Claude named turn', async () => {
+  const runs = [];
+  const f = fixture({});
+  const query = ({ options }) => Object.assign((async function* () {
+    runs.push([options.model, options.effort, options.env.ANTHROPIC_API_KEY]);
+    yield { type: 'stream_event', event: { type: 'message_start', message: { usage: {} } } };
+    yield { type: 'stream_event', event: { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: {} } };
+    yield { type: 'result', subtype: 'success', is_error: false, result: 'ok' };
+  })(), { interrupt: async () => {}, close: () => {} });
+  const api = { req: async (path, { pairBinding }) => {
+    assert.equal(path, '/api/agent/state?settingsOnly=1');
+    assert.equal(pairBinding, 'fixture-routine-pair');
+    return Response.json(readyRoutineSettings('grok-4.7', 'medium'), { headers: { 'X-Hydra-Settings-Only': '1' } });
+  } };
+  const runTurn = createBrainTurn({ api, hydraTools: f.st.hydraTools, cwd: os.tmpdir(), query,
+    settings: () => ({ model: 'grok-4.7', effortRoutine: 'medium' }), env: { ANTHROPIC_API_KEY: 'synthetic-key' } });
+  for (const [turnFields, model, effort] of [
+    [namedRoutine('claude-fable-5-2', 'xhigh'), 'claude-fable-5-2', 'xhigh'],
+    [{ surface: 'routine', routineModels: 1 }, 'claude-opus-5-5', 'medium'],
+  ]) {
+    const { events } = await relayRun(f, { turnFields, runTurn });
+    const fallback = model === 'claude-opus-5-5' ? { fallback: 'server_claude_only', requestedModel: 'grok-4.7' } : {};
+    assert.deepEqual(eventsOf(events, 'model'), [{ type: 'model', model, effort, billing: 'plan', ...fallback }]);
+    assert.deepEqual(runs.at(-1), [model, effort, undefined]);
+  }
+  const { events } = await relayRun(f, { turnFields: namedRoutine('gpt-6.2-sol', 'xhigh', 'claude'), runTurn });
+  assert.equal(events.at(-1).code, 'model_not_connected');
+  assert.equal(runs.length, 2);
+});
+
+
+test('a signed-out provider obeys the named routine’s choice to stop or use Opus', async () => {
+  const claudeRuns = [];
+  const Claude = fakeAgent(async function* () { yield* reply('Hello from Claude.'); }, claudeRuns);
+  const f = fixture({ Claude, chatgpt: false });
+  const stopped = await relayRun(f, { turnFields: namedRoutine('gpt-6.2-sol', 'high') });
+  assert.equal(stopped.events.at(-1).code, 'model_not_connected');
+  assert.deepEqual(eventsOf(stopped.events, 'model'), []);
+  assert.equal(claudeRuns.length, 0);
+  const switched = await relayRun(f, { turnFields: namedRoutine('gpt-6.2-sol', 'high', 'claude') });
+  assert.deepEqual(eventsOf(switched.events, 'model'), [
+    { type: 'model', model: 'claude-opus-5-5', effort: 'high', billing: 'plan', fallback: 'not_connected' },
+  ]);
+  assert.equal(switched.events.at(-1).type, 'done');
+  assert.equal(claudeRuns.length, 1);
+  assert.equal(f.runs.length, 0, 'a missing plan never tries a paid OpenAI credential');
+});
+
+
+test('a routine’s recognized provider failure only falls back before any text', async () => {
+  const fallbackRuns = [];
+  const Claude = fakeAgent(async function* () { yield* reply('Recovered on Claude.'); }, fallbackRuns);
+  for (const used of [false, true]) {
+    const f = fixture({ Claude, script: async function* () {
+      if (used) yield { type: 'text_delta', text: 'A partial result.' };
+      throw Object.assign(new Error('provider details fixture'), { status: 503 });
+    } });
+    const { events } = await relayRun(f, { turnFields: namedRoutine('gpt-6.2-sol', 'high', 'claude') });
+    assert.equal(fallbackRuns.length, 1);
+    assert.equal(events.at(-1).type, used ? 'error' : 'done');
+    assert.equal(events.at(-1).code, used ? 'model_provider_unavailable' : undefined);
+    assert.equal(events.find(({ fallback }) => fallback)?.fallback, used ? undefined : 'provider_error');
+    assert.equal(JSON.stringify(events).includes('provider details fixture'), false);
+  }
+});
+
+test('a routine model missing from this runtime follows the accepted fallback policy', async () => {
+  const f = fixture({ Claude: fakeAgent(async function* () { yield* reply('Recovered.'); }, []) });
+  const { events } = await relayRun(f, { turnFields: namedRoutine('claude-not-present-in-fixture', 'max', 'claude') });
+  assert.deepEqual(eventsOf(events, 'model'), [
+    { type: 'model', model: 'claude-opus-5-5', effort: 'max', billing: 'plan', fallback: 'not_connected' },
+  ]);
+  assert.equal(events.at(-1).type, 'done');
+});
+
+const readyRoutineSettings = (model, effortRoutine) => ({
+  settings: { model, effortRoutine },
+});
+
+test('negotiated Mac Default uses the scoped settings snapshot on its first turn or fails before a provider', async () => {
+  for (const online of [true, false]) {
+    const unexpectedClaude = [];
+    const Claude = fakeAgent(async function* () { yield* reply('Unselected default.'); }, unexpectedClaude);
+    const f = fixture({ Claude, script: async function* () { yield* reply('Routine done.'); } });
+    f.st.notePairing = () => 'routine-test-pair';
+    f.st.agentSettings.current = { model: 'claude-opus-5-5', effortRoutine: 'medium' };
+    f.st.agentSettings.settingsOnly = false;
+    let reads = 0;
+    f.st.agentSettings.readRoutineForTurn = async ({ pairBinding }) => {
+      reads++;
+      assert.equal(pairBinding, 'routine-test-pair');
+      return online ? readyRoutineSettings('gpt-6.2-sol', 'high').settings : null;
+    };
+    const { events } = await relayRun(f, { turnFields: { surface: 'routine', routineModels: 1 } });
+    assert.equal(reads, 1);
+    assert.deepEqual(eventsOf(events, 'model'), online
+      ? [{ type: 'model', model: 'gpt-6.2-sol', effort: 'high', billing: 'plan' }] : []);
+    assert.equal(f.runs.length, online ? 1 : 0);
+    assert.equal(unexpectedClaude.length, 0);
+    assert.equal(events.at(-1).code, online ? undefined : 'agent_settings_unavailable');
+  }
+});
+
+test('negotiated Linux Default refuses a failed initial settings read and legacy keeps its existing route', async () => {
+  let providerAttempts = 0, reads = 0;
+  const f = fixture({});
+  const api = { req: async () => { reads++; return Response.json({}, { status: 503 }); } };
+  const query = () => Object.assign((async function* () {
+    providerAttempts++;
+    yield { type: 'result', subtype: 'success', is_error: false, result: 'ok' };
+  })(), { interrupt: async () => {}, close: () => {} });
+  const runTurn = createBrainTurn({ api, hydraTools: f.st.hydraTools, cwd: os.tmpdir(), query,
+    settings: () => ({ model: 'claude-opus-5-5', effortRoutine: 'medium' }) });
+  const failed = await relayRun(f, { runTurn, turnFields: { surface: 'routine', routineModels: 1 } });
+  assert.equal(reads, 1);
+  assert.equal(providerAttempts, 0);
+  assert.equal(failed.events.at(-1).code, 'agent_settings_unavailable');
+  assert.deepEqual(eventsOf(failed.events, 'model'), []);
+  const legacy = await relayRun(f, { runTurn, turnFields: { surface: 'routine' } });
+  assert.equal(reads, 1);
+  assert.equal(providerAttempts, 1);
+  assert.deepEqual(eventsOf(legacy.events, 'model'), []);
+});
+
+test('negotiated Mac Default fallback receipt names the trusted original model', async () => {
+  const f = fixture({ chatgpt: false, Claude: fakeAgent(async function* () { yield* reply('Done.'); }, []) });
+  f.st.notePairing = () => 'routine-test-pair';
+  f.st.agentSettings.current = readyRoutineSettings('gpt-6.2-sol', 'high').settings;
+  f.st.agentSettings.readRoutineForTurn = async () => f.st.agentSettings.current;
+  const { events } = await relayRun(f, { turnFields: { surface: 'routine', routineModels: 1 } });
+  assert.deepEqual(eventsOf(events, 'model'), [{
+    type: 'model', model: 'claude-opus-5-5', effort: 'high', billing: 'plan',
+    fallback: 'not_connected', requestedModel: 'gpt-6.2-sol',
+  }]);
+});
+
+test('native current layout targets are read at tool time and stay off historical prompts', async () => {
+  let f, oldRequest, oldEdit, actualPage = '/content/brand';
+  const packets = [], calls = [];
+  const hydraTools = createHydraTools({ api: { req: async (_, { body, pairBinding }) => {
+    if (body.method === 'tools/list') return Response.json({ id: body.id, result: { tools: [
+      { name: 'edit_layout' }, { name: 'get_app_map', annotations: { readOnlyHint: true } },
+    ] } });
+    calls.push([body.params.arguments.page, pairBinding]);
+    return Response.json({ id: body.id, result: { content: [{ type: 'text', text: 'Layout response fixture' }] } });
+  } } });
+  await hydraTools.refresh();
+  const moviePlayer = createMoviePlayerBridge(({ id, type }) => {
+    packets.push(type);
+    moviePlayer.answer({ request: type, id, pathname: actualPage });
+  });
+  f = fixture({ script: async function* ({ tools }) {
+    oldRequest = f.st.localRequestPair.getStore();
+    oldEdit = tools.find((tool) => tool.name === 'hydra_edit_layout');
+    actualPage = '/planning';
+    for (const name of ['hydra_get_app_map', 'hydra_edit_layout']) {
+      await tools.find((tool) => tool.name === name).execute({ page: 'current' }, {});
+    }
+    yield* reply('Done.');
+  } });
+  Object.assign(f.st, {
+    MAC: true, hydraKey: 'fixture', notePairing: () => 'layout-pair', moviePlayer, hydraTools, showTool,
+    localHydraTools: f.localHydraTools,
+  });
+  await f.enqueue('Arrange this page.', { byVoice: true });
+  assert.deepEqual(calls, [['/planning', 'layout-pair'], ['/planning', 'layout-pair']]);
+  assert.deepEqual(packets, ['movie_page', 'movie_page'], 'each requested current page is read at the point of use');
+  f.st.notePairing = () => 'second-pair';
+  actualPage = '/notes';
+  await assert.rejects(f.st.localRequestPair.run(oldRequest, () => oldEdit.execute({ page: 'current' }, {})), /Open the Hydra page/);
+  assert.equal(calls.length, 2);
+  assert.equal(packets.length, 2);
+  assert.doesNotMatch(side, /Hydra window pathname|hydraPath/);
+});
+
+test('a pending native pathname is discarded if the paired request retires', async () => {
+  const reading = Promise.withResolvers();
+  let layoutCalls = 0, f;
+  const hydraTools = createHydraTools({ api: { req: async (_, { body }) => {
+    if (body.method === 'tools/list') return Response.json({ id: body.id, result: { tools: [{ name: 'edit_layout' }] } });
+    layoutCalls++;
+    return Response.json({ id: body.id, result: {} });
+  } } });
+  await hydraTools.refresh();
+  const moviePlayer = createMoviePlayerBridge(reading.resolve);
+  f = fixture({ script: async function* ({ tools }) {
+    const edit = tools.find((tool) => tool.name === 'hydra_edit_layout');
+    // Install the rejection assertion before cancelling, so the pending promise has an observer.
+    const checked = assert.rejects(edit.execute({ page: 'current' }), /fixture retired/);
+    const { id, type } = await reading.promise;
+    f.st.pairingLife.abort(new Error('fixture retired'));
+    moviePlayer.answer({ id, request: type, pathname: '/content/brand' });
+    await checked;
+    yield* reply('No change.');
+  } });
+  Object.assign(f.st, {
+    MAC: true, hydraKey: 'fixture', notePairing: () => 'layout-pair', moviePlayer, hydraTools, showTool,
+    localHydraTools: f.localHydraTools,
+  });
+  await f.enqueue('Arrange this page.', { byVoice: true });
+  assert.equal(layoutCalls, 0);
 });

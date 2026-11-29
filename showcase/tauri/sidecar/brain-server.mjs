@@ -29,12 +29,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ClaudeCodeAgent, NOT_CLAUDE_AI, claudeAiEnv, connectorTool } from './claudecode.mjs';
 import { z } from 'zod';
-import { HYDRA_ORIGIN, createHydraTools, delay, hydraApi, pairDevice, showTool } from './hydramcp.mjs';
+import { negotiatedDefaultRoutine, routineModelPick, routineSettingsUnavailable, runRoutineModel } from './routine-model.mjs';
+import { HYDRA_ORIGIN, createHydraTools, delay, hydraApi, pairDevice, relayLayoutUi, relayMcpHooks, showTool } from './hydramcp.mjs';
 import { askSummary, authStale, connectorGroup, connectorLevel, createRelay, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
 import { LIMITS, subturnResultSchema } from './relayschema.mjs';
 import { SAFE, credentialArgs, deletesCall, moneyCall } from './safety.mjs';
 import { credentialTurn } from './hardlimits-core.mjs';
-import { SETTINGS_DEFAULTS, brainFor, createSettingsWatch, gptRoute } from './agentsettings.mjs';
+import { SETTINGS_DEFAULTS, brainFor, createSettingsWatch, gptRoute, readRoutineSettings } from './agentsettings.mjs';
 import { FinalText } from './reply.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -254,41 +255,60 @@ export function createBrainTurn({ hydraTools, api = null, executable, settings =
       const origin = routineCall?.(event.toolInvocationId ?? event.toolCallId);
       return origin ? { callId: origin.callId } : {};
     };
-    const tools = [
-      ...hydraTools.tools({ onConfirm: (c) => emit({ type: 'confirm', ...c }), beforeRun: alive, routineCall,
-        playback: relayMoviePlayback(turn, h) }).filter((t) => may('hydra', t.name)),
-      showTool({ onUi: (action) => emit({ type: 'ui', action }) }),
-      // The Mac only in a live turn the brain holds (a routine or a sub-turn can't make one: the route says not_live).
-      ...(api && (turn.surface === 'web' || turn.surface === 'phone') && !turn.parentTurnId && turn.claimId
-        ? [askMacTool({ api, turn, alive, signal, log, deadline: h.deadline, ...askMac })] : []),
-    ];
-    const picked = pinned ? { model: pinned.model, thinking: pinned.effort } : brainFor(await Promise.resolve().then(settings).catch(() => SETTINGS_DEFAULTS), turn.surface);
-    const route = gptRoute({ model: picked.model, server: true });
-    const model = route.model, thinking = picked.thinking;
-    if (route.note) emit({ type: 'text', delta: `${route.note} ` });
-    if (pinned || route.fallback) emit({ type: 'model', model, effort: thinking || 'low', ...(route.fallback ? { fallback: route.fallback } : {}) });
-    const agent = new ClaudeCodeAgent({
-      model, system: BRAIN_SYSTEM, tools: onlyFiles ? [] : tools, maxTurns: 24, thinking,
-      ...(hasFiles ? { persistSession: false } : {}),
-      executable, env: onlyFiles ? claudeAiEnv(env) : env, cwd, signal, connectors: !onlyFiles, disallowedTools: BUILTIN_TOOLS,
-      gate: brainGate({ approve, alive, ownerWords: () => `${p.said}\n${h.ownerAdditions?.() ?? ''}`, may, log }), onRateLimit: () => {}, query, spawn,
-    });
-    const words = (n) => n.replace(/^hydra_/, '').replace(/_/g, ' ');
-    const names = new Map();
-    const reply = new FinalText((t) => emit({ type: 'text', delta: t }));
-    log('relay_request', { surface: turn.surface, chars: p.said.length, history: p.history, model, thinking });
-    // What the owner adds on the web or the phone while this runs goes into the same session; a done Hydra holds for
-    // his words is answered in it too (relaySession, relay.mjs).
-    await relaySession({
-      agent, text: content, h, onRound: () => reply.flush(),
-      onEvent: (e) => {
-        if (e.type === 'text_delta') reply.push(e.text);
-        else if (e.type === 'turn_end') reply.turnEnd(e.stopReason);
-        else if (e.type === 'tool_call_start') { reply.tool(); names.set(e.toolInvocationId ?? e.toolCallId, e.name); emit({ type: 'tool', name: e.name, status: 'start', summary: words(e.name), ...callFields(e) }); }
-        else if (e.type === 'context_usage' && !floorLogged) { floorLogged = true; log('context_floor', { chat: e.chat, fixed: e.fixed, deferred: e.deferred, top: e.top }); }
-        else if (e.type === 'tool_call_end') { const n = names.get(e.toolInvocationId ?? e.toolCallId) ?? 'tool'; emit({ type: 'tool', name: n, status: e.isError ? 'error' : 'done', summary: e.isError ? String(e.result ?? '').slice(0, 160) : words(n), ...callFields(e) }); }
-      },
-    });
+    const namedRoutine = turn.surface === 'routine' && turn.model !== undefined;
+    const defaultRoutine = negotiatedDefaultRoutine(turn);
+    const shared = defaultRoutine ? await readRoutineSettings(api, { signal, pairBinding: h.pairBinding })
+      : pinned || namedRoutine ? SETTINGS_DEFAULTS : await Promise.resolve().then(settings).catch(() => SETTINGS_DEFAULTS);
+    signal?.throwIfAborted();
+    if (!shared) throw routineSettingsUnavailable();
+    const routine = !pinned && turn.surface === 'routine' && routineModelPick(turn, shared, { server: true });
+    const picked = pinned ? { model: pinned.model, thinking: pinned.effort } : brainFor(shared, turn.surface);
+    const selected = { ...gptRoute({ model: picked.model, server: true }), thinking: picked.thinking };
+    const run = async (route, _connection, markWork = () => {}) => {
+      const appUi = relayMcpHooks(turn, emit, h.pairBinding);
+      const tools = [
+        ...hydraTools.tools({ ...appUi, onConfirm: (c) => emit({ type: 'confirm', ...c }), beforeRun: alive, routineCall,
+          playback: relayMoviePlayback(turn, h), layout: relayLayoutUi(turn, h, h.pairBinding) }).filter((t) => may('hydra', t.name)),
+        showTool({ onUi: (action) => emit({ type: 'ui', action }), windowSequence: appUi.windowSequence }),
+        // The Mac only in a live turn the brain holds (a routine or a sub-turn can't make one: the route says not_live).
+        ...(api && (turn.surface === 'web' || turn.surface === 'phone') && !turn.parentTurnId && turn.claimId
+          ? [askMacTool({ api, turn, alive, signal, log, deadline: h.deadline, ...askMac })] : []),
+      ].map((tool) => routine ? { ...tool, execute(...args) { markWork(); return tool.execute(...args); } } : tool);
+      const { model, thinking } = route;
+      if (route.note) emit({ type: 'text', delta: `${route.note} ` });
+      if (!routine && (pinned || route.fallback)) emit({ type: 'model', model, effort: thinking || 'low', ...(route.fallback ? { fallback: route.fallback } : {}) });
+      let quotaRejection = null;
+      const agent = new ClaudeCodeAgent({
+        model, system: BRAIN_SYSTEM, tools: onlyFiles ? [] : tools, maxTurns: 24, thinking,
+        ...(hasFiles ? { persistSession: false } : {}),
+        executable, env: onlyFiles || routine ? claudeAiEnv(env) : env, cwd, signal, connectors: !onlyFiles, disallowedTools: BUILTIN_TOOLS,
+        gate: brainGate({ approve: (details) => { markWork(); return approve(details); }, alive, ownerWords: () => `${p.said}\n${h.ownerAdditions?.() ?? ''}`, may, log }), onRateLimit: (info) => { quotaRejection = info?.status === 'rejected' ? info : null; }, query, spawn,
+      });
+      const words = (n) => n.replace(/^hydra_/, '').replace(/_/g, ' ');
+      const names = new Map();
+      const reply = new FinalText((t) => emit({ type: 'text', delta: t }));
+      log('relay_request', { surface: turn.surface, chars: p.said.length, history: p.history, model, thinking });
+      // What the owner adds on the web or the phone while this runs goes into the same session; a done Hydra holds for
+      // his words is answered in it too (relaySession, relay.mjs).
+      try {
+        await relaySession({
+          agent, text: content, h, onRound: () => reply.flush(),
+          onEvent: (e) => {
+            if ((e.type === 'text_delta' && e.text) || ['tool_call_start', 'server_tool_call'].includes(e.type)) markWork();
+            if (e.type === 'text_delta') reply.push(e.text);
+            else if (e.type === 'turn_end') reply.turnEnd(e.stopReason);
+            else if (e.type === 'tool_call_start') { reply.tool(); names.set(e.toolInvocationId ?? e.toolCallId, e.name); emit({ type: 'tool', name: e.name, status: 'start', summary: words(e.name), ...callFields(e) }); }
+            else if (e.type === 'context_usage' && !floorLogged) { floorLogged = true; log('context_floor', { chat: e.chat, fixed: e.fixed, deferred: e.deferred, top: e.top }); }
+            else if (e.type === 'tool_call_end') { const n = names.get(e.toolInvocationId ?? e.toolCallId) ?? 'tool'; emit({ type: 'tool', name: n, status: e.isError ? 'error' : 'done', summary: e.isError ? String(e.result ?? '').slice(0, 160) : words(n), ...callFields(e) }); }
+          },
+        });
+      } catch (error) {
+        if (routine && quotaRejection && !signal?.aborted) throw Object.assign(new Error('Claude plan limit reached.'), { code: 'model_quota', resetAt: quotaRejection.resetsAt * 1000 });
+        throw error;
+      }
+    };
+    if (routine) return runRoutineModel(routine, h, { prepare: async () => null, run, server: true });
+    return run(selected);
   };
 }
 
@@ -332,8 +352,8 @@ export async function main(argv, { env = process.env, out = (s) => console.log(s
     }
     fs.mkdirSync(p.work, { recursive: true, mode: 0o700 });
     // The key is read again for every request: pairing again while this runs takes effect at once, no restart.
-    const api = hydraApi({ base: brainBase(env), getKey: async () => readKey(p) ?? key, moviePlayback: true, ...(fetchImpl ? { fetchImpl } : {}) });
-    const hydraTools = createHydraTools({ api, log: logLine });
+    const api = hydraApi({ base: brainBase(env), getKey: async () => readKey(p) ?? key, moviePlayback: true, routineModels: true, ...(fetchImpl ? { fetchImpl } : {}) });
+    const hydraTools = createHydraTools({ api, log: logLine, windowUi: true });
     let toolsAt = 0;
     // Hydra's agent settings (model, effort), read again for every turn.
     const agentSettings = createSettingsWatch({ api, log: logLine });

@@ -29,15 +29,18 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
   assert.doesNotMatch(block, /speakLine|at your service|listen_after/, 'no greeting, no wait for one');
   const run = (asleep, why, enabled = true) => {
     const sent = [], uis = [], web = [], said = [];
+    let toolRefreshes = 0;
     vm.runInNewContext(block, {
       asleep, why, wakeActions, Date, voiceInputEnabled: () => enabled, logLine() {}, voiceConfig() {}, menu() {}, interruptQuietly() {}, asksAsleep() {}, speech: { stop() {} },
       send: (m) => sent.push(m), ui: (m) => uis.push(m), pushWeb: (m) => web.push(m), speakLine: (t) => said.push(t),
+      refreshHydraTools: () => { toolRefreshes += 1; },
     });
-    return JSON.parse(JSON.stringify({ sent, uis, web, said })); // out of the vm's realm
+    return JSON.parse(JSON.stringify({ sent, uis, web, said, toolRefreshes })); // out of the vm's realm
   };
   for (const why of ['clap', 'web', 'orb', 'panel']) {
     const r = run(false, why);
     assert.deepEqual(r.said, [], `${why}: nothing spoken`);
+    assert.equal(r.toolRefreshes, 1, `${why}: waking refreshes the paired tool catalogue once`);
     assert.deepEqual(r.sent.filter((m) => m.type === 'listen'), [{ type: 'listen', via: 'wake', wait: 8 }], `${why}: a take opens at once`);
     assert.deepEqual(r.sent.filter((m) => m.type === 'cue'), [{ type: 'cue', name: 'wake' }], `${why}: one wake chime`);
     assert.equal(r.sent.findIndex((m) => m.type === 'cue') < r.sent.findIndex((m) => m.type === 'listen'), true, 'the chime first, so the take keeps it audible');
@@ -46,6 +49,7 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
     const deafened = run(false, why, false);
     assert.deepEqual(deafened.sent.filter((m) => m.type === 'listen' || m.type === 'cue'), [], 'deafen prevents wake input and its cue');
     assert.deepEqual(deafened.web, [], 'deafen prevents a wake burst');
+    assert.equal(deafened.toolRefreshes, 1, 'deafen does not disable paired tool refresh');
   }
   const ph = run(false, 'phrase');
   assert.deepEqual(ph.sent.filter((m) => m.type === 'listen' || m.type === 'cue'), [], 'the phrase: its take is already open');
@@ -59,6 +63,7 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
     const r = run(true, why);
     assert.deepEqual(r.sent.filter((m) => m.type === 'listen' || m.type === 'cue'), [], `asleep (${why}): no take, no chime`);
     assert.deepEqual(r.web, []);
+    assert.equal(r.toolRefreshes, 0, 'sleep does not refresh the paired tool catalogue');
   }
   // A wake's take that hears nothing: Hydra stays awake, with no "I didn't hear anything" (the helper never reports it).
   assert.match(swift, /quietEmpty = via == "wake"/);

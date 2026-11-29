@@ -9,9 +9,10 @@ import { baseDir, CONFIG_PATH, DATA_DIR, OLDER_DATA, ROAMIES_DIR } from './datad
 import { noSystemMute, MUTE_NOTICE } from './nosystemmute.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { ClaudeCodeAgent, claudeAiEnv, claudeCodeInstaller, closeSpare, connectorTool } from './claudecode.mjs';
-import { HYDRA_ORIGIN, createHydraTools, hydraApi, pairDevice, pairingBinding, setCapabilities, showTool } from './hydramcp.mjs';
+import { HYDRA_ORIGIN, createHydraTools, createWindowSequence, hydraApi, pairDevice, pairingBinding, relayLayoutUi, relayMcpHooks, setCapabilities, showTool, watchHydraTools } from './hydramcp.mjs';
 import { MOVIE_PROMPT, createMoviePlayerBridge, isHydraPlayerUrl, relayMoviePlayback } from './movieplayback.mjs';
-import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
+import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, requestContext, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
+import { fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, routineModelPick, routineSettingsUnavailable, routineUnavailable, runRoutineModel } from './routine-model.mjs';
 import { avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
 import { BLOCK, SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, approveAllSays, credentialArgs, deletesCall, isYes, moneyCall, redactArgs } from './safety.mjs';
 import { credentialTurn } from './hardlimits-core.mjs';
@@ -20,12 +21,13 @@ import { agentEvents, stallWatch } from './agentstream.mjs';
 import { CATALOG_PROVIDERS, createCatalogs } from './catalogs.mjs';
 import {
   AUTH_PROVIDERS, AuthStorage, CHATGPT_USAGE_URL, NotLoggedInError, OPENAI_CHATGPT_KEY, apiKeyStorageKeys, claudeCodeEnv, dualAuthProvider, ensureClaudeCodeBinary, getAuthStorageKeys, getContextWindow, getDefaultModel, getModel,
-  getModelsForProvider, getSupportedThinkingLevels, loginChatGPT, ollamaServedContext, parseLocalModelId, pointScale, registerRuntimeModels, resolveClaudeCodeBinary, revokeChatGPTSignIn, signInWithClaudeCode,
+  getModelsForProvider, getSupportedThinkingLevels, loginChatGPT, ollamaServedContext, parseLocalModelId, pointScale, recordClaudeCodeRateLimit, registerRuntimeModels, resolveClaudeCodeBinary, revokeChatGPTSignIn, signInWithClaudeCode,
   signOutOfClaudeCode, storageKeyProvider,
 } from '@kenkaiiii/gg-core';
 import { execFile, execFileSync, fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
+import { createHydraPage, createWindowUi } from './webpage.mjs';
 import fs from 'node:fs/promises';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import os from 'node:os';
@@ -142,6 +144,10 @@ const ob = (msg) => send({ type: 'onboard', msg: msg.kind?.startsWith('chat') ? 
 // The reply being written and spoken goes to the web app's orb card as it streams (reply), as do the audio controls.
 const pushWeb = (msg) => send({ type: 'hydra_push', msg });
 const moviePlayer = createMoviePlayerBridge((message) => send(message));
+const hydraPage = createHydraPage();
+const pushWindowUi = createWindowUi({
+  show: () => send({ type: 'main_show' }), push: pushWeb, page: hydraPage,
+});
 let voiceMuted = false, voiceOnOverlay = false, stopRevision = Date.now();
 let replySeq = 0, replyNow = null, replyAt = 0, replyTimer = null;
 function replyPush(final) {
@@ -428,6 +434,7 @@ const power = createPower({
     menu();
     // Every wake listens at once (E4, wakeActions): the wake chime and a take, no greeting. Woken by the key phrase, the
     // phrase's own take is already listening (the owner is mid-sentence). A clap or the phrase: the orb's wake burst.
+    if (!asleep) refreshHydraTools();
     if (!asleep && voiceInputEnabled()) {
       const notifyWake = () => {
         pushWeb({ woke: { at: Date.now(), from: why } });
@@ -507,11 +514,12 @@ let pairingLife = new AbortController(), pairingChanges = Promise.resolve(), cha
 let guideEpoch = randomUUID();
 const notePairing = () => hydraRevoked ? null : pairingBinding(hydraKey);
 const localRequestPair = new AsyncLocalStorage();
-const hydraHttp = hydraApi({ base: HYDRA_ORIGIN, moviePlayback: MAC, getKey: async () => {
+const hydraHttp = hydraApi({ base: HYDRA_ORIGIN, moviePlayback: MAC, routineModels: true, getKey: async () => {
   const request = localRequestPair.getStore();
   return request && (request.pairingSignal.aborted || !request.pairBinding || request.pairBinding !== notePairing()) ? null : hydraKey;
 } });
-const hydraTools = createHydraTools({ api: hydraHttp, log: (k, d) => logLine(k, d) });
+const hydraTools = createHydraTools({ api: hydraHttp, log: (k, d) => logLine(k, d), windowUi: true });
+let refreshHydraTools = () => {}, hydraToolsWatch = null, usedHydraCatalogue = 0, usedHydraWindowUi = false, localMcpTurn = null;
 // Hydra's shared agent settings (W5 contract 1): wake phrase, sleep word, model and effort, read at start, on a change
 // push from the Hydra window (refreshSettings) and every 60 s.
 const agentSettings = createSettingsWatch({ api: hydraHttp, log: (k, d) => logLine(k, d), onInitialModel: (model) => { rememberNativeSharedBaseline(model); menu(); },
@@ -1012,11 +1020,11 @@ function credentialsForModel({ provider, model, chatgptPlan }) {
 }
 async function chatgptCredentials() {
   // The generic OpenAI slot may return a paid API key when the plan is unavailable or at its limit.
-  const limited = () => Object.assign(new Error('ChatGPT has reached its plan limit. Try again after the limit resets.'), { code: 'mac_chatgpt_limit' });
+  const limited = (resetAt) => Object.assign(new Error('ChatGPT has reached its plan limit. Try again after the limit resets.'), { code: 'mac_chatgpt_limit', resetAt });
   let plan;
   try {
     const saved = await auth.getCredentials(OPENAI_CHATGPT_KEY);
-    if (saved?.usageExhaustedUntil > Date.now()) throw limited();
+    if (saved?.usageExhaustedUntil > Date.now()) throw limited(saved.usageExhaustedUntil);
     plan = await auth.resolveCredentials(OPENAI_CHATGPT_KEY);
   } catch (error) {
     if (error?.code === 'mac_chatgpt_limit') throw error;
@@ -1025,7 +1033,7 @@ async function chatgptCredentials() {
   if (!plan?.accessToken || !plan.accountId) {
     throw Object.assign(new Error('Sign in to ChatGPT in Hydra Desktop to use this model.'), { code: 'mac_signed_out' });
   }
-  if (plan.usageExhaustedUntil > Date.now()) throw limited();
+  if (plan.usageExhaustedUntil > Date.now()) throw limited(plan.usageExhaustedUntil);
   return plan;
 }
 
@@ -1240,7 +1248,7 @@ const livePrompt = (context = '') => {
   lastFactIds = facts.map((f) => f.id);
   const open = commitmentsText(), done = doneTodayText(), working = agents.liveText(), scheduled = jobsText(fmtWhen), learned = skillIndex(), linked = mcp.liveText();
   const turn = `Live state (current as of this moment):
-${frontNow ? `${frontNow}\n` : ''}${lookLine(session?.looks, config.look ?? 'hydra', nameOfLook, userName)}${inkLine()}${focusLine()}${crewLine()}${linked ? `- Connections (connection_tools shows a server's tools, use_connection calls one):\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it)`}.
+${frontNow ? `${frontNow}\n` : ''}${hydraPage.context()}${lookLine(session?.looks, config.look ?? 'hydra', nameOfLook, userName)}${inkLine()}${focusLine()}${crewLine()}${linked ? `- Connections (connection_tools shows a server's tools, use_connection calls one):\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it)`}.
 ${VOICE_OK ? `- Voice: ${!config.voice ? 'off' : voiceReady() ? `on; ${HOTKEYS_OK ? `${userName} holds ${talkWords()} to talk` : `${userName} presses the key they bound to ${BIND.talk} to start talking and again to send (a pause sends too)`}${config.autoListen ? `. Auto-listen is on: after you finish a question or a statement, the mic stays open for ${listenSecs()} seconds so they can answer or add a thought without the wake phrase. If they talk over you, that keeps the take` : ''}${!WAKE_OK ? '. There is no wake word on this computer: to talk they use the talk keys' : ''}${phraseOn() ? `. Wake word is on: ${userName} can also say "${wakePhraseNow()}" to start talking hands-free, and what they say right after it is the request (a request that still starts with "${wakePhraseNow()}" is them waking you, not calling you by another name: never correct it)${config.wakeName ? ` (they chose "${config.wakeName}" as the wake word; your own name is unchanged)` : ''}` : ''}` : `on, but the speech model isn't downloaded yet (${voiceModel.status === 'downloading' ? 'downloading now' : `the Listening page in ${PANEL}`})`}.` : ''}
 - Shortcuts: ${HOTKEYS_OK ? `${keys().write ? `type a question to you: a quick tap of ${writeWords()} (press both and let go), which opens a text field beside the cursor (Enter sends, Shift+Enter adds a line, Esc or another tap closes it)` : `the tap that opens a text field to type a question is turned off (the Ask button in ${PANEL} still opens it; the Shortcuts page there turns the tap back on)`}; show or hide you ${keyWords(keys().summon)}` : `on this Wayland desktop no app can have global shortcuts, so ${userName} binds keys to these commands in their desktop's keyboard settings: ${BIND.summon} (show or hide you), ${BIND.ask} (ask you), ${BIND.list} (the list), ${BIND.talk} (talk) and ${BIND.panel} (the panel)`}${SNAP_OK ? `; ask about an area ${keyWords(keys().snap)}` : ''}${CIRCLE_OK ? "; while holding the talk keys, moving the cursor round something circles it (no clicking; it snaps shut with a click when the circle closes, and loose lines don't count) and you'll see what they circled" : ''}${HOTKEYS_OK ? `; show the list ${keyWords(keys().list)}` : ''}.${HANDS_OK ? '' : ' Asking about an area, reading app windows, finding things on screen by their words and working other apps need the Hydra app, which isn\'t running here; draw there with x, y from a screenshot.'}`;
   const memory = `${open ? `Open commitments:\n${open}` : 'No open commitments.'}${done ? `\nDone today (ticked off on the list or by you; still shown struck through until midnight):\n${done}` : ''}
@@ -1452,7 +1460,10 @@ function enqueue(text, { interrupt = false, image = null, note = '', byVoice = f
   const stop = stoppable ? (pendingLocalStop ??= { id: ++localStopSequence, count: 0 }) : null;
   queued++;
   if (stop && ++stop.count === 1) publishLocalStop();
-  running = running.then(() => localRequestPair.run({ pairBinding, pairingSignal, guide, submitted }, () => {
+  running = running.then(() => localRequestPair.run({
+    pairBinding, pairingSignal, guide, submitted, turnId: retry?.turnId ?? randomUUID(),
+    windowSequence: retry?.windowSequence ?? createWindowSequence(),
+  }, () => {
     if (turnSignal.aborted) return;
     if (retry && !pairingSignal.aborted && pairBinding === notePairing()) retryInfo = retry;
     return prompt(text, image, note, byVoice, news, listenAfter, pairBinding, pairingSignal, turnSignal);
@@ -1594,6 +1605,33 @@ const syncSession = (upTo) => {
 // system prompt) never counts: no fold can cut it. fitContext's hard trim and the overflow retry stay as safety nets.
 let lastInput = null; // { session, chat, fixed, total, measured } after the newest request
 let compacting = null, pendingFold = null;
+let foldingSession = null;
+let contextRevision = 0;
+let contextModel = null;
+const contextChanged = () => pushWeb({ contextRevision: ++contextRevision });
+
+/** Counts only. The web chat and the current Mac voice session retain different histories. */
+function nativeContext() {
+  if (!notePairing() || intro) return null;
+  const { model } = menuModel();
+  if (!model) return null;
+  const usage = busy || session?.contextUsage?.model !== model ? null : session.contextUsage;
+  const fold = session?.contextFold;
+  return {
+    model,
+    usage,
+    ...(session?.messages.length && !usage ? { estimatedMessages: approxTokens(session.messages) } : {}),
+    foldCount: fold?.count ?? 0,
+    foldedAt: fold?.at,
+    foldStatus: session && (foldingSession === session || pendingFold?.session === session) ? 'pending' : fold?.failed ? 'failed' : undefined,
+  };
+}
+
+function recordFoldFailure(s) {
+  s.contextFold = { ...s.contextFold, failed: true };
+  saveSession(s);
+  if (session === s) contextChanged();
+}
 let foldFails = 0, failedAt = 0; // failed folds in a row, and the chat size at the last one
 const FOLD_CAP = 40_000; // estimated tokens one fold summarises; the oldest slice goes first
 let floorLogged = false; // the fixed floor, once per process
@@ -1613,6 +1651,8 @@ function maybeCompact() {
   logLine('compact_check', { session: session.id, chat, fixed: li?.fixed ?? null, total: li?.total ?? null, measured: !!li?.measured, trigger, ...(plan.ok ? { fold: plan.end - plan.start, foldTokens: plan.tokens } : { skip: plan.reason }) });
   if (!plan.ok) return;
   const s = session, t0 = Date.now();
+  foldingSession = s;
+  contextChanged();
   compacting = (async () => {
     try {
       const facts = liveFacts();
@@ -1628,19 +1668,23 @@ function maybeCompact() {
       if (!busy) applyPendingFold();
     } catch (e) {
       foldFails++; failedAt = chat;
+      recordFoldFailure(s);
       logLine('compact_failed', { session: s.id, ms: Date.now() - t0, fails: foldFails, error: responseFailureDiagnostic(e) ?? String(e?.message ?? e).slice(0, 300) });
     }
-  })().finally(() => { compacting = null; });
+  })().finally(() => { compacting = null; foldingSession = null; if (s === session) contextChanged(); });
 }
 function applyPendingFold() {
   const f = pendingFold; pendingFold = null;
   const s = f.session, next = applyFold(s.messages, f.plan, f.summary);
-  if (!next) { logLine('compact_dropped', { session: s.id, why: 'history changed' }); saveSession(s); return; }
+  if (!next) { logLine('compact_dropped', { session: s.id, why: 'history changed' }); recordFoldFailure(s); return; }
   archiveFolded(s.id, s.messages.slice(f.plan.start, f.plan.end)).catch((e) => console.error('[store] archive failed', e.message));
   s.messages = next;
+  s.contextFold = { count: (s.contextFold?.count ?? 0) + 1, at: Date.now() };
+  delete s.contextUsage; // The estimate predates the summary replacing those turns.
   saveSession(s);
   foldImages = agent ? newestImages(agent.getMessages()) : null; // before the agent goes: its messages still hold them
   agent = null; lastInput = null; // rebuilt from the folded history; Claude Code is re-seeded (its resume no longer matches)
+  contextChanged();
   logLine('compacted', { session: s.id, model: f.model, ms: f.ms, folded: f.plan.end - f.plan.start, foldTokens: f.plan.tokens, keptMessages: next.length - 1, facts: f.facts });
 }
 
@@ -1783,6 +1827,7 @@ async function lessonPass(r, correction) {
 function freshSession(why, signal) {
   const old = session;
   session = newSession(config.provider, config.model); liveBlocks.clear(); agent = null; pendingFold = null; lastInput = null; quizDone = null; lastRequest = null; pruneSessions(); foldFails = 0;
+  contextChanged();
   foldImages = null; // a fold's kept screenshots belong to the conversation it folded
   return why && old?.messages.length ? memoryPass(old, why, signal) : Promise.resolve([]);
 }
@@ -1899,6 +1944,13 @@ async function readyAgent(current) {
     if (!current()) return null;
   }
   if (!session) { session = newSession(config.provider, config.model); liveBlocks.clear(); agent = null; pruneSessions(); }
+  const acceptsWindowUi = hydraPage.acceptsWindowUi();
+  if (usedHydraCatalogue !== hydraTools.revision || usedHydraWindowUi !== acceptsWindowUi) {
+    usedHydraCatalogue = hydraTools.revision;
+    usedHydraWindowUi = acceptsWindowUi;
+    agentStale = true;
+    closeSpare();
+  }
   if (agentStale && agent) { agent = null; }
   agentStale = false;
   const cc = await claudeCodeRoute();
@@ -2047,6 +2099,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     return say(notReady, 'concerned');
   }
   busy = true; quiet = false; autoTurn = null; rvTurn?.done(); rvTurn = viewGate.turn(); // RV
+  contextChanged();
   saidPending = true; clearTimeout(saidCap); stir();
   holdWake(true);
   if (own) activity.asked(text);
@@ -2081,8 +2134,16 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   const doneWriting = () => { clearTimeout(writing); writing = null; };
   let runFrom = -1, runTag = null; // where this request's own messages start in the agent's history; its first one's tag
   let lastSeen = 0; // the newest call's whole prompt (cache log): tools, system prompt and chat
+  let usageReport = null;
   let drawTurn = null; // this request's number, so its drawings' note is ended even when it throws (finally)
   try {
+    // A warm Claude Code bridge can outlive the async scope in which it was built.
+    // Bind tool calls to the serial local run while it owns the current request.
+    const localRequest = localRequestPair.getStore();
+    localMcpTurn = {
+      receipt: { turnId: localRequest?.turnId, pairBinding: drawPair },
+      windowSequence: localRequest?.windowSequence,
+    };
     // Voice: a short first line before a tool ("On it, checking Paris.") is a beat: it's spoken, but not
     // shown, so the card or bubble starts with the answer. It shows after all if no tool follows.
     // The hold is for the pre-tool beat only: a short line before a tool call is dropped once the tool starts. It isn't
@@ -2158,10 +2219,13 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     runFrom = agent.getMessages().length;
     if (pairingChanged()) { voice?.abort(); return; }
     ctl.signal.throwIfAborted();
-    if (MAC && request && own && !config.lite && hydraTools.hasMoviePlayback === true) {
-      const signal = AbortSignal.any([ctl.signal, pairingSignal]);
-      request.moviePlayback = { signal, page: await moviePlayer.page(signal), requested: false };
-      signal.throwIfAborted();
+    if (MAC && request && own && !config.lite) {
+      if (drawPair && hydraTools.hasLayout) request.layoutLife = new AbortController();
+      if (hydraTools.hasMoviePlayback) {
+        const signal = AbortSignal.any([ctl.signal, pairingSignal]);
+        request.moviePlayback = { signal, page: await moviePlayer.page(signal), requested: false };
+        signal.throwIfAborted();
+      }
     }
     const run = agent.prompt(content);
     runTag = tagRun(agent.getMessages()[runFrom]); // found by its tag after the run (runStart): a hard trim moves it
@@ -2207,12 +2271,14 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         const u = e.usage ?? {};
         const seen = (u.inputTokens ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
         if (seen) lastSeen = seen;
+        if (agentRoute === 'api') usageReport = requestContext(u, { model: config.model, provider: config.provider, accountId: credsAccountId });
         use.calls++; use.in += u.inputTokens ?? 0; use.cacheRead += u.cacheRead ?? 0; use.cacheWrite += u.cacheWrite ?? 0; use.out += u.outputTokens ?? 0;
         if (process.env.ROAMIES_USAGE) console.error(`[usage] in=${u.inputTokens ?? '?'} cacheRead=${u.cacheRead ?? 0} cacheWrite=${u.cacheWrite ?? 0} out=${u.outputTokens ?? '?'}`);
       }
       // What Claude Code's session holds once the run ends (E3): the chat apart from the fixed floor.
       else if (e.type === 'context_usage') {
-        lastInput = { session: session?.id, chat: e.chat, fixed: e.fixed, total: lastSeen || e.chat + e.fixed, measured: true };
+        if (e.chat !== null) lastInput = { session: session?.id, chat: e.chat, fixed: e.fixed, total: lastSeen || e.chat + e.fixed, measured: true };
+        usageReport = e.report ?? null;
         if (!floorLogged) { floorLogged = true; logLine('context_floor', { chat: e.chat, fixed: e.fixed, deferred: e.deferred, top: e.top }); }
       }
       else if (e.type === 'thinking_delta') ui({ kind: 'agent', e: { type: 'thinking', text: e.text } });
@@ -2309,7 +2375,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         // request, what was added into it, any steps) are left out of the saved conversation (syncSession below).
         const msgs = agent?.getMessages?.() ?? [];
         const again = retryText({ messages: msgs, from: runStart(msgs, runTag, runFrom), text, unanswered: agent?.unanswered?.() ?? [] });
-        retryNext = { text: again, image, note, byVoice, listenAfter, news, info: { text: again, from: modelName(config.model), untilText: untilWords(lim.until), kind: lim.kind, count: retryCount + 1, fix } };
+        retryNext = { text: again, image, note, byVoice, listenAfter, news, info: { text: again, from: modelName(config.model), untilText: untilWords(lim.until), kind: lim.kind, count: retryCount + 1, fix, turnId: localMcpTurn?.receipt.turnId, windowSequence: localMcpTurn?.windowSequence } };
       }
     }
     // stopped: this ending isn't a finished task (a retry follows), so no 'done' chime. Every other end says why, on
@@ -2330,6 +2396,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       ui({ kind: 'agent', e: { type: 'error', message: msg, speech: sid } });
     }
   } finally {
+    request?.layoutLife?.abort();
+    localMcpTurn = null;
     if (drawTurn != null) noteSync.turnEnded(drawTurn);
     doneWriting();
     watch?.stop();
@@ -2346,7 +2414,11 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     // A tool cut off by Stop never reports back: end its tag too, or the Sidekick kept showing it ("looking at
     // CapCut") on every later request, with their own tags queued behind it.
     for (const id of activity.stopped()) ui({ kind: 'agent', e: { type: 'tool_end', id, isError: true } });
-    if (!guide || (guide === intro && !pairingSignal.aborted)) syncSession(retryNext ? runStart(agent?.getMessages?.() ?? [], runTag, runFrom) : undefined);
+    if (!guide || (guide === intro && !pairingSignal.aborted)) {
+      if (session && !retryNext) session.contextUsage = usageReport;
+      syncSession(retryNext ? runStart(agent?.getMessages?.() ?? [], runTag, runFrom) : undefined);
+      contextChanged();
+    }
     // Its history is saved without the run the retry repeats: no later sync may write that run back.
     if (retryNext) agent = null;
     // This request's turns, once they're in the session: the skill pass may learn from them (after their next message).
@@ -2980,6 +3052,7 @@ function setPhoneView(on) {
 // The right-click menu: the basics. The panel and Desktop Settings hold the preferences.
 function menu() {
   const selected = menuModel();
+  if (contextModel !== selected.model) { contextModel = selected.model; contextChanged(); }
   const current = getModel(selected.model);
   const phone = phoneConsent.state();
   const status = busy ? `${lookName()} is working…` : loggingIn ? `Signing in to ${PROVIDER_LABELS[loggingIn]}…` : current ? `${current.name} · ${PROVIDER_LABELS[selected.provider] ?? selected.provider}` : 'Not signed in';
@@ -4109,6 +4182,7 @@ function revokePairing() {
   snap = null;
   hydraLink.setKey(null);
   hydraTools.clear();
+  hydraPage.report(null);
   agentSettings.stop({ reset: true });
   leaveSharedRoute();
   applyHydraSettings(agentSettings.current, agentSettings.current);
@@ -4172,7 +4246,16 @@ function hydraOnline() {
   hydraLink.setKey(hydraKey);
   relay.start();
   remoteView.start(); // RV: polls only while Phone View is on and both permissions hold
-  hydraTools.refresh().then(() => { agentStale = true; panel(); }).catch((e) => logLine('hydra_tools', { error: String(e?.message ?? e).slice(0, 160) }));
+  if (hydraToolsWatch === pairingLife.signal) refreshHydraTools();
+  else {
+    hydraToolsWatch = pairingLife.signal;
+    refreshHydraTools = watchHydraTools({
+      refresh: (signal, options) => hydraTools.refresh(signal, options),
+      signal: hydraToolsWatch, pairBinding: notePairing(),
+      onRefresh: () => { if (panelOpen) panel(); },
+      onError: () => logLine('hydra_tools', { error: 'refresh_failed' }),
+    });
+  }
   agentSettings.start();
   useTts(tts().id).catch(() => {}); // Hydra's own voice from now on
   noteSync.flush(); // drawings queued for this pairing while offline
@@ -4204,10 +4287,25 @@ async function saveSharedPreference(fields, options) {
 // Hydra's tools for the local voice agent: a gated one waits for the owner's yes in Hydra; the UI tool moves the window.
 function localHydraTools() {
   if (!hydraKey) return [];
+  const windowSequence = () => localMcpTurn?.windowSequence;
   return [
     ...hydraTools.tools({
+      onUi: pushWindowUi,
+      acceptsWindowUi: hydraPage.acceptsWindowUi,
+      requestContext: () => localMcpTurn?.receipt,
+      windowSequence,
       onConfirm: ({ summary }) => say(`That needs your yes in Hydra: ${summary}`, 'concerned'),
       onWait: (on) => { approvalOpen += on ? 1 : -1; if (approvalOpen < 0) approvalOpen = 0; pendingNow(); },
+      localLayout: MAC ? async (ctx) => {
+        const request = localRequestPair.getStore();
+        const pairBinding = notePairing();
+        if (!busy || !request?.layoutLife || request.layoutLife.signal.aborted || request.pairingSignal.aborted
+            || !pairBinding || request.pairBinding !== pairBinding || viewGate.owner()) return null;
+        const signal = AbortSignal.any([request.layoutLife.signal, request.pairingSignal, ...(ctx?.signal ? [ctx.signal] : [])]);
+        const { path } = await moviePlayer.context(signal);
+        if (!path || signal.aborted || notePairing() !== pairBinding || viewGate.owner()) return null;
+        return { path, pairBinding, signal };
+      } : undefined,
       playback: MAC ? (ctx) => {
         const turn = localRequestPair.getStore()?.moviePlayback;
         if (!turn || !busy) return null;
@@ -4222,7 +4320,7 @@ function localHydraTools() {
         };
       } : undefined,
     }),
-    showTool({ onUi: (action) => { send({ type: 'main_show' }); pushWeb({ ui: { ...action, at: Date.now() } }); } }),
+    showTool({ onUi: pushWindowUi, windowSequence }),
   ];
 }
 // The desktop risk gate for the owner's claude.ai connectors (Gmail, Calendar...), which bypass Hydra's own gate:
@@ -4294,96 +4392,164 @@ async function relayTurn(turn, h) {
     throw Object.assign(new Error('Hydra could not check your selected model. Try again.'), { code: 'agent_settings_unavailable' });
   }
   h.signal?.throwIfAborted();
-  const { model, thinking } = picked ? { model: picked.model, thinking: picked.effort } : brainFor(agentSettings.current, turn.surface);
-  const route = picked ?? gptRoute({ model, chatgpt: !!oauthOn.get('openai') });
-  const runModel = route.model, provider = route.provider ?? sharedModelProvider(route.model) ?? 'anthropic';
-  let cc = null;
-  let credentials;
-  if (provider === 'openai') {
-    if (!oauthOn.get('openai')) throw Object.assign(new Error('Sign in to ChatGPT in Hydra Desktop to use this model.'), { code: 'mac_signed_out' });
-    credentials = await chatgptCredentials();
-  } else if (provider === 'xai') {
-    if (canRun('xai', runModel)) credentials = await credsFor('xai', runModel).catch(() => null);
-    if (!credentials?.accessToken) throw Object.assign(new Error('Grok is not connected in Hydra Desktop. Connect Grok on this Mac to use it here.'), { code: 'mac_model_unavailable' });
-  } else {
-    try { cc = await claudeCodeRoute('anthropic'); } catch (e) { throw Object.assign(new Error(String(e?.message ?? e)), { code: 'mac_claude' }); }
-    if (!cc) throw Object.assign(new Error('Hydra Desktop is not signed in with Claude.'), { code: 'mac_signed_out' });
+  let routineSettings;
+  if (negotiatedDefaultRoutine(turn)) {
+    if (drawPair && drawPair === h.pairBinding) {
+      routineSettings = await agentSettings.readRoutineForTurn({ signal: h.signal, pairBinding: drawPair });
+    }
+    h.signal?.throwIfAborted();
+    if (!routineSettings || drawPair !== notePairing()) throw routineSettingsUnavailable();
   }
-  h.signal?.throwIfAborted();
-  const said = turnPrompt(turn);
+  const chatgpt = !!oauthOn.get('openai');
+  const routine = turn.surface === 'routine' && routineModelPick(turn, routineSettings, { chatgpt });
+  const defaultPick = brainFor(agentSettings.current, turn.surface);
+  const selected = picked ? { ...picked, thinking: picked.effort }
+    : { ...gptRoute({ model: defaultPick.model, chatgpt }), thinking: defaultPick.thinking };
+  const turnWords = turnPrompt(turn);
   const hasFiles = !!turn.input?.attachmentIds?.length;
-  if (!said.said && !hasFiles) throw new Error('The turn had no words.');
-  const onlyFiles = hasFiles && !said.said;
-  const may = toolFilter(turn.allowedTools);
-  const routineCall = turn.routineCallEvidence === true ? routineCallIdentity(turn) : undefined;
-  const callFields = (event) => {
-    const origin = routineCall?.(event.toolInvocationId ?? event.toolCallId);
-    return origin ? { callId: origin.callId } : {};
-  };
-  const asking = { live: true, turn: drawTurn, words: isSubturn(turn) ? '' : said.said, pairBinding: drawPair, ask: relayAsker(approve), alive,
-    modelRoute: { provider, model: runModel, thinking, chatgptPlan: provider === 'openai' },
-    ownerWords: () => isSubturn(turn) ? '' : `${said.said}\n${h.ownerAdditions?.() ?? ''}`,
-  };
-  const inRelay = (fn) => relayAsk.run(asking, fn);
-  // A turn the server tagged hard "money" (A3): every Mac tool that acts asks first, a money ask (moneyTools).
-  const macTools = moneyTools(tools.filter((t) => may('mac', t.name)), { money: h.money ?? moneyTurn(turn), ask: asking.ask, reads: MAC_READS, no: (n) => `${userName} said no, so ${n} didn't run.` });
-  // RV: busy for the phone view the whole turn, and Stop from the phone aborts it (its signal); done in the finally.
+  if (!turnWords.said && !hasFiles) throw new Error('The turn had no words.');
+  // Busy for the whole turn, including a permitted model fallback. Stop from the phone aborts both attempts.
   const vt = viewGate.turn(h.signal), signal = vt.signal;
   h = { ...h, signal };
+  const prepare = async (route) => {
+    const runModel = route.model, provider = route.provider ?? sharedModelProvider(runModel) ?? 'anthropic';
+    let cc = null;
+    let credentials;
+    if (provider === 'openai') {
+      if (!oauthOn.get('openai')) throw routine ? routineUnavailable('openai')
+        : Object.assign(new Error('Sign in to ChatGPT in Hydra Desktop to use this model.'), { code: 'mac_signed_out' });
+      credentials = await chatgptCredentials();
+    } else if (provider === 'xai') {
+      if (routine) {
+        if (!drawPair || drawPair !== h.pairBinding || !(await alive())) throw new Error(TURN_OVER);
+        credentials = { accessToken: await fetchRoutineXaiKey(hydraHttp, { signal, pairBinding: drawPair }) };
+      } else if (canRun('xai', runModel)) credentials = await credsFor('xai', runModel).catch(() => null);
+      if (!credentials?.accessToken) throw Object.assign(new Error('Grok is not connected in Hydra Desktop. Connect Grok on this Mac to use it here.'), { code: 'mac_model_unavailable' });
+    } else {
+      try { cc = await claudeCodeRoute('anthropic'); } catch (e) { throw Object.assign(new Error(String(e?.message ?? e)), { code: 'mac_claude' }); }
+      if (!cc) throw routine ? routineUnavailable('anthropic')
+        : Object.assign(new Error('Hydra Desktop is not signed in with Claude.'), { code: 'mac_signed_out' });
+    }
+    signal?.throwIfAborted();
+    return { cc, credentials, provider };
+  };
+  const runRoute = async (route, connection, markWork = () => {}) => {
+    const runModel = route.model, thinking = route.thinking;
+    const { cc, provider } = connection;
+    let { credentials } = connection;
+    const said = turnWords;
+    const onlyFiles = hasFiles && !said.said;
+    const may = toolFilter(turn.allowedTools);
+    const routineCall = turn.routineCallEvidence === true ? routineCallIdentity(turn) : undefined;
+    const callFields = (event) => {
+      const origin = routineCall?.(event.toolInvocationId ?? event.toolCallId);
+      return origin ? { callId: origin.callId } : {};
+    };
+    const asking = { live: true, turn: drawTurn, words: isSubturn(turn) ? '' : said.said, pairBinding: drawPair, ask: relayAsker((details) => { markWork(); return approve(details); }), alive,
+      modelRoute: { provider, model: runModel, thinking, chatgptPlan: provider === 'openai' },
+      ownerWords: () => isSubturn(turn) ? '' : `${said.said}\n${h.ownerAdditions?.() ?? ''}`,
+    };
+    const inRelay = (fn) => relayAsk.run(asking, fn);
+    // A turn the server tagged hard "money" (A3): every Mac tool that acts asks first, a money ask (moneyTools).
+    const macTools = moneyTools(tools.filter((t) => may('mac', t.name)), { money: h.money ?? moneyTurn(turn), ask: asking.ask, reads: MAC_READS, no: (n) => `${userName} said no, so ${n} didn't run.` });
+    const appUi = relayMcpHooks(turn, emit, h.pairBinding ?? drawPair);
+    const list = [
+      ...macTools.map((t) => ({ ...t, execute: async (a, ctx) => {
+        if (!MAC_READS.has(t.name) && !(await alive())) throw new Error(TURN_OVER);
+        return inRelay(() => t.execute(a, ctx));
+      } })),
+      ...hydraTools.tools({ ...appUi, onConfirm: (c) => emit({ type: 'confirm', ...c }), beforeRun: alive, routineCall,
+        playback: relayMoviePlayback(turn, h), layout: relayLayoutUi(turn, h, h.pairBinding ?? drawPair) }).filter((t) => may('hydra', t.name)),
+      // A sub-turn's events never reach a window (the brain tells the owner), so it moves none.
+      ...(isSubturn(turn) ? [] : [showTool({ onUi: (action) => emit({ type: 'ui', action }), windowSequence: appUi.windowSequence })]),
+    ].map((tool) => routine ? { ...tool, execute(...args) { markWork(); return tool.execute(...args); } } : tool);
+    const words = (n) => n.replace(/^hydra_/, '').replace(/_/g, ' ');
+    const content = hasFiles ? await attachedTurnContent(turn, said, {
+      documents: !!cc, images: !!cc || seesImages(provider, runModel), signal,
+    }) : said.text;
+    if (route.note) emit({ type: 'text', delta: `${route.note} ` });
+    if (!routine && (picked || route.fallback || provider === 'openai')) {
+      const effort = thinking || 'low';
+      logLine('relay_model', { id: turn.id, model: runModel, effort, fallback: route.fallback });
+      emit({ type: 'model', model: runModel, effort, ...(route.fallback ? { fallback: route.fallback } : {}) });
+    }
+    let quotaRejection = null;
+    const agentRun = credentials
+      ? new Agent({
+        model: runModel, provider, system: system(), tools: onlyFiles ? [] : list, maxTurns: 24, thinking, signal,
+        ...(routine && provider === 'xai'
+          ? { resolveCredentials: async () => { signal.throwIfAborted(); return { apiKey: credentials?.accessToken }; } }
+          : { apiKey: credentials.accessToken, accountId: credentials.accountId, baseUrl: credentials.baseUrl }),
+      })
+      : new ClaudeCodeAgent({
+        model: runModel, system: system(), tools: onlyFiles ? [] : list, maxTurns: 24, thinking,
+        ...(hasFiles ? { persistSession: false } : {}),
+        executable: cc.executable, env: onlyFiles || routine ? claudeAiEnv(cc.env ?? process.env) : cc.env, cwd: WORKDIR, signal, connectors: !onlyFiles,
+        gate: (name, input, s) => { markWork(); return inRelay(() => connectorGate(name, input, s, may)); },
+        ...(routine && { onRateLimit: (info) => {
+          void recordClaudeCodeRateLimit(info).catch(() => {});
+          quotaRejection = info?.status === 'rejected' ? info : null;
+        } }),
+      });
+    const names = new Map();
+    logLine('relay_request', { surface: turn.surface, chars: said.said.length, history: said.history, model: runModel, thinking, sub: isSubturn(turn) });
+    // Only the final answer is the reply, without emote tags (W5 contract 7).
+    const reply = new FinalText((t) => emit({ type: 'text', delta: t }));
+    try {
+      // What the owner adds on the web or the phone while this runs goes into the same session (W5 contract 2), and a
+      // done Hydra holds for his words is answered in it too (relaySession: relay.mjs, which sends the usage snake_case).
+      await relaySession({
+        agent: agentRun, text: content, h, onRound: () => reply.flush(),
+        contextRoute: credentials ? { model: runModel, provider, accountId: credentials.accountId } : undefined,
+        modelRetries: routine ? undefined : { id: turn.id, provider: PROVIDER_LABELS[provider], log: logLine },
+        onEvent: (e) => {
+          if ((e.type === 'text_delta' && e.text) || ['tool_call_start', 'server_tool_call'].includes(e.type)) markWork();
+          if (e.type === 'text_delta') reply.push(e.text);
+          else if (e.type === 'turn_end') reply.turnEnd(e.stopReason);
+          else if (e.type === 'tool_call_start') { reply.tool(); names.set(e.toolInvocationId ?? e.toolCallId, e.name); emit({ type: 'tool', name: e.name, status: 'start', summary: words(e.name), ...callFields(e) }); }
+          else if (e.type === 'tool_call_end') { const n = names.get(e.toolInvocationId ?? e.toolCallId) ?? 'tool'; emit({ type: 'tool', name: n, status: e.isError ? 'error' : 'done', summary: e.isError ? resultText(e.result).slice(0, 160) : words(n), ...callFields(e) }); }
+        },
+      });
+    } catch (error) {
+      if (routine && quotaRejection && !signal.aborted) throw Object.assign(new Error('Claude plan limit reached.'), { code: 'model_quota', resetAt: quotaRejection.resetsAt * 1000 });
+      if (routine && provider === 'xai' && !routineFailureReason(error) && !signal.aborted) {
+        // Provider errors are allowed to echo caller content. Do not send a Grok SDK error across the relay.
+        throw Object.assign(new Error('Grok could not finish this routine.'), { code: 'model_provider_unavailable' });
+      }
+      throw error;
+    } finally {
+      asking.live = false;
+      credentials = null;
+      connection.credentials = null;
+    }
+  };
   try {
-  const list = [
-    ...macTools.map((t) => ({ ...t, execute: async (a, ctx) => {
-      if (!MAC_READS.has(t.name) && !(await alive())) throw new Error(TURN_OVER);
-      return inRelay(() => t.execute(a, ctx));
-    } })),
-    ...hydraTools.tools({ onConfirm: (c) => emit({ type: 'confirm', ...c }), beforeRun: alive, routineCall,
-      playback: relayMoviePlayback(turn, h) }).filter((t) => may('hydra', t.name)),
-    // A sub-turn's events never reach a window (the brain tells the owner), so it moves none.
-    ...(isSubturn(turn) ? [] : [showTool({ onUi: (action) => emit({ type: 'ui', action }) })]),
-  ];
-  const words = (n) => n.replace(/^hydra_/, '').replace(/_/g, ' ');
-  const content = hasFiles ? await attachedTurnContent(turn, said, {
-    documents: !!cc, images: !!cc || seesImages(provider, runModel), signal,
-  }) : said.text;
-  if (route.note) emit({ type: 'text', delta: `${route.note} ` });
-  if (picked || route.fallback || provider === 'openai') {
-    const effort = thinking || 'low';
-    logLine('relay_model', { id: turn.id, model: runModel, effort, fallback: route.fallback });
-    emit({ type: 'model', model: runModel, effort, ...(route.fallback ? { fallback: route.fallback } : {}) });
+    if (routine) return await runRoutineModel(routine, h, { prepare, run: runRoute });
+    return await runRoute(selected, await prepare(selected));
+  } finally {
+    noteSync.turnEnded(drawTurn);
+    vt.done();
   }
-  const agentRun = credentials
-    ? new Agent({
-      model: runModel, provider, system: system(), tools: onlyFiles ? [] : list, maxTurns: 24, thinking, signal,
-      apiKey: credentials.accessToken, accountId: credentials.accountId, baseUrl: credentials.baseUrl,
-    })
-    : new ClaudeCodeAgent({
-    model: runModel, system: system(), tools: onlyFiles ? [] : list, maxTurns: 24, thinking,
-    ...(hasFiles ? { persistSession: false } : {}),
-    executable: cc.executable, env: onlyFiles ? claudeAiEnv(cc.env ?? process.env) : cc.env, cwd: WORKDIR, signal, connectors: !onlyFiles,
-    gate: (name, input, s) => inRelay(() => connectorGate(name, input, s, may)),
-  });
-  const names = new Map();
-  logLine('relay_request', { surface: turn.surface, chars: said.said.length, history: said.history, model: runModel, thinking, sub: isSubturn(turn) });
-  // Only the final answer is the reply, without emote tags (W5 contract 7).
-  const reply = new FinalText((t) => emit({ type: 'text', delta: t }));
-  try {
-    // What the owner adds on the web or the phone while this runs goes into the same session (W5 contract 2), and a
-    // done Hydra holds for his words is answered in it too (relaySession: relay.mjs, which sends the usage snake_case).
-    await relaySession({
-      agent: agentRun, text: content, h, onRound: () => reply.flush(),
-      modelRetries: { id: turn.id, provider: PROVIDER_LABELS[provider], log: logLine },
-      onEvent: (e) => {
-        if (e.type === 'text_delta') reply.push(e.text);
-        else if (e.type === 'turn_end') reply.turnEnd(e.stopReason);
-        else if (e.type === 'tool_call_start') { reply.tool(); names.set(e.toolInvocationId ?? e.toolCallId, e.name); emit({ type: 'tool', name: e.name, status: 'start', summary: words(e.name), ...callFields(e) }); }
-        else if (e.type === 'tool_call_end') { const n = names.get(e.toolInvocationId ?? e.toolCallId) ?? 'tool'; emit({ type: 'tool', name: n, status: e.isError ? 'error' : 'done', summary: e.isError ? resultText(e.result).slice(0, 160) : words(n), ...callFields(e) }); }
-      },
-    });
-  } finally { asking.live = false; noteSync.turnEnded(drawTurn); }
-  } finally { vt.done(); } // RV
 }
-// The bridge's promise calls (hydra.rs): setup, pair, signInClaude, unpair. The answer goes back through the push
+// The bridge's promise calls (hydra.rs): setup, pair, provider sign-in, unpair. The answer goes back through the push
 // channel with the call's id; it never carries the device key or the pairing code.
+let bridgeChatGPTSignIn = null;
+function signInChatGPTFromSettings() {
+  bridgeChatGPTSignIn ??= (async () => {
+    const failure = { ok: false, error: 'ChatGPT sign-in did not finish.' };
+    try {
+      await refreshAuth();
+      if (!oauthOn.get('openai')) {
+        await oauthLogin('openai');
+        await refreshAuth();
+      }
+      return oauthOn.get('openai') ? { ok: true } : failure;
+    } catch {
+      return failure;
+    }
+  })().finally(() => { bridgeChatGPTSignIn = null; });
+  return bridgeChatGPTSignIn;
+}
 async function onBridge(m) {
   const id = Number(m.id);
   if (!Number.isInteger(id) || id < 1) return;
@@ -4398,12 +4564,16 @@ async function onBridge(m) {
       const perm = (v) => (['granted', 'denied', 'not_determined'].includes(v) ? v : 'not_determined');
       const p = m.perms ?? {};
       answer({ paired: !!hydraKey && !hydraRevoked, claude: oauthOn.get('anthropic') ? 'signed_in' : 'signed_out', permissions: { mic: perm(p.mic), accessibility: perm(p.accessibility), screen: perm(p.screen) }, version: VERSION });
+    } else if (m.cmd === 'contextUsage') {
+      await resumed;
+      answer(nativeContext());
     } else if (m.cmd === 'pair') answer(await pairHere(String(m.code ?? '')));
     else if (m.cmd === 'signInClaude') {
       await refreshAuth();
       if (!oauthOn.get('anthropic')) { await oauthLogin('anthropic'); await refreshAuth(); }
       answer(oauthOn.get('anthropic') ? { ok: true } : { ok: false, error: 'Claude sign-in did not finish.' });
-    } else if (m.cmd === 'unpair') { await unpairHere(); answer(null); }
+    } else if (m.cmd === 'signInChatGPT') answer(await signInChatGPTFromSettings());
+    else if (m.cmd === 'unpair') { await unpairHere(); answer(null); }
     else if (m.cmd === 'testNotificationSound' && MAC) {
       // Read the live local settings. Only the shell picks the sound and reports playback to the page.
       send({ type: 'notification_sound_volume', id, volume: config.sound ? volumeNow() : 0 });
@@ -4523,6 +4693,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (typeof m.muted === 'boolean') setVoiceMuted(m.muted);
     if (typeof m.deafened === 'boolean') setVoiceDeafened(m.deafened);
   }
+  else if (m.type === 'bridge_page') hydraPage.report(m.path, m.windowUi === true, m.documentId);
   else if (m.type === 'bridge_req') onBridge(m).catch((e) => console.error('bridge', e.message));
   else if (m.type === 'voice_barge_available') { bargeUnavailable = false; panel(); }
   else if (m.type === 'voice_barge_unavailable') { bargeUnavailable = true; logLine('barge', { unavailable: true }); panel(); }
@@ -4558,7 +4729,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'draw_image') noteSync.image({ id: String(m.id), part: String(m.part ?? ''), data: m.data, error: m.error });
   else if (m.type === 'draw_images_done') noteSync.imagesDone(String(m.id), m.skipped);
   // "Saved to Notes" clicked: that note in the Hydra window.
-  else if (m.type === 'open_note' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(m.note))) { send({ type: 'main_show' }); pushWeb({ ui: { kind: 'navigate', href: `/notes?note=${m.note}`, at: Date.now() } }); }
+  else if (m.type === 'open_note' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(m.note))) pushWindowUi({ kind: 'navigate', href: `/notes?note=${m.note}` });
   else if (m.type === 'update_status') onUpdateStatus(m);
   // Wayland: the guide or panel copies one of the commands to bind (only those, never other text).
   else if (m.type === 'copy_bind' && Object.hasOwn(BIND, String(m.which))) shellCall({ type: 'clipboard', text: BIND[m.which] }).then((r) => send({ type: onboarding ? 'onboard' : 'panel', msg: { kind: 'copied', which: String(m.which), ok: !!r?.ok } }));

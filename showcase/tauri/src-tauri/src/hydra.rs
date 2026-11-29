@@ -102,7 +102,7 @@ pub fn bridge_token() -> &'static str {
 /// What a bridge call does: tell the sidecar something, open a link in the default browser, or (version 3, answered
 /// through the push channel with the call's id) report setup or ask macOS for a permission.
 #[derive(Debug, PartialEq)]
-pub enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64 }, OpenDesktopSettings }
+pub enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64 }, OpenDesktopSettings, Page { path: String, document_id: Option<String> } }
 
 pub(super) fn is_settings_page(url: &Url) -> bool {
     is_hydra(url) && matches!(url.path(), "/settings" | "/settings/")
@@ -157,7 +157,13 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
             req("pair", json!({ "code": code }))
         }
         "claude" => req("signInClaude", json!({})),
+        "chatgpt" if url.path().is_empty() && url.fragment().is_none()
+            && url.username().is_empty() && url.password().is_none() && url.port().is_none()
+            && url.query_pairs().count() == 2 && id().is_some_and(|n| n > 0) => req("signInChatGPT", json!({})),
         "unpair" => req("unpair", json!({})),
+        "context-usage" if url.path().is_empty() && url.fragment().is_none() && url.username().is_empty()
+            && url.password().is_none() && url.port().is_none()
+            && url.query_pairs().count() == 2 && id().is_some_and(|n| n > 0) => req("contextUsage", json!({})),
         "test-notification-sound"
             if url.path().is_empty() && url.fragment().is_none() && url.username().is_empty()
                 && url.password().is_none() && url.port().is_none() && url.query_pairs().count() == 3 =>
@@ -175,6 +181,11 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
         // W5 contract 1: the owner changed the agent settings in this window; the Mac reads them again now.
         "settings" => Some(BridgeAct::Sidecar(json!({ "type": "hydra_settings_changed" }))),
         "voice-state" => Some(BridgeAct::Sidecar(json!({ "type": "bridge_voice_state" }))),
+        "page" => {
+            let path = param("path").filter(|path| path.is_empty() || is_report_path(path))?;
+            let document_id = param("doc").filter(|id| valid_document_id(id) && param("ui").as_deref() == Some("1"));
+            Some(BridgeAct::Page { path, document_id })
+        }
         "wake" => Some(BridgeAct::Sidecar(json!({ "type": "agent_power", "on": true, "from": "web" }))),
         "sleep" => Some(BridgeAct::Sidecar(json!({ "type": "agent_power", "on": false, "from": "web" }))),
         "chat-start" => Some(BridgeAct::Sidecar(json!({ "type": "local_chat_turn", "id": id().filter(|n| *n > 0)?, "active": true }))),
@@ -214,6 +225,8 @@ pub fn bridge_js(token: &str) -> String {
 const BRIDGE_JS: &str = r#"(() => {
   if (location.origin !== 'https://hydra-olive-one.vercel.app' || window.hydraDesktop || window.top !== window) return;
   const T = '__HYDRA_TOKEN__';
+  const documentId = globalThis.crypto?.randomUUID?.().replaceAll('-', '') ?? null;
+  let reportedPath = '', softAnchor = null;
   let snap = { state: 'Asleep', wake: 'off', micLevel: 0, outputLevel: 0, detached: false, muted: false, paused: false, deafened: false, reply: null, heard: null, ui: null };
   let notificationSoundClick = null;
   const hasDesktopSettings = __HYDRA_DESKTOP_SETTINGS__;
@@ -227,7 +240,7 @@ const BRIDGE_JS: &str = r#"(() => {
   let requestedVoiceState = false;
   // Request ids start at a random point on each page load, so an answer meant for the page before a reload never
   // resolves a call on this one (they stay 9 digits, as the app checks).
-  let n = Math.floor(Math.random() * 4e8);
+  let n = Math.floor(Math.random() * 4e8), windowUi = false;
   // Every call is a top-level navigation to hydra-desktop://, caught and cancelled by the app (hydra.rs). The page's
   // CSP doesn't govern top-level navigations (it would block a frame). They go one at a time: the next only once the
   // app says it caught the last ({ ack: id } through the push channel), or after 500 ms, so two calls in a row never
@@ -273,11 +286,13 @@ const BRIDGE_JS: &str = r#"(() => {
     get outputLevel() { return snap.outputLevel; },
     snapshot: () => ({ ...snap }),
     subscribe(fn) {
+      softAnchor = null;
       subs.add(fn);
       try { fn({ ...snap }); } catch {}
       if (!requestedVoiceState) { requestedVoiceState = true; call('voice-state'); }
-      return () => subs.delete(fn);
+      return () => { subs.delete(fn); if (subs.size === 0) softAnchor = null; };
     },
+    nativeContext: () => ask('context-usage', '', 3000),
     wake: () => call('wake'),
     sleep: () => call('sleep'),
     beginChatTurn: () => { const id = ++n; call('chat-start', '', id); return id; },
@@ -293,6 +308,7 @@ const BRIDGE_JS: &str = r#"(() => {
     setup: () => ask('setup'),
     pair: (code) => ask('pair', '&code=' + encodeURIComponent(String(code))),
     signInClaude: () => ask('claude', '', 600000),
+    signInChatGPT: () => ask('chatgpt', '', 600000),
     requestPermission: (kind) => ask('perm', '&kind=' + encodeURIComponent(String(kind)), 150000),
     unpair: () => ask('unpair').then(() => undefined),
     async testNotificationSound() {
@@ -309,13 +325,38 @@ const BRIDGE_JS: &str = r#"(() => {
       return { status: 'unavailable' };
     },
     refreshSettings: () => call('settings'),
+    page: (path, windowUiVersion) => {
+      if (path === '' || (typeof path === 'string' && path.length <= 500 && path === location.pathname)) {
+        windowUi = windowUiVersion === 1 && documentId !== null;
+        reportedPath = windowUi ? path : '';
+        if (!reportedPath || (softAnchor && !softAnchor.paths.includes(reportedPath))) softAnchor = null;
+        call('page', '&path=' + encodeURIComponent(path) + (windowUi ? '&ui=1&doc=' + documentId : ''));
+      }
+    },
   }) });
-  Object.defineProperty(window, '__hydraDesktopPush', { value: (m) => {
+  Object.defineProperty(window, '__hydraDesktopPush', { value: (m, requiresWindowUi, fence) => {
     if (m && m.ack !== undefined) { if (m.ack === sending) next(); return; }
     if (m && m.res) { const done = waiting.get(m.res.id); if (done) { waiting.delete(m.res.id); done(m.res.result); } return; }
-    snap = { ...snap, ...m };
-    for (const fn of subs) { try { fn({ ...snap }); } catch {} }
-    window.dispatchEvent(new CustomEvent('hydradesktop', { detail: { ...snap } }));
+    if (m?.ui) {
+      const soft = m.ui.kind === 'navigate' && m.ui.soft === true;
+      const activeDocument = windowUi && subs.size && fence?.documentId === documentId;
+      const sameRoute = fence?.path === reportedPath && reportedPath === location.pathname;
+      const matchingFence = soft ? sameRoute && fence?.anchor === m.ui.at
+        : fence?.anchor === undefined ? sameRoute
+        : fence.anchor === softAnchor?.at && softAnchor.paths.includes(location.pathname);
+      if ((soft || requiresWindowUi || fence) && !(activeDocument && matchingFence)) {
+        m = { ...m };
+        delete m.ui;
+        if (!Object.keys(m).length) return;
+      } else if (m.ui.kind === 'navigate') {
+        softAnchor = soft ? { at: fence.anchor, paths: [fence.path, new URL(m.ui.href, location.origin).pathname] } : null;
+      }
+    }
+    const update = { ...snap, ...m };
+    // A later subscriber must not replay one step without having seen the soft navigation that scoped it.
+    snap = m?.ui && fence ? { ...update, ui: null } : update;
+    for (const fn of subs) { try { fn({ ...update }); } catch {} }
+    window.dispatchEvent(new CustomEvent('hydradesktop', { detail: { ...update } }));
   } });
   // Links that leave Hydra (its sign-in and Plaid load in the window as usual): to the default browser.
   const stays = (u) => u.origin === location.origin || u.origin === 'https://vtspmnippnixoqtomfxi.supabase.co'
@@ -354,6 +395,7 @@ pub fn open_main(app: &AppHandle) {
         return;
     }
     let nav_app = app.clone();
+    let page_app = app.clone();
     // The default WKWebView store is on disk (not incognito), so the sign-in cookie survives restarts.
     let builder = WebviewWindowBuilder::new(app, MAIN_LABEL, WebviewUrl::App("launch/index.html".into()));
     // Tauri otherwise consumes Finder drops as native window events. Let WebKit give Hydra's
@@ -374,6 +416,12 @@ pub fn open_main(app: &AppHandle) {
                 let current = nav_app.get_webview_window(MAIN_LABEL).and_then(|w| w.url().ok());
                 let on_hydra = current.as_ref().is_some_and(is_hydra);
                 match bridge_action(url, bridge_token(), on_hydra) {
+                    Some(BridgeAct::Sidecar(msg)) if msg["cmd"] == "signInChatGPT" => {
+                        if current.as_ref().is_some_and(is_settings_page) { crate::to_sidecar(&nav_app, &msg); }
+                        else if let Some(id) = call_id(url) {
+                            answer(&nav_app, id, json!({ "ok": false, "error": "ChatGPT sign-in did not finish." }));
+                        }
+                    }
                     Some(BridgeAct::Sidecar(msg)) => crate::to_sidecar(&nav_app, &msg),
                     Some(BridgeAct::Open(link)) => open_in_browser(&link),
                     Some(BridgeAct::Setup(id)) => crate::bridge_setup(&nav_app, id),
@@ -385,6 +433,11 @@ pub fn open_main(app: &AppHandle) {
                     #[cfg(target_os = "macos")]
                     Some(BridgeAct::OpenDesktopSettings) if current.as_ref().is_some_and(is_settings_page) => desktop_settings::open(&nav_app),
                     Some(BridgeAct::OpenDesktopSettings) => {}
+                    Some(BridgeAct::Page { path, document_id }) => {
+                        if let Some(msg) = current.as_ref().and_then(|here| page_report(&path, here, document_id.as_deref())) {
+                            crate::to_sidecar(&nav_app, &msg);
+                        }
+                    }
                     None => {}
                 }
                 // Tell the page this call was caught, so its queue sends the next one (a navigation sent before the
@@ -394,6 +447,11 @@ pub fn open_main(app: &AppHandle) {
             }
             // Blocked, and not opened anywhere: this fires for every frame (an ad or embed loading), not just clicks.
             Nav::External(_) | Nav::Block => false,
+        })
+        .on_page_load(move |_, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                crate::to_sidecar(&page_app, &json!({ "type": "bridge_page", "path": null }));
+            }
         })
         .on_new_window(|url, _| {
             // The player belongs in Hydra, including when an assistant link requests a popup.
@@ -452,8 +510,31 @@ pub fn navigate(app: &AppHandle, link: &str) {
 /// inside Hydra. Match the schema's `internalHref`, including its decoded path checks and character limit.
 const PANEL_PARAMS: &[&str] = &[
     "tx", "day", "account", "task", "goal", "deal", "category", "routine", "taxline", "note",
-    "exercise", "template", "workout",
+    "exercise", "template", "workout", "event", "business", "avatar",
 ];
+
+fn is_scope_slug(scope: &str) -> bool {
+    let mut bytes = scope.bytes();
+    (1..=40).contains(&scope.len())
+        && bytes.next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn is_report_path(path: &str) -> bool {
+    path.starts_with('/') && path.chars().count() <= 500 && !path.contains(['?', '#'])
+}
+
+fn valid_document_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// An empty report clears context. A reported pathname must also match the current first-party page.
+fn page_report(path: &str, current: &Url, document_id: Option<&str>) -> Option<Value> {
+    if !is_hydra(current) { return None; }
+    if !path.is_empty() && (current.path() != path || !is_report_path(path)) { return None; }
+    Some(json!({ "type": "bridge_page", "path": is_internal_href(path).then_some(path),
+        "windowUi": document_id.is_some(), "documentId": document_id }))
+}
 fn is_internal_href(h: &str) -> bool {
     if h.chars().count() > 500 || !h.starts_with('/') || h.starts_with("//")
         || h.chars().any(|c| c == '\\' || c.is_whitespace() || c.is_control() || c == '\u{feff}') { return false; }
@@ -511,6 +592,11 @@ fn movie_target(current: &Url, action: &Value, expected_path: Option<&str>) -> R
     Url::parse(&format!("{HYDRA_ORIGIN}{prefix}/entertainment/play/movie/{id}?{AGENT_PLAY_PARAM}=1")).map_err(|_| invalid)
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn window_path(url: &Url) -> Option<&str> {
+    (is_hydra(url) && is_internal_href(url.path())).then(|| url.path())
+}
+
 #[cfg(target_os = "macos")]
 pub fn movie_request(app: &AppHandle, kind: &str, msg: &Value) {
     let Some(id) = msg.get("id").and_then(Value::as_u64).filter(|n| *n > 0) else { return };
@@ -518,8 +604,8 @@ pub fn movie_request(app: &AppHandle, kind: &str, msg: &Value) {
     let window = app.get_webview_window(MAIN_LABEL);
     let current = window.as_ref().and_then(|window| window.url().ok());
     if kind == "movie_page" {
-        if let Some(url) = current.as_ref().filter(|url| movie_detail(url).is_some()) {
-            answer["pathname"] = json!(url.path());
+        if let Some(path) = current.as_ref().and_then(window_path) {
+            answer["pathname"] = json!(path);
         }
     } else {
         // Sidecar output is dispatched on the main thread, so the page check and navigation are one step.
@@ -571,8 +657,10 @@ pub fn clean_push(msg: &Value) -> Option<Value> {
     for k in ["detached", "muted", "paused", "deafened"] {
         if let Some(d) = msg.get(k).and_then(Value::as_bool) { out.insert(k.into(), json!(d)); }
     }
-    if let Some(revision) = msg.get("stopRevision").and_then(Value::as_u64).filter(|n| (1..=9_007_199_254_740_991).contains(n)) {
-        out.insert("stopRevision".into(), json!(revision));
+    for key in ["stopRevision", "contextRevision"] {
+        if let Some(revision) = msg.get(key).and_then(Value::as_u64).filter(|n| (1..=9_007_199_254_740_991).contains(n)) {
+            out.insert(key.into(), json!(revision));
+        }
     }
     match msg.get("reply") {
         Some(Value::Null) => { out.insert("reply".into(), Value::Null); }
@@ -589,14 +677,22 @@ pub fn clean_push(msg: &Value) -> Option<Value> {
         None => {}
     }
     // A UI action (the server's UiAction shape); the page checks every path again before acting on it.
-    if let Some(a) = msg.get("ui").filter(|a| a.is_object()) {
+    if let Some(a) = msg.get("ui").and_then(Value::as_object) {
         let s = |k: &str| a.get(k).and_then(Value::as_str).filter(|v| v.len() <= 2000);
+        let only = |keys: &[&str]| a.keys().all(|key| key == "kind" || key == "at" || keys.contains(&key.as_str()));
         let ok = match s("kind") {
-            Some("navigate") => s("href").filter(|h| is_internal_href(h)).map(|h| json!({ "kind": "navigate", "href": h })),
-            Some("openPanel") => s("param").filter(|p| PANEL_PARAMS.contains(p)).zip(s("value").filter(|v| (1..=100).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')))
+            Some("navigate") if only(&["href", "soft"]) => s("href").filter(|h| is_internal_href(h)).and_then(|h| {
+                match a.get("soft") {
+                    None => Some(json!({ "kind": "navigate", "href": h })),
+                    Some(Value::Bool(true)) => Some(json!({ "kind": "navigate", "href": h, "soft": true })),
+                    _ => None,
+                }
+            }),
+            Some("refresh") if only(&[]) => Some(json!({ "kind": "refresh" })),
+            Some("openPanel") if only(&["param", "value"]) => s("param").filter(|p| PANEL_PARAMS.contains(p)).zip(s("value").filter(|v| (1..=100).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')))
                 .map(|(p, v)| json!({ "kind": "openPanel", "param": p, "value": v })),
-            Some("setScope") => s("scope").filter(|v| ["all", "personal", "ugc"].contains(v)).map(|v| json!({ "kind": "setScope", "scope": v })),
-            Some("highlight") => s("selector").filter(|v| (1..=200).contains(&v.chars().count())).map(|v| json!({ "kind": "highlight", "selector": v })),
+            Some("setScope") if only(&["scope"]) => s("scope").filter(|v| is_scope_slug(v)).map(|v| json!({ "kind": "setScope", "scope": v })),
+            Some("highlight") if only(&["selector"]) => s("selector").filter(|v| (1..=200).contains(&v.chars().count())).map(|v| json!({ "kind": "highlight", "selector": v })),
             _ => None,
         };
         if let Some(mut v) = ok {
@@ -618,13 +714,55 @@ pub fn clean_push(msg: &Value) -> Option<Value> {
     (!out.is_empty()).then(|| Value::Object(out))
 }
 
+fn requires_window_ui(action: &Value) -> bool {
+    match action.get("kind").and_then(Value::as_str) {
+        Some("refresh") => true,
+        Some("navigate") => action.get("soft").and_then(Value::as_bool) == Some(true),
+        Some("openPanel") => action.get("param").and_then(Value::as_str).is_some_and(|param| ["event", "business", "avatar"].contains(&param)),
+        _ => false,
+    }
+}
+
+fn clean_ui_fence(msg: &Value, action: &Value) -> Option<Value> {
+    let fence = msg.get("uiFence")?.as_object()?;
+    let id = fence.get("documentId")?.as_str().filter(|id| valid_document_id(id))?;
+    let path = fence.get("path")?.as_str().filter(|path| is_report_path(path) && is_internal_href(path))?;
+    let stamp = action.get("at")?.as_u64().filter(|n| (1..=9_007_199_254_740_991).contains(n))?;
+    let kind = action.get("kind").and_then(Value::as_str);
+    let soft = kind == Some("navigate") && action.get("soft") == Some(&Value::Bool(true));
+    let Some(anchor) = fence.get("anchor") else {
+        return (fence.len() == 2 && !soft).then(|| json!({ "documentId": id, "path": path }));
+    };
+    if fence.len() != 3 { return None; }
+    let anchor = anchor.as_u64().filter(|n| (1..=9_007_199_254_740_991).contains(n))?;
+    match kind {
+        Some("navigate") if soft && stamp == anchor => {}
+        Some("openPanel" | "setScope" | "highlight" | "refresh") if stamp > anchor => {}
+        _ => return None,
+    }
+    Some(json!({ "documentId": id, "path": path, "anchor": anchor }))
+}
+
 /// Sends what clean_push lets through into the main window, only while it shows Hydra's own page (the sign-in or a
 /// blocked page never gets the agent's state).
 pub fn push(app: &AppHandle, msg: &Value) {
     let Some(w) = app.get_webview_window(MAIN_LABEL) else { return };
     if !w.url().is_ok_and(|u| is_hydra(&u)) { return; }
-    let Some(out) = clean_push(msg) else { return };
-    let _ = w.eval(format!("window.__hydraDesktopPush&&__hydraDesktopPush({out})"));
+    let Some(mut out) = clean_push(msg) else { return };
+    // A document can be replaced between validation in the sidecar and delivery here.
+    let mut fence = Value::Null;
+    if let Some(action) = out.get("ui") {
+        if msg.get("uiFence").is_some() || requires_window_ui(action) {
+            if let Some(binding) = clean_ui_fence(msg, action) {
+                fence = binding;
+            } else if let Some(fields) = out.as_object_mut() {
+                fields.remove("ui");
+                if fields.is_empty() { return; }
+            }
+        }
+    }
+    let needs_window_ui = out.get("ui").is_some_and(requires_window_ui);
+    let _ = w.eval(format!("window.__hydraDesktopPush&&__hydraDesktopPush({out},{needs_window_ui},{fence})"));
 }
 
 /// A promise call's answer.
@@ -829,6 +967,26 @@ mod tests {
     }
 
     #[test]
+    fn context_usage_is_an_argument_free_read_from_hydra() {
+        let t = "0123456789abcdef0123456789abcdef";
+        let good: Url = format!("hydra-desktop://context-usage?t={t}&id=7").parse().unwrap();
+        let expected = Some(BridgeAct::Sidecar(json!({ "type": "bridge_req", "id": 7, "cmd": "contextUsage" })));
+        assert_eq!(bridge_action(&good, t, true), expected);
+        assert_eq!(bridge_action(&good, t, true), expected); // A repeated read has the same argument-free shape.
+        assert_eq!(bridge_action(&good, t, false), None);
+        assert_eq!(bridge_action(&good, "different", true), None);
+        for suffix in ["&id=0", "&id=7&threadId=another", "&id=7#fragment"] {
+            let bad: Url = format!("hydra-desktop://context-usage?t={t}{suffix}").parse().unwrap();
+            assert_eq!(bridge_action(&bad, t, true), None);
+        }
+        assert_eq!(clean_push(&json!({ "contextRevision": 3, "tokens": "private" })), Some(json!({ "contextRevision": 3 })));
+        assert_eq!(clean_push(&json!({ "contextRevision": 3, "stopRevision": 4, "deafened": true, "muted": true })),
+            Some(json!({ "contextRevision": 3, "stopRevision": 4, "deafened": true, "muted": true })));
+        assert_eq!(clean_push(&json!({ "contextRevision": "3" })), None);
+        assert_eq!(clean_push(&json!({ "contextRevision": 9_007_199_254_740_992u64, "stopRevision": 0 })), None);
+    }
+
+    #[test]
     fn notification_sound_accepts_only_a_request_id_from_hydras_bridge() {
         let t = "0123456789abcdef0123456789abcdef";
         let u = |s: &str| s.parse::<Url>().unwrap();
@@ -905,6 +1063,35 @@ mod tests {
     }
 
     #[test]
+    fn current_window_path_includes_only_hydra_app_pathnames() {
+        let parse = |url: &str| url.parse::<Url>().unwrap();
+        assert_eq!(window_path(&parse(&format!("{HYDRA_ORIGIN}/content/brand?view=grid#block"))), Some("/content/brand"));
+        assert_eq!(window_path(&parse(&format!("{HYDRA_ORIGIN}/entertainment/movie/42"))), Some("/entertainment/movie/42"));
+        assert_eq!(window_path(&parse(&format!("{HYDRA_ORIGIN}/login"))), None);
+        assert_eq!(window_path(&parse(&format!("{HYDRA_ORIGIN}/entertainment/play/movie/42"))), None);
+        assert_eq!(window_path(&parse("https://outside.example/content/brand")), None);
+    }
+
+    #[test]
+    fn chatgpt_sign_in_accepts_only_the_authenticated_settings_request_shape() {
+        let t = "fixture";
+        let call = |suffix: &str, trusted: bool| {
+            bridge_action(&format!("hydra-desktop://chatgpt{suffix}").parse().unwrap(), t, trusted)
+        };
+        assert_eq!(call("?t=fixture&id=7", true), Some(BridgeAct::Sidecar(
+            json!({ "type": "bridge_req", "id": 7, "cmd": "signInChatGPT" })
+        )));
+        assert_eq!(call("?t=fixture&id=7", false), None);
+        for suffix in ["?t=guess&id=7", "?t=fixture&id=0", "?t=fixture", "?t=fixture&id=7&id=8",
+            "/different?t=fixture&id=7", "?t=fixture&id=7#other", "?t=fixture&id=7&key=fixture"] {
+            assert_eq!(call(suffix, true), None, "{suffix}");
+        }
+        assert!(is_settings_page(&format!("{HYDRA_ORIGIN}/settings?tab=agent").parse().unwrap()));
+        assert!(!is_settings_page(&format!("{HYDRA_ORIGIN}/planning").parse().unwrap()));
+        assert!(bridge_js(t).contains("signInChatGPT: () => ask('chatgpt', '', 600000)"));
+    }
+
+    #[test]
     fn pushes_carry_only_known_fields() {
         let p = |v: Value| clean_push(&v);
         assert_eq!(p(json!({ "state": "Speaking", "outputLevel": 1.7, "token": "x" })), Some(json!({ "state": "Speaking", "outputLevel": 1.0 })));
@@ -925,7 +1112,8 @@ mod tests {
         assert_eq!(p(json!({ "ui": { "kind": "navigate", "href": "//evil.com/" } })), None, "never another site");
         assert_eq!(p(json!({ "ui": { "kind": "navigate", "href": "https://evil.com/" } })), None);
         assert_eq!(p(json!({ "ui": { "kind": "setScope", "scope": "ugc" } })), Some(json!({ "ui": { "kind": "setScope", "scope": "ugc", "at": 0 } })));
-        assert_eq!(p(json!({ "ui": { "kind": "setScope", "scope": "work" } })), None);
+        assert_eq!(p(json!({ "ui": { "kind": "setScope", "scope": "acme-llc" } })), Some(json!({ "ui": { "kind": "setScope", "scope": "acme-llc", "at": 0 } })));
+        assert_eq!(p(json!({ "ui": { "kind": "setScope", "scope": "Work Co" } })), None);
         for param in ["tx", "note", "exercise", "template", "workout"] {
             assert_eq!(p(json!({ "ui": { "kind": "openPanel", "param": param, "value": "abc" } })),
                 Some(json!({ "ui": { "kind": "openPanel", "param": param, "value": "abc", "at": 0 } })));
@@ -958,6 +1146,172 @@ mod tests {
         assert_eq!(p(json!({ "woke": { "at": 5, "from": "web" } })), None, "only a clap or the phrase");
         assert_eq!(p(json!({ "woke": { "at": 1.5, "from": "clap" } })), None, "at is whole ms");
         assert_eq!(p(json!({ "woke": { "at": "5", "from": "clap" } })), None);
+    }
+
+    #[test]
+    fn relay_panels_match_the_web_schema() {
+        let open = |param: &str, value: &str| json!({ "ui": { "kind": "openPanel", "param": param, "value": value, "at": 3 } });
+        let note = open("note", "00000000-0000-4000-8000-000000000001");
+        assert_eq!(clean_push(&note), Some(note), "forward the Note panel");
+
+        let schema = include_str!("../../sidecar/relayschema.mjs");
+        let params = schema.lines().find_map(|line| {
+            line.strip_prefix("export const panelParamSchema = z.enum(")?.strip_suffix(");")
+        }).expect("the relay schema declares its panel enum");
+        let params: Vec<&str> = serde_json::from_str(params).unwrap();
+        assert_eq!(PANEL_PARAMS, params.as_slice());
+        for param in params {
+            let action = open(param, "row_1-2");
+            assert_eq!(clean_push(&action), Some(action));
+        }
+        for param in ["wallet", "Note", "note/../tx", ""] {
+            assert_eq!(clean_push(&open(param, "1")), None, "{param:?} is not a panel");
+        }
+        for value in ["", "a b", "1&task=2", &"a".repeat(101)] {
+            assert_eq!(clean_push(&open("note", value)), None, "{value:?} is not a panel id");
+        }
+    }
+
+    #[test]
+    fn relay_window_actions_and_scope_match_the_web_schema() {
+        let ui = |action: Value| clean_push(&json!({ "ui": action }));
+        for action in [
+            json!({ "kind": "refresh", "at": 3 }),
+            json!({ "kind": "navigate", "href": "/planning", "soft": true, "at": 4 }),
+        ] {
+            assert_eq!(ui(action.clone()), Some(json!({ "ui": action })));
+        }
+        for action in [
+            json!({ "kind": "player", "command": "pause" }),
+            json!({ "kind": "refresh", "href": "/planning" }),
+            json!({ "kind": "navigate", "href": "/planning", "soft": false }),
+            json!({ "kind": "navigate", "href": "/planning", "soft": "true" }),
+            json!({ "kind": "navigate", "href": "/entertainment/play/movie/1", "soft": true }),
+        ] {
+            assert_eq!(ui(action), None);
+        }
+        let schema = include_str!("../../sidecar/relayschema.mjs");
+        let scope_pattern = schema.lines().find_map(|line| {
+            line.strip_prefix("export const scopeSchema = z.string().regex(/")?.split_once("/,").map(|(p, _)| p)
+        }).expect("the relay schema declares its scope regex");
+        assert_eq!(scope_pattern, r"^(all|[a-z0-9][a-z0-9-]{0,39})$");
+        for scope in ["all", "personal", "ugc", "acme-llc", "0", &"a".repeat(40)] {
+            assert!(ui(json!({ "kind": "setScope", "scope": scope })).is_some(), "{scope:?}");
+        }
+        for scope in ["", "Work Co", "-acme", "a_cme", "a\n", &"a".repeat(41)] {
+            assert_eq!(ui(json!({ "kind": "setScope", "scope": scope })), None, "{scope:?}");
+        }
+    }
+
+    #[test]
+    fn only_extended_actions_need_the_document_capability() {
+        for action in [
+            json!({ "kind": "navigate", "href": "/planning", "soft": true }),
+            json!({ "kind": "refresh" }),
+            json!({ "kind": "openPanel", "param": "event", "value": "x" }),
+            json!({ "kind": "openPanel", "param": "business", "value": "x" }),
+            json!({ "kind": "openPanel", "param": "avatar", "value": "x" }),
+        ] {
+            assert!(requires_window_ui(&action), "{action}");
+        }
+        for action in [
+            json!({ "kind": "navigate", "href": "/planning" }),
+            json!({ "kind": "openPanel", "param": "note", "value": "x" }),
+            json!({ "kind": "setScope", "scope": "acme-llc" }),
+            json!({ "kind": "highlight", "selector": "#row" }),
+        ] {
+            assert!(!requires_window_ui(&action), "{action}");
+        }
+    }
+
+    #[test]
+    fn page_report_needs_the_bridge_token_current_origin_and_current_path() {
+        let u = |s: &str| s.parse::<Url>().unwrap();
+        let doc = "cb5b14359db84cc281f898bb18840da1";
+        let report = |path: &str| Some(BridgeAct::Page { path: path.into(), document_id: Some(doc.into()) });
+        let call = u(&format!("hydra-desktop://page?t=bridge-only&path=%2Fmoney%2Ftransactions&ui=1&doc={doc}"));
+        let path = "/money/transactions";
+        assert_eq!(bridge_action(&call, "bridge-only", true), report(path));
+        assert_eq!(bridge_action(&call, "wrong-token", true), None);
+        assert_eq!(bridge_action(&call, "bridge-only", false), None);
+        let clear = u(&format!("hydra-desktop://page?t=bridge-only&path=&ui=1&doc={doc}"));
+        assert_eq!(bridge_action(&clear, "bridge-only", true), report(""));
+        for capability in ["", "&ui=1", "&ui=1&doc=invalid", "&ui=true&doc=invalid"] {
+            let legacy = u(&format!("hydra-desktop://page?t=bridge-only&path={capability}"));
+            assert_eq!(bridge_action(&legacy, "bridge-only", true), Some(BridgeAct::Page { path: String::new(), document_id: None }));
+        }
+        assert_eq!(bridge_action(&clear, "wrong-token", true), None);
+        assert_eq!(bridge_action(&clear, "bridge-only", false), None);
+        assert_eq!(bridge_action(&u("hydra-desktop://page?path=%2Fmoney"), "bridge-only", true), None);
+        assert_eq!(bridge_action(&u("hydra-desktop://page?t=bridge-only&path=%2Fmoney%3Fsecret%3D1"), "bridge-only", true), None);
+        assert_eq!(bridge_action(&u("hydra-desktop://page?t=bridge-only&path=%2Fmoney%23secret"), "bridge-only", true), None);
+        let actual = u(&format!("{HYDRA_ORIGIN}{path}?tx=synthetic#ignored"));
+        let page = |path: Value| Some(json!({ "type": "bridge_page", "path": path, "windowUi": true, "documentId": doc }));
+        assert_eq!(page_report(path, &actual, Some(doc)), page(json!(path)));
+        assert_eq!(page_report("/planning", &actual, Some(doc)), None);
+        assert_eq!(page_report(path, &u(&format!("{AUTH_ORIGIN}{path}")), Some(doc)), None);
+        assert_eq!(page_report("", &u(&format!("{AUTH_ORIGIN}{path}")), Some(doc)), None);
+        let excluded = u(&format!("{HYDRA_ORIGIN}/login?ignored=1#ignored"));
+        assert_eq!(page_report("", &excluded, Some(doc)), page(Value::Null));
+        assert_eq!(page_report("", &excluded, None), Some(json!({ "type": "bridge_page", "path": null, "windowUi": false, "documentId": null })));
+        assert_eq!(page_report(path, &excluded, Some(doc)), None, "a delayed valid report cannot restore stale context");
+        assert_eq!(page_report(path, &actual, Some(doc)), page(json!(path)));
+        for blocked in ["/login", "/entertainment/play/movie/1", "/dev/entertainment/play/movie/1"] {
+            assert_eq!(page_report(blocked, &u(&format!("{HYDRA_ORIGIN}{blocked}")), Some(doc)), page(Value::Null));
+        }
+        assert!(!is_report_path(&format!("/{}", "a".repeat(500))));
+    }
+
+    #[test]
+    fn soft_navigation_fence_binds_its_own_later_relative_actions_and_refresh() {
+        let valid = json!({ "documentId": "cb5b14359db84cc281f898bb18840da1", "path": "/planning", "anchor": 1 });
+        let msg = json!({ "uiFence": valid });
+        let soft = json!({ "kind": "navigate", "href": "/planning", "soft": true, "at": 1 });
+        let relative = json!({ "kind": "openPanel", "param": "note", "value": "one", "at": 2 });
+        assert_eq!(clean_ui_fence(&msg, &soft), Some(valid.clone()));
+        assert_eq!(clean_ui_fence(&msg, &relative), Some(valid.clone()));
+        assert_eq!(clean_ui_fence(&msg, &json!({ "kind": "refresh", "at": 2 })), Some(valid.clone()));
+        for action in [
+            json!({ "kind": "navigate", "href": "/planning", "soft": true, "at": 2 }),
+            json!({ "kind": "openPanel", "param": "note", "value": "one", "at": 1 }),
+            json!({ "kind": "navigate", "href": "/planning", "at": 2 }),
+            json!({ "kind": "refresh", "at": 1 }),
+        ] {
+            assert_eq!(clean_ui_fence(&msg, &action), None);
+        }
+        for path in ["/planning?q=secret", "/notes#secret", "//outside.invalid", "/entertainment/play/movie/1"] {
+            let mut invalid = valid.clone();
+            invalid["path"] = json!(path);
+            assert_eq!(clean_ui_fence(&json!({ "uiFence": invalid }), &soft), None);
+        }
+        assert_eq!(clean_ui_fence(&json!({}), &soft), None);
+    }
+
+    #[test]
+    fn dispatch_fence_validates_document_path_and_stamp_without_a_soft_anchor() {
+        let valid = json!({ "documentId": "cb5b14359db84cc281f898bb18840da1", "path": "/planning" });
+        let msg = json!({ "uiFence": valid });
+        for action in [
+            json!({ "kind": "refresh", "at": 2 }),
+            json!({ "kind": "navigate", "href": "/notes", "at": 2 }),
+            json!({ "kind": "openPanel", "param": "event", "value": "one", "at": 2 }),
+        ] {
+            assert_eq!(clean_ui_fence(&msg, &action), Some(valid.clone()));
+        }
+        for action in [
+            json!({ "kind": "refresh", "at": 0 }), json!({ "kind": "refresh", "at": 9_007_199_254_740_992u64 }),
+            json!({ "kind": "navigate", "href": "/notes", "soft": true, "at": 2 }),
+        ] {
+            assert_eq!(clean_ui_fence(&msg, &action), None);
+        }
+        let action = json!({ "kind": "refresh", "at": 2 });
+        for invalid in [
+            json!({ "documentId": "different", "path": "/planning" }),
+            json!({ "documentId": valid["documentId"], "path": "/login" }),
+            json!({ "documentId": valid["documentId"], "path": "/planning", "forged": true }),
+        ] {
+            assert_eq!(clean_ui_fence(&json!({ "uiFence": invalid }), &action), None);
+        }
     }
 
     #[test]
