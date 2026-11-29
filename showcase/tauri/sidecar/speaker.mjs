@@ -469,6 +469,7 @@ export function createSpeaker({ nameEchoRisk = null, emit, onProblem = () => {},
 
   return {
     get playbackId() { return playbackId; },
+    get synthesizing() { return current !== null; },
     setKey(k) { if (localOn) return; if ((k || null) !== key) { beats = new Map(); dropPrewarm(); if (!k) stopAll(); } key = k || null; if (key) check(); },
     // The user's pick. Beats are remade in it; with no credit it stays on the free tier until there is some.
     setModel(m) {

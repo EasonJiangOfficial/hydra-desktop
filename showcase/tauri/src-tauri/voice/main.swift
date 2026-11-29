@@ -1263,6 +1263,13 @@ final class Voice {
     /// The take open now is one an ask opened (listen via 'ask'): only that one is closed by the ask's cancel (only
     /// "ask"). Any other take (the owner's keys, a clap, the phrase) clears it, as does the owner taking this one over.
     private var askTake = false
+    // The sidecar already waits for a turn. Recheck on the player in case a take or playback
+    // opened between its decision and this command.
+    func playNotificationCue() {
+        guard currentTake == nil, !speaking else { return }
+        Cue.play("notify")
+    }
+
     private var currentTake: String?
     private var currentTakeAt = 0
     private var currentChatCapture: String?
@@ -2207,7 +2214,12 @@ Thread.detachNewThread {
             }
         case "finish": DispatchQueue.main.async { voice.externalFinish() }
         // Hydra's cues (cue.swift): the wake chime, and the soft loop while it works.
-        case "cue": if let n = msg["name"] as? String, ["wake", "listen"].contains(n) { DispatchQueue.main.async { Cue.play(n) } }
+        case "cue":
+            if let n = msg["name"] as? String, ["wake", "listen", "notify"].contains(n) {
+                DispatchQueue.main.async {
+                    if n == "notify" { voice.playNotificationCue() } else { Cue.play(n) }
+                }
+            }
         case "pending": if let on = msg["on"] as? Bool { DispatchQueue.main.async { Cue.pending(on) } }
         // The sidekick is answering (it appears where the cursor is): the listening pill can go.
         case "handoff": DispatchQueue.main.async { voice.wave.handoff() }

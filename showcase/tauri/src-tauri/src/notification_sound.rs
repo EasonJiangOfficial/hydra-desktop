@@ -174,6 +174,21 @@ pub(crate) fn play_with_volume(app: &AppHandle, msg: &Value) {
     }
 }
 
+// The voice helper is off when voice input is disabled. Play the same one-shot without starting the mic.
+pub(crate) fn play_background(app: &AppHandle, volume: u64) {
+    let Ok(dir) = app.path().resource_dir() else {
+        return;
+    };
+    let wav = dir.join("sounds").join("notify.wav");
+    let deadline = Deadline {
+        monotonic: Instant::now() + Duration::from_secs(3),
+        wall: SystemTime::now() + Duration::from_secs(3),
+    };
+    thread::spawn(move || {
+        play(&wav, volume as f64 / 100.0, deadline);
+    });
+}
+
 fn finish(app: &AppHandle, id: u32, status: &str) {
     REQUEST.lock().unwrap().active = None;
     super::answer(app, id, json!({ "status": status }));

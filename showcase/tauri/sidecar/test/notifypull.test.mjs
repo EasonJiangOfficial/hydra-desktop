@@ -1,0 +1,219 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createNotificationPull, DESKTOP_NOTIFICATIONS } from '../notifypull.mjs';
+
+const EPOCH = Date.parse('2026-11-27T12:00:00Z');
+const uuid = (n) => `03e8aebb-5a66-429e-9150-${String(n).padStart(12, '0')}`;
+const row = (n, fields = {}) => ({
+  id: uuid(n), kind: 'system', title: `Update ${n}`, body: 'Private receipt', href: '/activity',
+  channels: ['notification', 'push'], audible: true, read_at: null, cleared_at: null,
+  created_at: new Date(EPOCH).toISOString(), ...fields,
+});
+const response = (notifications) => ({ ok: true, async json() { return { notifications }; } });
+async function settled() { for (let i = 0; i < 8; i++) await Promise.resolve(); }
+
+function harness(overrides = {}) {
+  let clock = EPOCH;
+  const timer = new Map();
+  const state = { binding: 'test-pair', awake: true, busy: false, sound: true, speak: true, ...overrides };
+  const pulls = [], replies = [], banners = [], cues = [], speech = [], errors = [];
+  const pull = createNotificationPull({
+    api: { async req(url, request) {
+      pulls.push({ url, ...request });
+      const next = replies.shift();
+      if (next instanceof Error) throw next;
+      return next ?? response([]);
+    } },
+    pairing: () => state.binding,
+    awake: () => state.awake,
+    voiceBusy: () => state.busy,
+    sound: () => state.sound,
+    canSpeak: () => state.speak,
+    banner: (event) => banners.push(event),
+    cue: () => cues.push(clock - EPOCH),
+    speak: (event) => speech.push(event),
+    log: (...event) => errors.push(event),
+    now: () => clock,
+    setTimer: (fn, ms) => {
+      const key = Symbol('timer');
+      timer.set(key, { at: clock + ms, fn });
+      return key;
+    },
+    clearTimer: (key) => timer.delete(key),
+  });
+  async function advance(ms) {
+    const end = clock + ms;
+    while (true) {
+      const [key, next] = [...timer].sort(([, a], [, b]) => a.at - b.at)[0] ?? [];
+      if (!next || next.at > end) break;
+      clock = next.at;
+      timer.delete(key);
+      next.fn();
+      await settled();
+    }
+    clock = end;
+  }
+  return { state, pull, pulls, replies, banners, cues, speech, errors, advance };
+}
+
+test('shows one privacy-minimal banner per row through three, then one summary from four', async () => {
+  const h = harness();
+  h.replies.push(response([row(1), row(2), row(3)]), response([row(4), row(5), row(6), row(7)]));
+  h.pull.start();
+  await settled();
+  assert.deepEqual(h.banners, [[1, 2, 3].map((n) => ({ id: uuid(n), title: `Update ${n}`, href: '/activity' }))]);
+  assert.deepEqual(h.cues, [0]);
+  assert.equal(h.pulls[0].url, DESKTOP_NOTIFICATIONS);
+  assert.equal(h.pulls[0].pairBinding, 'test-pair');
+  assert.equal(h.pulls[0].redirect, 'error');
+  await h.advance(29_999);
+  assert.equal(h.pulls.length, 1);
+  await h.advance(1);
+  assert.deepEqual(h.banners.at(-1), [{ id: uuid(4), count: 4 }]);
+  assert.deepEqual(h.cues, [0, 30_000]);
+});
+
+test('rate limits a test sent five seconds later and filters seen rows', async () => {
+  const h = harness();
+  h.replies.push(response([row(1)]), response([row(1), row(2)]));
+  h.pull.start();
+  await settled();
+  await h.advance(5000);
+  h.pull.testSent();
+  await settled();
+  assert.deepEqual(h.banners.map((batch) => batch.map(({ id }) => id)), [[uuid(1)], [uuid(2)]]);
+  assert.deepEqual(h.cues, [0]);
+});
+
+test('holds audio through a real turn, plays the cue once then says each spoken alert once', async () => {
+  const h = harness({ busy: true });
+  const spoken = row(1, { title: 'Reminder', body: 'Take a walk', channels: ['spoken', 'notification'] });
+  h.replies.push(response([spoken, spoken, row(2)]));
+  h.pull.start();
+  await settled();
+  assert.equal(h.banners[0].length, 2);
+  await h.advance(5000);
+  assert.deepEqual(h.cues, []);
+  assert.deepEqual(h.speech, []);
+  h.state.busy = false;
+  await h.advance(100);
+  assert.deepEqual(h.cues, [5100]);
+  assert.deepEqual(h.speech, []);
+  await h.advance(450);
+  assert.deepEqual(h.speech, [['Reminder. Take a walk']]);
+  await h.advance(40_000);
+  assert.equal(h.speech.length, 1);
+});
+
+test('drops a cue held over thirty seconds, and honors late Sound off or zero volume', async () => {
+  for (const reason of ['voice longer than 30 seconds', 'Sound off or volume 0']) {
+    const h = harness({ busy: true });
+    h.replies.push(response([row(1)]));
+    h.pull.start();
+    await settled();
+    await h.advance(reason.startsWith('voice') ? 30_001 : 1000);
+    if (!reason.startsWith('voice')) h.state.sound = false;
+    h.state.busy = false;
+    await h.advance(500);
+    assert.equal(h.cues.length, 0, reason);
+    assert.equal(h.banners.length, 1);
+  }
+});
+
+test('keeps quiet rows as banners without inventing speech or sound', async () => {
+  const h = harness();
+  h.replies.push(response([row(1, { kind: 'routine', audible: false, channels: ['notification'] })]));
+  h.pull.start();
+  await settled();
+  assert.equal(h.banners.length, 1);
+  assert.deepEqual(h.cues, []);
+  assert.deepEqual(h.speech, []);
+});
+
+test('requires pairing, pauses asleep, and discards old, read, and cleared rows on wake', async () => {
+  const h = harness({ binding: null, awake: false });
+  h.pull.start();
+  h.pull.testSent();
+  await h.advance(60 * 60_000);
+  assert.equal(h.pulls.length, 0);
+
+  h.state.binding = 'test-pair';
+  h.pull.start();
+  await h.advance(1);
+  assert.equal(h.pulls.length, 0);
+  h.state.awake = true;
+  const fresh = row(4, { created_at: new Date(EPOCH + 1).toISOString() });
+  h.replies.push(response([
+    row(1), row(2, { created_at: fresh.created_at, read_at: fresh.created_at }),
+    row(3, { created_at: fresh.created_at, cleared_at: fresh.created_at }), null, fresh,
+  ]));
+  h.pull.wake();
+  await settled();
+  assert.equal(h.pulls.length, 1);
+  assert.deepEqual(h.banners.map((batch) => batch.map(({ id }) => id)), [[uuid(4)]]);
+  h.state.awake = false;
+  h.pull.pause();
+  await h.advance(60_000);
+  assert.equal(h.pulls.length, 1);
+});
+
+test('uses one explicit pull when the owner sends a test during Hydra sleep', async () => {
+  const h = harness({ awake: false });
+  h.pull.start();
+  h.replies.push(response([row(1, { title: 'Test notification', kind: 'info', body: '', href: null })]));
+  h.pull.testSent();
+  await settled();
+  assert.deepEqual(h.banners, [[{ id: uuid(1), title: 'Test notification', href: null }]]);
+  assert.deepEqual(h.cues, [0]);
+  await h.advance(60_000);
+  assert.equal(h.pulls.length, 1);
+});
+
+test('coalesces wake and reconnect, follows a new test, and ignores an aborted account response', async () => {
+  const h = harness();
+  const delayed = Promise.withResolvers();
+  const expiredPair = Promise.withResolvers();
+  h.replies.push(delayed.promise, expiredPair.promise, response([row(3)]));
+  h.pull.start();
+  h.pull.wake();
+  h.pull.wake();
+  assert.equal(h.pulls.length, 1);
+  h.pull.testSent();
+  delayed.resolve(response([row(1)]));
+  await settled();
+  assert.equal(h.pulls.length, 2);
+  assert.equal(h.banners.length, 1);
+
+  h.state.binding = 'another-pair';
+  h.pull.stop();
+  assert.equal(h.pulls[1].signal.aborted, true);
+  h.pull.start();
+  expiredPair.resolve(response([row(2)]));
+  await settled();
+  assert.equal(h.pulls.length, 3);
+  assert.equal(h.pulls[2].pairBinding, 'another-pair');
+  assert.deepEqual(h.banners.map((batch) => batch.map(({ id }) => id)), [[uuid(1)], [uuid(3)]]);
+});
+
+test('treats simultaneous wake calls as one claim without a test pending', async () => {
+  const h = harness();
+  const delayed = Promise.withResolvers();
+  h.replies.push(delayed.promise);
+  h.pull.start();
+  h.pull.wake();
+  h.pull.wake();
+  delayed.resolve(response([row(1)]));
+  await settled();
+  assert.equal(h.pulls.length, 1);
+});
+
+test('reschedules fetch failures and tolerates a single malformed row among valid rows', async () => {
+  const h = harness();
+  h.replies.push(new Error('offline'), response([row(1), { id: 'invalid' }, row(2)]));
+  h.pull.start();
+  await settled();
+  assert.deepEqual(h.errors, [['notification_pull', { error: 'request_failed' }]]);
+  assert.deepEqual(h.banners, []);
+  await h.advance(30_000);
+  assert.equal(h.banners[0].length, 2);
+});

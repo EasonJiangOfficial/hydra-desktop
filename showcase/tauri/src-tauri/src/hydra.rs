@@ -102,7 +102,7 @@ pub fn bridge_token() -> &'static str {
 /// What a bridge call does: tell the sidecar something, open a link in the default browser, or (version 3, answered
 /// through the push channel with the call's id) report setup or ask macOS for a permission.
 #[derive(Debug, PartialEq)]
-pub enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64 }, OpenDesktopSettings, Page { path: String, document_id: Option<String> } }
+pub enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64 }, OpenDesktopSettings, NotificationsChanged, Page { path: String, document_id: Option<String> } }
 
 pub(super) fn is_settings_page(url: &Url) -> bool {
     is_hydra(url) && matches!(url.path(), "/settings" | "/settings/")
@@ -195,6 +195,9 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
             }
             Some(BridgeAct::TestNotificationSound { id, deadline_ms: deadline.parse().ok()? })
         }
+        "notifications-changed" if url.path().is_empty() && url.fragment().is_none()
+            && url.username().is_empty() && url.password().is_none() && url.port().is_none()
+            && url.query_pairs().count() == 2 && id().is_some_and(|n| n > 0) => Some(BridgeAct::NotificationsChanged),
         "desktop-settings" if url.path().is_empty() && url.fragment().is_none()
             && url.username().is_empty() && url.password().is_none() && url.port().is_none()
             && url.query_pairs().count() == 2 && id().is_some_and(|n| n > 0) => Some(BridgeAct::OpenDesktopSettings),
@@ -362,6 +365,7 @@ const BRIDGE_JS: &str = r#"(() => {
     signInChatGPT: () => ask('chatgpt', '', 600000),
     requestPermission: (kind) => ask('perm', '&kind=' + encodeURIComponent(String(kind)), 150000),
     unpair: () => ask('unpair').then(() => undefined),
+    ...(__HYDRA_DESKTOP_SETTINGS__ ? { notificationsChanged: () => call('notifications-changed') } : {}),
     async testNotificationSound() {
       // The trusted click must still be dispatching (including keyboard activation of the button).
       if (!notificationSoundClick?.event.eventPhase) return { status: 'unavailable' };
@@ -484,6 +488,11 @@ pub fn open_main(app: &AppHandle) {
                     #[cfg(target_os = "macos")]
                     Some(BridgeAct::OpenDesktopSettings) if current.as_ref().is_some_and(is_settings_page) => desktop_settings::open(&nav_app),
                     Some(BridgeAct::OpenDesktopSettings) => {}
+                    #[cfg(target_os = "macos")]
+                    Some(BridgeAct::NotificationsChanged) if current.as_ref().is_some_and(is_settings_page) => {
+                        crate::to_sidecar(&nav_app, &json!({ "type": "notification_test_sent" }));
+                    }
+                    Some(BridgeAct::NotificationsChanged) => {}
                     Some(BridgeAct::Page { path, document_id }) => {
                         if let Some(msg) = current.as_ref().and_then(|here| page_report(&path, here, document_id.as_deref())) {
                             crate::to_sidecar(&nav_app, &msg);
@@ -586,7 +595,7 @@ fn page_report(path: &str, current: &Url, document_id: Option<&str>) -> Option<V
     Some(json!({ "type": "bridge_page", "path": is_internal_href(path).then_some(path),
         "windowUi": document_id.is_some(), "documentId": document_id }))
 }
-fn is_internal_href(h: &str) -> bool {
+pub(crate) fn is_internal_href(h: &str) -> bool {
     if h.chars().count() > 500 || !h.starts_with('/') || h.starts_with("//")
         || h.chars().any(|c| c == '\\' || c.is_whitespace() || c.is_control() || c == '\u{feff}') { return false; }
     let Ok(base) = Url::parse("https://hydra.invalid") else { return false };
@@ -1098,6 +1107,19 @@ mod tests {
             Some(json!({ "contextRevision": 3, "stopRevision": 4, "deafened": true, "muted": true })));
         assert_eq!(clean_push(&json!({ "contextRevision": "3" })), None);
         assert_eq!(clean_push(&json!({ "contextRevision": 9_007_199_254_740_992u64, "stopRevision": 0 })), None);
+    }
+
+    #[test]
+    fn notifications_changed_only_accepts_a_token_and_request_id() {
+        let t = "0123456789abcdef0123456789abcdef";
+        let valid: Url = format!("hydra-desktop://notifications-changed?t={t}&id=14").parse().unwrap();
+        assert_eq!(bridge_action(&valid, t, true), Some(BridgeAct::NotificationsChanged));
+        assert_eq!(bridge_action(&valid, t, false), None);
+        assert_eq!(bridge_action(&valid, "guessed", true), None);
+        for suffix in ["", "&id=0", "&id=14#fragment", "&id=14&url=/planning", "&id=14&volume=100"] {
+            let forged: Url = format!("hydra-desktop://notifications-changed?t={t}{suffix}").parse().unwrap();
+            assert_eq!(bridge_action(&forged, t, true), None, "{suffix}");
+        }
     }
 
     #[test]

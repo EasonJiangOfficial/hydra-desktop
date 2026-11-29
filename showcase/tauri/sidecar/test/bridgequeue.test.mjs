@@ -16,7 +16,7 @@ const TOKEN = '0123456789abcdef0123456789abcdef';
 const WINDOW_MS = Number(rs.match(/const NOTIFICATION_TEST_WINDOW_MS: u64 = (\d+);/)?.[1]);
 assert.ok(js.startsWith('(() => {') && js.includes('__HYDRA_TOKEN__'));
 
-function page({ origin = 'https://hydra-olive-one.vercel.app', framed = false, now = Date.now, timers = setTimeout } = {}) {
+function page({ origin = 'https://hydra-olive-one.vercel.app', framed = false, mac = process.platform === 'darwin', now = Date.now, timers = setTimeout } = {}) {
   const navs = [];
   const location = { origin, set href(v) { navs.push([v, Date.now()]); }, get href() { return origin + '/'; } };
   // No document.createElement: a frame transport would throw here.
@@ -27,7 +27,7 @@ function page({ origin = 'https://hydra-olive-one.vercel.app', framed = false, n
   vm.createContext(win);
   const script = js.replace('__HYDRA_TOKEN__', TOKEN)
     .replaceAll('__HYDRA_NOTIFICATION_WINDOW_MS__', String(WINDOW_MS))
-    .replace('__HYDRA_DESKTOP_SETTINGS__', String(process.platform === 'darwin'));
+    .replaceAll('__HYDRA_DESKTOP_SETTINGS__', String(mac));
   vm.runInContext(script, win);
   return {
     win, navs, bridge: win.hydraDesktop,
@@ -113,6 +113,18 @@ const firsts = [Number(calls[0].id)];
 for (let i = 0; i < 3; i++) { const p = page(); p.bridge.wake(); firsts.push(Number(parse(p.navs[0][0]).id)); }
 assert.ok(new Set(firsts).size > 1, `random starting ids: ${firsts}`);
 assert.ok(firsts.every((n) => n < 1e9), 'ids stay 9 digits');
+
+
+// Native delivery owns the tested alert on new Mac builds. No href, sound or code is accepted from the page.
+{
+  const p = page({ mac: true });
+  p.bridge.notificationsChanged('file:///bad.wav');
+  const call = parse(p.navs[0][0]);
+  assert.equal(call.cmd, 'notifications-changed');
+  assert.deepEqual([...call.q.keys()], ['t', 'id']);
+  p.win.__hydraDesktopPush({ ack: Number(call.id) });
+  assert.equal(page({ mac: false }).bridge.notificationsChanged, undefined);
+}
 
 // Send a test is optional on older shells and can run only once inside a trusted click.
 {

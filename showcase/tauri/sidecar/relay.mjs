@@ -398,7 +398,7 @@ function readFailed(file) {
   } catch { return []; }
 }
 
-export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitSecs = 25, heartbeatMs = 20_000, flushMs = 150, backoff = BACKOFF, retry = RETRY, minPollMs = 1000, slots = SLOTS, onAuth = () => {}, waitFor = (id, signal) => waitApproval(api, id, { signal }), liveCapMs = 280_000, capWindowMs = 40_000, capBeatMs = 5000, inputBeatMs = 5000, failedMs = FAILED_MS, now = Date.now, stateFile = null, modelRoute = false }) {
+export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitSecs = 25, heartbeatMs = 20_000, flushMs = 150, backoff = BACKOFF, retry = RETRY, minPollMs = 1000, slots = SLOTS, onAuth = () => {}, onReconnect = () => {}, waitFor = (id, signal) => waitApproval(api, id, { signal }), liveCapMs = 280_000, capWindowMs = 40_000, capBeatMs = 5000, inputBeatMs = 5000, failedMs = FAILED_MS, now = Date.now, stateFile = null, modelRoute = false }) {
   let ctrl = null, loopP = null;
   const current = new Map(); // slot -> turn id
   // turn id -> when this Mac stopped it (unreachable or a bad event); kept in stateFile across restarts.
@@ -419,6 +419,13 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
 
   async function loop(signal, slot) {
     let fails = 0;
+    let disconnected = false;
+    const connected = () => {
+      fails = 0;
+      onAuth(true);
+      if (disconnected) onReconnect();
+      disconnected = false;
+    };
     while (!signal.aborted) {
       const t0 = Date.now();
       try {
@@ -429,7 +436,7 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
         });
         if (signal.aborted) break;
         if (r.status === 204) {
-          fails = 0; onAuth(true);
+          connected();
           // A server that answers at once instead of holding the poll: wait a little anyway.
           if (Date.now() - t0 < minPollMs) await sleep(minPollMs, signal).catch(() => {});
           continue;
@@ -441,11 +448,12 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
         }
         const j = await r.json().catch(() => null);
         if (signal.aborted) break;
-        fails = 0; onAuth(true);
+        connected();
         if (j?.turn?.id) await serve(j.turn, signal, slot, pairBinding);
       } catch (e) {
         if (signal.aborted) break;
         if (e?.code === 'unpaired') { log('relay', { stopped: 'unpaired', slot }); break; }
+        disconnected = true;
         const wait = e?.wait ?? backoff[Math.min(fails++, backoff.length - 1)];
         log('relay_wait', { slot, error: String(e?.message ?? e).slice(0, 120), ms: wait });
         await sleep(wait, signal).catch(() => {});

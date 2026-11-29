@@ -80,6 +80,7 @@ interface HydraDesktop {
   unpair(): Promise<void>; // forgets the device key here (the web revokes it on the server, after asking)
   refreshSettings?(): void; // version 3, added (W5): the agent settings changed (PATCH /api/agent/state); the Mac reads
                             // them again now instead of at its next 60 s read
+  notificationsChanged?(): void; // paired Mac delivery after a stored Settings test
   testNotificationSound?(): Promise<{ status: 'played' | 'muted' | 'unavailable' }>;
   page?(pathname: string, windowUi?: 1): void; // AC7. Pass an empty string to clear the last pathname.
 }
@@ -136,7 +137,10 @@ that call and is not merged into the state. `setup` and `requestPermission` are 
 and the sidecar (pairing, Claude); `pair`, `signInClaude` and `unpair` by the sidecar. The pairing code is letters,
 digits and dashes (6 to 20); the device key it is traded for goes to the Keychain only and never to the page.
 
-Call `testNotificationSound()` synchronously from the trusted click on Settings → Send a test. The focused Mac
+When `notificationsChanged()` is present, Settings → Send a test stores the test first, then asks the
+paired Mac to pull. Notification Center displays the banner and the desktop sound queue owns the cue.
+
+On an older Mac, call `testNotificationSound()` synchronously from the trusted click on Settings → Send a test. The focused Mac
 window plays the bundled notification bell using Hydra's local Sound and volume settings. `played` means the player
 completed successfully. `muted` means the local settings silence it. If the method is missing, or returns
 `unavailable`, the Mac could not play the bell through this bridge. The queue, local settings check, and playback

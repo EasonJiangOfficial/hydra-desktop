@@ -7,6 +7,7 @@ import { attachedTurnContent } from './turn-attachments.mjs';
 // out: {type:'menu', items} {type:'ui', msg} {type:'overlays', ids}
 import { baseDir, CONFIG_PATH, DATA_DIR, OLDER_DATA, ROAMIES_DIR } from './datadir.mjs';
 import { noSystemMute, MUTE_NOTICE } from './nosystemmute.mjs';
+import { createNotificationPull } from './notifypull.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { loginChatGPTWithLocalCallback } from './chatgpt-login.mjs';
 import { ClaudeCodeAgent, claudeAiEnv, claudeCodeInstaller, closeSpare, connectorTool } from './claudecode.mjs';
@@ -112,6 +113,7 @@ let intro = null; // the get-to-know-you chat, while it's on
 // 0 to 100: my voice and sounds (#136). A missing or broken value is full volume, never silence.
 const volumeNow = () => (Number.isFinite(Number(config.volume)) ? Math.max(0, Math.min(100, Math.round(Number(config.volume)))) : 100);
 let chatVoice = null;
+let queuedSpeechUntil = 0;
 let pendingVoice = null, answerSaid = false, pendingSent = false, phaseSent = '', approvalOpen = 0, emptyTake = false; // pendingNow() below
 // A request waiting for the fold under way (prompt, before busy): Stop and the sleep word end the wait and the request.
 // foldWaitOwn: it's the owner's own (ownTurn), the only kind that gets the pending sound meanwhile.
@@ -128,10 +130,12 @@ const ui = (msg) => {
   if (msg.kind === 'speech') {
     if (!msg.guideEpoch) chatVoice?.output(msg);
     if (msg.stop) {
+      queuedSpeechUntil = 0;
       send({ type: 'onboard', msg }); nativeSpeech(msg); send({ type: 'ui', msg });
       voiceOnOverlay = false; nativeNow();
       return;
     }
+    if (msg.pcm) queuedSpeechUntil = Math.max(Date.now(), queuedSpeechUntil) + pcmSecs(msg) * 1000;
     if (msg.guideEpoch) {
       if (msg.guideEpoch === guideEpoch) send({ type: 'onboard', msg });
       return;
@@ -441,7 +445,8 @@ const power = createPower({
     menu();
     // Every wake listens at once (E4, wakeActions): the wake chime and a take, no greeting. Woken by the key phrase, the
     // phrase's own take is already listening (the owner is mid-sentence). A clap or the phrase: the orb's wake burst.
-    if (!asleep) refreshHydraTools();
+    if (asleep) notificationPull?.pause();
+    else { notificationPull?.wake(); refreshHydraTools(); }
     if (!asleep && voiceInputEnabled()) {
       const notifyWake = () => {
         pushWeb({ woke: { at: Date.now(), from: why } });
@@ -536,11 +541,24 @@ const agentSettings = createSettingsWatch({ api: hydraHttp, log: (k, d) => logLi
 });
 const approveAll = () => agentSettings.current.approveAll === true;
 const autoYes = (opts) => approveAllSays(approveAll(), opts);
+const notificationPull = MAC ? createNotificationPull({
+  api: hydraHttp, pairing: notePairing, awake: () => !power.asleep,
+  voiceBusy: () => voiceBusy || busy || queued > 0 || saidPending || heardTrack.playing
+    || !!localChatTurn?.active || chatVoice?.snapshot()?.playing || !!askTake || !!intro
+    || speech.synthesizing || queuedSpeechUntil > Date.now(),
+  sound: () => !!config.sound && volumeNow() > 0,
+  canSpeak: () => !power.asleep && !voiceMuted && VOICE_ON(),
+  banner: (banners) => send({ type: 'notify', banners }),
+  cue: () => send({ type: 'notify_cue', volume: volumeNow() }),
+  speak: (lines) => sayAside(lines.map((line) => stripEmotes(line, true)).join(' ')),
+  log: logLine,
+}) : null;
 const relay = createRelay({
   api: hydraHttp, runTurn: (t, h) => relayTurn(t, { ...h, signal: AbortSignal.any([h.signal, pairingLife.signal]) }), log: (k, d) => logLine(k, d),
   // The turns this Mac stopped, kept across restarts so a stopped turn is never run twice.
   stateFile: path.join(DATA_DIR, 'relay-stopped.json'),
   onAuth: pairingAuth,
+  onReconnect: () => notificationPull?.wake(),
   modelRoute: true,
 });
 // The owner's own turns here (voice or typed) in his shared Hydra thread, so the web and phone see them too.
@@ -4260,6 +4278,8 @@ async function onGuide(m) {
 
 // ---------- Hydra: pairing, the relay brain, connectors ----------
 function revokePairing() {
+  notificationPull?.stop();
+  if (MAC) send({ type: 'notify_clear' });
   chatVoice?.reset();
   pairingLife.abort();
   pairingLife = new AbortController();
@@ -4351,6 +4371,7 @@ function hydraOnline() {
   if (!config.hydraUrl) { config.hydraUrl = HYDRA_ORIGIN; saveConfig(); }
   hydraLink.setKey(hydraKey);
   relay.start();
+  notificationPull?.start();
   remoteView.start(); // RV: polls only while Phone View is on and both permissions hold
   if (hydraToolsWatch === pairingLife.signal) refreshHydraTools();
   else {
@@ -4763,6 +4784,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'voice_played') { chatVoice?.played(m.mark); askPlayed(String(m.mark ?? '')); }
   else if (m.type?.startsWith('voice')) onVoice(m);
   else if (m.type === 'snap') areaSnap();
+  else if (m.type === 'notification_test_sent') notificationPull?.testSent();
+  else if (m.type === 'notification_system_wake') notificationPull?.wake();
   else if (m.type === 'write_tap') onWriteTap();
   // The take after a wake (an older overlay still asks for it): listen, silently, unless something runs.
   else if (m.type === 'auto_listen' && m.turn === 'wake') { if (voiceInputEnabled() && !power.asleep && !busy) send({ type: 'listen', via: 'wake', wait: 8 }); }
