@@ -482,7 +482,7 @@ final class Remote {
                     windowDrag = nil
                     return refuse(n, "changed")
                 }
-                return Out.event(["ev": "done", "n": n])
+                return Out.event(["ev": "done", "n": n, "dragged": true])
             }
             windowDrag = nil
         }
@@ -574,6 +574,7 @@ final class Remote {
         }
         completed = true
         var done: [String: Any] = ["ev": "done", "n": n]
+        if t == "move" && held && dragged && !partial { done["dragged"] = true }
         if partial {
             done["partial"] = true
             if t == "text" { done["postedChars"] = postedChars }
