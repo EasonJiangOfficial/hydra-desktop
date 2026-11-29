@@ -28,6 +28,12 @@ export default class FakeAgent {
     fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ prompt: typeof content === 'string' ? content : content[0].text, tools: o.o.tools.map((t) => t.name), system: o.o.system }) + '\n');
     async function* run() {
       o.running = true;
+      if (process.env.FAKE_RESPONSE_ERROR === 'yes') {
+        const error = new Error('Synthetic private Responses body', { cause: { detail: 'synthetic-private-cause' } });
+        error.openAIResponsesFailure = { source: 'http', status: 401, requestId: 'synthetic-private-id' };
+        yield { type: 'error', error };
+        return;
+      }
       let i = 0;
       for (const [name, args] of /wants an answer, not a file/.test(o.o.system) ? ANSWER : STEPS) {
         const id = `t${++i}`;

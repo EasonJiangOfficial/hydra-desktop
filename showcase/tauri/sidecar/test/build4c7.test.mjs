@@ -7,6 +7,7 @@
 // Run: npm test
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { afterHeld, createSpokenTrack, overReply, whileBusy } from '../voiceturn.mjs';
 
 const side = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
@@ -46,7 +47,28 @@ const side = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
   assert.match(side, /else if \(m\.type === 'voice_state' && m\.state === 'listening'\) \{ addOnTake = false; const via = takeVia && Date\.now\(\) - takeVia\.at < 3000 \? takeVia\.via : ''; takeVia = null; cutTake = overReply\(\{ saying: saidPending, voiceOn: VOICE_ON\(\), via \}\) === 'hold'; if \(cutTake\) hush\(true\); else speech\.stop\(\);/,
     'a talk-over check holds the reply still being said; a clap and any other take cut it');
   assert.match(side, /if \(via === 'clap'\) \{ takeVia = null; speech\.stop\(\); \}/, 'a clap while a turn is open still cuts the speech');
-  assert.match(side, /else if \(m\.type === 'voice_trigger'\) \{ logLine\('trigger', \{ via: m\.via \}\); takeVia = \{ via: String\(m\.via \?\? ''\), at: Date\.now\(\) \};/, 'the trigger says what opened the take');
+  const trigger = side.match(/^  else if \(m\.type === 'voice_trigger'[^\n]+$/m)?.[0];
+  assert.ok(trigger, 'the production voice trigger receives the take source');
+  function runTrigger(via, { enabled = true, reset = null } = {}) {
+    const logs = [], seen = [];
+    const state = {
+      m: { type: 'voice_trigger', via }, voiceInputEnabled: () => enabled, voiceResetPending: reset,
+      takeVia: null, Date: { now: () => 100 }, heardTrack: { playing: true }, interrupted: false,
+      logLine: (name, data) => logs.push([name, data]), ui: (event) => seen.push(event),
+      noteInterrupted: () => { state.interrupted = true; },
+    };
+    vm.runInNewContext('if (false) {}\n' + trigger, state);
+    return JSON.parse(JSON.stringify({ source: state.takeVia, interrupted: state.interrupted, logs, seen }));
+  }
+  for (const via of ['phrase', 'clap']) {
+    assert.deepEqual(runTrigger(via), {
+      source: { via, at: 100 }, interrupted: via === 'clap',
+      logs: [['trigger', { via }]], seen: [{ kind: 'woke', from: via }],
+    }, 'the enabled helper records what opened the take');
+    const rejected = { source: null, interrupted: false, logs: [], seen: [] };
+    assert.deepEqual(runTrigger(via, { enabled: false }), rejected, 'deafen blocks the trigger');
+    assert.deepEqual(runTrigger(via, { reset: 'retiring-take' }), rejected, 'a trigger from a retiring take is ignored');
+  }
   assert.doesNotMatch(side, /m\.state === 'listening'\) \{ addOnTake = false; speech\.stop\(\);/, 'the old cut is gone');
   assert.match(side, /else if \(m\.type === 'voice' && m\.text\?\.trim\(\)\) \{\n\s+const held = cutTake \? afterHeld\(\{ words: m\.text, reply: heardTrack\.said\(\) \}\) : null;\n\s+if \(held === 'stop'\) \{ cutTake = false; speech\.stop\(\); \}/,
     'the owner\'s words over the reply keep it cut');

@@ -49,17 +49,19 @@ try {
       { type: 'notification_sound_volume', id: 7, volume: 0 },
       { type: 'notification_sound_volume', id: 8, volume: 65 },
       { type: 'notification_sound_volume', id: 9, volume: 0 },
-      { type: 'notification_sound_volume', id: 10, volume: 0 },
+      { type: 'notification_sound_volume', id: 10, volume: 37 },
       { type: 'notification_sound_volume', id: 11, volume: 37 },
     ];
     let errors = '';
     child.stderr.on('data', (chunk) => { errors += chunk; });
     const reply = Promise.withResolvers();
-    const seen = [];
+    const seen = [], speechVolumes = [], helperVolumes = [];
     const lines = createInterface({ input: child.stdout });
     lines.on('line', (line) => {
       let message;
       try { message = JSON.parse(line); } catch (error) { reply.reject(error); return; }
+      if (message.type === 'ui' && message.msg.kind === 'volume') speechVolumes.push(message.msg);
+      if (message.type === 'voice_play' && message.msg.cueVolume !== undefined) helperVolumes.push(message.msg);
       if (message.type !== 'notification_sound_volume') return;
       seen.push(message);
       if (message.id === 11) reply.resolve();
@@ -82,6 +84,8 @@ try {
       testSound(11);
       await reply.promise;
       assert.deepEqual(seen, expected);
+      assert.ok(speechVolumes.some((m) => m.v === 0.37 && m.speechV === 0), 'Mute affects only overlay speech');
+      assert.ok(helperVolumes.some((m) => m.volume === 0 && m.cueVolume === 0.37), 'Mute affects only native speech');
     } finally {
       clearTimeout(timeout);
       lines.close();

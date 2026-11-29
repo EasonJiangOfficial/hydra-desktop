@@ -11,17 +11,18 @@ import vm from 'node:vm';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { AUTH_PROVIDERS, AuthStorage, NotLoggedInError, OPENAI_CHATGPT_KEY, getModel, getSupportedThinkingLevels } from '@kenkaiiii/gg-core';
 import { agentEvents, stallWatch } from '../agentstream.mjs';
-import { brainFor, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedVoiceModel } from '../agentsettings.mjs';
+import { brainFor, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel } from '../agentsettings.mjs';
 import { oneShot } from '../brain.mjs';
 import { resolveEffort } from '../effort.mjs';
 import { createBrainTurn } from '../brain-server.mjs';
 import { createHydraTools, showTool } from '../hydramcp.mjs';
+import { createMoviePlayerBridge, relayMoviePlayback } from '../movieplayback.mjs';
 import { ClaudeCodeAgent, connectorTool } from '../claudecode.mjs';
 import { credentialTurn } from '../hardlimits-core.mjs';
 import { createLimits, firstFree, limitFrom, untilWords } from '../limits.mjs';
 import { cleanEvent, connectorGroup, connectorLevel, createLocalSync, createRelay, INPUT_PREFIX, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from '../relay.mjs';
 import { relayBatchSchema } from '../relayschema.mjs';
-import { explain } from '../errors.mjs';
+import { explain, openAIResponseSummary, responseFailureDiagnostic, responseFailureFields } from '../errors.mjs';
 import { createPower, heardSleepWord, SLEEP_AFTER_MS } from '../power.mjs';
 import { findModelMention } from '../route.mjs';
 import { EchoFilter, FinalText, ReplyStream } from '../reply.mjs';
@@ -54,7 +55,7 @@ function sidekick(stubs) {
     has: (_, key) => typeof key === 'string' && (key in stubs || !(key in globalThis)),
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
-  const signatures = ['function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
+  const signatures = ['function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
   const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};')].join('\n');
@@ -64,8 +65,10 @@ function sidekick(stubs) {
   real.startPower = () => startPower(scope);
   real.routeForTurn = new Function('scope', `with (scope) { ${source('function routeForTurn(')}; return routeForTurn; }`)(scope);
   real.prepareAgent = new Function('scope', `with (scope) { ${source('async function readyAgent(')}; return readyAgent; }`)(scope);
+  real.localHydraTools = new Function('scope', `with (scope) { ${source('function localHydraTools(')}; return localHydraTools; }`)(scope);
   real.prefetchAgent = new Function('scope', `with (scope) { ${source('async function waitForModel(')}; ${source('function warmUp(')}; return warmUp; }`)(scope);
   real.trayMenu = new Function('scope', `with (scope) { ${source('function menu(')}; return menu; }`)(scope);
+  stubs.menuModel = real.menuModel;
   const memory = ['async function memoryYes', 'function ask', 'function showAsk'].map((s) => source(`${s}(`)).join('\n');
   real.memoryYes = new Function('scope', `with (scope) { ${memory}; return memoryYes; }`)(scope);
   return real;
@@ -132,14 +135,16 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
   let speechId = 0;
   const st = {
     ...voiceTurn, SpeechText, CueFilter, ReplyStream, EchoFilter, FinalText, agentEvents, stallWatch,
-    brainFor, gptRoute, hydraModelPick, legacyNativeDefault, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
+    openAIResponseSummary, responseFailureDiagnostic, responseFailureFields,
+    brainFor, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
+    relayMoviePlayback,
     OPENAI_CHATGPT_KEY, NotLoggedInError, auth: { getCredentials: async (id) => { assert.equal(id, OPENAI_CHATGPT_KEY); }, resolveCredentials: async (id) => {
       assert.equal(id, OPENAI_CHATGPT_KEY);
       return { accessToken: 'synthetic-plan', accountId: 'synthetic-account' };
     } },
     relayAsk: new AsyncLocalStorage(), localRequestPair: new AsyncLocalStorage(), connectorTool, connectorGroup, connectorLevel, credentialArgs, credentialTurn, SAFE,
-    notePairing: () => null, problem: (_where, err) => err.message, aloud: (line) => line,
-    pairingLife: new AbortController(), localTurnLife: new AbortController(), pairingChanges: Promise.resolve(), changingPairing: false, voicePairing: null, voiceResetPending: null,
+    phoneViewAvailable: () => false, notePairing: () => null, problem: (_where, err) => err.message, aloud: (line) => line,
+    pairingLife: new AbortController(), localTurnLife: new AbortController(), pairingChanges: Promise.resolve(), changingPairing: false, voicePairing: null, voiceResetPending: null, voiceTakeEpoch: 0, voiceInputEnabled: () => true,
     path, os, randomUUID,
     limits: createLimits(), limitFrom, firstFree, untilWords, PROVIDER_LABELS: labels, viewGate,
     config: { provider, model, ...config }, agentSettings: { current: { model, effortLive: 'low' }, served: new Set(), refreshForTurn: async () => true },
@@ -148,7 +153,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
     oauthOn: new Map([['openai', chatgpt]]), refreshAuth: noop, claudeCodeRoute: async () => ({}),
     relayAsker: noop, noteSync: { turnEnded: (turn) => lifecycle.push(['turnEnded', turn]) },
     system: () => '', getModel: () => ({}), forProvider: () => [], thinkingFor: () => 'low',
-    intro: null, retryInfo: null, retryNext: null, session: null, hydraKey: null, pendingNativeModel: null, skillsUsed: new Set(),
+    preferAccountModel: false, hydraRevoked: false, intro: null, retryInfo: null, retryNext: null, session: null, hydraKey: null, pendingNativeModel: null, skillsUsed: new Set(),
     heardSleepWord: () => false, takeAt: null, addOnTake: false, takeSnap: () => null, queued: 0, localStopSequence: 0, pendingLocalStop: null, running: Promise.resolve(),
     routeForTurn: () => null, foldFirst: () => null, frontWithin: async () => '', briefNote: () => null,
     interruptedAfter: '', takeQuizNote: () => '', ink: { listNote: () => '' }, desk: { along: () => '', started: noop },
@@ -177,6 +182,43 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
 }
 const request = 'What is on Thursday?';
 
+test('the normal Mac voice turn reads the Hydra page, executes contextual playback, and sends one shell request', async () => {
+  const page = '/entertainment/movie/42', action = { kind: 'playMovie', id: 42, current: true };
+  const calls = [], shell = [], results = [];
+  const f = fixture({ script: async function* ({ tools, signal, text }) {
+    if (!text.includes('Play it')) yield* reply('Ordinary answer.');
+    else {
+      const play = tools.find(({ name }) => name === 'hydra_ent_play_movie');
+      assert.ok(play, 'the actual local agent tool list includes playback');
+      const out = await play.execute({ current: true }, { signal });
+      results.push(out);
+      await assert.rejects(play.execute({ current: true }, { signal }), /already requested/);
+      yield* reply(out);
+    }
+  } });
+  const hydraTools = createHydraTools({ api: { req: async (_path, { body }) => {
+    calls.push(body);
+    const result = body.method === 'tools/list'
+      ? { tools: [{ name: 'ent_play_movie', annotations: { readOnlyHint: true } }] }
+      : { structuredContent: { ui: action } };
+    return Response.json({ jsonrpc: '2.0', id: body.id, result });
+  } } });
+  await hydraTools.refresh();
+  const moviePlayer = createMoviePlayerBridge((message) => {
+    shell.push(message);
+    moviePlayer.answer({ request: message.type, id: message.id, pathname: page, status: 'requested' });
+  });
+  Object.assign(f.st, { MAC: true, hydraKey: 'fixture', moviePlayer, hydraTools, showTool, localHydraTools: f.localHydraTools });
+  await f.enqueue('Play it', { byVoice: true });
+  assert.equal(f.runs.length, 1);
+  assert.match(results[0], /requested the movie player.*press Play/);
+  assert.deepEqual(calls.slice(1).map(({ params }) => params._meta['hydra/movie-page']), [page, page]);
+  assert.deepEqual(shell.map(({ type }) => type), ['movie_page', 'movie_play']);
+  assert.equal(shell[1].expectedPath, page);
+  await f.enqueue('Ordinary task.', { news: ['fixture-news'] });
+  assert.deepEqual(shell.map(({ type }) => type), ['movie_page', 'movie_play'], 'system requests cannot perform playback');
+});
+
 function localWakeFixture() {
   const f = fixture({ script: async function* () { yield* reply('Synthetic reply.'); } });
   const image = { type: 'image', mimeType: 'image/png', data: 'aW5lcnQ=' };
@@ -187,7 +229,9 @@ function localWakeFixture() {
     heardSleepWord, onSpoken: f.onSpoken, pending: new Map(), snap: null, snapping: false, SNAP_OK: true,
     fs: { unlink: async () => {} }, hands: async () => ({ cancelled: false }), fitImage: noop,
     imageBlock: async () => image, warmUp: noop, wakeTake: null, pendingWake: null, cutTake: false,
-    voiceMuted: true, voicePaused: true, VOICE_ON: () => false,
+    voiceMuted: true,
+    voiceInputEnabled: () => f.st.config.voice === true && f.st.config.voiceDeafened !== true,
+    VOICE_ON: () => false,
     localChatTurn: null, localChatTimer: null, modelWait: null, foldWait: null,
     interruptQuietly: f.interruptQuietly,
   });
@@ -392,7 +436,7 @@ test('native tray Stop tracks a submitted Ask, including warm-up, and leaves an 
   f.st.menu = f.trayMenu;
   f.st.orbDetached = () => false;
   f.st.update = {};
-  f.st.remoteView = { available: () => false };
+  f.st.phoneViewAvailable = () => false;
   f.st.ink.stop = noop;
   f.st.voicePaused = false;
   f.st.ask = () => draft.promise;
@@ -419,6 +463,7 @@ test('native tray Stop tracks a submitted Ask, including warm-up, and leaves an 
 
 test('a native final transcript wakes once and dispatches once while the sleep word stays local', async () => {
   const f = localWakeFixture();
+  f.st.config.voice = true;
   const take = (id, text) => {
     f.onVoice({ type: 'voice_take_started', take: id });
     f.onVoice({ type: 'voice_state', state: 'listening', mode: 'hold', take: id });
@@ -442,6 +487,8 @@ test('a native final transcript wakes once and dispatches once while the sleep w
 
 test('embedded Chat only wakes and holds for the current activity marker, with a cap for abandoned requests', () => {
   const f = localWakeFixture();
+  f.st.config.voice = true;
+  f.st.config.voiceDeafened = true;
   assert.equal(f.localChatLimit, 6 * 60_000);
   const mark = (id, active) => f.onLocalChat({ id, active });
   mark(0, true);
@@ -473,20 +520,21 @@ test('embedded Chat only wakes and holds for the current activity marker, with a
   assert.equal(f.st.power.asleep, true);
   assert.equal(f.runs.length, 0);
   assert.equal(f.st.voiceMuted, true);
-  assert.equal(f.st.voicePaused, true);
+  assert.equal(f.st.config.voiceDeafened, true);
   assert.equal(f.sent.some(({ type, msg }) => type === 'listen' || msg?.kind === 'voice_pause' || msg?.kind === 'volume'), false);
 });
 
 test('the embedded bridge serializes Chat start and end through the existing acknowledgement queue', () => {
   const shell = fs.readFileSync(new URL('../../src-tauri/src/hydra.rs', import.meta.url), 'utf8');
-  const script = shell.match(/const BRIDGE_JS: &str = r#"([^]*?)"#;/)?.[1];
-  assert.ok(script);
+  const template = shell.match(/const BRIDGE_JS: &str = r#"([^]*?)"#;/)?.[1];
+  assert.ok(template);
+  const script = template.replace('__HYDRA_DESKTOP_SETTINGS__', String(process.platform === 'darwin'));
   const navigations = [];
   const window = {};
   window.top = window;
   const location = { origin: 'https://hydra-olive-one.vercel.app', set href(value) { navigations.push(new URL(value)); } };
-  vm.runInNewContext(script, { window, location, document: { addEventListener: noop }, setTimeout: noop, clearTimeout: noop });
-  const { beginChatTurn, endChatTurn } = window.hydraDesktop;
+  vm.runInNewContext(script.replace('__HYDRA_DESKTOP_SETTINGS__', 'true'), { window, location, document: { addEventListener: noop }, setTimeout: noop, clearTimeout: noop });
+  const { beginChatTurn, endChatTurn, refreshSettings } = window.hydraDesktop;
   const id = beginChatTurn();
   endChatTurn(id);
   endChatTurn(-1);
@@ -500,6 +548,9 @@ test('the embedded bridge serializes Chat start and end through the existing ack
   assert.equal(navigations[1].searchParams.get('turn'), String(id));
   ack(1);
   assert.equal(navigations.length, 2);
+  refreshSettings();
+  assert.equal(navigations.length, 3);
+  assert.equal(navigations[2].hostname, 'settings');
 });
 
 async function relayRun(f, { inputs = [], runTurn = f.relayTurn, turnFields = {} } = {}) {
@@ -658,6 +709,33 @@ test('the real ChatGPT Responses transport retries an overload on the same plan 
   } finally { globalThis.fetch = savedFetch; fs.rmSync(temp, { recursive: true, force: true }); }
 });
 
+test('the Desktop bridge forwards a safe standard error for a terminal Responses failure', async () => {
+  const f = fixture({ script: async function* () {
+    yield { type: 'error', error: Object.assign(new Error('Private field or ID at input[529]'), {
+      openAIResponsesFailure: { source: 'http', status: 400, reason: null, requestId: 'synthetic-provider-id' },
+    }) };
+  } });
+  const { events } = await relayRun(f);
+  assert.deepEqual(eventsOf(events, 'error'), [{ type: 'error', code: 'E20', message: 'Something went wrong (E20). Ask me again.' }]);
+  assert.deepEqual(logsOf(f, 'relay_model_error'), [{ kind: 'relay_model_error', source: 'http', status: 400 }]);
+});
+
+test('the native prompt logs only safe structured diagnostics for a Responses failure', async () => {
+  const stderr = [];
+  const f = fixture({ script: async function* () {
+    yield { type: 'error', error: Object.assign(new Error('Synthetic user payload in input[529]'), {
+      openAIResponsesFailure: { source: 'http', status: 400, requestId: 'synthetic-provider-id' },
+    }) };
+  } });
+  f.st.console = { error: (...args) => stderr.push(args) };
+  f.st.problem = explain;
+  f.st.aloud = (problem) => problem.text;
+  await f.prompt('Synthetic probe');
+  assert.deepEqual(stderr, [['prompt failed', 'OpenAI Responses http 400']]);
+  assert.match(eventsOf(f.ui, 'error').at(-1).message, /\(E20\)/);
+  assert.doesNotMatch(JSON.stringify(f.ui), /Synthetic user payload|synthetic-provider-id/);
+});
+
 test('the Linux brain honors a pinned Claude model and refuses a pinned ChatGPT route', async () => {
   const seen = [];
   const query = ({ prompt, options }) => Object.assign((async function* () {
@@ -679,20 +757,21 @@ test('the Linux brain honors a pinned Claude model and refuses a pinned ChatGPT 
   assert.equal(seen.length, 1);
 });
 
-async function linkedVoiceFixture({ config = {}, settings, watchImmediately = true, script = async function* () { yield* reply('Synthetic response.'); } }) {
+async function linkedVoiceFixture({ config = {}, settings, saveSettings, watchImmediately = true, script = async function* () { yield* reply('Synthetic response.'); } }) {
   const voiceClaude = [];
   const f = fixture({ config, script, Claude: fakeAgent(script, voiceClaude) });
   const accesses = [];
   const watcher = createSettingsWatch({
     api: { async req(url, opts) {
       accesses.push([url, opts.timeout, !!opts.signal]);
-      const r = await settings();
-      return r ? Response.json({ settings: r }, { headers: { 'x-hydra-settings-only': '1' } }) : Response.json({}, { status: 503 });
+      const r = opts.method === 'PATCH' ? await saveSettings?.(opts.body, url) : await settings();
+      if (r instanceof Response) return r;
+      return r ? Response.json({ ...(opts.method === 'PATCH' && { ok: true }), settings: r }, { headers: { 'x-hydra-settings-only': '1' } }) : Response.json({}, { status: 503 });
     } },
     onChange: () => { f.st.agentStale = true; }, onInitialModel: f.rememberNativeSharedBaseline, setTimer: () => null, clearTimer: () => {},
   });
   Object.assign(f.st, {
-    agentSettings: watcher, notePairing: () => 'synthetic-pairing', readyAgent: f.prepareAgent, makeAgent: f.makeAgent,
+    agentSettings: watcher, hydraKey: 'synthetic-device-key', hydraKeyRead: true, hydraRevoked: false, notePairing: () => 'synthetic-pairing', readyAgent: f.prepareAgent, makeAgent: f.makeAgent,
     getModel, levelsOf: getSupportedThinkingLevels, thinkingFor: f.thinkingFor, ensureModel: f.ensureModel,
     routed: null, defaultPick: null, canRun: () => true, runnableSpec: () => true, routeBack: noop, saveConfig: noop,
     credsFor: async () => ({ accessToken: 'synthetic-native' }), newSession: (provider, model) => ({ provider, model, messages: [] }),
@@ -703,6 +782,170 @@ async function linkedVoiceFixture({ config = {}, settings, watchImmediately = tr
   accesses.length = 0;
   return { f, voiceClaude, accesses };
 }
+
+test('the Mac menu sees saved account changes and its model and effort edits reach the next turn', async () => {
+  const opus = 'claude-opus-5-5';
+  const sonnet = 'claude-sonnet-5-5';
+  let saved = { model: opus, effortLive: 'low', effortRoutine: 'medium' };
+  const patches = [];
+  const { f, voiceClaude } = await linkedVoiceFixture({
+    config: { provider: 'anthropic', model: opus },
+    settings: () => saved,
+    saveSettings: (patch) => { patches.push(patch); saved = { ...saved, ...patch }; return saved; },
+  });
+  Object.assign(f.st, { power: { asleep: true }, update: {}, loggingIn: null, SLOTS: ['default'], isSetting: () => true,
+    hydraRevoked: false });
+  const trayLabel = () => {
+    f.trayMenu();
+    return f.sent.findLast(({ type }) => type === 'menu').items[0].label;
+  };
+  assert.match(trayLabel(), /Opus/);
+  saved = { ...saved, model, effortLive: 'high' };
+  await f.st.agentSettings.refresh({ fresh: true });
+  assert.match(trayLabel(), /Sol/);
+  assert.equal(f.st.config.model, opus, 'a settings read does not rewrite the active runtime route');
+  await f.onMenu('model:anthropic:' + sonnet);
+  await f.onMenu('effort_default:xhigh');
+  assert.deepEqual(patches, [{ model: sonnet }, { effortLive: 'xhigh' }]);
+  assert.match(trayLabel(), /Sonnet/);
+  await f.prompt(request);
+  assert.deepEqual(voiceClaude.map(({ model, thinking }) => [model, thinking]), [[sonnet, 'xhigh']]);
+});
+
+for (const scenario of ['local', 'local-chain', 'external-before-next', 'superseded-response']) {
+  test(`rapid model picks preserve the ${scenario} account choice`, async () => {
+    const sonnet = 'claude-sonnet-5-5', opus = 'claude-opus-5-5', haiku = 'claude-haiku-5-5';
+    const first = Promise.withResolvers();
+    const writes = [];
+    let saved = { model: sonnet, effortLive: 'low' };
+    const { f, voiceClaude } = await linkedVoiceFixture({
+      config: { provider: 'anthropic', model: sonnet },
+      settings: () => saved,
+      async saveSettings(body, url) {
+        const expected = new URL(url, 'http://fixture.test').searchParams.get('forModel');
+        writes.push([expected, body.model]);
+        if (expected !== saved.model) return Response.json({ error: 'settings_changed' }, { status: 409 });
+        if (writes.length === 1) await first.promise;
+        saved = { ...saved, ...body };
+        if (writes.length !== 1 || scenario.startsWith('local')) return saved;
+        const confirmed = saved;
+        saved = { ...saved, model: scenario === 'superseded-response' ? sonnet : haiku };
+        return scenario === 'superseded-response' ? saved : confirmed;
+      },
+    });
+    const firstClick = f.onMenu(`model:openai:${model}`);
+    const secondClick = f.onMenu(`model:anthropic:${opus}`);
+    const thirdClick = scenario === 'local-chain' ? f.onMenu(`model:anthropic:${haiku}`) : undefined;
+    assert.deepEqual(writes, [[sonnet, model]]);
+    first.resolve();
+    await Promise.all([firstClick, secondClick, thirdClick]);
+    const expectedWrites = [[sonnet, model]];
+    if (scenario !== 'superseded-response') expectedWrites.push([model, opus]);
+    if (thirdClick) expectedWrites.push([opus, haiku]);
+    assert.deepEqual(writes, expectedWrites);
+    const selected = scenario === 'local' ? opus : scenario === 'superseded-response' ? sonnet : haiku;
+    assert.equal(saved.model, selected);
+    await f.prompt('Which model should answer next?');
+    assert.equal(f.st.agentSettings.current.model, selected);
+    assert.deepEqual(voiceClaude.map(({ model, thinking }) => [model, thinking]), [[selected, 'low']]);
+  });
+}
+
+test('an effort input queued during a model change remains bound to the model showing its levels', async () => {
+  const sonnet = 'claude-sonnet-5-5';
+  const first = Promise.withResolvers();
+  const writes = [];
+  let saved = { model: sonnet, effortLive: 'low' };
+  const { f } = await linkedVoiceFixture({
+    config: { provider: 'anthropic', model: sonnet },
+    settings: () => saved,
+    async saveSettings(body, url) {
+      const expected = new URL(url, 'http://fixture.test').searchParams.get('forModel');
+      writes.push([expected, body]);
+      if (expected !== saved.model) return Response.json({ error: 'settings_changed' }, { status: 409 });
+      if (body.model) await first.promise;
+      saved = { ...saved, ...body };
+      return saved;
+    },
+  });
+  Object.assign(f.st, { SLOTS: ['default'], isSetting: () => true });
+  const choosingModel = f.onMenu(`model:openai:${model}`);
+  const choosingEffort = f.onMenu('effort_default:max');
+  first.resolve();
+  await Promise.all([choosingModel, choosingEffort]);
+  assert.deepEqual(writes, [[sonnet, { model }], [sonnet, { effortLive: 'max' }]]);
+  assert.deepEqual(saved, { model, effortLive: 'low' });
+});
+
+test('a slow read cannot overwrite a saved preference, and offline changes are not replayed into a new pairing', async () => {
+  const before = { model: 'claude-opus-5-5', effortLive: 'low', wakePhrase: 'Hello Hydra' };
+  const chosen = { ...before, model, effortLive: 'high' };
+  const replacement = { model: 'claude-sonnet-5-5', effortLive: 'medium' };
+  const response = (settings) => Response.json({ ok: true, settings }, { headers: { 'x-hydra-settings-only': '1' } });
+  const late = Promise.withResolvers();
+  const queued = Promise.withResolvers();
+  let get = () => response(before);
+  const calls = [];
+  const watch = createSettingsWatch({ api: { req(url, opts) {
+    if (opts.method !== 'PATCH') return get();
+    calls.push([url, opts.body]); return calls.length === 1 ? response(chosen) : queued.promise;
+  } }, setTimer: () => null, clearTimer: () => {} });
+  await watch.start();
+  get = () => late.promise;
+  const old = watch.refresh({ fresh: true });
+  assert.equal((await watch.patch({ model })).ok, true);
+  late.resolve(response(before));
+  await old;
+  assert.deepEqual([watch.current.model, watch.current.effortLive], [model, 'high']);
+
+  const offline = watch.patch({ effortLive: 'xhigh' }, { forModel: model });
+  const waiting = watch.patch({ model: before.model });
+  watch.stop({ reset: true });
+  get = () => response(replacement);
+  await watch.start();
+  queued.resolve(response(chosen));
+  assert.equal((await offline).ok, false);
+  assert.equal((await waiting).ok, false);
+  assert.equal(calls.length, 2, 'a pending edit from the previous pairing never reaches the replacement');
+  assert.equal(calls[1][0], '/api/agent/state?forModel=gpt-6.2-sol');
+  assert.deepEqual([watch.current.model, watch.current.effortLive, watch.current.wakePhrase], [replacement.model, 'medium', 'Hey Hydra']);
+
+  get = () => { throw new Error('offline'); };
+  assert.equal(await watch.refreshForTurn(), false);
+  assert.equal(watch.current.model, replacement.model);
+  get = () => response(chosen);
+  assert.equal(await watch.refreshForTurn(), true);
+  assert.equal(watch.current.model, chosen.model);
+  assert.equal(calls.length, 2, 'reconnection only reads');
+  watch.stop();
+});
+
+test('queued Mac preferences do not write over a newer account choice after the first request fails offline', async () => {
+  const pending = Promise.withResolvers();
+  const before = { model: 'claude-opus-5-5', effortLive: 'low' };
+  const newlySaved = { model: 'claude-sonnet-5-5', effortLive: 'high' };
+  let expected = before;
+  const writes = [];
+  const watch = createSettingsWatch({ api: { req(url, options) {
+    if (options.method !== 'PATCH') {
+      return Response.json({ settings: expected }, { headers: { 'x-hydra-settings-only': '1' } });
+    }
+    writes.push([url, options.body]);
+    return pending.promise;
+  } }, setTimer: () => null, clearTimer: () => {} });
+  await watch.start();
+  const first = watch.patch({ model }, { forModel: before.model });
+  const second = watch.patch({ effortLive: 'medium' }, { forModel: model });
+  expected = newlySaved;
+  pending.resolve(Response.json({}, { status: 503 }));
+  assert.equal((await first).ok, false);
+  assert.equal((await second).ok, false);
+  assert.deepEqual(writes, [['/api/agent/state?forModel=claude-opus-5-5', { model }]]);
+  await watch.refresh({ fresh: true });
+  assert.equal(watch.current.model, newlySaved.model);
+  assert.equal(watch.current.effortLive, newlySaved.effortLive);
+  watch.stop();
+});
 
 test('a linked native voice turn picks the current shared selection before speaking or submitting an attachment', async () => {
   let current = { model, effortLive: 'xhigh' };

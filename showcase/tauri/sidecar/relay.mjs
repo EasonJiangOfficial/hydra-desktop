@@ -33,6 +33,7 @@
 import { DANGER, delay, waitApproval } from './hydramcp.mjs';
 import { agentEvents } from './agentstream.mjs';
 import { retryGate } from './voiceturn.mjs';
+import { explain, responseFailureFields } from './errors.mjs';
 import { explicitModelRoute } from './agentsettings.mjs';
 // The server's shapes and limits (src/lib/agent/relay-schema.ts, copied verbatim).
 import { z } from 'zod';
@@ -309,7 +310,7 @@ export async function relaySession({ agent, text, h, modelRetries, onEvent = () 
       for await (const e of agentEvents(stream)) {
         if (retries && e.type === 'retry') {
           const { id, provider, log } = modelRetries;
-          log('relay_retry', { id, reason: e.reason, attempt: e.attempt, delayMs: e.delayMs });
+          log('relay_retry', { id, reason: e.reason, attempt: e.attempt, delayMs: e.delayMs, ...responseFailureFields(e.responseFailure) });
           if (runCtrl.signal.aborted || signal?.aborted) continue;
           const action = retries.on(e);
           if (action === 'announce') {
@@ -332,7 +333,13 @@ export async function relaySession({ agent, text, h, modelRetries, onEvent = () 
     } catch (e) {
       cut = true;
       if (retries && signal?.aborted) throw new Error('Stopped.');
-      const failure = retryEnd ?? e;
+      const response = responseFailureFields(e?.openAIResponsesFailure);
+      if (modelRetries && response.source) modelRetries.log('relay_model_error', response);
+      let failure = retryEnd ?? e;
+      if (!retryEnd && response.source) {
+        const { code, text } = explain('reply', e, { who: modelRetries?.provider ?? 'OpenAI' });
+        failure = Object.assign(new Error(text), { code });
+      }
       if (signal?.aborted || ((!carried || answered()) && !left().length)) throw failure;
       throw Object.assign(new Error(`${String(failure?.message ?? failure).slice(0, 400)} What you added while I worked was not answered. Say it again.`), failure?.code ? { code: failure.code } : {});
     } finally {

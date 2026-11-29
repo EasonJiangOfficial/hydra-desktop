@@ -432,7 +432,7 @@ function fakeClock() {
   assert.equal(heardSleepWord('Sleep beast.', 'Sleep beast', { strict: true }), true, 'the exact words do');
   assert.equal(heardSleepWord('sleep least', 'Sleep beast'), true, 'awake and idle it stays forgiving');
   assert.equal(heardSleepWord('good night Hydra', 'Goodnight Hydra', { strict: true }), true, 'a word heard as two is still exact');
-  assert.match(side, /heardSleepWord\(text, config\.sleepWord \|\| DEFAULT_SLEEP_WORD, \{ strict: busy \}\)\) \{ logLine\('sleep_word', \{ heard: text\.slice\(0, 120\), strict: busy \}\);/);
+  assert.match(side, /heardSleepWord\(text, sleepWordNow\(\), \{ strict: busy \}\)\) \{ logLine\('sleep_word', \{ heard: text\.slice\(0, 120\), strict: busy \}\);/);
 }
 
 // ---- Every turn that ends without an answer says why.

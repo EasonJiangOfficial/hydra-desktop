@@ -125,6 +125,42 @@ const fitter = (ctx) => {
 };
 
 const FIELDS = ['code', 'reason', 'status', 'detail', 'returning', 'retried', 'callbackToExchangeMs'];
+const RESPONSE_REASONS = new Map([['rate_limit', 'rate_limit'], ['overloaded', 'overloaded'], ['provider_error', 'internal server error']]);
+const RESPONSE_CODES = new Map([
+  ['insufficient_quota', 'insufficient_quota'], ['billing_hard_limit_reached', 'billing'], ['usage_limit_reached', 'usage_limit'],
+  ['subscription_sharing_usage_limit_exceeded', 'subscription_sharing_usage_limit_exceeded'],
+  ['subscription_sharing_usage_unavailable', 'subscription_sharing_usage_unavailable'],
+  ['subscription_sharing_user_not_eligible', 'subscription_sharing_user_not_eligible'],
+  ['subscription_sharing_invalid_user', 'authentication_error'], ['invalid_api_key', 'authentication_error'],
+  ['authentication_error', 'authentication_error'], ['model_not_found', 'model_not_found'], ['context_length_exceeded', 'maximum context'],
+  ['network_failure', 'network'],
+]);
+
+export function responseFailureFields(failure) {
+  if (failure?.source === 'transport' && failure.status === undefined) return { source: 'transport' };
+  if (!failure || !['http', 'stream'].includes(failure.source) || !Number.isInteger(failure.status) || failure.status < 100 || failure.status > 599) return {};
+  const { source, status, retryAfterMs } = failure;
+  const indicated = typeof retryAfterMs === 'number' && retryAfterMs >= 0 && retryAfterMs <= 30_000;
+  return { source, status, ...(indicated ? { retryAfterMs } : {}) };
+}
+
+// Responses errors can echo request data. Both user-facing errors and native fallback decisions use this summary.
+export function openAIResponseSummary(err) {
+  const failure = err?.openAIResponsesFailure;
+  const { source, status, retryAfterMs } = responseFailureFields(failure);
+  if (!source) return null;
+  const reason = RESPONSE_CODES.get(failure.code) ?? RESPONSE_REASONS.get(failure.reason);
+  return { ...(status === undefined ? {} : { status }), ...(reason ? { reason } : {}), ...(retryAfterMs === undefined ? {} : { retryAfter: retryAfterMs / 1000 }) };
+}
+
+/** The error detail permitted in console and side-call logs. This never serializes the SDK error. */
+export function responseFailureDiagnostic(err) {
+  const { source, status, retryAfterMs } = responseFailureFields(err?.openAIResponsesFailure);
+  if (!source) return null;
+  const { reason } = openAIResponseSummary(err);
+  return `OpenAI Responses ${source}${status === undefined ? '' : ` ${status}`}${reason ? ` (${reason})` : ''}${retryAfterMs === undefined ? '' : ` retry-after ${retryAfterMs}ms`}`;
+}
+
 // What went wrong, in full: each error in the chain as "Name: message [fields]", then the stack. Patterns read the
 // summary only (a stack is file paths, which match words by accident).
 function describe(err) {
@@ -148,7 +184,7 @@ function describe(err) {
  */
 export function explain(area, err, ctx = {}) {
   const a = AREAS[area] ?? AREAS.reply;
-  const { summary, raw } = describe(err);
+  const { summary, raw } = describe(area === 'reply' ? openAIResponseSummary(err) ?? err : err);
   const fit = fitter(ctx);
   for (const [code, spot, line, copy = false, where = null] of a.known) {
     if (typeof spot === 'function' ? spot(err, summary) : spot.test(summary)) return { code, text: fit(line, limit(a, copy)), known: true, copy, where, raw };

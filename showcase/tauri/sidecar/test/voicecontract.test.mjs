@@ -391,8 +391,9 @@ const done = { type: 'result', subtype: 'success', is_error: false, result: 'ok'
   assert.match(side, /const setting = hydra \? config\.sharedEffort \?\? agentSettings\.current\.effortLive : config\.efforts\?\.\[slot\]/, 'and its live effort');
   assert.match(side, /pinnedRelayModel\(turn\);/, 'relay turns use the selected model when the server pins it');
   assert.match(side, /agentSettings\.start\(\);/, 'read when paired');
-  assert.match(side, /m\.type === 'hydra_settings_changed'\) agentSettings\.refresh\(\{ fresh: agentSettings\.settingsOnly \}\);/, 'and on a change push from the window');
-  assert.match(side, /wake: phraseOn\(\), wakeName: config\.wakeName \|\| '', wakePhrase: wakePhraseNow\(\),/, 'the wake phrase reaches the helper; it listens asleep too');
+  assert.match(side, /m\.type === 'hydra_settings_changed' && hydraKey && !hydraRevoked\) agentSettings\.refresh\(\{ fresh: true, timeout: 3_000 \}\);/, 'and on a change push from the window');
+  assert.match(side, /const enabled = voiceInputEnabled\(\);/, 'helper input depends on the microphone guard');
+  assert.match(side, /wake: enabled && phraseOn\(\), wakeName: config\.wakeName \|\| '', wakePhrase: wakePhraseNow\(\),/, 'the wake phrase reaches an enabled helper; it listens asleep too');
   assert.match(side, /const wakePhraseNow = \(\) => \(servedNow\('wakePhrase'\) && wakePhraseFor\(agentSettings\)\) \|\| config\.wakePhrase \|\| `Hey \$\{wakeName\(config\)\}`;/, 'Hydra\'s phrase only when a read sent one (R10-14), else the Mac\'s own');
   // Build 4 E4: no wake greets any more; a phrase wake still keeps its own take (wakeActions: behavior in build4e4.test.mjs).
   assert.match(side, /const w = wakeActions\(why\);[\s\S]{0,200}if \(w\.listen\) send\(\{ type: 'listen', via: 'wake', wait: 8 \}\);/, 'a phrase wake keeps its own take (no greeting over the owner)');
@@ -419,7 +420,7 @@ const done = { type: 'result', subtype: 'success', is_error: false, result: 'ok'
   const host = fs.readFileSync(new URL('../../../roamies/host.js', import.meta.url), 'utf8');
   assert.match(host, /m\.kind === 'voice_native'\) \{ Roamie\.voiceOut\?\.setNative\?\.\(m\.on\);/);
   const vo = fs.readFileSync(new URL('../../../roamies/voice-out.js', import.meta.url), 'utf8');
-  assert.match(vo, /setNative\(on\) \{ native = !!on; if \(vol\) vol\.gain\.value = native \? 0 : volume; \}/, 'the overlay keeps time silently');
+  assert.match(vo, /setNative\(on\) \{\s+native = !!on;\s+if \(vol\) vol\.gain\.value = native \? 0 : volume;/, 'the overlay keeps time silently');
   const shell = fs.readFileSync(new URL('../../src-tauri/src/main.rs', import.meta.url), 'utf8');
   assert.match(shell, /Some\("voice_play"\) => \{\n\s+if let Some\(cmd\) = msg\.get\("msg"\)\.and_then\(voice::play_cmd\)/);
   assert.match(shell, /"cmd": "wake_phrase", "phrase": p/);

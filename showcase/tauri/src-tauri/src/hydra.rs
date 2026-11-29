@@ -15,6 +15,10 @@ mod playback;
 #[path = "notification_sound.rs"]
 pub(crate) mod notification_sound;
 
+#[cfg(target_os = "macos")]
+#[path = "desktop_settings.rs"]
+pub(crate) mod desktop_settings;
+
 pub const MAIN_LABEL: &str = "main";
 pub const HYDRA_ORIGIN: &str = "https://hydra-olive-one.vercel.app";
 pub const AUTH_ORIGIN: &str = "https://vtspmnippnixoqtomfxi.supabase.co";
@@ -36,6 +40,22 @@ pub enum Nav {
 
 /// Hydra's own origin: the only page the bridge answers and the agent's state is sent to.
 pub fn is_hydra(url: &Url) -> bool { url.origin().ascii_serialization() == HYDRA_ORIGIN }
+
+fn is_player_path(path: &str) -> bool {
+    let mut segments = path.split('/').filter(|segment| !segment.is_empty());
+    let mut first = segments.next();
+    if first.is_some_and(|s| s.eq_ignore_ascii_case("dev")) {
+        first = segments.next();
+    }
+    first.is_some_and(|s| s.eq_ignore_ascii_case("entertainment"))
+        && segments.next().is_some_and(|s| s.eq_ignore_ascii_case("play"))
+}
+
+fn is_hydra_player_url(url: &Url) -> bool {
+    let origin = url.origin().ascii_serialization();
+    (origin == HYDRA_ORIGIN || origin.strip_prefix("http:") == HYDRA_ORIGIN.strip_prefix("https:"))
+        && is_player_path(&percent_decode_str(url.path()).decode_utf8_lossy())
+}
 
 /// Plaid Link (cdn.plaid.com and the other *.plaid.com hosts), which Hydra embeds to connect bank accounts.
 fn is_plaid(url: &Url) -> bool {
@@ -82,7 +102,11 @@ pub fn bridge_token() -> &'static str {
 /// What a bridge call does: tell the sidecar something, open a link in the default browser, or (version 3, answered
 /// through the push channel with the call's id) report setup or ask macOS for a permission.
 #[derive(Debug, PartialEq)]
-pub enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64 } }
+pub enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64 }, OpenDesktopSettings }
+
+pub(super) fn is_settings_page(url: &Url) -> bool {
+    is_hydra(url) && matches!(url.path(), "/settings" | "/settings/")
+}
 
 /// A call's request id (the page's counter, 1 to 9 digits), or None.
 pub fn call_id(url: &Url) -> Option<u32> {
@@ -109,12 +133,16 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
     };
     match url.host_str().unwrap_or("") {
         // Version 3: the web card's buttons drive the Mac's voice.
-        "stop" => Some(BridgeAct::Sidecar(json!({ "type": "menu", "id": "stop", "via": "web" }))),
-        "pause" => Some(BridgeAct::Sidecar(json!({ "type": "bridge_voice", "paused": true }))),
-        "resume" => Some(BridgeAct::Sidecar(json!({ "type": "bridge_voice", "paused": false }))),
+        // An older web window may still send pause. It means Stop. A late Resume does not wake Hydra.
+        "stop" | "pause" => Some(BridgeAct::Sidecar(json!({ "type": "menu", "id": "stop", "via": "web" }))),
         "mute" => match param("on").as_deref() {
             Some("1") => Some(BridgeAct::Sidecar(json!({ "type": "bridge_voice", "muted": true }))),
             Some("0") => Some(BridgeAct::Sidecar(json!({ "type": "bridge_voice", "muted": false }))),
+            _ => None,
+        },
+        "deafen" if url.query_pairs().filter(|(name, _)| name == "on").count() == 1 => match param("on").as_deref() {
+            Some("1") => Some(BridgeAct::Sidecar(json!({ "type": "bridge_voice", "deafened": true }))),
+            Some("0") => Some(BridgeAct::Sidecar(json!({ "type": "bridge_voice", "deafened": false }))),
             _ => None,
         },
         // Version 3: one setup in the Hydra window.
@@ -141,8 +169,12 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
             }
             Some(BridgeAct::TestNotificationSound { id, deadline_ms: deadline.parse().ok()? })
         }
+        "desktop-settings" if url.path().is_empty() && url.fragment().is_none()
+            && url.username().is_empty() && url.password().is_none() && url.port().is_none()
+            && url.query_pairs().count() == 2 && id().is_some_and(|n| n > 0) => Some(BridgeAct::OpenDesktopSettings),
         // W5 contract 1: the owner changed the agent settings in this window; the Mac reads them again now.
         "settings" => Some(BridgeAct::Sidecar(json!({ "type": "hydra_settings_changed" }))),
+        "voice-state" => Some(BridgeAct::Sidecar(json!({ "type": "bridge_voice_state" }))),
         "wake" => Some(BridgeAct::Sidecar(json!({ "type": "agent_power", "on": true, "from": "web" }))),
         "sleep" => Some(BridgeAct::Sidecar(json!({ "type": "agent_power", "on": false, "from": "web" }))),
         "chat-start" => Some(BridgeAct::Sidecar(json!({ "type": "local_chat_turn", "id": id().filter(|n| *n > 0)?, "active": true }))),
@@ -165,7 +197,8 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
         // A link the owner clicked in Hydra that leaves Hydra: the default browser opens it (never in the window).
         "open" => {
             let link = param("u")?.parse::<Url>().ok()?;
-            ["https", "http", "mailto"].contains(&link.scheme()).then(|| BridgeAct::Open(link.to_string()))
+            (["https", "http", "mailto"].contains(&link.scheme()) && !is_hydra_player_url(&link))
+                .then(|| BridgeAct::Open(link.to_string()))
         }
         _ => None,
     }
@@ -176,13 +209,22 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
 pub fn bridge_js(token: &str) -> String {
     BRIDGE_JS.replace("__HYDRA_TOKEN__", token)
         .replace("__HYDRA_NOTIFICATION_WINDOW_MS__", &NOTIFICATION_TEST_WINDOW_MS.to_string())
+        .replace("__HYDRA_DESKTOP_SETTINGS__", if cfg!(target_os = "macos") { "true" } else { "false" })
 }
 const BRIDGE_JS: &str = r#"(() => {
   if (location.origin !== 'https://hydra-olive-one.vercel.app' || window.hydraDesktop || window.top !== window) return;
   const T = '__HYDRA_TOKEN__';
-  let snap = { state: 'Asleep', wake: 'off', micLevel: 0, outputLevel: 0, detached: false, muted: false, paused: false, reply: null, heard: null, ui: null };
+  let snap = { state: 'Asleep', wake: 'off', micLevel: 0, outputLevel: 0, detached: false, muted: false, paused: false, deafened: false, reply: null, heard: null, ui: null };
   let notificationSoundClick = null;
+  const hasDesktopSettings = __HYDRA_DESKTOP_SETTINGS__;
+  let settingsFocus = null;
+  Object.defineProperty(window, '__hydraDesktopSettingsClosed', { value: () => {
+    const prior = settingsFocus;
+    settingsFocus = null;
+    if (prior?.isConnected) prior.focus({ preventScroll: true });
+  } });
   const subs = new Set(), waiting = new Map();
+  let requestedVoiceState = false;
   // Request ids start at a random point on each page load, so an answer meant for the page before a reload never
   // resolves a call on this one (they stay 9 digits, as the app checks).
   let n = Math.floor(Math.random() * 4e8);
@@ -224,12 +266,18 @@ const BRIDGE_JS: &str = r#"(() => {
   });
   Object.defineProperty(window, 'hydraDesktop', { value: Object.freeze({
     version: 3,
+    desktopSettings: hasDesktopSettings,
     get state() { return snap.state; },
     get detached() { return snap.detached; },
     get micLevel() { return snap.micLevel; },
     get outputLevel() { return snap.outputLevel; },
     snapshot: () => ({ ...snap }),
-    subscribe(fn) { subs.add(fn); try { fn({ ...snap }); } catch {} return () => subs.delete(fn); },
+    subscribe(fn) {
+      subs.add(fn);
+      try { fn({ ...snap }); } catch {}
+      if (!requestedVoiceState) { requestedVoiceState = true; call('voice-state'); }
+      return () => subs.delete(fn);
+    },
     wake: () => call('wake'),
     sleep: () => call('sleep'),
     beginChatTurn: () => { const id = ++n; call('chat-start', '', id); return id; },
@@ -241,6 +289,7 @@ const BRIDGE_JS: &str = r#"(() => {
     pause: () => call('pause'),
     resume: () => call('resume'),
     setMuted: (muted) => call('mute', '&on=' + (muted ? 1 : 0)),
+    setDeafened: (deafened) => call('deafen', '&on=' + (deafened ? 1 : 0)),
     setup: () => ask('setup'),
     pair: (code) => ask('pair', '&code=' + encodeURIComponent(String(code))),
     signInClaude: () => ask('claude', '', 600000),
@@ -277,6 +326,16 @@ const BRIDGE_JS: &str = r#"(() => {
       ? { event: e, deadline: Date.now() + __HYDRA_NOTIFICATION_WINDOW_MS__ }
       : null;
     if (!e.isTrusted || e.defaultPrevented || e.button !== 0) return;
+    if (hasDesktopSettings && /^\/settings\/?$/.test(location.pathname)) {
+      const button = e.target?.closest?.('button[data-hydra-desktop-settings]:enabled');
+      if (button) {
+        e.preventDefault();
+        const prior = document.activeElement;
+        settingsFocus ??= prior && prior !== document.body && prior !== document.documentElement ? prior : button;
+        call('desktop-settings');
+        return;
+      }
+    }
     const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
     if (!a) return;
     let u; try { u = new URL(a.href, location.href); } catch { return; }
@@ -312,7 +371,8 @@ pub fn open_main(app: &AppHandle) {
             Nav::Allow => true,
             Nav::Bridge(_) => {
                 // Only while the window shows Hydra itself, and only with the main frame's secret.
-                let on_hydra = nav_app.get_webview_window(MAIN_LABEL).and_then(|w| w.url().ok()).is_some_and(|u| is_hydra(&u));
+                let current = nav_app.get_webview_window(MAIN_LABEL).and_then(|w| w.url().ok());
+                let on_hydra = current.as_ref().is_some_and(is_hydra);
                 match bridge_action(url, bridge_token(), on_hydra) {
                     Some(BridgeAct::Sidecar(msg)) => crate::to_sidecar(&nav_app, &msg),
                     Some(BridgeAct::Open(link)) => open_in_browser(&link),
@@ -322,6 +382,9 @@ pub fn open_main(app: &AppHandle) {
                     Some(BridgeAct::TestNotificationSound { id, deadline_ms }) => notification_sound::request(&nav_app, id, deadline_ms),
                     #[cfg(not(target_os = "macos"))]
                     Some(BridgeAct::TestNotificationSound { id, .. }) => answer(&nav_app, id, json!({ "status": "unavailable" })),
+                    #[cfg(target_os = "macos")]
+                    Some(BridgeAct::OpenDesktopSettings) if current.as_ref().is_some_and(is_settings_page) => desktop_settings::open(&nav_app),
+                    Some(BridgeAct::OpenDesktopSettings) => {}
                     None => {}
                 }
                 // Tell the page this call was caught, so its queue sends the next one (a navigation sent before the
@@ -333,11 +396,9 @@ pub fn open_main(app: &AppHandle) {
             Nav::External(_) | Nav::Block => false,
         })
         .on_new_window(|url, _| {
-            // target=_blank and window.open: Hydra's own pages stay in the window's browser; the rest go out.
-            match route(&url) {
-                Nav::External(link) => open_in_browser(&link),
-                Nav::Allow if url.scheme() == "https" => open_in_browser(url.as_str()),
-                _ => {}
+            // The player belongs in Hydra, including when an assistant link requests a popup.
+            if let Some(link) = popup_browser_target(&url) {
+                open_in_browser(&link);
             }
             tauri::webview::NewWindowResponse::Deny
         })
@@ -351,11 +412,22 @@ pub fn open_main(app: &AppHandle) {
             w.on_window_event(move |e| {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = e {
                     api.prevent_close();
+                    #[cfg(target_os = "macos")]
+                    desktop_settings::close(w2.app_handle());
                     let _ = w2.hide();
                 }
             });
         }
         Err(e) => eprintln!("main window failed to open: {e}"),
+    }
+}
+
+fn popup_browser_target(url: &Url) -> Option<String> {
+    if is_hydra_player_url(url) { return None; }
+    match route(url) {
+        Nav::External(link) => Some(link),
+        Nav::Allow if url.scheme() == "https" => Some(url.to_string()),
+        _ => None,
     }
 }
 
@@ -369,6 +441,7 @@ fn open_in_browser(link: &str) {
 /// Takes the window to a Hydra or sign-in page (a pasted email sign-in link). Anything else is ignored.
 pub fn navigate(app: &AppHandle, link: &str) {
     let Ok(url) = link.parse::<Url>() else { return };
+    if is_hydra_player_url(&url) { return; }
     if !is_hydra(&url) && url.origin().ascii_serialization() != AUTH_ORIGIN { return; }
     if let Some(w) = app.get_webview_window(MAIN_LABEL) {
         let _ = w.navigate(url);
@@ -397,9 +470,79 @@ fn is_internal_href(h: &str) -> bool {
     let path = path.to_ascii_lowercase();
     let segments = path.strip_prefix('/').unwrap_or(&path);
     let first = segments.split('/').next().unwrap_or("");
-    let player = |p: &str| p == "entertainment/play" || p.starts_with("entertainment/play/");
-    !["api", "auth", "login"].contains(&first)
-        && !player(segments) && !segments.strip_prefix("dev/").is_some_and(player)
+    !["api", "auth", "login"].contains(&first) && !is_player_path(&path)
+}
+
+#[cfg(any(target_os = "macos", test))]
+const MAX_MOVIE_ID: u64 = 999_999_999;
+#[cfg(any(target_os = "macos", test))]
+const AGENT_PLAY_PARAM: &str = "playByRequest";
+
+#[cfg(any(target_os = "macos", test))]
+fn movie_detail(url: &Url) -> Option<(u64, bool)> {
+    if !is_hydra(url) { return None; }
+    let (path, dev) = url.path().strip_prefix("/dev").map_or((url.path(), false), |path| (path, true));
+    let id = path.strip_prefix("/entertainment/movie/")?;
+    let id = id.strip_suffix('/').unwrap_or(id);
+    if id.starts_with('0') || !id.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    Some((id.parse::<u64>().ok().filter(|id| (1..=MAX_MOVIE_ID).contains(id))?, dev))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn movie_target(current: &Url, action: &Value, expected_path: Option<&str>) -> Result<Url, &'static str> {
+    let invalid = "unavailable";
+    let fields = action.as_object().ok_or(invalid)?;
+    let id = fields.get("id").and_then(Value::as_u64).filter(|id| (1..=MAX_MOVIE_ID).contains(id)).ok_or(invalid)?;
+    let current_only = match fields.get("current") {
+        Some(Value::Bool(true)) => true,
+        None => false,
+        _ => return Err(invalid),
+    };
+    if !is_hydra(current) || fields.len() != 2 + usize::from(current_only)
+        || fields.get("kind").and_then(Value::as_str) != Some("playMovie") { return Err(invalid); }
+    let dev = if current_only {
+        let (open_id, dev) = movie_detail(current).ok_or("page_changed")?;
+        if open_id != id || expected_path != Some(current.path()) { return Err("page_changed"); }
+        dev
+    } else {
+        current.path().starts_with("/dev/entertainment/")
+    };
+    let prefix = if dev { "/dev" } else { "" };
+    Url::parse(&format!("{HYDRA_ORIGIN}{prefix}/entertainment/play/movie/{id}?{AGENT_PLAY_PARAM}=1")).map_err(|_| invalid)
+}
+
+#[cfg(target_os = "macos")]
+pub fn movie_request(app: &AppHandle, kind: &str, msg: &Value) {
+    let Some(id) = msg.get("id").and_then(Value::as_u64).filter(|n| *n > 0) else { return };
+    let mut answer = json!({ "type": "movie_answer", "request": kind, "id": id });
+    let window = app.get_webview_window(MAIN_LABEL);
+    let current = window.as_ref().and_then(|window| window.url().ok());
+    if kind == "movie_page" {
+        if let Some(url) = current.as_ref().filter(|url| movie_detail(url).is_some()) {
+            answer["pathname"] = json!(url.path());
+        }
+    } else {
+        // Sidecar output is dispatched on the main thread, so the page check and navigation are one step.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+        let live = msg.get("deadlineMs").and_then(Value::as_u64).map(u128::from)
+            .is_some_and(|deadline| now < deadline && deadline <= now + 1500);
+        let status = match (window, current) {
+            (Some(window), Some(current)) if live => match movie_target(&current, &msg["action"], msg["expectedPath"].as_str()) {
+                Ok(target) => {
+                    if current == target || window.navigate(target).is_ok() {
+                        open_main(app);
+                        "requested"
+                    } else {
+                        "unavailable"
+                    }
+                }
+                Err(status) => status,
+            },
+            _ => "unavailable",
+        };
+        answer["status"] = json!(status);
+    }
+    crate::to_sidecar(app, &answer);
 }
 
 /// What may go to the page from the app: the orb's state and levels, attached or not (version 2); muted, paused, the
@@ -420,12 +563,16 @@ pub fn clean_push(msg: &Value) -> Option<Value> {
     }
     // Build 4 E4: Hydra woke to a double clap or the key phrase (the web orb plays its wake burst once per `at`).
     if let Some(w) = msg.get("woke") {
+        if w.is_null() { out.insert("woke".into(), Value::Null); }
         if let (Some(at), Some(from)) = (w.get("at").and_then(Value::as_u64), w.get("from").and_then(Value::as_str).filter(|f| ["clap", "phrase"].contains(f))) {
             out.insert("woke".into(), json!({ "at": at, "from": from }));
         }
     }
-    for k in ["detached", "muted", "paused"] {
+    for k in ["detached", "muted", "paused", "deafened"] {
         if let Some(d) = msg.get(k).and_then(Value::as_bool) { out.insert(k.into(), json!(d)); }
+    }
+    if let Some(revision) = msg.get("stopRevision").and_then(Value::as_u64).filter(|n| (1..=9_007_199_254_740_991).contains(n)) {
+        out.insert("stopRevision".into(), json!(revision));
     }
     match msg.get("reply") {
         Some(Value::Null) => { out.insert("reply".into(), Value::Null); }
@@ -489,6 +636,86 @@ pub fn answer(app: &AppHandle, id: u32, result: Value) {
 mod tests {
     use super::*;
     fn r(s: &str) -> Nav { route(&s.parse().unwrap()) }
+
+    #[test]
+    fn a_player_link_never_leaves_hydra_through_generic_navigation() {
+        let token = "fixture";
+        for path in [
+            "/entertainment/play/movie/42",
+            "/dev/entertainment/play/tv/43?episode=1",
+            "/other/%2e%2e/entertainment/%70lay/movie/42",
+            "/dev//entertainment//play/movie/42",
+            "/%65ntertainment/play/movie/%FF",
+        ] {
+            let link = format!("{HYDRA_ORIGIN}{path}");
+            let url = Url::parse(&link).unwrap();
+            assert_eq!(popup_browser_target(&url), None, "{link}");
+            let mut bridge = Url::parse("hydra-desktop://open").unwrap();
+            bridge.query_pairs_mut().append_pair("t", token).append_pair("u", &link);
+            assert_eq!(bridge_action(&bridge, token, true), None, "{link}");
+            assert!(!is_internal_href(path), "{path}");
+        }
+        for link in [
+            format!("{HYDRA_ORIGIN}/entertainment/movie/42"),
+            "https://external.example/entertainment/play/movie/42".into(),
+            "mailto:person@example.test".into(),
+        ] {
+            let url = Url::parse(&link).unwrap();
+            assert_eq!(popup_browser_target(&url), Some(link.clone()), "{link}");
+            let mut bridge = Url::parse("hydra-desktop://open").unwrap();
+            bridge.query_pairs_mut().append_pair("t", token).append_pair("u", &link);
+            assert_eq!(bridge_action(&bridge, token, true), Some(BridgeAct::Open(link)));
+        }
+    }
+
+    #[test]
+    fn movie_intent_builds_only_a_trusted_hydra_destination() {
+        let official = |path| Url::parse(&format!("{HYDRA_ORIGIN}{path}")).unwrap();
+        let named = json!({ "kind": "playMovie", "id": 42 });
+        let contextual = json!({ "kind": "playMovie", "id": 42, "current": true });
+        let detail = official("/entertainment/movie/42");
+        assert_eq!(movie_detail(&detail), Some((42, false)));
+        assert_eq!(
+            movie_target(&official("/entertainment"), &named, None),
+            Ok(official("/entertainment/play/movie/42?playByRequest=1")),
+        );
+        assert_eq!(
+            movie_target(&detail, &contextual, Some(detail.path())),
+            Ok(official("/entertainment/play/movie/42?playByRequest=1")),
+        );
+        let dev = official("/dev/entertainment/movie/42/");
+        assert_eq!(movie_detail(&dev), Some((42, true)));
+        assert_eq!(
+            movie_target(&dev, &contextual, Some(dev.path())),
+            Ok(official("/dev/entertainment/play/movie/42?playByRequest=1")),
+        );
+        assert_eq!(movie_target(&dev, &contextual, Some(detail.path())), Err("page_changed"));
+        for path in [
+            "/entertainment", "/entertainment/movie/43", "/entertainment/movie/042",
+            "/entertainment/%6dovie/42", "/entertainment/movie/42/other", "/entertainment/play/movie/42",
+        ] {
+            assert_eq!(movie_target(&official(path), &contextual, Some(detail.path())), Err("page_changed"), "{path}");
+        }
+        for url in [
+            "https://outside.example/entertainment/movie/42",
+            "http://hydra-olive-one.vercel.app/entertainment/movie/42",
+            "https://hydra-olive-one.vercel.app.evil.example/entertainment/movie/42",
+        ] {
+            let url = Url::parse(url).unwrap();
+            assert_eq!(movie_detail(&url), None);
+            assert_eq!(movie_target(&url, &named, None), Err("unavailable"));
+        }
+        for action in [
+            json!({ "kind": "navigate", "href": "/entertainment/play/movie/42" }),
+            json!({ "kind": "playMovie", "id": 42, "href": "https://outside.example" }),
+            json!({ "kind": "playMovie", "id": 42, "current": false }),
+            json!({ "kind": "playMovie", "id": 1_000_000_000 }),
+            json!({ "kind": "playMovie", "id": 0 }),
+            json!({ "kind": "playMovie", "id": "42" }),
+        ] {
+            assert_eq!(movie_target(&detail, &action, None), Err("unavailable"), "{action}");
+        }
+    }
 
     #[test]
     fn the_window_only_goes_to_hydra_and_its_sign_in() {
@@ -555,6 +782,29 @@ mod tests {
         assert_eq!(bridge_token().len(), 32);
         assert_eq!(bridge_token(), bridge_token(), "one secret per launch");
     }
+
+    #[test]
+    fn desktop_settings_open_is_argument_free_and_only_for_hydra_settings() {
+        let token = "test-bridge-token";
+        let current = |url: &str| is_settings_page(&Url::parse(url).unwrap());
+        let call = |query: &str, on_hydra| {
+            let url = Url::parse(&format!("hydra-desktop://desktop-settings{query}")).unwrap();
+            bridge_action(&url, token, on_hydra)
+        };
+        assert!(current("https://hydra-olive-one.vercel.app/settings"));
+        assert!(current("https://hydra-olive-one.vercel.app/settings/?scope=ugc"));
+        for url in ["https://hydra-olive-one.vercel.app/login", "https://hydra-olive-one.vercel.app/settings/other",
+                   "https://example.com/settings", "https://hydra-olive-one.vercel.app:8443/settings"] {
+            assert!(!current(url), "{url}");
+        }
+        assert_eq!(call("?t=test-bridge-token&id=1", true), Some(BridgeAct::OpenDesktopSettings));
+        assert_eq!(call("?t=test-bridge-token&id=1", false), None);
+        for query in ["?t=wrong&id=1", "?t=test-bridge-token", "?t=test-bridge-token&id=0", "?t=test-bridge-token&id=1#other",
+                      "?t=test-bridge-token&id=1&on=1", "/other?t=test-bridge-token&id=1", "?t=test-bridge-token&t=test-bridge-token"] {
+            assert_eq!(call(query, true), None, "{query}");
+        }
+        assert!(clean_push(&json!({ "desktopSettings": { "phoneView": true, "providerKey": "fixture" } })).is_none());
+    }
     fn url_escape(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
 
     #[test]
@@ -612,10 +862,14 @@ mod tests {
         let b = |s: &str| bridge_action(&u(&format!("hydra-desktop://{s}")), t, true);
         let sc = |v: Value| Some(BridgeAct::Sidecar(v));
         assert_eq!(b(&format!("stop?t={t}")), sc(json!({ "type": "menu", "id": "stop", "via": "web" })));
-        assert_eq!(b(&format!("pause?t={t}")), sc(json!({ "type": "bridge_voice", "paused": true })));
-        assert_eq!(b(&format!("resume?t={t}")), sc(json!({ "type": "bridge_voice", "paused": false })));
+        assert_eq!(b(&format!("pause?t={t}")), sc(json!({ "type": "menu", "id": "stop", "via": "web" })));
+        assert_eq!(b(&format!("resume?t={t}")), None);
         assert_eq!(b(&format!("mute?t={t}&on=1")), sc(json!({ "type": "bridge_voice", "muted": true })));
         assert_eq!(b(&format!("mute?t={t}&on=0")), sc(json!({ "type": "bridge_voice", "muted": false })));
+        assert_eq!(b(&format!("deafen?t={t}&on=1")), sc(json!({ "type": "bridge_voice", "deafened": true })));
+        assert_eq!(b(&format!("deafen?t={t}&on=0")), sc(json!({ "type": "bridge_voice", "deafened": false })));
+        assert_eq!(b(&format!("deafen?t={t}&on=0&on=1")), None);
+        assert_eq!(b(&format!("deafen?t={t}&on=true")), None);
         assert_eq!(b(&format!("mute?t={t}&on=yes")), None, "mute needs 1 or 0");
         assert_eq!(b(&format!("setup?t={t}&id=7")), Some(BridgeAct::Setup(7)));
         assert_eq!(b(&format!("setup?t={t}")), None, "a promise call needs its id");
@@ -635,14 +889,14 @@ mod tests {
         assert_eq!(bridge_action(&u(&format!("hydra-desktop://settings?t=guess")), t, true), None);
         assert!(bridge_js(t).contains("refreshSettings: () => call('settings')"));
         // The secret and Hydra's own page, as for every call.
-        for c in ["stop", "pause", "resume", "mute?on=1&", "setup?id=1&", "perm?id=1&kind=mic&", "pair?id=1&code=AB12CD34&", "claude?id=1&", "unpair?id=1&"] {
+        for c in ["stop", "pause", "resume", "mute?on=1&", "deafen?on=1&", "setup?id=1&", "perm?id=1&kind=mic&", "pair?id=1&code=AB12CD34&", "claude?id=1&", "unpair?id=1&"] {
             let (host, q) = c.split_once('?').map(|(h, q)| (h, q.to_owned())).unwrap_or((c, String::new()));
             assert_eq!(bridge_action(&u(&format!("hydra-desktop://{host}?{q}t=guess")), t, true), None, "{c} with a wrong secret");
             assert_eq!(bridge_action(&u(&format!("hydra-desktop://{host}?{q}t={t}")), t, false), None, "{c} from a page that isn't Hydra");
         }
         let js = bridge_js(t);
-        for f in ["stop: () => call('stop')", "pause: () => call('pause')", "resume: () => call('resume')", "setMuted: (muted)", "setup: () => ask('setup')",
-            "pair: (code)", "signInClaude: ()", "requestPermission: (kind)", "unpair: ()", "if (m && m.res)", "muted: false, paused: false, reply: null, heard: null, ui: null",
+        for f in ["stop: () => call('stop')", "pause: () => call('pause')", "resume: () => call('resume')", "setMuted: (muted)", "setDeafened: (deafened)", "setup: () => ask('setup')",
+            "pair: (code)", "signInClaude: ()", "requestPermission: (kind)", "unpair: ()", "if (m && m.res)", "muted: false, paused: false, deafened: false, reply: null, heard: null, ui: null",
             "location.href = url", "'&id=' + id", "if (m.ack === sending) next()", "setTimeout(next, 500)"] {
             assert!(js.contains(f), "the page script has {f}");
         }
@@ -658,6 +912,9 @@ mod tests {
         assert_eq!(p(json!({ "state": "Listening", "wake": "phrase" })), Some(json!({ "state": "Listening", "wake": "phrase" })), "waiting for the key phrase");
         assert_eq!(p(json!({ "state": "Listening", "wake": "clap" })), Some(json!({ "state": "Listening" })), "only phrase or off");
         assert_eq!(p(json!({ "muted": true, "paused": false })), Some(json!({ "muted": true, "paused": false })));
+        assert_eq!(p(json!({ "deafened": true, "woke": null, "stopRevision": 120 })),
+            Some(json!({ "deafened": true, "woke": null, "stopRevision": 120 })));
+        assert_eq!(p(json!({ "deafened": "true", "stopRevision": 0 })), None);
         assert_eq!(p(json!({ "reply": { "id": "r1", "text": "Hello", "final": true, "extra": 1 } })), Some(json!({ "reply": { "id": "r1", "text": "Hello", "final": true } })));
         assert_eq!(p(json!({ "reply": null })), Some(json!({ "reply": null })));
         assert_eq!(p(json!({ "reply": { "text": "no id" } })), None);

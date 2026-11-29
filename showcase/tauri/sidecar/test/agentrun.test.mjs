@@ -17,9 +17,14 @@ const { agentsRoot, createAgents } = await import('../agents.mjs');
 const { checkOpen, checkRead, checkWrite } = await import('../safety.mjs');
 
 const events = [];
+const childError = [];
 let onEnd = null;
 const mgr = createAgents({
-  fork, root: agentsRoot(), userName: 'Ken', home: tmp, runner: fileURLToPath(new URL('../agentrun.mjs', import.meta.url)), safety: { checkRead, checkWrite, checkOpen },
+  fork: (...args) => {
+    const child = fork(...args);
+    child.stderr?.on('data', (data) => childError.push(String(data)));
+    return child;
+  }, root: agentsRoot(), userName: 'Ken', home: tmp, runner: fileURLToPath(new URL('../agentrun.mjs', import.meta.url)), safety: { checkRead, checkWrite, checkOpen },
   config: { model: async () => ({ provider: 'anthropic', model: 'fake', route: 'api' }), creds: async () => ({}), allowActions: () => true, image: () => null, open: async () => {}, reveal: async () => {} },
   ui: ({ e }) => {
     if (!e) return; // hands on/off for the overlay
@@ -82,6 +87,19 @@ assert.ok(fs.existsSync(path.join(b.dir, 'work', 'notes.md')), 'its notes stay i
 assert.match(fs.readFileSync(path.join(b.dir, 'history.md'), 'utf8'), /Outcome: GPT-6 and Claude 6 came out this week\.\nReport: GPT-6 and Claude 6 both came out this week\.\nSources: https:\/\/example\.com\/news\nPlace: https:\/\/example\.com\/news\n/);
 assert.match(await mgr.report(b.id), /Report: GPT-6 and Claude 6/, 'agent_report has the report');
 assert.equal(mgr.news().find((n) => n.id === b.id).report, 'GPT-6 and Claude 6 both came out this week.\nSources: https://example.com/news');
+
+process.env.FAKE_RESPONSE_ERROR = 'yes';
+const doneC = ended();
+const c = await mgr.start({ type: 'researcher', title: 'Synthetic provider rejection', brief: 'Return a synthetic fixture.' });
+const endC = await doneC;
+assert.equal(endC.type, 'fail');
+assert.equal(endC.agent.reason, 'My OpenAI login stopped working. Sign in again.');
+const savedC = fs.readFileSync(path.join(c.dir, '.agent.json'), 'utf8');
+assert.equal(JSON.parse(savedC).reason, endC.agent.reason);
+const exportedC = childError.join('');
+assert.match(exportedC, /OpenAI Responses http 401/);
+assert.doesNotMatch([exportedC, savedC, fs.readFileSync(path.join(c.dir, 'history.md'), 'utf8')].join('\n'), /Synthetic private Responses body|synthetic-private-(?:id|cause)/);
+
 mgr.stopAll();
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('agentrun tests: passed');

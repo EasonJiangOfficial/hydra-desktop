@@ -48,7 +48,6 @@ pub(crate) fn spawn_sidecar(app: &AppHandle) {
         fallback_menu(app, "Hydra is missing a part; reinstall it");
         return;
     };
-    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let stderr = log_stdio("sidekick.log");
     let mut cmd = Command::new(node);
     hide_console(&mut cmd);
@@ -76,7 +75,10 @@ pub(crate) fn spawn_sidecar(app: &AppHandle) {
             return;
         }
     };
+    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     *app.state::<Sidecar>().0.lock().unwrap() = child.stdin.take();
+    #[cfg(target_os = "macos")]
+    hydra::desktop_settings::resync(app);
     let stdout = child.stdout.take().expect("piped stdout");
     let pid = child.id();
     let app = app.clone();
@@ -84,12 +86,32 @@ pub(crate) fn spawn_sidecar(app: &AppHandle) {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
             let app2 = app.clone();
-            let _ = app.run_on_main_thread(move || handle_sidecar(&app2, msg));
+            let _ = app.run_on_main_thread(move || {
+                if GENERATION.load(Ordering::SeqCst) == generation {
+                    handle_sidecar(&app2, msg);
+                }
+            });
         }
         end_orphans(pid, child.wait().ok());
-        *app.state::<Sidecar>().0.lock().unwrap() = None;
+        {
+            let sidecar = app.state::<Sidecar>();
+            let mut stdin = sidecar.0.lock().unwrap();
+            // A retired process must not clear the writer already installed by its replacement.
+            if GENERATION.load(Ordering::SeqCst) == generation {
+                *stdin = None;
+            }
+        }
         if QUITTING.load(Ordering::SeqCst) || GENERATION.load(Ordering::SeqCst) != generation {
             return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let app2 = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if GENERATION.load(Ordering::SeqCst) == generation {
+                    hydra::desktop_settings::push(&app2, &json!({ "kind": "settings_restarting" }));
+                }
+            });
         }
         let attempt = {
             let mut crashes = CRASHES.lock().unwrap();

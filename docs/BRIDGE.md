@@ -23,7 +23,9 @@ interface HydraDesktopState {
   outputLevel: number; // 0..1, Hydra's voice while it speaks (0 otherwise)
   detached: boolean;   // version 2: true when the orb floats on the desktop instead of living in this window
   muted: boolean;      // version 3: Hydra's voice is silent (replies still stream as text)
-  paused: boolean;     // version 3: the voice holds where it is
+  paused?: boolean;    // legacy voice control; current builds leave it false
+  deafened?: boolean;  // microphone input is off, including background wake, even across launches
+  stopRevision?: number; // native Stop event. Current page stops its own live Chat request once per new value
   reply: { id: string; text: string; final: boolean } | null; // version 3: the reply being written and spoken (null once the owner talks again)
   heard: { text: string; final: boolean } | null;              // version 3: the owner's words as recognised
   ui: (UiAction & { at: number }) | null;                       // version 3: the Mac agent moves the window (check isSafePath)
@@ -36,6 +38,7 @@ interface HydraDesktopState {
 }
 interface HydraDesktop {
   version: 3;
+  readonly desktopSettings?: boolean; // available on Mac builds with the bundled This Mac sheet
   readonly state: HydraDesktopState['state'];
   readonly micLevel: number;
   readonly outputLevel: number;
@@ -50,7 +53,10 @@ interface HydraDesktop {
   listen?(): void;     // build 4, added: an orb tap. Asleep it wakes Hydra (which listens at once); during a take it sends
                        // what was heard (like a second tap on a mic button; Esc still drops a take); otherwise it opens
                        // one, with the listen chime. Absent from an older app (keep sleep()).
-  stop(): void; pause(): void; resume(): void; setMuted(muted: boolean): void; // version 3: the card's buttons
+  stop(): void; // ends the current turn, silences speech and puts Hydra to sleep
+  setMuted(muted: boolean): void; // speech only
+  setDeafened?(deafened: boolean): void; // microphone only
+  pause?(): void; resume?(): void; // older windows: pause stops and sleeps, resume has no effect
   setup(): Promise<{ paired: boolean; claude: 'signed_in' | 'signed_out'; permissions: { mic: Perm; accessibility: Perm; screen: Perm }; version: string }>;
   pair(code: string): Promise<{ ok: true } | { ok: false; error: string }>; // the one-time code from POST /api/agent/devices/pair
   signInClaude(): Promise<{ ok: true } | { ok: false; error: string }>;
@@ -105,6 +111,16 @@ completed successfully. `muted` means the local settings silence it. If the meth
 share a five-second window from the click. The caller requests a silent test push to
 avoid a second chime and handles notification delivery separately.
 
+On `/settings`, render the `button[data-hydra-desktop-settings]` only when `window.hydraDesktop.desktopSettings === true`.
+A trusted activation opens the bundled This Mac sheet attached to the main macOS window. Closing it returns focus to
+the Settings page. The hosted page gets no commands, settings values, credentials or Phone View status from the sheet.
+
+Phone View uses the same Mac preference for the sheet and the tray. Turning it off stops the current view before
+saving. A local revocation marker can keep it off if the settings file is read-only. Starting from a saved opt-in
+requires an intact primary settings file, no revocation marker, and a successful write and readback. When neither
+location can be written, both local controls show that the opt-out was not saved and offer Retry saving Off. If both
+locations are repaired after Hydra closes, it cannot recover a revocation that had nowhere to be recorded.
+
 The embedded Chat composer may call `beginChatTurn()` when it sends a request and `endChatTurn(id)` when the stream
 settles. The marker carries only a page request ID. A start wakes the idle orb silently and holds idle sleep until the
 matching end. An end for an older request leaves the current request active. If the page disappears, the hold expires
@@ -116,7 +132,7 @@ independent of these markers.
 - Settings: the Mac reads `GET /api/agent/state` (device key) at start, when `refreshSettings()` is called and every
   60 s: the wake phrase and sleep word go to the voice helper; the model and effort run its local voice turns and the
   turns relayed from the web, the phone and routines (effort_routine for a routine, effort_live otherwise).
-- Wake: the phrase wakes it from sleep too, and its take goes on at once; after every spoken answer a follow-up window
+- Wake: while the microphone is enabled and Hydra is undeafened, the phrase wakes it from sleep too, and its take goes on at once; after every spoken answer a follow-up window
   (about 8 s) listens without the phrase. The pill beside the cursor shows only for a take from the talk keys.
 - Build 4: every wake listens at once, with no spoken greeting: a double clap, an orb tap, `wake()`, the panel or the
   menu bar plays the wake chime and opens a take within about 300 ms (it hears nothing for 8 s: Hydra stays awake and

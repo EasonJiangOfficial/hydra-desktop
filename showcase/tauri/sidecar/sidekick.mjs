@@ -5,13 +5,14 @@ import { attachedTurnContent } from './turn-attachments.mjs';
 //
 // in:  {type:'menu', id} {type:'answer', id, text} {type:'ui_ready'}
 // out: {type:'menu', items} {type:'ui', msg} {type:'overlays', ids}
-import { CONFIG_PATH, DATA_DIR, OLDER_DATA, ROAMIES_DIR } from './datadir.mjs';
+import { baseDir, CONFIG_PATH, DATA_DIR, OLDER_DATA, ROAMIES_DIR } from './datadir.mjs';
 import { noSystemMute, MUTE_NOTICE } from './nosystemmute.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { ClaudeCodeAgent, claudeAiEnv, claudeCodeInstaller, closeSpare, connectorTool } from './claudecode.mjs';
 import { HYDRA_ORIGIN, createHydraTools, hydraApi, pairDevice, pairingBinding, setCapabilities, showTool } from './hydramcp.mjs';
+import { MOVIE_PROMPT, createMoviePlayerBridge, isHydraPlayerUrl, relayMoviePlayback } from './movieplayback.mjs';
 import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
-import { avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
+import { avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
 import { BLOCK, SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, approveAllSays, credentialArgs, deletesCall, isYes, moneyCall, redactArgs } from './safety.mjs';
 import { credentialTurn } from './hardlimits-core.mjs';
 import { agentsRoot, createAgents, holdAfterLaunch, newsDesk, wantsAgent } from './agents.mjs';
@@ -71,7 +72,7 @@ import { canCircle, canSnap, cleanMics, talkChords, hasHands, hasHotkeys, hasVoi
 import { openAuth, accountKeys, fallbackModel, keyCards, keyKinds, seesImages, signInCards } from './providers.mjs';
 import { OLLAMA, connectLocal, contextNote, downNote, forgetLocal, isSmallModel, newServer, noModelsNote, serverFor, serverList, syncLocal as syncServers, withWindow } from './local.mjs';
 import { activityLogs, buildReport, redact, reportDir, reportName, reveal, run, scrubConfig, tail } from './diagnostics.mjs';
-import { detailsText, explain } from './errors.mjs';
+import { detailsText, explain, openAIResponseSummary, responseFailureDiagnostic, responseFailureFields } from './errors.mjs';
 import { aboutHydra } from './about.mjs';
 import { whatsNewOnStart } from './whatsnew.mjs';
 import { createMcp, createMcpTools } from './mcp.mjs';
@@ -79,10 +80,11 @@ import { createMcp, createMcpTools } from './mcp.mjs';
 // device key and the log are read when used.
 import { createViewGate } from './viewgate.mjs';
 import { createRemoteView } from './remoteview.mjs';
+import { createPhoneViewConsent } from './phoneview-consent.mjs';
 import { setHandsStep } from './tools.mjs';
 const viewGate = createViewGate({ onStop: () => onMenu('stop') });
 const remoteView = createRemoteView({ api: { req: (...a) => hydraHttp.req(...a) }, pairing: () => notePairing(), gate: viewGate, home: os.homedir(), macName: os.hostname().replace(/\.local$/, ''),
-  enabled: () => process.platform === 'darwin' && !!process.env.ROAMIES_REMOTE && !!config.phoneView, onStop: () => viewGate.stop(), agentBusy: () => busy,
+  enabled: () => process.platform === 'darwin' && !!process.env.ROAMIES_REMOTE && phoneConsent.state().on, onStop: () => viewGate.stop(), agentBusy: () => busy,
   log: (k, d) => { logLine(k, d); if (d.event === 'live' || d.event === 'end' || d.event === 'peer') menu(); } });
 setHandsStep((ev) => viewGate.step(ev));
 let rvTurn = null; // RV: the local turn, busy for the phone view until it ends (relay turns: relayTurn)
@@ -113,13 +115,17 @@ let localTurnLife = new AbortController();
 const ui = (msg) => {
   const request = msg.kind === 'agent' ? localRequestPair.getStore() : null;
   if (request?.guide && (request.guide !== intro || request.pairingSignal.aborted)) return;
-  // Muted from the Hydra window (bridge setMuted): the voice plays silently until unmuted, whatever the volume says.
-  if (msg.kind === 'volume' && voiceMuted) msg = { ...msg, v: 0 };
+  // Mute changes speech volume independently of Hydra's cues and notification volume.
+  if (msg.kind === 'volume' && voiceMuted) msg = { ...msg, speechV: 0 };
   trackReply(msg);
   if (msg.kind === 'agent' && msg.e?.type === 'tool' && answerSaid) { answerSaid = false; pendingNow(); } // words before a tool were narration
-  if (msg.kind === 'volume') nativeSpeech({ volume: msg.v });
+  if (msg.kind === 'volume') send({ type: 'voice_play', msg: { volume: msg.speechV ?? msg.v, cueVolume: msg.v } });
   if (msg.kind === 'speech') {
-    if (msg.stop) { send({ type: 'onboard', msg }); nativeSpeech(msg); return send({ type: 'ui', msg }); }
+    if (msg.stop) {
+      send({ type: 'onboard', msg }); nativeSpeech(msg); send({ type: 'ui', msg });
+      voiceOnOverlay = false; nativeNow();
+      return;
+    }
     if (msg.guideEpoch) {
       if (msg.guideEpoch === guideEpoch) send({ type: 'onboard', msg });
       return;
@@ -133,9 +139,10 @@ const ui = (msg) => {
 };
 const ob = (msg) => send({ type: 'onboard', msg: msg.kind?.startsWith('chat') ? { ...msg, guideEpoch } : msg });
 // ---------- the Hydra window's bridge (hydra.rs, docs/BRIDGE.md v3) ----------
-// The reply being written and spoken goes to the web app's orb card as it streams (reply), as do muted and paused.
+// The reply being written and spoken goes to the web app's orb card as it streams (reply), as do the audio controls.
 const pushWeb = (msg) => send({ type: 'hydra_push', msg });
-let voiceMuted = false, voicePaused = false;
+const moviePlayer = createMoviePlayerBridge((message) => send(message));
+let voiceMuted = false, voiceOnOverlay = false, stopRevision = Date.now();
 let replySeq = 0, replyNow = null, replyAt = 0, replyTimer = null;
 function replyPush(final) {
   if (!replyNow) return;
@@ -148,7 +155,6 @@ function trackReply(msg) {
   const e = msg.e ?? {};
   if (e.type === 'start') {
     replyNow = { id: `r${++replySeq}`, text: '' }; replyPush(false);
-    if (voicePaused) setPaused(false); // a new reply plays
   } else if (e.type === 'tool' && replyNow) {
     replyNow.text = ''; // words before a tool are narration, not the answer (W5 contract 7)
   } else if (e.type === 'text' && replyNow) {
@@ -159,22 +165,17 @@ function trackReply(msg) {
     replyPush(true); replyNow = null;
   }
 }
-// The owner's own pause: the player holds, so a yes/no's question still to play reports played only once it has.
-function setPaused(on) {
-  on = !!on;
-  voicePaused = on; send({ type: 'ui', msg: { kind: 'voice_pause', on: voicePaused } }); nativeSpeech({ paused: voicePaused }); pushWeb({ paused: voicePaused }); }
 // Hydra's voice on the Mac plays in the voice helper (W5 contract 6): the same voice-processing engine as the mic, so
 // echo cancellation hears it as its own. The overlay still schedules every chunk (silently) for its timing and the
 // orb's level. Off (the overlay plays it) until the helper says it's up, and again if it couldn't play.
 let voiceHelperUp = false, nativeFailed = false, nativeSent = null;
-const nativeVoice = () => MAC && config.nativeVoice !== false && voiceHelperUp && !nativeFailed;
+const nativeVoice = () => MAC && config.nativeVoice !== false && voiceHelperUp && !nativeFailed && !voiceOnOverlay;
 function nativeSpeech(m) { if (nativeVoice()) send({ type: 'voice_play', msg: m }); }
 function nativeNow() {
   const on = nativeVoice();
   if (on === nativeSent) return;
   nativeSent = on;
   send({ type: 'ui', msg: { kind: 'voice_native', on } });
-  if (on) nativeSpeech({ volume: voiceMuted ? 0 : volumeNow() / 100 });
 }
 // The reply being spoken (W5 contract 3): its sentences, how much has played, and whether it has all been said.
 const heardTrack = createSpokenTrack();
@@ -187,7 +188,7 @@ function pendingNow() {
   // Waiting for a fold before the owner's own request starts (foldFirst): working too, so never silent. Never for a
   // system turn (a reminder, the agents' news), over a yes/no or any approval, or asleep.
   const asking = yesNoOpen.size > 0 || (typeof approvalOpen !== 'undefined' && approvalOpen > 0);
-  const on = (!!foldWait && foldWaitOwn && !voiceBusy && VOICE_ON() && yesNoOpen.size === 0 && !power.asleep) || pendingWanted({ voice: pendingVoice && turnVoice === pendingVoice, busy, answerSaid, listening: voiceBusy, asking });
+  const on = !power.asleep && ((!!foldWait && foldWaitOwn && !voiceBusy && VOICE_ON() && yesNoOpen.size === 0) || pendingWanted({ voice: pendingVoice && turnVoice === pendingVoice, busy, answerSaid, listening: voiceBusy, asking }));
   if (on !== pendingSent) {
     pendingSent = on;
     send({ type: 'pending', on });
@@ -246,7 +247,7 @@ const DEFAULTS = {
   fallbacks: ['', ''], // backup models, in order, for when the default hits its usage limit (limits.mjs)
   efforts: {}, // how hard each model slot thinks: default, each heavy job, backup1, backup2 ('' = automatic, 'off', or a level)
   notch: 'off', // where I appear: 'off' (beside the cursor, default), 'drop' (the capsule) or 'spread' (a Mac's notch; see notchMode)
-  onboarded: false, onboardStep: 0, filesAsked: false, keys: DEFAULT_KEYS, muteWhileTalking: false, volume: 100, autoListen: true, listenEvery: false, listenSecs: 8, lite: false, wakeWord: true, setupVersion: 0, size: 'default', look: 'hydra', introDone: false,
+  onboarded: false, onboardStep: 0, filesAsked: false, keys: DEFAULT_KEYS, muteWhileTalking: false, volume: 100, autoListen: true, listenEvery: false, listenSecs: 8, lite: false, wakeWord: true, voiceDeafened: false, setupVersion: 0, size: 'default', look: 'hydra', introDone: false,
   replies: 'voice', // 'voice': spoken (Fish Audio, or the Mac's own voice until a Fish Audio key is added) as well as shown
   sleepWord: '', // Hydra's sleep word ('' is "Hydra, sleep"; power.mjs)
   clapSensitivity: 0.5, // the double-clap wake, 0 (only loud claps) to 1 (soft ones from across the room)
@@ -291,11 +292,15 @@ const MODEL_DIR = modelDir();
 const voiceModel = { status: !NEEDS_MODEL || isReady(MODEL_DIR) ? 'ready' : 'missing', done: 0, total: totalBytes(), error: null };
 const voiceReady = () => voiceModel.status === 'ready';
 let config = { ...DEFAULTS };
+let phoneViewOnDisk = false;
 let diagnosing = false; // a diagnostics file is being made (diagnostics.mjs)
 let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel, helpers, permissions, microphones
 {
+  // The backup can safely recover other settings. An old remote opt-in must come from the primary file.
+  try { phoneViewOnDisk = JSON.parse(readFileSync(CONFIG_PATH, 'utf8'))?.phoneView === true; } catch { /* default off */ }
   const saved = readJson(CONFIG_PATH, { backup: true }); // an unreadable file is set aside, never overwritten
   if (saved && typeof saved === 'object' && !Array.isArray(saved)) config = { ...DEFAULTS, ...saved };
+  config.phoneView = phoneViewOnDisk;
   config.look = 'hydra'; // one character
   delete config.skipAllow; // the old setting that skipped asks is gone: every ask asks
   // Before voices were per look: the one picked becomes the current look's.
@@ -311,9 +316,26 @@ let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel,
 // Hybrid models (route.mjs): while a heavy job runs on its own model, config.provider and config.model hold that model
 // and `defaultPick` holds the user's default. Only the default is ever saved.
 let routed = null, defaultPick = null, pendingNativeModel = null;
+let preferAccountModel = false;
 let turnWords = ''; // what they said this turn, verbatim: attached to every handoff (route, agents)
 let turnIntent = ''; // raw request for the connector guard, before display/system-line filtering
-const saveConfig = () => writeJson(CONFIG_PATH, routed && defaultPick ? { ...config, provider: defaultPick.provider, model: defaultPick.model } : config, { backup: true });
+const configToSave = () => routed && defaultPick ? { ...config, provider: defaultPick.provider, model: defaultPick.model } : config;
+const saveConfig = () => writeJson(CONFIG_PATH, configToSave(), { backup: true });
+const phoneConsent = createPhoneViewConsent({
+  // This location is outside Data and already protected against writes by Hydra's tools.
+  revocation: path.join(baseDir(), 'Library', 'Preferences', 'com.easonjiang.hydra.phone-view-off'),
+  clearPreference: () => { config.phoneView = false; },
+  async write(on) {
+    config.phoneView = on;
+    await writeJson(CONFIG_PATH, { ...configToSave(), phoneView: on }, { backup: true, verify: true });
+    const saved = JSON.parse(await fs.readFile(CONFIG_PATH, 'utf8'));
+    if (saved.phoneView !== on) throw new Error('Phone View settings readback differs');
+  },
+  onChange(activeChanged) {
+    if (activeChanged) remoteView.refresh();
+    menu();
+  },
+});
 
 // ---------- sleep and wake (power.mjs) ----------
 // Hands-free triggers (owner: "allow it to be triggered if I clap or I say a key phrase"; "allow me to interup the agent
@@ -324,6 +346,7 @@ let bargeUnavailable = false; // the voice helper found no echo cancellation: ba
 let clapCalibrating = false; // the panel's "Clap twice" is listening
 // Off unless turned on: the Mac's echo cancellation it needs turns other apps' sound down while Hydra talks (nosystemmute.mjs).
 const bargeOn = () => MAC && config.barge === true && !bargeUnavailable;
+const voiceInputEnabled = () => VOICE_OK && !!config.voice && voiceReady() && config.voiceDeafened !== true;
 // Where the orb lives (owner: "the voice agent is completely separate from the app, which shouldn't be the case unless I
 // detatch it"). Attached, the default: in the Hydra window (the web app draws it from the bridge) and the menu bar icon
 // shows the state while that window is hidden. Detached: the docked desktop orb. The web app (bridge), the tray menu,
@@ -338,11 +361,12 @@ function setOrbMode(detached, from = 'panel', drag = null) {
   send({ type: 'orb_mode', detached: !!detached });
   const x = Number(drag?.x), y = Number(drag?.y);
   if (detached && drag && Number.isFinite(x) && Number.isFinite(y)) { ui({ kind: 'orb_drag', x, y }); send({ type: 'orb_drag' }); }
-  menu(); if (panelOpen) panel();
+  menu();
 }
 // Paired, Hydra's own settings decide (W6: one source, every surface); an older server that doesn't send a field, or
 // not paired: this Mac's own value.
 const servedNow = (field) => !!hydraKey && !hydraRevoked && agentSettings.served.has(field);
+const sleepWordNow = () => (servedNow('sleepWord') ? agentSettings.current.sleepWord : config.sleepWord) || DEFAULT_SLEEP_WORD;
 const clapSensitivity = () => (servedNow('clapSensitivity') ? CLAP_LEVELS[agentSettings.current.clapSensitivity]
   : Number.isFinite(Number(config.clapSensitivity)) ? Math.max(0, Math.min(1, Number(config.clapSensitivity))) : 0.5);
 // The wake phrase (one flow, R10-14): Hydra's own only from a read that sent one, else the owner's own typed here, else
@@ -404,7 +428,7 @@ const power = createPower({
     menu();
     // Every wake listens at once (E4, wakeActions): the wake chime and a take, no greeting. Woken by the key phrase, the
     // phrase's own take is already listening (the owner is mid-sentence). A clap or the phrase: the orb's wake burst.
-    if (!asleep) {
+    if (!asleep && voiceInputEnabled()) {
       const notifyWake = () => {
         pushWeb({ woke: { at: Date.now(), from: why } });
         ui({ kind: 'woke', from: why });
@@ -483,14 +507,14 @@ let pairingLife = new AbortController(), pairingChanges = Promise.resolve(), cha
 let guideEpoch = randomUUID();
 const notePairing = () => hydraRevoked ? null : pairingBinding(hydraKey);
 const localRequestPair = new AsyncLocalStorage();
-const hydraHttp = hydraApi({ base: HYDRA_ORIGIN, getKey: async () => {
+const hydraHttp = hydraApi({ base: HYDRA_ORIGIN, moviePlayback: MAC, getKey: async () => {
   const request = localRequestPair.getStore();
   return request && (request.pairingSignal.aborted || !request.pairBinding || request.pairBinding !== notePairing()) ? null : hydraKey;
 } });
 const hydraTools = createHydraTools({ api: hydraHttp, log: (k, d) => logLine(k, d) });
 // Hydra's shared agent settings (W5 contract 1): wake phrase, sleep word, model and effort, read at start, on a change
 // push from the Hydra window (refreshSettings) and every 60 s.
-const agentSettings = createSettingsWatch({ api: hydraHttp, log: (k, d) => logLine(k, d), onInitialModel: rememberNativeSharedBaseline,
+const agentSettings = createSettingsWatch({ api: hydraHttp, log: (k, d) => logLine(k, d), onInitialModel: (model) => { rememberNativeSharedBaseline(model); menu(); },
   onChange: (next, before) => applyHydraSettings(next, before),
 });
 const approveAll = () => agentSettings.current.approveAll === true;
@@ -523,7 +547,7 @@ const speech = createSpeaker({
     if (what?.provider === 'voicestudio') {
       if (Date.now() - voiceProblemAt < 60_000) return;
       voiceProblemAt = Date.now();
-      if (panelOpen) panel();
+      panel();
       return say(`${what.message} Replies are text until then; I won't switch to a paid voice on my own.`, 'concerned');
     }
     if (Date.now() - voiceProblemAt < 10 * 60_000) return;
@@ -810,10 +834,25 @@ function ensureModel() {
 }
 
 /** Settle the shared default before routing a fresh local turn. An active turn keeps its own route. */
+function accountModel() {
+  if (!agentSettings.modelServed || hydraRevoked) return null;
+  const selected = sharedVoiceModel({ ...config, ...defaultPick, ...(preferAccountModel && { modelMode: 'shared' }) }, agentSettings.current);
+  return selected;
+}
+
+function menuModel() {
+  const shared = accountModel();
+  if (shared) return { ...shared, effort: agentSettings.current.effortLive };
+  const selected = defaultPick ?? config;
+  // Never display another pairing's cached default while this account is loading.
+  if (config.modelMode === 'shared' || (hydraKey && !hydraRevoked && !legacyNativeDefault(selected))) return {};
+  return selected;
+}
+
 function syncSharedModel() {
   const { current, modelServed } = agentSettings;
   if (!modelServed) return;
-  const selected = sharedVoiceModel({ ...config, ...defaultPick }, current);
+  const selected = accountModel();
   const changed = config.lastSharedModel !== current.model;
   config.lastSharedModel = current.model;
   if (!selected) { if (changed) saveConfig(); return; }
@@ -835,6 +874,7 @@ function settleNativeModel({ announce = false } = {}) {
   if (!selected || selected.pair !== notePairing() || !canRun(selected.provider, selected.model)) return;
   routeBack();
   const { provider, model } = selected;
+  preferAccountModel = false;
   Object.assign(config, { provider, model, modelMode: 'native', lastSharedModel: selected.lastSharedModel });
   config.lastModels = { ...config.lastModels, [provider]: model };
   agent = null;
@@ -1211,7 +1251,7 @@ ${facts.length ? `What you know about ${userName}${total > facts.length ? ` (${f
 const litePrompt = () => liteSystem({ name: lookName(), body: LOOK_BODY[config.look] ?? LOOK_BODY.hydra, style: LOOK_STYLE[config.look], user: userName, version: VERSION, panel: PANEL, voice: VOICE_ON() });
 let agentStyle = null;
 const system = () => {
-  const base = config.lite ? litePrompt() : stablePrompt();
+  const base = config.lite ? litePrompt() : `${stablePrompt()}\n${MOVIE_PROMPT}`;
   return agentStyle ? `${base}\n\n${agentStyle}` : base;
 };
 const LIVE_OPEN = '<live-state>', LIVE_CLOSE = '</live-state>';
@@ -1588,7 +1628,7 @@ function maybeCompact() {
       if (!busy) applyPendingFold();
     } catch (e) {
       foldFails++; failedAt = chat;
-      logLine('compact_failed', { session: s.id, ms: Date.now() - t0, fails: foldFails, error: String(e?.message ?? e).slice(0, 300) });
+      logLine('compact_failed', { session: s.id, ms: Date.now() - t0, fails: foldFails, error: responseFailureDiagnostic(e) ?? String(e?.message ?? e).slice(0, 300) });
     }
   })().finally(() => { compacting = null; });
 }
@@ -1637,7 +1677,7 @@ async function memoryPass(s, why, signal) {
     return learned;
   } catch (e) {
     if (signal?.aborted) return [];
-    logLine('memory_failed', { why, session: s.id, ms: Date.now() - t0, error: String(e?.message ?? e).slice(0, 300) });
+    logLine('memory_failed', { why, session: s.id, ms: Date.now() - t0, error: responseFailureDiagnostic(e) ?? String(e?.message ?? e).slice(0, 300) });
     return [];
   }
 }
@@ -1681,7 +1721,7 @@ async function skillPass(p, why) {
     activity.learned(s.name, !s.created); panel();
     logLine('skill_learn', { why, model, ms: Date.now() - t0, saved: s.slug, updated: !s.created });
   } catch (e) {
-    logLine('skill_learn_failed', { why, ms: Date.now() - t0, error: String(e?.message ?? e).slice(0, 300) });
+    logLine('skill_learn_failed', { why, ms: Date.now() - t0, error: responseFailureDiagnostic(e) ?? String(e?.message ?? e).slice(0, 300) });
   }
 }
 
@@ -1735,7 +1775,7 @@ async function lessonPass(r, correction) {
     if (out.fact || skill) panel();
     logLine('lesson', { model, ms: Date.now() - t0, fact: !!out.fact, replaced: !!out.fact?.replaces, skill });
   } catch (e) {
-    logLine('lesson_failed', { ms: Date.now() - t0, error: String(e?.message ?? e).slice(0, 300) });
+    logLine('lesson_failed', { ms: Date.now() - t0, error: responseFailureDiagnostic(e) ?? String(e?.message ?? e).slice(0, 300) });
   }
 }
 
@@ -1766,7 +1806,8 @@ let lastProblem = null;
 function problem(area, err, ctx = {}) {
   const p = explain(area, err, ctx);
   lastProblem = { area, code: p.code, text: p.text, raw: p.raw, at: Date.now() };
-  logLine('problem', { code: p.code, area, known: p.known, raw: redact(p.raw).slice(0, 2000) });
+  const failure = responseFailureFields(err?.openAIResponsesFailure);
+  logLine('problem', { code: p.code, area, known: p.known, ...(failure.source ? failure : { raw: redact(p.raw).slice(0, 2000) }) });
   panel();
   return p;
 }
@@ -1783,11 +1824,11 @@ function chatGPTUsageHelp() {
 }
 const linked = (p) => ({ code: p.code, copy: p.copy });
 const OS_LINE = `${MAC ? `macOS ${macVersion}` : LINUX ? distro || 'Linux' : `${os.type()} ${os.release()}`} (${process.platform} ${os.arch()})`;
-// from: 'panel' or the setup guide, whichever asked; it hears how the copy went.
+// Only the bundled surface that asked hears how the copy went.
 async function copyProblem(from) {
   const ok = !!lastProblem && await copyText(detailsText(lastProblem, { version: VERSION, os: OS_LINE }), shellCall).catch(() => false);
   logLine('problem_copied', { code: lastProblem?.code ?? null, ok });
-  send({ type: from === 'panel' ? 'panel' : 'onboard', msg: { kind: 'copied', which: 'problem', ok } });
+  send({ type: from === 'panel' || from === 'desktop_settings' ? from : 'onboard', msg: { kind: 'copied', which: 'problem', ok } });
 }
 
 async function pruneLogs() {
@@ -1798,7 +1839,11 @@ async function pruneLogs() {
   }
 }
 const consoleError = console.error.bind(console);
-console.error = (...a) => { consoleError(...a); if (!String(a[0]).startsWith('[')) logLine('error', a.map((x) => (x instanceof Error ? x.stack : String(x))).join(' ').slice(0, 2000)); };
+console.error = (...args) => {
+  const safe = args.map((arg) => responseFailureDiagnostic(arg) ?? arg);
+  consoleError(...safe);
+  if (!String(safe[0]).startsWith('[')) logLine('error', safe.map((x) => (x instanceof Error ? x.stack : String(x))).join(' ').slice(0, 2000));
+};
 // Node exits on an unhandled rejection by default; one stray promise shouldn't take the agent down.
 process.on('unhandledRejection', (e) => console.error('unhandled rejection:', e));
 process.on('uncaughtException', (e, origin) => {
@@ -1912,7 +1957,7 @@ function holdWake(on) {
   if (WAKE_OK) send({ type: 'wake_hold', on });
 }
 const listenSecs = () => listenWait(config.listenSecs);
-const autoListenOn = () => VOICE_OK && !!config.voice && !!config.autoListen && voiceReady() && !intro;
+const autoListenOn = () => voiceInputEnabled() && !!config.autoListen && !intro;
 // The agents' news waits for a quiet moment (desk.tick): nothing running or queued, not listening, the last reply
 // typed out and said (reply_said, or 90 s), no field open, and none of that changing for 1.5 s.
 let voiceBusy = false, saidPending = false, saidCap = null;
@@ -1924,7 +1969,7 @@ const desk = newsDesk({
 });
 const stir = desk.stir;
 // news: the agent ids this system turn passes on.
-const snoozeListenOn = () => VOICE_OK && !!config.voice && !!config.snoozeListen && voiceReady() && !intro;
+const snoozeListenOn = () => voiceInputEnabled() && !!config.snoozeListen && !intro;
 async function prompt(text, image = null, note = '', byVoice = false, news = null, listenAfter = false, drawPair = notePairing(), pairingSignal = pairingLife.signal, turnSignal = localTurnLife.signal) {
   const request = localRequestPair.getStore();
   const guide = request?.guide;
@@ -1949,7 +1994,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   if (!retrying && pendingNativeModel) settleNativeModel();
   migrateNativeDefault();
   const prepSignal = AbortSignal.any([turnSignal, pairingSignal]);
-  let settingsUnavailable = false;
+  let settingsUnavailable = !drawPair && config.modelMode === 'shared' && !hydraKeyRead;
   if (own && drawPair && !retrying) {
     const fresh = await agentSettings.refreshForTurn(prepSignal);
     if (pairingChanged() || (guide && guide !== intro)) return;
@@ -2113,11 +2158,16 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     runFrom = agent.getMessages().length;
     if (pairingChanged()) { voice?.abort(); return; }
     ctl.signal.throwIfAborted();
+    if (MAC && request && own && !config.lite && hydraTools.hasMoviePlayback === true) {
+      const signal = AbortSignal.any([ctl.signal, pairingSignal]);
+      request.moviePlayback = { signal, page: await moviePlayer.page(signal), requested: false };
+      signal.throwIfAborted();
+    }
     const run = agent.prompt(content);
     runTag = tagRun(agent.getMessages()[runFrom]); // found by its tag after the run (runStart): a hard trim moves it
     for await (const e of agentEvents(run)) {
       if (e.type === 'retry') {
-        logLine('model_retry', { turn, reason: e.reason, attempt: e.attempt, max: e.maxAttempts, delayMs: e.delayMs });
+        logLine('model_retry', { turn, reason: e.reason, attempt: e.attempt, max: e.maxAttempts, delayMs: e.delayMs, ...responseFailureFields(e.responseFailure) });
         if (ctl.signal.aborted) continue;
         watch.event(e);
         const action = retries.on(e);
@@ -2245,7 +2295,9 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     if (controller.signal.aborted) voice?.abort(); else spoken?.flush();
     // A usage limit: note when it resets, and carry the request on with the next model that's free. The next model
     // opens its reply by saying so (the handoff note), so they're told in its own voice.
-    const lim = sharedTurn || controller.signal.aborted || stalled || config.provider === 'local' || !(config.hybrid || config.backups) ? null : limitFrom(err);
+    const responsesFailure = err?.openAIResponsesFailure;
+    const lim = sharedTurn || responsesFailure?.noReplay || responsesFailure?.reason || controller.signal.aborted || stalled || config.provider === 'local' || !(config.hybrid || config.backups)
+      ? null : limitFrom(openAIResponseSummary(err) ?? err);
     if (lim) {
       // A model that's gone from the account is skipped on its own; anything else takes its whole platform out for a while.
       limits.mark(lim.kind === 'missing' ? `${config.provider}:${config.model}` : config.provider, lim.until, lim.kind);
@@ -2270,7 +2322,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       const ending = endNote({ how, message, voice: !!voice });
       const msg = `${ending.line}${unansweredNote(agent?.unanswered?.())}`;
       endLine = msg;
-      if (how === 'error') console.error('prompt failed', err);
+      if (how === 'error') console.error('prompt failed', responseFailureDiagnostic(err) ?? err);
       logLine('turn_note', { turn: requestNo, how });
       let sid = voice?.id ?? null;
       if (ending.spoken && !controller.signal.aborted) voice.say(msg); else if (ending.spoken) sid = sayAside(msg) || sid;
@@ -2368,7 +2420,11 @@ const yesNoOpen = new Map();
 // (until it ends).
 let askTake = null;
 function askPlayed(mark) {
-  for (const [id, w] of yesNoOpen) if (mark && w.a.mark === mark) { w.a.played(Date.now()); askArm(id, w); }
+  for (const [id, w] of yesNoOpen) {
+    if (!mark || w.a.mark !== mark || !w.a.voiced || !w.a.open || w.a.heardAt !== null) continue;
+    w.a.played(Date.now());
+    askArm(id, w);
+  }
 }
 // One take per ask (w.took), once it has played; another take under way then (the owner's) goes first, and the ask's
 // opens when that one ends (voice_state idle) unless it answered.
@@ -2376,11 +2432,11 @@ function askArm(id, w) {
   clearTimeout(w.timer); w.timer = null;
   // Asleep (the sleep word, the menu): the mic never opens by itself.
   const at = w.a.heardAt;
-  if (at == null || !w.a.open || w.took || power.asleep) return;
+  if (at == null || !w.a.open || w.took || power.asleep || !voiceInputEnabled()) return;
   w.timer = setTimeout(() => {
     w.timer = null;
-    // Still heard (the owner's pause since holds it), still awake.
-    if (!w.a.open || !w.a.voiced || voiceBusy || askTake || w.took || power.asleep || w.a.heardAt == null) return;
+    // The microphone may have been switched off after the question played.
+    if (!voiceInputEnabled() || !w.a.open || !w.a.voiced || voiceBusy || askTake || w.took || power.asleep || w.a.heardAt == null) return;
     w.took = true; askTake = { id }; send({ type: 'listen', via: 'ask', wait: 8 });
   }, Math.max(0, at + 300 - Date.now()));
   w.timer.unref?.();
@@ -2535,6 +2591,7 @@ async function signOut(provider) {
 }
 
 function openUrl(url) {
+  if (isHydraPlayerUrl(url)) return;
   if (process.platform === 'win32') return void winOpen(url);
   const [cmd, args] = process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
   execFile(cmd, args, () => {});
@@ -2914,22 +2971,37 @@ async function saveDiagnostics() {
   }
 }
 
-// The right-click menu: the basics. Everything else (memory, model, settings, updates) is in the panel.
+const phoneViewAvailable = () => MAC && !!process.env.ROAMIES_REMOTE && remoteView.available();
+function setPhoneView(on) {
+  if (!phoneViewAvailable() || (on && viewGate.owner())) return;
+  return phoneConsent.set(on);
+}
+
+// The right-click menu: the basics. The panel and Desktop Settings hold the preferences.
 function menu() {
-  const current = getModel(config.model);
-  const status = busy ? `${lookName()} is working…` : loggingIn ? `Signing in to ${PROVIDER_LABELS[loggingIn]}…` : current ? `${current.name} · ${PROVIDER_LABELS[config.provider] ?? config.provider}` : 'Not signed in';
+  const selected = menuModel();
+  const current = getModel(selected.model);
+  const phone = phoneConsent.state();
+  const status = busy ? `${lookName()} is working…` : loggingIn ? `Signing in to ${PROVIDER_LABELS[loggingIn]}…` : current ? `${current.name} · ${PROVIDER_LABELS[selected.provider] ?? selected.provider}` : 'Not signed in';
   const items = [
     { id: 'status', label: status, enabled: false },
     { sep: true },
     { id: 'open_main', label: 'Open Hydra' },
     { id: 'panel', label: 'Open Panel…' },
-    { id: power.asleep ? 'power:wake' : 'power:sleep', label: power.asleep ? 'Wake Hydra' : 'Put Hydra to Sleep' },
+    ...(power.asleep && voiceInputEnabled() ? [{ id: 'power:wake', label: 'Wake Hydra' }] : []),
+    { id: 'voice:mute', label: 'Mute Hydra', checked: voiceMuted },
+    { id: 'voice:deafen', label: 'Deafen Hydra', checked: config.voiceDeafened === true },
     { id: orbDetached() ? 'orb:attach' : 'orb:detach', label: orbDetached() ? 'Attach Orb' : 'Detach Orb' },
     { id: 'show', label: `Show ${lookName()}`, ...(HOTKEYS_OK ? { accel: keys().summon } : {}) },
     { id: 'ask', label: `Ask ${lookName()}…`, enabled: !busy },
     ...(SNAP_OK ? [{ id: 'snap', label: 'Ask About an Area…', accel: keys().snap }] : []),
-    { id: 'stop', label: 'Stop', enabled: busy || !!pendingLocalStop },
-    ...(MAC && process.env.ROAMIES_REMOTE && remoteView.available() ? [{ id: 'phoneview', label: 'Phone View', checked: !!config.phoneView }, { id: 'phoneview:end', label: 'End Phone View', enabled: remoteView.live() }] : []), // RV
+    { id: 'stop', label: 'Stop', enabled: !power.asleep || busy || voiceBusy || !!pendingLocalStop },
+    ...(phoneViewAvailable() ? [
+      { id: 'phoneview', label: 'Phone View', checked: phone.on, enabled: !phone.saving },
+      { id: 'phoneview:end', label: 'End Phone View', enabled: remoteView.live() },
+      ...(phone.issue ? [{ id: 'phoneview:status', label: phone.issue, enabled: false }] : []),
+      ...(phone.unsavedOptOut ? [{ id: 'phoneview:retry-off', label: 'Retry saving Off', enabled: !phone.saving }] : []),
+    ] : []),
     { id: 'diagnostics', label: 'Save Diagnostics…', enabled: !diagnosing },
     ...(update.available ? [{ sep: true }, { id: 'install_update', label: update.page ? `Get Hydra ${update.available}…` : update.installing ? `Installing ${update.available}…` : `Install Update ${update.available} and Restart`, enabled: !update.installing }] : []),
     { sep: true },
@@ -2942,18 +3014,64 @@ function menu() {
 // ---------- panel ----------
 // The panel that opens from the menu bar or tray icon: what's going on, memory and settings. It asks for the
 // state when it opens and gets it again after each change, at most once per tick, only while it's open.
-let panelOpen = false, panelQueued = false, panelAt = 0;
+let panelOpen = false, desktopSettingsOpen = false, panelQueued = false, panelAt = 0;
+let trayClapMeter = false, desktopClapMeter = false;
+function setPanelClapMeter(on, desktop) {
+  const was = trayClapMeter || desktopClapMeter;
+  if (desktop) desktopClapMeter = on; else trayClapMeter = on;
+  const now = trayClapMeter || desktopClapMeter;
+  if (was !== now && voiceInputEnabled()) send({ type: 'voice_clap_meter', on: now });
+}
 function panel() {
-  if (!panelOpen || panelQueued) return;
+  if ((!panelOpen && !desktopSettingsOpen) || panelQueued) return;
   panelQueued = true;
-  setImmediate(() => { panelQueued = false; if (panelOpen) { send({ type: 'panel', msg: { kind: 'state', state: { ...panelState(), tab: panelTab } } }); panelTab = null; } });
+  setImmediate(() => {
+    panelQueued = false;
+    if (panelOpen) { send({ type: 'panel', msg: { kind: 'state', state: { ...panelState(), tab: panelTab } } }); panelTab = null; }
+    if (desktopSettingsOpen) send({ type: 'desktop_settings', msg: { kind: 'state', state: panelState(true) } });
+  });
 }
 // Opens the panel on a page (the one-time tab rides on its next state).
 let panelTab = null;
 function openPanel(tab) { panelTab = tab; send({ type: 'panel_show' }); if (panelOpen) panel(); }
-const panelNote = (text, bad = false, p = null) => panelOpen && send({ type: 'panel', msg: { kind: 'note', text, bad, ...(p ? linked(p) : {}) } });
-function panelState() {
-  const current = getModel(config.model);
+function panelNotice(msg) {
+  if (panelOpen) send({ type: 'panel', msg });
+  if (desktopSettingsOpen) send({ type: 'desktop_settings', msg });
+}
+function localSettingsInput() {
+  if (!desktopSettingsOpen) return false;
+  if (!viewGate.owner()) return true;
+  send({ type: 'desktop_settings', msg: { kind: 'note', text: 'End Phone View to change Desktop Settings.', bad: true } });
+  return false;
+}
+let desktopPrompt = null;
+function askDesktopSetting({ prompt, placeholder, value, mask }) {
+  if (desktopPrompt || !localSettingsInput()) return Promise.resolve(null);
+  const id = `s${randomUUID().replaceAll('-', '')}`;
+  return new Promise((resolve) => {
+    const finish = (text) => {
+      clearTimeout(timer);
+      desktopPrompt = null;
+      if (desktopSettingsOpen) send({ type: 'desktop_settings', msg: { kind: 'dismiss_setting', id } });
+      resolve(text);
+    };
+    const timer = setTimeout(() => finish(null), ASK_DEADLINE_MS);
+    desktopPrompt = { id, finish };
+    send({ type: 'desktop_settings', msg: { kind: 'edit_setting', id, prompt, placeholder, value, mask } });
+  });
+}
+const panelNote = (text, bad = false, p = null) => panelNotice({ kind: 'note', text, bad, ...(p ? linked(p) : {}) });
+function refreshPanelSettings() {
+  if (VOICE_OK) send({ type: 'voice_mics' });
+  if (hydraKey && !hydraRevoked) void agentSettings.refresh({ fresh: true, timeout: 3_000 }).then(() => menu());
+  Promise.all([refreshAuth(), signedIn.get('local') && syncLocal(), tts().local && speech.checkLocal()])
+    .catch(() => {}).finally(() => { panel(); refreshCatalogs(); });
+}
+function panelState(settingsOnly = false) {
+  const selected = menuModel();
+  const current = getModel(selected.model);
+  const efforts = Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? '']));
+  if (selected.effort) efforts.default = selected.effort;
   const doing = activity.doing();
   return {
     version: VERSION, whatsNewFrom: config.whatsNewFrom ?? null, os: MAC ? 'mac' : process.platform === 'win32' ? 'win' : LINUX ? 'linux' : 'other', snap: SNAP_OK,
@@ -2971,7 +3089,7 @@ function panelState() {
     // The Shortcuts page's type-to-ask pick: the pairs talk isn't using, or off.
     writeKeys: HOTKEYS_OK ? { value: keys().write ? sortMods(keys().write).join('+') : 'off',
       pairs: writeChords(process.platform).filter((c) => !samePair(c, keys().talk)).map((c) => [sortMods(c).join('+'), pairWords(c)]) } : null,
-    model: current ? { provider: config.provider, id: config.model, name: current.name, providerLabel: PROVIDER_LABELS[config.provider] ?? config.provider } : null,
+    model: current ? { provider: selected.provider, id: selected.model, name: current.name, providerLabel: PROVIDER_LABELS[selected.provider] ?? selected.provider, ...(selected.effort && { sharedEfforts: sharedEfforts(selected.model) }) } : null,
     providers: MENU_PROVIDERS.map((p) => {
       const meta = AUTH_PROVIDERS.find((x) => x.value === p);
       const on = !!signedIn.get(p);
@@ -2994,15 +3112,17 @@ function panelState() {
         note: !on || !r ? '' : !r.ok ? downNote(x, r.reason) : r.models.length ? '' : noModelsNote(x, r.all, true) };
     }),
     loggingIn,
-    recent: activity.recent,
-    usage: usageToday.requests ? { requests: usageToday.requests, tokens: usageToday.tokens } : null,
-    facts: listFacts().slice().reverse().map((f) => ({ id: f.id, text: f.text, ...(f.supersededBy ? { replaced: true } : {}) })),
+    ...(settingsOnly ? { phoneView: phoneViewAvailable() ? { ...phoneConsent.state(), live: remoteView.live() } : null } : {
+      recent: activity.recent,
+      usage: usageToday.requests ? { requests: usageToday.requests, tokens: usageToday.tokens } : null,
+      facts: listFacts().slice().reverse().map((f) => ({ id: f.id, text: f.text, ...(f.supersededBy ? { replaced: true } : {}) })),
+      // Memory's Recently deleted tab: what can be put back (store.mjs), newest first.
+      deleted: listBin().map((x) => ({ id: x.id, kind: binKind(x.kind), title: x.title, when: fmtWhen(x.at) })),
+      commitments: openCommitments().map((c) => ({ id: c.id, text: c.text, due: c.due ?? null, when: c.due ? `${fmtWhen(c.due)}${c.repeat ? ` · repeats ${repeatLabel(c.repeat)}` : ''}` : '', overdue: !!(c.due && c.due < Date.now()), repeat: c.repeat ?? null })),
+    }),
     jobs: listJobs().map(jobRow),
     connections: mcp.status(),
     skills: listSkills().map((k) => ({ slug: k.slug, name: k.name, description: k.description })), learnSkills: config.learnSkills !== false,
-    // Memory's Recently deleted tab: what can be put back (store.mjs), newest first.
-    deleted: listBin().map((x) => ({ id: x.id, kind: binKind(x.kind), title: x.title, when: fmtWhen(x.at) })),
-    commitments: openCommitments().map((c) => ({ id: c.id, text: c.text, due: c.due ?? null, when: c.due ? `${fmtWhen(c.due)}${c.repeat ? ` · repeats ${repeatLabel(c.repeat)}` : ''}` : '', overdue: !!(c.due && c.due < Date.now()), repeat: c.repeat ?? null })),
     look: config.look ?? 'hydra', looks: LOOKS.map(([id, label]) => [id, label]), name: lookName(),
     size: sizeNow(), sizes: SIZES,
     replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
@@ -3011,17 +3131,17 @@ function panelState() {
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
     studio: tts().local ? studioState() : null,
     voice: VOICE_OK ? {
-      on: !!config.voice, lang: speechLangId(), langOnline: langInfo && langInfo.id === speechLangId() ? langInfo.online : null, studioSpeak: config.studioSpeak === 'full' || config.studioSpeak === 'medium' ? config.studioSpeak : 'short', keys: HOTKEYS_OK ? talkSymbols() : null, ready: voiceReady(), mac: MAC, autoListen: !!config.autoListen, listenEvery: !!config.listenEvery, listenSecs: listenSecs(), listenChoices: LISTEN_SECS, snoozeListen: !!config.snoozeListen, wake: WAKE_OK, wakeWord: phraseOn(), wakeName: wakeName(config), wakePhrase: wakePhraseNow(), clapTalk: clapTalkOn(), barge: bargeOn(), bargeNA: bargeUnavailable, sleepWord: config.sleepWord || DEFAULT_SLEEP_WORD,
+      on: !!config.voice, lang: speechLangId(), langOnline: langInfo && langInfo.id === speechLangId() ? langInfo.online : null, studioSpeak: config.studioSpeak === 'full' || config.studioSpeak === 'medium' ? config.studioSpeak : 'short', keys: HOTKEYS_OK ? talkSymbols() : null, ready: voiceReady(), mac: MAC, autoListen: !!config.autoListen, listenEvery: !!config.listenEvery, listenSecs: listenSecs(), listenChoices: LISTEN_SECS, snoozeListen: !!config.snoozeListen, wake: WAKE_OK, wakeWord: phraseOn(), wakeName: wakeName(config), wakePhrase: wakePhraseNow(), clapTalk: clapTalkOn(), barge: bargeOn(), bargeNA: bargeUnavailable, sleepWord: sleepWordNow(),
       // The mic picker: what the voice helper lists, the pick ('' is automatic) and the mic automatic uses now.
       mics: mics.list, mic: config.mic ?? '', micAuto: mics.list.find((x) => x.id === mics.auto)?.name ?? '',
       download: NEEDS_MODEL && config.voice && !voiceReady() ? { status: voiceModel.status, pct: voiceModel.total ? Math.floor((voiceModel.done / voiceModel.total) * 100) : 0, size: sizeLabel() } : null,
     } : null,
-    sound: !!config.sound, volume: volumeNow(), actions: !!config.allowActions, lite: !!config.lite, hybrid: { on: !!config.hybrid, jobs: JOB_KINDS.map((j) => ({ ...j, value: parseSpec(config.heavy?.[j.kind])?.spec ?? '' })), active: routed?.spec ?? '' }, subagents: { on: !!config.subagents, delegate: DELEGATE_MODES.includes(config.delegate) ? config.delegate : 'ask', crew: SUBAGENTS.map((s) => { const c = activeCrew(config.crew, crewSpec, hybridActive() ? config.heavy : null).find((x) => x.id === s.id); return { id: s.id, label: s.label, hint: s.hint, value: parseSpec(config.crew?.[s.id])?.spec ?? '', via: c?.via ?? '', uses: c?.spec.spec ?? '' }; }) }, efforts: Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? ''])), fallbacks: { on: !!config.backups, slots: [0, 1].map((i) => parseSpec(config.fallbacks?.[i])?.spec ?? ''), limited: limits.list().filter((l) => !l.key.includes(':') && (isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? l.key, until: l.until })), unavailable: limits.list().filter((l) => !(isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? modelName(l.key.split(':').slice(1).join(':')) ?? l.key, why: becauseOf(l.kind), until: l.until })), using: routed && /^backup/.test(routed.slot ?? '') ? routed.spec : '' }, notch: notchMode(), notchReal: notchScreen, brief: { on: !!config.morningBrief, todoist: !!config.briefTodoist, canTodoist: HANDS_OK }, focus: HANDS_OK ? { until: focusBlock?.until ?? null, task: focusBlock?.task ?? '', list: distractionList(), custom: !!config.distractions } : null, sync: { dir: config.syncDir || '', at: syncInfo.at, error: syncInfo.error, paused: !!syncInfo.paused }, gameMode: HANDS_OK ? config.gameSidebar !== false : null,
+    sound: !!config.sound, volume: volumeNow(), actions: !!config.allowActions, lite: !!config.lite, hybrid: { on: !!config.hybrid, jobs: JOB_KINDS.map((j) => ({ ...j, value: parseSpec(config.heavy?.[j.kind])?.spec ?? '' })), active: routed?.spec ?? '' }, subagents: { on: !!config.subagents, delegate: DELEGATE_MODES.includes(config.delegate) ? config.delegate : 'ask', crew: SUBAGENTS.map((s) => { const c = activeCrew(config.crew, crewSpec, hybridActive() ? config.heavy : null).find((x) => x.id === s.id); return { id: s.id, label: s.label, hint: s.hint, value: parseSpec(config.crew?.[s.id])?.spec ?? '', via: c?.via ?? '', uses: c?.spec.spec ?? '' }; }) }, efforts, fallbacks: { on: !!config.backups, slots: [0, 1].map((i) => parseSpec(config.fallbacks?.[i])?.spec ?? ''), limited: limits.list().filter((l) => !l.key.includes(':') && (isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? l.key, until: l.until })), unavailable: limits.list().filter((l) => !(isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? modelName(l.key.split(':').slice(1).join(':')) ?? l.key, why: becauseOf(l.kind), until: l.until })), using: routed && /^backup/.test(routed.slot ?? '') ? routed.spec : '' }, notch: notchMode(), notchReal: notchScreen, brief: { on: !!config.morningBrief, todoist: !!config.briefTodoist, canTodoist: HANDS_OK }, focus: HANDS_OK ? { until: focusBlock?.until ?? null, task: focusBlock?.task ?? '', list: distractionList(), custom: !!config.distractions } : null, sync: { dir: config.syncDir || '', at: syncInfo.at, error: syncInfo.error, paused: !!syncInfo.paused }, gameMode: HANDS_OK ? config.gameSidebar !== false : null,
     login: login.supported ? { on: login.on } : null,
     update: { available: update.available, installing: update.installing, checking: update.checking, result: update.result, page: update.page, done: update.done },
     intro: !!intro,
     // Hydra: asleep or awake, the sleep word, the clap wake's sensitivity, and the link to Hydra's data.
-    hydra: { olderData: OLDER_DATA ? OLDER_DATA.replace(os.homedir(), '~') : null, detached: orbDetached(), asleep: power.asleep, sleepWord: config.sleepWord || DEFAULT_SLEEP_WORD, clap: clapSensitivity(), clapCal: !!config.clapCalibration, clapCalibrating, wake: phraseOn(),
+    hydra: { olderData: OLDER_DATA ? OLDER_DATA.replace(os.homedir(), '~') : null, detached: orbDetached(), asleep: power.asleep, sleepWord: sleepWordNow(), clap: clapSensitivity(), clapCal: !!config.clapCalibration, clapCalibrating, wake: phraseOn(),
       url: hydraLink.url, link: hydraKey ? (hydraRevoked ? 'unpaired' : 'ready') : hydraLink.status(), tools: hydraTools.count, relay: relay.running },
     // The latest error anyone saw, for Copy last error.
     problem: lastProblem ? { code: lastProblem.code, at: lastProblem.at } : null,
@@ -3034,7 +3154,7 @@ const SPEECH_LANGS = ['auto', 'en-US', 'ar-SA', 'he-IL', 'es-ES', 'fr-FR', 'de-D
 const speechLangId = () => (SPEECH_LANGS.includes(config.speechLang) ? config.speechLang : 'auto');
 let langInfo = null; // what the voice helper settled on for it: { id, engine, online }
 // The helper listens for the key phrase (and only for it) while this is true; the overlay tells the bridge (wake).
-const phraseListening = () => VOICE_OK && !!config.voice && voiceReady() && phraseOn() && !power.asleep;
+const phraseListening = () => voiceInputEnabled() && phraseOn() && !power.asleep;
 // The last settings sent to the voice helper: the same ones again aren't sent (they were, 127 times in an evening).
 // Cleared when the helper starts again, so a new one hears them all.
 let voiceConfigSent = '';
@@ -3042,14 +3162,14 @@ let voiceConfigSent = '';
 let muteNotice = false;
 const voiceConfig = () => {
   ui({ kind: 'wake_phrase', on: phraseListening() });
-  const enabled = VOICE_OK && config.voice && voiceReady();
+  const enabled = voiceInputEnabled();
   if (!enabled) { voiceHelperUp = false; clearWakeTake(); } // the helper stops; it says when it's up again
-  nativeNow();
   // The key phrase listens asleep too (it wakes Hydra, W5 contract 4); it's Hydra's own (agent_settings.wake_phrase).
   // No mute: Hydra never mutes or unmutes the Mac (nosystemmute.mjs).
-  const msg = { type: 'voice_config', enabled, sound: !!config.sound, wake: phraseOn(), wakeName: config.wakeName || '', wakePhrase: wakePhraseNow(), lang: MAC ? speechLangId() : 'auto', clap: MAC && (power.asleep || clapTalkOn()), asleep: power.asleep, clapTalk: clapTalkOn(), barge: bargeOn(), clapSensitivity: clapSensitivity(), clapCal: config.clapCalibration ?? null, sleepWord: config.sleepWord || DEFAULT_SLEEP_WORD, ...(NEEDS_MODEL ? { model: MODEL_DIR } : {}) };
+  const msg = { type: 'voice_config', enabled, sound: !!config.sound, wake: enabled && phraseOn(), wakeName: config.wakeName || '', wakePhrase: wakePhraseNow(), lang: MAC ? speechLangId() : 'auto', clap: enabled && MAC && (power.asleep || clapTalkOn()), asleep: power.asleep, clapTalk: clapTalkOn(), barge: enabled && bargeOn(), clapSensitivity: clapSensitivity(), clapCal: config.clapCalibration ?? null, sleepWord: sleepWordNow(), ...(NEEDS_MODEL ? { model: MODEL_DIR } : {}) };
   const key = JSON.stringify(msg);
   if (key !== voiceConfigSent) { voiceConfigSent = key; send(msg); }
+  nativeNow();
   // The native listening pill beside the cursor stays hidden while the notch capsule is where I appear.
   send({ type: 'pill', on: notchMode() === 'off' });
 };
@@ -3143,18 +3263,56 @@ function discardVoiceArea(area) {
   if (parent === tmp || privateWorker) fs.unlink(file).catch(() => {});
 }
 
+function retireVoiceTake() {
+  voiceTakeEpoch++;
+  resetLostTake();
+  takeVia = null;
+  autoTurn = null;
+  pushWeb({ heard: null });
+  // Drop results already queued from the old process before allowing the next one.
+  voiceResetPending = randomUUID();
+  send({ type: 'listen_cancel', pairingReset: voiceResetPending });
+}
+
+function setVoiceMuted(on) {
+  voiceMuted = on;
+  ui({ kind: 'volume', v: volumeNow() / 100 });
+  pushWeb({ muted: voiceMuted });
+  menu();
+}
+
+function setVoiceDeafened(on) {
+  const changed = (config.voiceDeafened === true) !== on;
+  config.voiceDeafened = on;
+  if (changed) {
+    if (on) {
+      voiceOnOverlay = saidPending || heardTrack.playing;
+      clapCalibrating = false;
+      bargeUnavailable = false;
+    }
+    voiceConfig(); // enabled:false retires the worker and closes the system microphone.
+    if (on) retireVoiceTake();
+  }
+  pushWeb({ deafened: on, ...(on ? { micLevel: 0, wake: 'off', heard: null, woke: null } : {}) });
+  menu();
+  writeJson(CONFIG_PATH, { ...configToSave() }, { backup: true, verify: true }).catch(() => {
+    if (config.voiceDeafened === on) panelNote('Could not save Deafen.', true);
+  });
+}
+
 function onVoice(m) {
   if (m.type === 'voice_take_reset') {
     if (voiceResetPending && m.reset === voiceResetPending) { voiceResetPending = null; resetLostTake(); }
     return;
   }
-  if (voiceResetPending && ['voice', 'voice_partial', 'voice_state', 'voice_take_started'].includes(m.type)) {
+  // Ready is from the next process after its reset acknowledgement. Ignore all old input while switching.
+  if (voiceResetPending || !voiceInputEnabled()) {
     if (m.type === 'voice') discardVoiceArea(m.area);
     return;
   }
   const takeID = typeof m.take === 'string' ? m.take : null;
   if (m.type === 'voice_take_started' || (m.type === 'voice_state' && m.state === 'listening' && takeID === null)) {
-    voicePairing = { takeID, onboarding: !!m.onboarding, pairBinding: notePairing(), pairingSignal: pairingLife.signal, finalized: false };
+    voicePairing = { takeID, onboarding: !!m.onboarding, pairBinding: notePairing(), pairingSignal: pairingLife.signal, finalized: false, voiceEpoch: voiceTakeEpoch };
     if (m.type === 'voice_take_started') return;
   }
   const take = voicePairing;
@@ -3237,7 +3395,12 @@ function onVoice(m) {
     onSpoken(m.text.trim(), m.area, take);
   }
   else if (m.type === 'voice_state' && m.state === 'idle') { voicePairing = null; addOnTake = false; hush(false); askTake = null; for (const [id, w] of yesNoOpen) if (w.a.voiced && !w.took) askArm(id, w); if (emptyTake) { emptyTake = false; emptyTakeEnded(); } if (snap?.waitingVoice) snap.waitingVoice = false; if (cutTake) resumeCut(); } // the take ended (its words came first)
-  else if (m.type === 'voice_ready') { micPick(); voiceHelperUp = true; voiceConfigSent = ''; voiceConfig(); }
+  else if (m.type === 'voice_ready') {
+    micPick(); voiceHelperUp = true; voiceConfigSent = ''; voiceConfig();
+    ui({ kind: 'volume', v: volumeNow() / 100 });
+    if (trayClapMeter || desktopClapMeter) send({ type: 'voice_clap_meter', on: true });
+    for (const [id, w] of yesNoOpen) if (w.a.voiced && !w.took) askArm(id, w);
+  }
   // "Clap twice" (the panel): the owner's claps set the detector for his room; the live level while the page is open.
   else if (m.type === 'voice_clap_calibrated') {
     if (m.ok && Number.isFinite(m.peakDb) && Number.isFinite(m.riseDb)) {
@@ -3245,9 +3408,9 @@ function onVoice(m) {
       panelNote('Got your claps. Clapping twice wakes me in this room now.');
     } else if (m.soft) panelNote('Those sounds were too soft to be claps. Try again, a bit louder.', true);
     else panelNote(`I heard ${Number(m.heard) || 0} clap${m.heard === 1 ? '' : 's'}, not two. Try again, a bit louder.`, true);
-    clapCalibrating = false; if (panelOpen) panel();
+    clapCalibrating = false; panel();
   }
-  else if (m.type === 'voice_clap_level' && panelOpen) send({ type: 'panel', msg: { kind: 'clap_level', db: Number(m.db) || -120, floor: Number(m.floor) || -120, needs: Number(m.needs) || -40 } });
+  else if (m.type === 'voice_clap_level') panelNotice({ kind: 'clap_level', db: Number(m.db) || -120, floor: Number(m.floor) || -120, needs: Number(m.needs) || -40 });
   else if (m.type === 'voice_play_failed') { nativeFailed = true; logLine('voice_native', { failed: String(m.why ?? '') }); nativeNow(); }
   else if (m.type === 'voice_mics') { mics = cleanMics(m); panel(); }
   else if (m.type === 'voice_lang') { langInfo = { id: String(m.id ?? ''), engine: String(m.engine ?? ''), online: !!m.online }; logLine('speech_lang', langInfo); panel(); }
@@ -3289,7 +3452,7 @@ async function onCli(action) {
   logLine('cli', { action });
   if (action === 'list') return showList({ seconds: 20, toggle: true });
   if (action === 'ask') return onMenu('ask');
-  if (action !== 'talk' || !VOICE_OK) return;
+  if (action !== 'talk' || !VOICE_OK || config.voiceDeafened === true) return;
   if (!config.voice) return say(`Voice is off. Switch it on on the Listening page in ${PANEL}.`, 'happy');
   if (!voiceReady()) return startVoiceDownload();
   send({ type: 'talk_toggle' });
@@ -3335,13 +3498,33 @@ function onWriteTap() {
 async function onMenu(id, via, localTurnId) {
   // Escape reaches every overlay. A duplicate from a retired submission cannot stop a newer one.
   if (localTurnId !== undefined && (id !== 'stop' || via !== 'esc' || localTurnId !== pendingLocalStop?.id)) return;
+  const askSetting = via === 'desktop-settings' ? askDesktopSetting : ask;
+  const settingProblem = (text) => via === 'desktop-settings'
+    ? send({ type: 'desktop_settings', msg: { kind: 'note', text, bad: true } }) : say(text, 'concerned');
   if (id === 'show') ui({ kind: 'summon', show: true });
   else if (id === 'ask') await typeToAsk();
-  else if (id === 'phoneview') { config.phoneView = !config.phoneView; saveConfig(); remoteView.refresh(); menu(); } // RV
-  else if (id === 'phoneview:end') remoteView.endNow(); // RV
+  else if (id === 'phoneview') await setPhoneView(!phoneConsent.state().on); // RV
+  else if (id === 'phoneview:retry-off' && phoneConsent.state().unsavedOptOut) await setPhoneView(false);
+  else if (id === 'phoneview:end' && phoneViewAvailable()) remoteView.endNow(); // RV
   // Esc the phone typed (to close a menu during Take over) also fires the global Esc: not a Stop. RV
   else if (id === 'stop' && via === 'esc' && remoteView?.phoneEsc?.()) logLine('stopped', { by: 'esc', ignored: 'phone' });
-  else if (id === 'stop') { cancelLocalTurns('stop'); viewGate.stop({ quiet: true }); if (voicePaused) setPaused(false); const cancelled = busy; if (busy || modelWait) logLine('stopped', { by: via === 'esc' ? 'esc' : 'stop' }); endIntro(); controller?.abort(); foldWait?.abort(); for (const [k, w] of yesNoOpen) { w.took = true; askTakeEnd(k); } speech.stop(); ink.stop(cancelled); }
+  else if (id === 'stop') {
+    const cancelled = busy;
+    const resetTake = voiceInputEnabled() && (!power.asleep || voiceBusy || !!voicePairing);
+    if (busy || modelWait) logLine('stopped', { by: via === 'esc' ? 'esc' : 'stop' });
+    cancelLocalTurns('stop');
+    if (!power.sleep('stop')) { asksAsleep(); speech.stop(); }
+    if (localChatTurn?.active) onLocalChat({ id: localChatTurn.id, active: false });
+    viewGate.stop({ quiet: true });
+    endIntro(); controller?.abort(); foldWait?.abort();
+    autoTurn = null;
+    pendingNow();
+    if (resetTake) retireVoiceTake();
+    ink.stop(cancelled);
+    pushWeb({ state: 'Asleep', ...(via === 'web' ? {} : { stopRevision: ++stopRevision }), micLevel: 0, outputLevel: 0, wake: 'off', reply: null, heard: null, woke: null });
+  }
+  else if (id === 'voice:mute') setVoiceMuted(!voiceMuted);
+  else if (id === 'voice:deafen') setVoiceDeafened(config.voiceDeafened !== true);
   else if (id === 'new') {
     endIntro();
     freshSession('new'); menu();
@@ -3384,6 +3567,11 @@ async function onMenu(id, via, localTurnId) {
   else if (/^effort_\w+:/.test(id)) {
     const [, slot, level] = id.match(/^effort_(\w+):(.*)$/s);
     if (!SLOTS.includes(slot) || !isSetting(level)) return;
+    const shared = slot === 'default' ? accountModel() : null;
+    if (shared) {
+      if (sharedEfforts(shared.model).includes(level)) await saveSharedPreference({ effortLive: level }, { forModel: shared.model });
+      return;
+    }
     config.efforts = { ...config.efforts, [slot]: level }; agent = null; saveConfig(); menu();
   }
   // Backup models, in order, for when a platform is at its limit.
@@ -3407,6 +3595,11 @@ async function onMenu(id, via, localTurnId) {
   else if (id.startsWith('model:')) {
     const [, p, ...rest] = id.split(':');
     const model = rest.join(':');
+    if (hydraKey && !hydraRevoked && sharedModelProvider(model) === p) {
+      pendingNativeModel = null;
+      await saveSharedPreference({ model }, { forModel: agentSettings.modelServed ? agentSettings.current.model : undefined });
+      return;
+    }
     if (!canRun(p, model)) return;
     pendingNativeModel = { provider: p, model, pair: notePairing(), lastSharedModel: agentSettings.modelServed ? agentSettings.current.model : config.lastSharedModel };
     if (!queued && !busy) settleNativeModel({ announce: true });
@@ -3482,7 +3675,7 @@ async function onMenu(id, via, localTurnId) {
   else if (id === 'brieftodoist' && HANDS_OK) { config.briefTodoist = !config.briefTodoist; saveConfig(); menu(); }
   else if (id === 'focusstop') stopFocus(true);
   else if (id === 'distractions' && HANDS_OK) {
-    const typed = await ask({ prompt: 'What distracts you? Sites or apps, separated by commas (empty for my usual list).', placeholder: distractionList().join(', ') });
+    const typed = await askSetting({ prompt: 'What distracts you? Sites or apps, separated by commas (empty for my usual list).', placeholder: distractionList().join(', ') });
     if (typed == null) return;
     const list = parseDistractions(typed);
     config.distractions = list.length ? list : null; saveConfig(); menu();
@@ -3490,17 +3683,17 @@ async function onMenu(id, via, localTurnId) {
   }
   else if (id === 'syncsetup') {
     const hint = suggestFolders()[0] ?? '';
-    const typed = await ask({ prompt: `Sync memory with your other computer: the path of a folder both computers sync (iCloud Drive, OneDrive, Dropbox, Google Drive)${hint ? `. Found: ${hint}` : ''}`, placeholder: hint || 'Folder path' });
+    const typed = await askSetting({ prompt: `Sync memory with your other computer: the path of a folder both computers sync (iCloud Drive, OneDrive, Dropbox, Google Drive)${hint ? `. Found: ${hint}` : ''}`, placeholder: hint || 'Folder path' });
     if (typed == null) return;
     const r = checkFolder(typed.trim() || hint);
-    if (!r.ok) { say(r.why === 'empty' ? 'I need a folder path for that.' : r.why, 'concerned'); return; }
+    if (!r.ok) { settingProblem(r.why === 'empty' ? 'I need a folder path for that.' : r.why); return; }
     // A passphrase, the same on every computer: the folder only ever holds encrypted copies (sync.mjs).
-    const pass = await ask({ prompt: `A passphrase for this sync folder (at least ${MIN_PASSPHRASE} characters). Use the same one on your other computer: everything in the folder is encrypted with it.`, placeholder: 'Sync passphrase', mask: true });
+    const pass = await askSetting({ prompt: `A passphrase for this sync folder (at least ${MIN_PASSPHRASE} characters). Use the same one on your other computer: everything in the folder is encrypted with it.`, placeholder: 'Sync passphrase', mask: true });
     if (pass == null) return;
     const prep = await prepareFolder(r.dir, pass).catch((e) => ({ error: `I couldn't write to that folder (${String(e?.code ?? e?.message ?? e).slice(0, 40)}).` }));
-    if (prep.error) { say(prep.error, 'concerned'); return; }
+    if (prep.error) { settingProblem(prep.error); return; }
     try { await secrets.set(SYNC_KEY, prep.key.toString('base64')); config.syncKeySaved = true; } catch {
-      say(`I couldn't save the sync key${MAC ? ' in your Keychain' : LINUX ? ' in your keyring' : ''}, so I won't sync. Try again in a moment.`, 'concerned'); return;
+      settingProblem(`I couldn't save the sync key${MAC ? ' in your Keychain' : LINUX ? ' in your keyring' : ''}, so I won't sync. Try again in a moment.`); return;
     }
     syncKey = prep.key;
     if (!config.syncDevice) config.syncDevice = newDevice();
@@ -3544,13 +3737,12 @@ async function onMenu(id, via, localTurnId) {
     // Typed in place on the Listening page (no ask: that rendered on the overlay orb, hidden while it's attached).
     const r = cleanPhrase(id.slice(11, 200));
     if (!r.ok) { panelNote(r.why, true); return; }
+    if (hydraKey && !hydraRevoked) { await saveSharedPreference({ wakePhrase: r.phrase }); return; }
     config.wakePhrase = r.phrase; saveConfig();
-    // Paired: saved in Hydra too (one source for every surface), or the server's would come back.
-    if (hydraKey && !hydraRevoked) { const p = await agentSettings.patch({ wakePhrase: r.phrase }); if (!p.ok) panelNote(`Saved on this Mac. Hydra didn't take it (${p.status || 'offline'}), so its own phrase still counts.`, true); }
-    agentStale = true; voiceConfig(); menu(); if (panelOpen) panel();
+    agentStale = true; voiceConfig(); menu();
   }
-  else if (id === 'clapcal' && MAC) { clapCalibrating = true; send({ type: 'voice_clap_calibrate' }); if (panelOpen) panel(); }
-  else if (id.startsWith('clapmeter:') && MAC) send({ type: 'voice_clap_meter', on: id === 'clapmeter:on' });
+  else if (id === 'clapcal' && MAC && voiceInputEnabled()) { clapCalibrating = true; send({ type: 'voice_clap_calibrate' }); panel(); }
+  else if (id.startsWith('clapmeter:') && MAC) setPanelClapMeter(id === 'clapmeter:on', via === 'desktop-settings');
   else if (id === 'orb:detach') setOrbMode(true, 'menu');
   else if (id === 'orb:attach') setOrbMode(false, 'menu');
   else if (id === 'orb:offer' && orbDetached()) {
@@ -3558,30 +3750,31 @@ async function onMenu(id, via, localTurnId) {
     const a = await ask({ placeholder: 'The orb', choices: ['Attach to Hydra', 'Keep it here'] });
     if (isYes(a)) setOrbMode(false, 'orb');
   }
-  else if (id === 'power:wake') power.wake('panel');
+  else if (id === 'power:wake') { if (voiceInputEnabled()) power.wake('panel'); }
   else if (id === 'power:sleep') power.sleep('panel');
   else if (id === 'sleepword') {
-    const typed = await ask({ prompt: `Sleep word (now "${config.sleepWord || DEFAULT_SLEEP_WORD}"; leave empty for "${DEFAULT_SLEEP_WORD}")`, placeholder: DEFAULT_SLEEP_WORD });
+    const typed = await ask({ prompt: `Sleep word (now "${sleepWordNow()}"; leave empty for "${DEFAULT_SLEEP_WORD}")`, placeholder: DEFAULT_SLEEP_WORD });
     if (typed == null) return;
     const r = cleanSleepWord(typed);
     if (!r.ok) { say(r.why, 'concerned'); return; }
-    config.sleepWord = r.phrase; saveConfig(); voiceConfig(); if (panelOpen) panel();
+    if (hydraKey && !hydraRevoked) { await saveSharedPreference({ sleepWord: r.phrase || DEFAULT_SLEEP_WORD }); return; }
+    config.sleepWord = r.phrase; saveConfig(); voiceConfig(); panel();
   }
   else if (id.startsWith('clapsens:')) {
     const k = Number(id.slice(9));
     if (Number.isFinite(k) && k >= 0 && k <= 1) {
-      config.clapSensitivity = Math.round(k * 100) / 100; saveConfig();
       const level = Object.keys(CLAP_LEVELS).reduce((a, b) => (Math.abs(CLAP_LEVELS[b] - k) < Math.abs(CLAP_LEVELS[a] - k) ? b : a));
-      if (hydraKey && !hydraRevoked) await agentSettings.patch({ clapSensitivity: level });
-      voiceConfig(); if (panelOpen) panel();
+      if (hydraKey && !hydraRevoked) { await saveSharedPreference({ clapSensitivity: level }); return; }
+      config.clapSensitivity = Math.round(k * 100) / 100; saveConfig();
+      voiceConfig(); panel();
     }
   }
   else if (id === 'hydra_url') {
-    const typed = await ask({ prompt: 'Hydra address (empty to clear)', placeholder: 'https://', value: config.hydraUrl || '' });
+    const typed = await askSetting({ prompt: 'Hydra address (empty to clear)', placeholder: 'https://', value: config.hydraUrl || '' });
     if (typed == null) return;
     const r = cleanHydraUrl(typed);
-    if (!r.ok) { say(r.why, 'concerned'); return; }
-    config.hydraUrl = r.url; saveConfig(); agentStale = true; if (panelOpen) panel();
+    if (!r.ok) { settingProblem(r.why); return; }
+    config.hydraUrl = r.url; saveConfig(); agentStale = true; panel();
   }
   else if (id === 'signin_link') {
     // Hydra's email sign-in link opens in the default browser; pasted here, it signs in the Hydra window instead.
@@ -3594,11 +3787,11 @@ async function onMenu(id, via, localTurnId) {
     send({ type: 'main_show', url: u.href });
   }
   else if (id === 'hydra_key') {
-    const typed = await ask({ prompt: 'Hydra device key (empty to remove)', mask: true });
+    const typed = await askSetting({ prompt: 'Hydra device key (empty to remove)', mask: true });
     if (typed == null) return;
     const r = cleanDeviceKey(typed);
-    if (!r.ok) { say(r.why, 'concerned'); return; }
-    try { await storePairing(r.key || null); } catch (e) { say(`I couldn't save the key: ${e.message}`, 'concerned'); }
+    if (!r.ok) { settingProblem(r.why); return; }
+    try { await storePairing(r.key || null); } catch (e) { settingProblem(`I couldn't save the key: ${e.message}`); }
   }
   else if (id === 'voicedl') startVoiceDownload();
   else if (id === 'voice') {
@@ -3624,7 +3817,7 @@ async function areaSnap() {
     const image = await imageBlock(file, 'image/png');
     if (pairingSignal.aborted || pairBinding !== notePairing()) return;
     snap = { image, at: Date.now(), pairBinding };
-    if (VOICE_OK && config.voice) {
+    if (voiceInputEnabled()) {
       // Snap, then just talk: start listening straight away (hands-free, ends when you pause).
       // Whatever is heard goes out with the picture. If nothing is said, ask by typing instead.
       snap.waitingVoice = true;
@@ -3647,10 +3840,12 @@ async function areaSnap() {
 }
 let snapping = false;
 // Words said while ⌃⌥ was held, maybe with an area marked by drawing on the screen at the same time.
-async function onSpoken(text, area, { pairBinding = notePairing(), pairingSignal = pairingLife.signal } = {}) {
+async function onSpoken(text, area, { pairBinding = notePairing(), pairingSignal = pairingLife.signal, voiceEpoch = voiceTakeEpoch } = {}) {
+  const current = () => voiceEpoch === voiceTakeEpoch && voiceInputEnabled();
+  if (!current()) return discardVoiceArea(area);
   // The sleep word in a take: Hydra sleeps at once, and the words never reach the model. While a turn runs only its exact
   // words count (C5); what was heard is logged.
-  if (heardSleepWord(text, config.sleepWord || DEFAULT_SLEEP_WORD, { strict: busy })) { logLine('sleep_word', { heard: text.slice(0, 120), strict: busy }); power.sleep('sleep_word'); return; }
+  if (heardSleepWord(text, sleepWordNow(), { strict: busy })) { logLine('sleep_word', { heard: text.slice(0, 120), strict: busy }); power.sleep('sleep_word'); return; }
   power.talked();
   hush(false);
   // A yes/no Hydra said aloud: a clear yes or no answers it (C3); anything else is words for the turn.
@@ -3661,19 +3856,21 @@ async function onSpoken(text, area, { pairBinding = notePairing(), pairingSignal
   if (!area?.file) return enqueue(text, { interrupt: true, image: takeSnap(pairBinding), byVoice: true, pairBinding, pairingSignal });
   try {
     await fitImage(area.file);
+    if (!current()) return discardVoiceArea(area);
     const image = await imageBlock(area.file, 'image/png');
+    if (!current()) return discardVoiceArea(area);
     takeSnap(pairBinding); // the drawing replaces an older ⌃⌥A snap
     enqueue(text, { interrupt: true, image, note: describeMarks(area.strokes, area.rect), byVoice: true, pairBinding, pairingSignal });
   } catch {
     fs.unlink(area.file).catch(() => {});
-    enqueue(text, { interrupt: true, image: takeSnap(pairBinding), byVoice: true, pairBinding, pairingSignal });
+    if (current()) enqueue(text, { interrupt: true, image: takeSnap(pairBinding), byVoice: true, pairBinding, pairingSignal });
   }
 }
 // Words added while Hydra thinks: into the running Claude Code session as one more user message; another agent
 // answers them right after this turn. False when nothing runs any more (they are a new request then).
 let addOnTake = false;
 let takeAt = null; // when the newest take started listening (its voice_state)
-let voicePairing = null;
+let voicePairing = null, voiceTakeEpoch = 0;
 let voiceResetPending = null;
 // A take over the last reply while it was still being said (C7): held, not cut, until the take ends.
 let cutTake = false, resumedAt = 0;
@@ -3685,14 +3882,13 @@ function resumeCut() {
   cutTake = false; resumedAt = Date.now(); interruptedAfter = '';
   logLine('resumed', { by: 'no words' });
 }
-// While the owner talks over a working turn its voice holds (paused, never cut), and goes on once the take ends; the
-// owner's own pause (voicePaused) is left as it is.
+// While the owner talks over a working turn its voice holds and goes on once the take ends.
 // Held while the owner talks: what was still to play (an ask's question) reports played only once it has.
 let hushed = false;
 function hush(on) {
   if (on === hushed) return;
   hushed = on;
-  if (!voicePaused) { send({ type: 'ui', msg: { kind: 'voice_pause', on } }); nativeSpeech({ paused: on }); }
+  send({ type: 'ui', msg: { kind: 'voice_pause', on } }); nativeSpeech({ paused: on });
 }
 function addOn(text, pairBinding) {
   if (!turnWords || pairBinding !== notePairing() || pairBinding !== requestPair) return false;
@@ -3914,6 +4110,23 @@ function revokePairing() {
   hydraLink.setKey(null);
   hydraTools.clear();
   agentSettings.stop({ reset: true });
+  leaveSharedRoute();
+  applyHydraSettings(agentSettings.current, agentSettings.current);
+}
+
+function leaveSharedRoute() {
+  preferAccountModel = false;
+  pendingNativeModel = null;
+  delete config.lastSharedModel;
+  if (config.modelMode === 'shared') {
+    routeBack();
+    delete config.modelMode;
+    delete config.sharedEffort;
+    config.provider = null;
+    config.model = null;
+    agentStale = true;
+  }
+  saveConfig();
 }
 
 function pairingAuth(ok, status) {
@@ -3921,7 +4134,7 @@ function pairingAuth(ok, status) {
   hydraRevoked = !ok;
   if (hydraRevoked) revokePairing(); else hydraOnline();
   logLine('hydra_auth', { stale: hydraRevoked, status });
-  if (panelOpen) panel();
+  panel();
 }
 
 function storePairing(key) {
@@ -3938,7 +4151,7 @@ function storePairing(key) {
     hydraRevoked = false;
     if (key) hydraOnline(); else useTts(tts().id).catch(() => {});
     agentStale = true;
-    if (panelOpen) panel();
+    panel();
   });
   pairingChanges = change.catch(() => {});
   return change;
@@ -3950,6 +4163,7 @@ async function restorePairing() {
   hydraKey = key;
   hydraKeyRead = true;
   if (key) hydraOnline();
+  else if (config.modelMode === 'shared') { leaveSharedRoute(); ensureModel(); menu(); }
 }
 
 function hydraOnline() {
@@ -3958,7 +4172,7 @@ function hydraOnline() {
   hydraLink.setKey(hydraKey);
   relay.start();
   remoteView.start(); // RV: polls only while Phone View is on and both permissions hold
-  hydraTools.refresh().then(() => { agentStale = true; if (panelOpen) panel(); }).catch((e) => logLine('hydra_tools', { error: String(e?.message ?? e).slice(0, 160) }));
+  hydraTools.refresh().then(() => { agentStale = true; panel(); }).catch((e) => logLine('hydra_tools', { error: String(e?.message ?? e).slice(0, 160) }));
   agentSettings.start();
   useTts(tts().id).catch(() => {}); // Hydra's own voice from now on
   noteSync.flush(); // drawings queued for this pairing while offline
@@ -3970,14 +4184,23 @@ function applyHydraSettings(next, before) {
   if (style !== agentStyle) { agentStyle = style; agentStale = true; }
   const voiceId = agentSettings.avatar?.voiceId || '';
   if (voiceId !== HydraVoice.voiceId) { HydraVoice.voiceId = voiceId; HydraVoice.forget(); }
-  if (typeof next.sleepWord === 'string') {
-    const c = cleanSleepWord(next.sleepWord);
-    if (c.ok && c.phrase !== (config.sleepWord || '')) { config.sleepWord = c.phrase; saveConfig(); logLine('sleep_word', { from: 'hydra' }); }
-  }
   if (next.model !== before.model || next.effortLive !== before.effortLive) { agentStale = true; logLine('agent_model', { model: next.model, effort: next.effortLive }); }
   voiceConfig();
-  if (panelOpen) panel();
+  menu();
 }
+
+async function saveSharedPreference(fields, options) {
+  const pair = notePairing();
+  const result = await agentSettings.patch(fields, options);
+  if (pair !== notePairing()) return;
+  if (result.ok && fields.model) preferAccountModel = true;
+  if (!result.ok) {
+    panelNote(result.message || 'Could not reach Hydra. Try again.', true);
+    void agentSettings.refresh({ fresh: true, timeout: 3_000 });
+  }
+  menu();
+}
+
 // Hydra's tools for the local voice agent: a gated one waits for the owner's yes in Hydra; the UI tool moves the window.
 function localHydraTools() {
   if (!hydraKey) return [];
@@ -3985,6 +4208,19 @@ function localHydraTools() {
     ...hydraTools.tools({
       onConfirm: ({ summary }) => say(`That needs your yes in Hydra: ${summary}`, 'concerned'),
       onWait: (on) => { approvalOpen += on ? 1 : -1; if (approvalOpen < 0) approvalOpen = 0; pendingNow(); },
+      playback: MAC ? (ctx) => {
+        const turn = localRequestPair.getStore()?.moviePlayback;
+        if (!turn || !busy) return null;
+        const signal = ctx?.signal ? AbortSignal.any([turn.signal, ctx.signal]) : turn.signal;
+        return {
+          page: turn.page, signal,
+          async apply(action) {
+            if (turn.requested) throw new Error('This turn already requested the Hydra movie player.');
+            turn.requested = true;
+            return moviePlayer.play(action, signal, turn.page);
+          },
+        };
+      } : undefined,
     }),
     showTool({ onUi: (action) => { send({ type: 'main_show' }); pushWeb({ ui: { ...action, at: Date.now() } }); } }),
   ];
@@ -4052,10 +4288,15 @@ async function relayTurn(turn, h) {
   await refreshAuth({ cached: true });
   // Hydra's model and effort (agent_settings): effort_routine for a routine, effort_live for the rest.
   const picked = pinnedRelayModel(turn);
+  const settingsRoute = !picked && turn.surface !== 'routine' && drawPair && agentSettings.settingsOnly;
+  if (settingsRoute && !await agentSettings.refreshForTurn(h.signal)) {
+    h.signal?.throwIfAborted();
+    throw Object.assign(new Error('Hydra could not check your selected model. Try again.'), { code: 'agent_settings_unavailable' });
+  }
   h.signal?.throwIfAborted();
   const { model, thinking } = picked ? { model: picked.model, thinking: picked.effort } : brainFor(agentSettings.current, turn.surface);
   const route = picked ?? gptRoute({ model, chatgpt: !!oauthOn.get('openai') });
-  const runModel = route.model, provider = route.provider ?? 'anthropic';
+  const runModel = route.model, provider = route.provider ?? sharedModelProvider(route.model) ?? 'anthropic';
   let cc = null;
   let credentials;
   if (provider === 'openai') {
@@ -4086,20 +4327,21 @@ async function relayTurn(turn, h) {
   const inRelay = (fn) => relayAsk.run(asking, fn);
   // A turn the server tagged hard "money" (A3): every Mac tool that acts asks first, a money ask (moneyTools).
   const macTools = moneyTools(tools.filter((t) => may('mac', t.name)), { money: h.money ?? moneyTurn(turn), ask: asking.ask, reads: MAC_READS, no: (n) => `${userName} said no, so ${n} didn't run.` });
+  // RV: busy for the phone view the whole turn, and Stop from the phone aborts it (its signal); done in the finally.
+  const vt = viewGate.turn(h.signal), signal = vt.signal;
+  h = { ...h, signal };
+  try {
   const list = [
     ...macTools.map((t) => ({ ...t, execute: async (a, ctx) => {
       if (!MAC_READS.has(t.name) && !(await alive())) throw new Error(TURN_OVER);
       return inRelay(() => t.execute(a, ctx));
     } })),
-    ...hydraTools.tools({ onConfirm: (c) => emit({ type: 'confirm', ...c }), beforeRun: alive, routineCall }).filter((t) => may('hydra', t.name)),
+    ...hydraTools.tools({ onConfirm: (c) => emit({ type: 'confirm', ...c }), beforeRun: alive, routineCall,
+      playback: relayMoviePlayback(turn, h) }).filter((t) => may('hydra', t.name)),
     // A sub-turn's events never reach a window (the brain tells the owner), so it moves none.
     ...(isSubturn(turn) ? [] : [showTool({ onUi: (action) => emit({ type: 'ui', action }) })]),
   ];
   const words = (n) => n.replace(/^hydra_/, '').replace(/_/g, ' ');
-  // RV: busy for the phone view the whole turn, and Stop from the phone aborts it (its signal); done in the finally.
-  const vt = viewGate.turn(h.signal), signal = vt.signal;
-  h = { ...h, signal };
-  try {
   const content = hasFiles ? await attachedTurnContent(turn, said, {
     documents: !!cc, images: !!cc || seesImages(provider, runModel), signal,
   }) : said.text;
@@ -4164,7 +4406,7 @@ async function onBridge(m) {
     } else if (m.cmd === 'unpair') { await unpairHere(); answer(null); }
     else if (m.cmd === 'testNotificationSound' && MAC) {
       // Read the live local settings. Only the shell picks the sound and reports playback to the page.
-      send({ type: 'notification_sound_volume', id, volume: config.sound && !voiceMuted ? volumeNow() : 0 });
+      send({ type: 'notification_sound_volume', id, volume: config.sound ? volumeNow() : 0 });
     }
   } catch (e) { answer({ ok: false, error: String(e?.message ?? e).slice(0, 200) }); }
 }
@@ -4186,10 +4428,30 @@ async function unpairHere() {
 createInterface({ input: process.stdin }).on('line', (line) => {
   let m;
   try { m = JSON.parse(line); } catch { return; }
+  if (m.type === 'desktop_settings_action') {
+    if (!desktopSettingsOpen || !m.action) return;
+    // Phone control can dispatch native-looking events. This surface is for the local owner.
+    const endingPhoneView = m.action.type === 'menu' && m.action.id === 'phoneview:end';
+    if (!endingPhoneView && !localSettingsInput()) return;
+    m = { ...m.action, via: 'desktop-settings', from: 'desktop_settings' };
+  }
   if (m.type === 'menu') onMenu(m.id, m.via, m.localTurnId).catch((e) => console.error('menu', e));
-  else if (m.type === 'panel_open') { panelOpen = true; panelAt = Date.now(); logLine('panel_open', {}); if (VOICE_OK) send({ type: 'voice_mics' }); Promise.all([refreshAuth(), signedIn.get('local') && syncLocal(), tts().local && speech.checkLocal()]).catch(() => {}).finally(() => { panel(); refreshCatalogs(); }); }
+  else if (m.type === 'panel_open') { panelOpen = true; panelAt = Date.now(); logLine('panel_open', {}); refreshPanelSettings(); }
   else if (m.type === 'diagnostics') { shellInfo?.(m); shellInfo = null; }
-  else if (m.type === 'panel_closed') { panelOpen = false; logLine('panel_closed', { why: String(m.why ?? ''), ms: Date.now() - panelAt }); }
+  else if (m.type === 'panel_closed') { panelOpen = false; setPanelClapMeter(false, false); logLine('panel_closed', { why: String(m.why ?? ''), ms: Date.now() - panelAt }); }
+  else if (m.type === 'desktop_settings_open') { desktopSettingsOpen = true; panel(); refreshPanelSettings(); }
+  else if (m.type === 'desktop_settings_closed') {
+    desktopSettingsOpen = false;
+    desktopPrompt?.finish(null);
+    setPanelClapMeter(false, true);
+  }
+  else if (m.type === 'desktop_settings_answer' && desktopPrompt?.id === m.id) {
+    if (m.text === null) desktopPrompt.finish(null);
+    else if (typeof m.text === 'string' && m.text.length <= 2000 && localSettingsInput()) desktopPrompt.finish(m.text);
+  }
+  else if (m.type === 'desktop_settings_phone_view' && typeof m.on === 'boolean' && localSettingsInput()) {
+    setPhoneView(m.on)?.catch((e) => console.error('phone view setting', e));
+  }
   else if (m.type === 'panel_key' && typeof m.provider === 'string' && typeof m.key === 'string') {
     const id = typeof m.kind === 'string' ? m.kind : m.provider;
     const label = PROVIDER_LABELS[m.provider] ?? m.provider;
@@ -4219,12 +4481,14 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     agents.sync();
   } else if (m.type?.startsWith('ob_') || m.type?.startsWith('chat_') || m.type === 'set_keys' || m.type === 'set_actions' || m.type === 'set_login' || m.type === 'keybind_error') onGuide(m).catch((e) => console.error('guide', e));
   // A clap or barge-in take (the helper's trigger): counts as talking. Before the voice* catch-all, which swallowed it.
-  else if (m.type === 'voice_trigger') { logLine('trigger', { via: m.via }); takeVia = { via: String(m.via ?? ''), at: Date.now() }; if (m.via === 'barge' || (m.via === 'clap' && heardTrack.playing)) noteInterrupted(); if (['clap', 'phrase', 'keys', 'orb'].includes(m.via)) ui({ kind: 'woke', from: m.via }); }
+  else if (m.type === 'voice_trigger' && voiceInputEnabled() && !voiceResetPending) { logLine('trigger', { via: m.via }); takeVia = { via: String(m.via ?? ''), at: Date.now() }; if (m.via === 'barge' || (m.via === 'clap' && heardTrack.playing)) noteInterrupted(); if (['clap', 'phrase', 'keys', 'orb'].includes(m.via)) ui({ kind: 'woke', from: m.via }); }
+  // The player played an ask's question to its end (its mark): the voice helper on the Mac, else the overlay.
+  else if (m.type === 'voice_played') askPlayed(String(m.mark ?? ''));
   else if (m.type?.startsWith('voice')) onVoice(m);
   else if (m.type === 'snap') areaSnap();
   else if (m.type === 'write_tap') onWriteTap();
   // The take after a wake (an older overlay still asks for it): listen, silently, unless something runs.
-  else if (m.type === 'auto_listen' && m.turn === 'wake') { if (!power.asleep && !busy) send({ type: 'listen', via: 'wake', wait: 8 }); }
+  else if (m.type === 'auto_listen' && m.turn === 'wake') { if (voiceInputEnabled() && !power.asleep && !busy) send({ type: 'listen', via: 'wake', wait: 8 }); }
   else if (m.type === 'auto_listen') {
     // Still the latest reply, nothing running since, and still switched on: listen once, hands-free.
     if (m.turn !== autoTurn || busy || !(autoListenOn() || snoozeListenOn())) return;
@@ -4235,14 +4499,16 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'feedback') { if (m.good === true) onFeedback('good', '', 'button'); else wrongButton().catch((e) => console.error('feedback', e)); }
   else if (m.type === 'agent_power') {
     const from = String(m.from || 'asked');
+    if (['phrase', 'clap', 'sleep_word'].includes(from) && (!voiceInputEnabled() || voiceResetPending)) return;
     if (m.on) {
+      if (!voiceInputEnabled()) return;
       if (!power.asleep) logLine('agent_power', { ignored: 'awake', from });
       power.wake(from);
     } else power.sleep(from);
   }
   // An orb tap (the web orb's bridge listen, or the desktop orb): asleep it wakes Hydra (and listens); during a take it
   // ends the take; otherwise it opens one, with the listen chime.
-  else if (m.type === 'orb_listen' && !prepareOrbTap(m.from)) return;
+  else if (m.type === 'orb_listen' && (!voiceInputEnabled() || !prepareOrbTap(m.from))) return;
   else if (m.type === 'orb_listen') {
     const from = m.from === 'orb' ? 'orb' : 'web';
     logLine('orb_listen', { from, asleep: power.asleep, taking: voiceBusy });
@@ -4251,19 +4517,18 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   // The web app's bridge (window.hydraDesktop.attach / detach), passed on by the shell from Hydra's own page only.
   else if (m.type === 'orb_set') setOrbMode(!!m.detached, m.from ?? 'web', m.drag);
   else if (m.type === 'local_chat_turn') onLocalChat(m);
-  // Bridge v3: the web card's mute and pause, and the promise calls (setup, pair, Claude sign-in, unpair).
+  else if (m.type === 'movie_answer') moviePlayer.answer(m);
+  else if (m.type === 'bridge_voice_state') pushWeb({ muted: voiceMuted, deafened: config.voiceDeafened === true });
   else if (m.type === 'bridge_voice') {
-    if (typeof m.muted === 'boolean') { voiceMuted = m.muted; ui({ kind: 'volume', v: volumeNow() / 100 }); pushWeb({ muted: voiceMuted }); }
-    if (typeof m.paused === 'boolean') setPaused(m.paused);
+    if (typeof m.muted === 'boolean') setVoiceMuted(m.muted);
+    if (typeof m.deafened === 'boolean') setVoiceDeafened(m.deafened);
   }
   else if (m.type === 'bridge_req') onBridge(m).catch((e) => console.error('bridge', e.message));
-  else if (m.type === 'voice_barge_available') { bargeUnavailable = false; if (panelOpen) panel(); }
-  else if (m.type === 'voice_barge_unavailable') { bargeUnavailable = true; logLine('barge', { unavailable: true }); if (panelOpen) panel(); }
+  else if (m.type === 'voice_barge_available') { bargeUnavailable = false; panel(); }
+  else if (m.type === 'voice_barge_unavailable') { bargeUnavailable = true; logLine('barge', { unavailable: true }); panel(); }
   // Talking over Hydra (barge-in): the helper already cut its voice off; the next turn knows what was heard.
-  else if (m.type === 'hydra_settings_changed') agentSettings.refresh({ fresh: agentSettings.settingsOnly });
-  // The player played an ask's question to its end (its mark): the voice helper on the Mac, else the overlay.
-  else if (m.type === 'voice_played') askPlayed(String(m.mark ?? ''));
-  else if (m.type === 'reply_said') { heardTrack.finished(); power.busy(); if (!busy) { holdWake(false); saidPending = false; clearTimeout(saidCap); stir(); } }
+  else if (m.type === 'hydra_settings_changed' && hydraKey && !hydraRevoked) agentSettings.refresh({ fresh: true, timeout: 3_000 });
+  else if (m.type === 'reply_said') { heardTrack.finished(); voiceOnOverlay = false; nativeNow(); power.busy(); if (!busy) { holdWake(false); saidPending = false; clearTimeout(saidCap); stir(); } }
   else if (m.type === 'listen_cancel') {
     autoTurn = null;
     clearWakeTake();
@@ -4319,6 +4584,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   closeSpare();
   Promise.race([flushWrites(), new Promise((r) => setTimeout(r, 3000))]).finally(() => process.exit(0));
 });
+if (MAC && process.env.ROAMIES_REMOTE) phoneConsent.restore(phoneViewOnDisk).catch((e) => console.error('phone view restore', e));
 
 // Once: "Mute Mac while talking" goes off for good, and an owner an older build muted is told how to unmute (nosystemmute.mjs).
 // Before the first await: a ui_ready already in the pipe is handled at that await, and must find the notice set.
@@ -4455,6 +4721,7 @@ if (process.platform === 'win32' && process.env.ROAMIES_EXE && !config.trayShown
 pruneLogs(); pruneUsage();
 ui({ kind: 'hands_reset' }); // a restarted sidecar: nothing of its is acting in an app
 midnightClean();
+pushWeb({ deafened: config.voiceDeafened === true });
 voiceConfig();
 // First run (or setup never finished): open the guide.
 // v2 added the "Control apps" (Accessibility) permission: people who finished setup before that

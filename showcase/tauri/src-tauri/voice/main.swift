@@ -2053,8 +2053,7 @@ if let i = args.firstIndex(of: "--request"), i + 1 < args.count {
 
 var signalSources: [DispatchSourceSignal] = []
 let voice = Voice()
-Cue.volume = { voice.out.volume }
-Cue.speaking = { voice.out.busy }
+Cue.speaking = { voice.out.busy && voice.out.volume > 0 }
 if let i = args.firstIndex(of: "--sounds"), i + 1 < args.count { Cue.dir = URL(fileURLWithPath: args[i + 1], isDirectory: true) }
 voice.out.onBands = { emit(["type": "bands", "b": $0.map { ($0 * 1000).rounded() / 1000 }]) }
 voice.out.onFail = { emit(["type": "play_failed", "why": $0]) }
@@ -2112,7 +2111,14 @@ Thread.detachNewThread {
         // After an ask's question (W5): "played" comes back once all of it has played.
         case "play_mark": if let id = msg["id"] as? String, let m = msg["mark"] as? String { DispatchQueue.main.async { voice.out.mark(id: id, mark: m) } }
         case "play_pause": let on = msg["on"] as? Bool == true; DispatchQueue.main.async { voice.out.pause(on) }
-        case "play_volume": if let v = msg["v"] as? Double { DispatchQueue.main.async { voice.out.volume = Float(max(0, min(1, v))) } }
+        case "play_volume":
+            if let v = msg["v"] as? Double {
+                let levels = Cue.levels(speech: v, cue: msg["cueV"] as? Double)
+                DispatchQueue.main.async {
+                    voice.out.volume = levels.speech
+                    Cue.volume = levels.cue
+                }
+            }
         // Hydra's wake phrase (agent_settings.wake_phrase). Only whether it was taken is logged, never the words.
         // Set again with every settings message: logged only when it changes.
         case "wake_phrase":

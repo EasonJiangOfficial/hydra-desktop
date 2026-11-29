@@ -50,6 +50,8 @@
   const stop = (immediate = false) => {
     if (id) isOver(id);
     id = null; endAt = 0;
+    if (markTimer) clearTimeout(markTimer);
+    markTimer = null; marks = [];
     if (!ac || (!live.length && !(immediate && fading.size))) return;
     const t = ac.currentTime, old = immediate ? [...live, ...fading] : live;
     live = [];
@@ -82,11 +84,13 @@
   let vol = null, volume = 1, paused = false, native = false;
   // An ask's question said (its mark, sent after its last chunk): reported (onPlayed) once everything scheduled before
   // it has played here, by the audio clock (a pause stops it), and only when this player is the one heard: with the
-  // Mac's voice helper playing (native), the helper reports it. A reply stopped or replaced never reports. [mark, id, end]
+  // Mac's voice helper playing (native), the helper reports it. Keep shadow marks so switching to the overlay
+  // after deafen can complete ones that are still pending. [mark, id, end]
   let marks = [], markTimer = null;
   let guideEpoch; // undefined in the desktop overlay, null while the guide waits for its first state
   const checkMarks = () => {
     markTimer = null;
+    if (native) return;
     marks = marks.filter(([mk, rid, end]) => {
       if (rid !== id) return false;
       if (ac && ac.currentTime < end) return true;
@@ -99,7 +103,11 @@
     /** (reply id, mark): set by host.js, which tells the sidecar (voice_played). */
     onPlayed: null,
     setVolume(v) { volume = Number.isFinite(Number(v)) ? Math.max(0, Math.min(1, Number(v))) : 1; if (vol) vol.gain.value = native ? 0 : volume; },
-    setNative(on) { native = !!on; if (vol) vol.gain.value = native ? 0 : volume; },
+    setNative(on) {
+      native = !!on;
+      if (vol) vol.gain.value = native ? 0 : volume;
+      if (!native && marks.length && !markTimer) checkMarks();
+    },
     setGuideEpoch(epoch) {
       epoch = epoch || null;
       if (guideEpoch === epoch) return;
@@ -117,7 +125,10 @@
         return;
       }
       if (m.mark) {
-        if (!native && m.id === id) { marks.push([m.mark, m.id, endAt]); if (!markTimer) checkMarks(); }
+        if (m.id === id) {
+          marks.push([m.mark, m.id, endAt]);
+          if (!native && !markTimer) checkMarks();
+        }
         return;
       }
       if (m.end) { // the last chunk is already scheduled
@@ -171,7 +182,7 @@
       return buf;
     },
     stop,
-    // Paused from the Hydra window (bridge v3 pause/resume): the voice holds where it is, then goes on.
+    // While the owner talks over Hydra, hold the voice where it is.
     pause(on) { paused = !!on; if (!ac) return; (paused ? ac.suspend() : ac.resume()).catch(() => {}); },
     // Make the audio context ahead of the first reply (host.js calls it when a request starts), so the first
     // chunk doesn't pay for creating it.

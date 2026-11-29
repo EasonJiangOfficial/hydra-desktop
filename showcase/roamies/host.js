@@ -622,7 +622,7 @@
     if (m.kind === 'voice_pause') { Roamie.voiceOut?.pause?.(m.on); return; }
     // The Mac's voice helper plays Hydra's voice (W5 contract 6): here it only keeps time, silently.
     if (m.kind === 'voice_native') { Roamie.voiceOut?.setNative?.(m.on); return; }
-    if (m.kind === 'volume') { Roamie.voiceOut?.setVolume(m.v); if (Roamie.sfx) Roamie.sfx.volume = m.v; return; }
+    if (m.kind === 'volume') { Roamie.voiceOut?.setVolume(m.speechV ?? m.v); if (Roamie.sfx) Roamie.sfx.volume = m.v; return; }
     if (m.kind === 'local_turn_stop') { localTurnId = Number.isSafeInteger(m.id) && m.id > 0 ? m.id : null; syncEscWatch(); return; }
     if (held) {
       // This Escape belongs to the request that was current before the move finished.
@@ -729,8 +729,8 @@
     const a = getAgent();
     if ((!a && localTurnId === null) || !up()) return;
     if (ask) { finishAsk(null); return; }
-    if (hearing) { hearing = false; send({ type: 'listen_cancel' }); return; }
-    if (localTurnId !== null || responding || Roamie.voiceOut?.playing()) {
+    if (hearing || localTurnId !== null || responding || Roamie.voiceOut?.playing()) {
+      hearing = false;
       send({ type: 'menu', id: 'stop', via: 'esc', ...(localTurnId !== null ? { localTurnId } : {}) });
       Roamie.voiceOut?.stop();
       return;

@@ -29,7 +29,18 @@ assert.match(host, /key = `\$\{o\.state\}\|\$\{o\.wake\}\|/);
 assert.match(host, /m\.kind === 'wake_phrase'\) \{ wakePhrase = !!m\.on; pushOrb\(true\);/);
 assert.match(side, /const voiceConfig = \(\) => \{\n  ui\(\{ kind: 'wake_phrase', on: phraseListening\(\) \}\);/);
 assert.match(side, /ui\(\{ kind: 'orb_mode', detached: orbDetached\(\) \}\); send\(\{ type: 'orb_mode', detached: orbDetached\(\) \}\);\n    ui\(\{ kind: 'wake_phrase', on: phraseListening\(\) \}\);/);
-assert.match(side, /const phraseListening = \(\) => VOICE_OK && !!config\.voice && voiceReady\(\) && phraseOn\(\) && !power\.asleep;/);
+const inputGuard = side.match(/^const voiceInputEnabled = [^\n]+;$/m)?.[0];
+const phraseGuard = side.match(/^const phraseListening = [^\n]+;$/m)?.[0];
+assert.ok(inputGuard && phraseGuard);
+const listening = ({ voiceOk = true, voice = true, ready = true, deafened = false, phrase = true, asleep = false } = {}) =>
+  vm.runInNewContext(inputGuard + '\n' + phraseGuard + '\nphraseListening();', {
+    VOICE_OK: voiceOk, config: { voice, voiceDeafened: deafened },
+    voiceReady: () => ready, phraseOn: () => phrase, power: { asleep },
+  });
+assert.equal(listening(), true, 'an enabled, awake helper shows the listening phrase');
+for (const guard of [{ voiceOk: false }, { voice: false }, { ready: false }, { deafened: true }, { phrase: false }, { asleep: true }]) {
+  assert.equal(listening(guard), false, JSON.stringify(guard));
+}
 // The shell lets it through (hydra.rs tests the filter itself) and the page starts at 'off'.
 assert.match(rust, /msg\.get\("wake"\)\.and_then\(Value::as_str\)\.filter\(\|w\| \["phrase", "off"\]\.contains\(w\)\)/);
 assert.match(rust, /let snap = \{ state: 'Asleep', wake: 'off',/);

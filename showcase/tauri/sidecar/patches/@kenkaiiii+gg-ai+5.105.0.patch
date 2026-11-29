@@ -1,0 +1,352 @@
+diff --git a/node_modules/@kenkaiiii/gg-ai/dist/index.js b/node_modules/@kenkaiiii/gg-ai/dist/index.js
+--- a/node_modules/@kenkaiiii/gg-ai/dist/index.js
++++ b/node_modules/@kenkaiiii/gg-ai/dist/index.js
+@@ -3355,24 +3355,22 @@
+     if (type === "error") {
+       const nested = event.error ?? void 0;
+       const message = nested?.message ?? event.message ?? `${ctx.label} stream emitted an error chunk without a message.`;
+-      const code = nested?.code ?? nested?.type ?? event.code ?? "server_error";
++      const code = nested?.code ?? nested?.type ?? event.code ?? (ctx.responseFailure ? void 0 : "server_error");
+       const requestId = extractRequestIdFromMessage(message) ?? event.request_id;
+-      const usageLimit = ctx.errorChunk?.(nested ?? event, requestId);
+-      if (usageLimit) throw usageLimit;
+-      throw new ProviderError(ctx.provider, message, {
++      const failure = ctx.errorChunk?.(nested ?? event, requestId) ?? new ProviderError(ctx.provider, message, {
+         ...requestId != null ? { requestId } : {},
+         ...code === "server_error" ? { statusCode: 500 } : {}
+       });
++      throw ctx.responseFailure?.(failure, nested ?? event, code) ?? failure;
+     }
+     if (type === "response.failed") {
+       const nested = event.error ?? event.response?.error;
+       const message = nested?.message ?? `${ctx.label} response failed.`;
+       const requestId = extractRequestIdFromMessage(message) ?? event.request_id;
+-      const usageLimit = nested ? ctx.errorChunk?.(nested, requestId) : null;
+-      if (usageLimit) throw usageLimit;
+-      throw new ProviderError(ctx.provider, message, {
++      const failure = (nested ? ctx.errorChunk?.(nested, requestId) : null) ?? new ProviderError(ctx.provider, message, {
+         ...requestId != null ? { requestId } : {}
+       });
++      throw ctx.responseFailure?.(failure, nested) ?? failure;
+     }
+     if (type === "response.output_text.delta") {
+       const delta = event.delta;
+@@ -3570,23 +3568,19 @@
+     }
+   }
+   if (!terminal) {
+-    throw new ProviderError(
+-      ctx.provider,
+-      "Stream ended before completion (no response.completed).",
+-      {
+-        statusCode: 504
+-      }
+-    );
++    const failure = new ProviderError(ctx.provider, "Stream ended before completion (no response.completed).", { statusCode: 504 });
++    throw ctx.responseFailure?.(failure, { code: "response_eof" }) ?? failure;
+   }
+   const droppedToolCalls = [...toolCalls.keys()].filter((id) => !finishedToolCalls.has(id)).length;
+   if (terminal.status === "completed") {
+     for (const [id, tc] of toolCalls) {
+       if (!finishedToolCalls.has(id)) {
+-        throw new ProviderError(
++        const failure = new ProviderError(
+           ctx.provider,
+           `${ctx.label} reply completed with an unfinished tool call: ${tc.name} (${id}).`,
+           { statusCode: 502 }
+         );
++        throw ctx.responseFailure?.(failure, { code: "incomplete_tool_call" }) ?? failure;
+       }
+     }
+   } else {
+@@ -3792,6 +3786,41 @@
+ }
+ function isChatGPTPlanRoute(options) {
+   return Boolean(options.accountId);
++}
++// Keep HTTP status and the allowlisted streaming reason distinct. Neither error messages nor
++// request IDs belong in the retry metadata surfaced by the agent.
++function openAIResponseFailure(error, details, source, status, retryAfterMs, fallbackCode) {
++  const codes = [details?.code, details?.type, fallbackCode];
++  let reason = null;
++  const terminalCode = codes.find((code) => ["insufficient_quota", "billing_hard_limit_reached", "usage_limit_reached", "subscription_sharing_usage_limit_exceeded", "subscription_sharing_usage_unavailable", "subscription_sharing_user_not_eligible", "subscription_sharing_invalid_user", "invalid_api_key", "authentication_error", "invalid_request_error", "model_not_found", "context_length_exceeded", "incomplete_tool_call"].includes(code));
++  if (terminalCode) {
++    // A quota, billing, auth, model or request error needs an explicit user action.
++  } else if (source === "http") {
++    if (status === 429) reason = "rate_limit";
++    else if (status === 529) reason = "overloaded";
++    else if ([500, 502, 503, 504, 507, 520, 521, 522, 523, 524].includes(status)) reason = "provider_error";
++  } else if (codes.some((code) => ["engine_overloaded", "overloaded_error", "server_overloaded"].includes(code))) {
++    reason = "overloaded";
++  } else if (codes.some((code) => ["rate_limit_exceeded", "rate_limit_error", "too_many_requests"].includes(code))) {
++    reason = "rate_limit";
++  } else if (codes.some((code) => ["server_error", "internal_server_error", "service_unavailable", "response_eof"].includes(code))) {
++    reason = "provider_error";
++  }
++  const category = terminalCode ?? reason;
++  const safe = new ProviderError("openai", `OpenAI Responses ${source} ${status}${category ? ` (${category})` : ""}`, {
++    statusCode: error.statusCode
++  });
++  safe.openAIResponsesFailure = { source, status, reason,
++    ...(terminalCode ? { code: terminalCode } : {}),
++    ...(retryAfterMs === void 0 ? {} : { retryAfterMs })
++  };
++  return safe;
++}
++function openAIRetryAfterMs(header) {
++  if (!header) return void 0;
++  const delay = /^\d+$/.test(header) ? Number(header) * 1e3
++    : /^[A-Za-z]{3}, /.test(header) ? Date.parse(header) - Date.now() : NaN;
++  if (delay >= 0) return Math.min(delay, 3e4);
+ }
+ function toResponsesToolChoice(choice, tools) {
+   const resolved = choice ?? "auto";
+@@ -3888,12 +3917,13 @@
+     body: json,
+     signal: options.signal
+   });
++  const retryAfterMs = openAIRetryAfterMs(response.headers.get("retry-after")?.trim());
+   if (!response.ok) {
+     const text = await response.text().catch(() => "");
+     const parsed = parseErrorBody(text, response.status);
+     const message = parsed.message ?? `OpenAI returned HTTP ${response.status}.`;
+     const requestId = parsed.requestId ?? readHeader(response.headers, "x-request-id", "openai-request-id", "x-oai-request-id");
+-    if (!retriedWithoutReasoning && !options.signal?.aborted && response.status === 400 && (parsed.errorObj?.code === "invalid_encrypted_content" || /encrypted content.*could not be (?:verified|decrypted|parsed)/i.test(message)) && options.messages.some(
++    if (!retriedWithoutReasoning && !options.signal?.aborted && response.status === 400 && parsed.errorObj?.code === "invalid_encrypted_content" && options.messages.some(
+       (msg) => msg.role === "assistant" && Array.isArray(msg.content) && msg.content.some((part) => part.type === "raw" && isEncryptedReasoning(part.data))
+     )) {
+       providerDiag("openai_responses_retry_without_encrypted_reasoning", {
+@@ -3917,17 +3947,18 @@
+         message,
+         options.model
+       );
+-      if (planError) throw planError;
++      if (planError) throw openAIResponseFailure(planError, parsed.errorObj, "http", response.status, retryAfterMs);
+     }
+     let hint;
+     if (response.status === 404 && text.includes("does not exist")) {
+       hint = plan ? "This model isn't available on your ChatGPT plan. Choose another model using the model selector." : "This model isn't available to your OpenAI API key. Choose another model using the model selector.";
+     }
+-    throw new ProviderError("openai", message, {
++    const failure = new ProviderError("openai", message, {
+       statusCode: response.status,
+       ...requestId ? { requestId } : {},
+       ...hint ? { hint } : {}
+     });
++    throw openAIResponseFailure(failure, parsed.errorObj, "http", response.status, retryAfterMs);
+   }
+   if (!response.body) {
+     throw new ProviderError("openai", "No response body from OpenAI");
+@@ -3937,7 +3968,8 @@
+     label: "OpenAI",
+     diagPrefix: "openai_responses",
+     thinking: !!options.thinking,
+-    errorChunk: (errorObj, requestId) => plan ? chatGPTPlanError(errorObj, void 0, requestId, void 0, options.model) : null
++    errorChunk: (errorObj, requestId) => plan ? chatGPTPlanError(errorObj, void 0, requestId, void 0, options.model) : null,
++    responseFailure: (error, details, code) => openAIResponseFailure(error, details, "stream", response.status, retryAfterMs, code)
+   });
+ }
+ async function* parseSSE(body) {
+@@ -5355,7 +5387,7 @@
+ });
+ providerRegistry.register("openai", {
+   stream: (options) => {
+-    if (options.accountId || isOpenAIHost(options.baseUrl)) {
++    if (usesOpenAIResponses("openai", options.accountId, options.baseUrl)) {
+       return streamOpenAIResponses(options);
+     }
+     return streamOpenAI(options);
+@@ -5517,6 +5549,9 @@
+     }
+   )
+ });
++function usesOpenAIResponses(provider, accountId, baseUrl) {
++  return provider === "openai" && (Boolean(accountId) || isOpenAIHost(baseUrl));
++}
+ function isOpenAIHost(baseUrl) {
+   if (!baseUrl) return true;
+   try {
+@@ -6315,6 +6350,7 @@
+   formatErrorForDisplay,
+   hasLoneSurrogate,
+   isHardBillingMessage,
++  usesOpenAIResponses,
+   isUsageLimitError,
+   isValidToolCallName,
+   localBearerKey,
+diff --git a/node_modules/@kenkaiiii/gg-ai/dist/index.cjs b/node_modules/@kenkaiiii/gg-ai/dist/index.cjs
+--- a/node_modules/@kenkaiiii/gg-ai/dist/index.cjs
++++ b/node_modules/@kenkaiiii/gg-ai/dist/index.cjs
+@@ -53,6 +53,7 @@
+   formatErrorForDisplay: () => formatErrorForDisplay,
+   hasLoneSurrogate: () => hasLoneSurrogate,
+   isHardBillingMessage: () => isHardBillingMessage,
++  usesOpenAIResponses: () => usesOpenAIResponses,
+   isUsageLimitError: () => isUsageLimitError,
+   isValidToolCallName: () => isValidToolCallName,
+   localBearerKey: () => localBearerKey,
+@@ -3445,24 +3446,22 @@
+     if (type === "error") {
+       const nested = event.error ?? void 0;
+       const message = nested?.message ?? event.message ?? `${ctx.label} stream emitted an error chunk without a message.`;
+-      const code = nested?.code ?? nested?.type ?? event.code ?? "server_error";
++      const code = nested?.code ?? nested?.type ?? event.code ?? (ctx.responseFailure ? void 0 : "server_error");
+       const requestId = extractRequestIdFromMessage(message) ?? event.request_id;
+-      const usageLimit = ctx.errorChunk?.(nested ?? event, requestId);
+-      if (usageLimit) throw usageLimit;
+-      throw new ProviderError(ctx.provider, message, {
++      const failure = ctx.errorChunk?.(nested ?? event, requestId) ?? new ProviderError(ctx.provider, message, {
+         ...requestId != null ? { requestId } : {},
+         ...code === "server_error" ? { statusCode: 500 } : {}
+       });
++      throw ctx.responseFailure?.(failure, nested ?? event, code) ?? failure;
+     }
+     if (type === "response.failed") {
+       const nested = event.error ?? event.response?.error;
+       const message = nested?.message ?? `${ctx.label} response failed.`;
+       const requestId = extractRequestIdFromMessage(message) ?? event.request_id;
+-      const usageLimit = nested ? ctx.errorChunk?.(nested, requestId) : null;
+-      if (usageLimit) throw usageLimit;
+-      throw new ProviderError(ctx.provider, message, {
++      const failure = (nested ? ctx.errorChunk?.(nested, requestId) : null) ?? new ProviderError(ctx.provider, message, {
+         ...requestId != null ? { requestId } : {}
+       });
++      throw ctx.responseFailure?.(failure, nested) ?? failure;
+     }
+     if (type === "response.output_text.delta") {
+       const delta = event.delta;
+@@ -3660,23 +3659,19 @@
+     }
+   }
+   if (!terminal) {
+-    throw new ProviderError(
+-      ctx.provider,
+-      "Stream ended before completion (no response.completed).",
+-      {
+-        statusCode: 504
+-      }
+-    );
++    const failure = new ProviderError(ctx.provider, "Stream ended before completion (no response.completed).", { statusCode: 504 });
++    throw ctx.responseFailure?.(failure, { code: "response_eof" }) ?? failure;
+   }
+   const droppedToolCalls = [...toolCalls.keys()].filter((id) => !finishedToolCalls.has(id)).length;
+   if (terminal.status === "completed") {
+     for (const [id, tc] of toolCalls) {
+       if (!finishedToolCalls.has(id)) {
+-        throw new ProviderError(
++        const failure = new ProviderError(
+           ctx.provider,
+           `${ctx.label} reply completed with an unfinished tool call: ${tc.name} (${id}).`,
+           { statusCode: 502 }
+         );
++        throw ctx.responseFailure?.(failure, { code: "incomplete_tool_call" }) ?? failure;
+       }
+     }
+   } else {
+@@ -3882,6 +3877,41 @@
+ }
+ function isChatGPTPlanRoute(options) {
+   return Boolean(options.accountId);
++}
++// Keep HTTP status and the allowlisted streaming reason distinct. Neither error messages nor
++// request IDs belong in the retry metadata surfaced by the agent.
++function openAIResponseFailure(error, details, source, status, retryAfterMs, fallbackCode) {
++  const codes = [details?.code, details?.type, fallbackCode];
++  let reason = null;
++  const terminalCode = codes.find((code) => ["insufficient_quota", "billing_hard_limit_reached", "usage_limit_reached", "subscription_sharing_usage_limit_exceeded", "subscription_sharing_usage_unavailable", "subscription_sharing_user_not_eligible", "subscription_sharing_invalid_user", "invalid_api_key", "authentication_error", "invalid_request_error", "model_not_found", "context_length_exceeded", "incomplete_tool_call"].includes(code));
++  if (terminalCode) {
++    // A quota, billing, auth, model or request error needs an explicit user action.
++  } else if (source === "http") {
++    if (status === 429) reason = "rate_limit";
++    else if (status === 529) reason = "overloaded";
++    else if ([500, 502, 503, 504, 507, 520, 521, 522, 523, 524].includes(status)) reason = "provider_error";
++  } else if (codes.some((code) => ["engine_overloaded", "overloaded_error", "server_overloaded"].includes(code))) {
++    reason = "overloaded";
++  } else if (codes.some((code) => ["rate_limit_exceeded", "rate_limit_error", "too_many_requests"].includes(code))) {
++    reason = "rate_limit";
++  } else if (codes.some((code) => ["server_error", "internal_server_error", "service_unavailable", "response_eof"].includes(code))) {
++    reason = "provider_error";
++  }
++  const category = terminalCode ?? reason;
++  const safe = new ProviderError("openai", `OpenAI Responses ${source} ${status}${category ? ` (${category})` : ""}`, {
++    statusCode: error.statusCode
++  });
++  safe.openAIResponsesFailure = { source, status, reason,
++    ...(terminalCode ? { code: terminalCode } : {}),
++    ...(retryAfterMs === void 0 ? {} : { retryAfterMs })
++  };
++  return safe;
++}
++function openAIRetryAfterMs(header) {
++  if (!header) return void 0;
++  const delay = /^\d+$/.test(header) ? Number(header) * 1e3
++    : /^[A-Za-z]{3}, /.test(header) ? Date.parse(header) - Date.now() : NaN;
++  if (delay >= 0) return Math.min(delay, 3e4);
+ }
+ function toResponsesToolChoice(choice, tools) {
+   const resolved = choice ?? "auto";
+@@ -3978,12 +4008,13 @@
+     body: json,
+     signal: options.signal
+   });
++  const retryAfterMs = openAIRetryAfterMs(response.headers.get("retry-after")?.trim());
+   if (!response.ok) {
+     const text = await response.text().catch(() => "");
+     const parsed = parseErrorBody(text, response.status);
+     const message = parsed.message ?? `OpenAI returned HTTP ${response.status}.`;
+     const requestId = parsed.requestId ?? readHeader(response.headers, "x-request-id", "openai-request-id", "x-oai-request-id");
+-    if (!retriedWithoutReasoning && !options.signal?.aborted && response.status === 400 && (parsed.errorObj?.code === "invalid_encrypted_content" || /encrypted content.*could not be (?:verified|decrypted|parsed)/i.test(message)) && options.messages.some(
++    if (!retriedWithoutReasoning && !options.signal?.aborted && response.status === 400 && parsed.errorObj?.code === "invalid_encrypted_content" && options.messages.some(
+       (msg) => msg.role === "assistant" && Array.isArray(msg.content) && msg.content.some((part) => part.type === "raw" && isEncryptedReasoning(part.data))
+     )) {
+       providerDiag("openai_responses_retry_without_encrypted_reasoning", {
+@@ -4007,17 +4038,18 @@
+         message,
+         options.model
+       );
+-      if (planError) throw planError;
++      if (planError) throw openAIResponseFailure(planError, parsed.errorObj, "http", response.status, retryAfterMs);
+     }
+     let hint;
+     if (response.status === 404 && text.includes("does not exist")) {
+       hint = plan ? "This model isn't available on your ChatGPT plan. Choose another model using the model selector." : "This model isn't available to your OpenAI API key. Choose another model using the model selector.";
+     }
+-    throw new ProviderError("openai", message, {
++    const failure = new ProviderError("openai", message, {
+       statusCode: response.status,
+       ...requestId ? { requestId } : {},
+       ...hint ? { hint } : {}
+     });
++    throw openAIResponseFailure(failure, parsed.errorObj, "http", response.status, retryAfterMs);
+   }
+   if (!response.body) {
+     throw new ProviderError("openai", "No response body from OpenAI");
+@@ -4027,7 +4059,8 @@
+     label: "OpenAI",
+     diagPrefix: "openai_responses",
+     thinking: !!options.thinking,
+-    errorChunk: (errorObj, requestId) => plan ? chatGPTPlanError(errorObj, void 0, requestId, void 0, options.model) : null
++    errorChunk: (errorObj, requestId) => plan ? chatGPTPlanError(errorObj, void 0, requestId, void 0, options.model) : null,
++    responseFailure: (error, details, code) => openAIResponseFailure(error, details, "stream", response.status, retryAfterMs, code)
+   });
+ }
+ async function* parseSSE(body) {
+@@ -5445,7 +5478,7 @@
+ });
+ providerRegistry.register("openai", {
+   stream: (options) => {
+-    if (options.accountId || isOpenAIHost(options.baseUrl)) {
++    if (usesOpenAIResponses("openai", options.accountId, options.baseUrl)) {
+       return streamOpenAIResponses(options);
+     }
+     return streamOpenAI(options);
+@@ -5607,6 +5640,9 @@
+     }
+   )
+ });
++function usesOpenAIResponses(provider, accountId, baseUrl) {
++  return provider === "openai" && (Boolean(accountId) || isOpenAIHost(baseUrl));
++}
+ function isOpenAIHost(baseUrl) {
+   if (!baseUrl) return true;
+   try {
