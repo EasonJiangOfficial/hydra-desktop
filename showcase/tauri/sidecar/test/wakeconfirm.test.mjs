@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import * as powerModule from '../power.mjs';
-import { addOnTo, askForTake, bindAskForTake, createVoiceApprovalScope } from '../voiceturn.mjs';
+import { addOnTo, askForTake, bindAskForTake, createVoiceApprovalScope, isStandaloneApprovalAnswer } from '../voiceturn.mjs';
 import { createChatVoice } from '../chatvoice.mjs';
 
 function fakeClock() {
@@ -116,7 +116,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
       if (wakeCueDelay && message.type === 'cue' && message.name === 'wake') clock.advance(wakeCueDelay);
     },
     onSpoken: (words) => { power.talked(); spoken.push(words); },
-    addOnTo, askForTake, bindAskForTake, turnWords: 'previous request', turnIntent: 'previous request', requestPair: null,
+    addOnTo, askForTake, bindAskForTake, isStandaloneApprovalAnswer, turnWords: 'previous request', turnIntent: 'previous request', requestPair: null,
     agent: { addInput: (value) => { additions.push(value); return true; } },
     enqueue: (value) => { requests.push(value); }, takeSnap: () => null,
     asksAsleep: noop, interruptQuietly: noop, nativeNow: noop, ui: noop, menu: noop, pushWeb: noop, refreshHydraTools: noop,
@@ -320,9 +320,9 @@ test('an embedded Chat take returns text only to that Chat and never answers a n
   assert.equal(r.state.yesNoOpen.get('native-approval'), nativeApproval);
 });
 
-test('a native named or tap take cannot approve a successor, even with identical timestamps and id', () => {
+test('a native named or tap take drops unbound approval words before routing them to the model', () => {
   for (const via of ['barge_name', 'orb']) {
-    for (const change of ['none-at-start', 'successor', 'no-change']) {
+    for (const change of ['absent', 'none-at-start', 'successor', 'resolved-before-final', 'successor-before-final', 'no-change', 'ordinary-command']) {
       const r = sidecar({ busy: true, realSpoken: true, mac: true });
       r.power.wake('phrase');
       r.power.talked();
@@ -333,20 +333,52 @@ test('a native named or tap take cannot approve a successor, even with identical
           answer: (value) => { answers.push([name, value]); } },
         to() {},
       });
-      if (change !== 'none-at-start') r.state.yesNoOpen.set('id', approval('prior'));
-      r.state.voiceApproval.update(bindAskForTake(r.state.yesNoOpen, r.clock.now()));
+      if (!['absent', 'none-at-start'].includes(change)) r.state.yesNoOpen.set('id', approval('prior'));
+      const sync = () => r.state.voiceApproval.update(bindAskForTake(r.state.yesNoOpen, r.clock.now()));
+      sync();
       const nativeApproval = r.sent.findLast(({ nativeApproval }) => nativeApproval)?.nativeApproval;
-      if (change !== 'no-change') {
+      if (['none-at-start', 'successor', 'ordinary-command'].includes(change)) {
         r.state.yesNoOpen.set('id', approval('successor'));
-        r.state.voiceApproval.update(bindAskForTake(r.state.yesNoOpen, r.clock.now()));
+        sync();
       }
-      // Replayed delayed recognizer notification after the visible approval changed, even at the same time.
+      // A delayed notification can arrive after an entirely different approval with the same timestamp and ID.
       r.onVoice({ type: 'voice_take_started', take: 'bound-take', nativeApproval, capturedAt: 777 });
       r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via, take: 'bound-take', playback: 'spoken' });
-      r.onVoice({ type: 'voice', text: 'yes', take: 'bound-take' });
-      assert.deepEqual(answers, change === 'no-change' ? [['prior', 'yes']] : []);
+      if (change === 'resolved-before-final') { r.state.yesNoOpen.clear(); sync(); }
+      if (change === 'successor-before-final') { r.state.yesNoOpen.set('id', approval('successor')); sync(); }
+      const command = 'Yes, list all.';
+      r.onVoice({ type: 'voice', text: change === 'ordinary-command' ? command : 'yes', take: 'bound-take' });
+      const caseName = via + ' ' + change;
+      assert.deepEqual(answers, change === 'no-change' ? [['prior', 'yes']] : [], caseName);
+      assert.equal(r.additions.length, change === 'ordinary-command' ? 1 : 0, caseName);
+      if (change === 'ordinary-command') assert.ok(r.additions[0].endsWith(command), caseName);
+      assert.deepEqual(r.requests, [], caseName);
+      assert.equal(r.state.busy, true, caseName);
+      assert.equal(r.power.asleep, false, caseName);
     }
   }
+});
+
+test('unbound No does not create a new request after the old native turn ended', () => {
+  const r = sidecar({ realSpoken: true, mac: true });
+  r.power.wake('phrase');
+  r.power.talked();
+  r.state.speech.playbackId = 'spoken';
+  r.onVoice({ type: 'voice_take_started', take: 'named-take' });
+  r.onVoice({ type: 'voice_state', state: 'listening', via: 'barge_name', take: 'named-take', playback: 'spoken' });
+  r.onVoice({ type: 'voice', text: 'No, thanks.', take: 'named-take' });
+  assert.deepEqual(r.requests, []);
+  assert.equal(r.power.asleep, false);
+});
+
+test('without an interruption or approval, native follow-up listening still accepts a conversational yes', () => {
+  const r = sidecar({ realSpoken: true, mac: true });
+  r.power.wake('phrase');
+  r.power.talked();
+  r.onVoice({ type: 'voice_take_started', take: 'follow-up' });
+  r.onVoice({ type: 'voice_state', state: 'listening', via: 'listen', take: 'follow-up' });
+  r.onVoice({ type: 'voice', text: 'Yes.', take: 'follow-up' });
+  assert.deepEqual(r.requests, ['Yes.']);
 });
 
 test('a late named event from the retired helper cannot cut or reopen listening under Deafen', () => {

@@ -224,6 +224,15 @@ export function spokenAnswer(text, question = '') {
   const no = w.some((x) => NO_STRONG.has(x)) && fits(NO_WORDS);
   return yes && !no ? 'yes' : no && !yes ? 'no' : null;
 }
+const APPROVAL_ONLY = new Set(['approve', 'approved', 'confirm', 'decline', 'declined', 'do not']);
+
+/** A standalone answer without an action to perform. A yes/no lead-in to a command remains a request. */
+export function isStandaloneApprovalAnswer(text) {
+  const words = wordsOf(String(text ?? '').normalize('NFKC'));
+  const phrase = words.join(' ');
+  if (APPROVAL_ONLY.has(phrase) || YES_PHRASES.has(phrase)) return true;
+  return !ACK.has(phrase) && !words.some((word) => VERB_WORDS.has(word)) && spokenAnswer(phrase) !== null;
+}
 const short = (q) => String(q ?? '').trim().replace(/\bhttps?:\/\//g, '').replace(/\/(?=[?\s]|$)/g, '');
 const TARGET_WORDS = { '_': 'underscore', '#': 'hash', '*': 'asterisk', '`': 'backtick', '[': 'left bracket', ']': 'right bracket', '>': 'greater than', '<': 'less than' };
 const sayTarget = (text) => text.replace(/[_#*`\[\]<>]/g, (mark) => ` ${TARGET_WORDS[mark]} `).replace(/ +/g, ' ').trim();

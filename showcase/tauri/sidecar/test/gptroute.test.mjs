@@ -55,6 +55,7 @@ const outside = new Proxy(function () {}, {
 function sidekick(stubs) {
   stubs.chatVoice ??= null;
   stubs.namedInterruptedVoices ??= new WeakSet();
+  stubs.isStandaloneApprovalAnswer ??= voiceTurn.isStandaloneApprovalAnswer;
   const scope = new Proxy(stubs, {
     has: (_, key) => typeof key === 'string' && (key in stubs || !(key in globalThis)),
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,

@@ -56,7 +56,7 @@ import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
 import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain, stripNote, tourBeats, goalFrom, showcaseBeats } from './intro.mjs';
 import { createNoteSync } from './notesync.mjs';
-import { ASK_DEADLINE_MS, addOnTo, afterHeld, askForTake, bindAskForTake, createSpokenTrack, createVoiceApprovalScope, endNote, noteToolFailure, overReply, ownTurn, pcmSecs, pendingWanted, phaseOf, retryGate, retryText, runStart, startProgress, startupCue, tagRun, trackAsk, unansweredNote, wakeActions, whileBusy } from './voiceturn.mjs';
+import { ASK_DEADLINE_MS, addOnTo, afterHeld, askForTake, bindAskForTake, createSpokenTrack, createVoiceApprovalScope, endNote, isStandaloneApprovalAnswer, noteToolFailure, overReply, ownTurn, pcmSecs, pendingWanted, phaseOf, retryGate, retryText, runStart, startProgress, startupCue, tagRun, trackAsk, unansweredNote, wakeActions, whileBusy } from './voiceturn.mjs';
 import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, keepListening, listenWait } from './speech.mjs';
 import { FILLERS, createSpeaker, voiceProblemText, voiceWhy } from './speaker.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
@@ -3427,7 +3427,7 @@ function onVoice(m) {
     if (takeID !== null && voicePairing?.takeID === takeID) return;
     const capturedAt = Date.now();
     voicePairing = { takeID, onboarding: !!m.onboarding, pairBinding: notePairing(), pairingSignal: pairingLife.signal, finalized: false,
-      voiceEpoch: voiceTakeEpoch, capturedAt, nativeApproval: m.nativeApproval,
+      voiceEpoch: voiceTakeEpoch, capturedAt, nativeApproval: m.nativeApproval, hadApproval: yesNoOpen.size > 0,
       approval: MAC ? null : bindAskForTake(yesNoOpen, capturedAt) };
     if (m.type === 'voice_take_started') return;
   }
@@ -3441,6 +3441,7 @@ function onVoice(m) {
     return;
   }
   if (listening && take && !m.onboarding) {
+    take.via ??= m.via;
     const claim = chatVoice?.claim(m);
     if (claim !== undefined) { take.chatSpeech = claim; take.namedInterrupted = true; }
     if (claim === false) send({ type: 'chat_listen_cancel', take: takeID });
@@ -4007,18 +4008,22 @@ async function areaSnap() {
 }
 let snapping = false;
 // Words said while ⌃⌥ was held, maybe with an area marked by drawing on the screen at the same time.
-async function onSpoken(text, area, { pairBinding = notePairing(), pairingSignal = pairingLife.signal, voiceEpoch = voiceTakeEpoch, capturedAt, nativeApproval, approval = null } = {}) {
+async function onSpoken(text, area, { pairBinding = notePairing(), pairingSignal = pairingLife.signal, voiceEpoch = voiceTakeEpoch, capturedAt, via, nativeApproval, hadApproval, approval = null } = {}) {
   const current = () => voiceEpoch === voiceTakeEpoch && voiceInputEnabled();
   if (!current()) return discardVoiceArea(area);
   // The sleep word in a take: Hydra sleeps at once, and the words never reach the model. While a turn runs only its exact
   // words count (C5); what was heard is logged.
   if (heardSleepWord(text, sleepWordNow(), { strict: busy })) { logLine('sleep_word', { heard: text.slice(0, 120), strict: busy }); power.sleep('sleep_word'); return; }
-  power.talked();
-  hush(false);
-  // A yes/no Hydra said aloud: a clear yes or no answers it (C3); anything else is words for the turn.
-  // Only from a take that started after the question was shown (askForTake).
+  // A standalone approval answer from a stale or unbound native take must not become a model instruction.
   const binding = MAC ? voiceApproval.read(nativeApproval) : approval;
   const asked = askForTake(yesNoOpen, { text, takeAt: MAC ? Number.MAX_SAFE_INTEGER : capturedAt, binding });
+  const couldAnswerApproval = hadApproval || nativeApproval || yesNoOpen.size > 0 || ['barge_name', 'barge', 'orb'].includes(via);
+  if (MAC && !asked && couldAnswerApproval && isStandaloneApprovalAnswer(text)) {
+    addOnTake = false;
+    return discardVoiceArea(area);
+  }
+  power.talked();
+  hush(false);
   if (asked) { const { id, w, said } = asked; addOnTake = false; w.to({ kind: 'cancel_ask', id }); w.a.answer(said === 'yes' ? 'yes' : null, 'voice'); return; }
   if (addOnTake) { addOnTake = false; if (addOn(text, pairBinding)) return; }
   if (!area?.file) return enqueue(text, { interrupt: true, image: takeSnap(pairBinding), byVoice: true, pairBinding, pairingSignal });
