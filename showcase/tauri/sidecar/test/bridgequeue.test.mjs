@@ -70,6 +70,19 @@ assert.equal(new Set(calls.map((c) => c.id)).size, 5, 'ids are unique');
 assert.equal(calls[0].q.get('on'), '1');
 assert.equal(calls[4].q.get('code'), 'AB12-CD34');
 
+// Reloading the page requests the same device settings again; opening Chat doesn't make a second request.
+for (let i = 0; i < 2; i++) {
+  const p = page();
+  const states = [];
+  p.bridge.subscribe((s) => states.push(s));
+  assert.equal(parse(p.navs[0][0]).cmd, 'voice-state');
+  p.win.__hydraDesktopPush({ ack: Number(parse(p.navs[0][0]).id) });
+  p.win.__hydraDesktopPush({ deafened: true });
+  assert.equal(states.at(-1).deafened, true);
+  p.bridge.subscribe(() => {});
+  assert.equal(p.navs.length, 1);
+}
+
 // No ack (the app missed it): the next goes after 500 ms anyway.
 {
   const p = page();

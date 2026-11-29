@@ -67,15 +67,15 @@ function piece(from, to, names, st) {
   assert.ok(a >= 0 && b > a, `sidekick.mjs has ${from}`);
   return new Function('st', `with (st) { ${side.slice(a, b)}; return { ${names.join(', ')} }; }`)(st);
 }
-// The ask machinery of sidekick.mjs on a fake clock: askPlayed, askArm, askTakeEnd, asksAsleep, and setPaused.
+// The ask machinery of sidekick.mjs on a fake clock: askPlayed, askArm, askTakeEnd, asksAsleep, and the player hold.
 function askRig({ paused = false } = {}) {
   const c = fakeClock(), sent = [];
   let marks = 0;
   const V = { id: 's1', progress: () => `s1q${++marks}` };
-  const st = { power: { asleep: false }, voicePaused: paused, yesNoOpen: new Map(), turnVoice: V, voiceBusy: false, askTake: null, send: (m) => sent.push(m),
+  const st = { power: { asleep: false }, hushed: paused, voiceInputEnabled: () => true, yesNoOpen: new Map(), turnVoice: V, voiceBusy: false, askTake: null, send: (m) => sent.push(m),
     nativeSpeech: () => {}, pushWeb: () => {}, Date: { now: c.now }, setTimeout: (f, ms) => c.setTimer(f, ms), clearTimeout: (h) => h && c.clearTimer(h) };
   Object.assign(st, piece('function askPlayed(mark) {', 'function showAsk(', ['askPlayed', 'askArm', 'askTakeEnd', 'asksAsleep'], st));
-  Object.assign(st, piece('function setPaused(on) {', "// Hydra's voice on the Mac plays", ['setPaused'], st));
+  Object.assign(st, piece('function hush(on) {', 'function addOn(', ['hush'], st));
   const ask = (id, question = 'Can I quit Safari?') => {
     const shown = [];
     const w = { voice: V, to: (m) => shown.push(m), shown };
@@ -170,8 +170,8 @@ function askRig({ paused = false } = {}) {
   assert.equal(fout.at(-1).end, true, 'the reply ends after its last socket');
 }
 
-// ---- 3. The owner's own pause holds the player, so a question still to play reports nothing (no take, no spoken
-// answer) until it has played; setPaused only passes the pause on.
+// ---- 3. Barge-in holds the player, so a question still to play reports nothing (no take, no spoken
+// answer) until it has played; hush forwards the temporary hold.
 {
   const r = askRig({ paused: true });
   const w = r.ask('a1');
@@ -179,7 +179,7 @@ function askRig({ paused = false } = {}) {
   assert.deepEqual(r.types(), [], 'paused: no take');
   assert.equal(w.a.heardAt, null);
   assert.equal(askForTake(r.st.yesNoOpen, { text: 'yes', takeAt: 3300 }), null, 'paused: no word answers it');
-  r.st.setPaused(false);
+  r.st.hush(false);
   r.c.advance(5000);
   assert.deepEqual(r.types(), [], 'unpaused: still not before it played');
   r.st.askPlayed(w.a.mark); r.c.advance(400);

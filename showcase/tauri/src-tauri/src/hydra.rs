@@ -133,12 +133,16 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
     };
     match url.host_str().unwrap_or("") {
         // Version 3: the web card's buttons drive the Mac's voice.
-        "stop" => Some(BridgeAct::Sidecar(json!({ "type": "menu", "id": "stop", "via": "web" }))),
-        "pause" => Some(BridgeAct::Sidecar(json!({ "type": "bridge_voice", "paused": true }))),
-        "resume" => Some(BridgeAct::Sidecar(json!({ "type": "bridge_voice", "paused": false }))),
+        // An older web window may still send pause. It means Stop. A late Resume does not wake Hydra.
+        "stop" | "pause" => Some(BridgeAct::Sidecar(json!({ "type": "menu", "id": "stop", "via": "web" }))),
         "mute" => match param("on").as_deref() {
             Some("1") => Some(BridgeAct::Sidecar(json!({ "type": "bridge_voice", "muted": true }))),
             Some("0") => Some(BridgeAct::Sidecar(json!({ "type": "bridge_voice", "muted": false }))),
+            _ => None,
+        },
+        "deafen" if url.query_pairs().filter(|(name, _)| name == "on").count() == 1 => match param("on").as_deref() {
+            Some("1") => Some(BridgeAct::Sidecar(json!({ "type": "bridge_voice", "deafened": true }))),
+            Some("0") => Some(BridgeAct::Sidecar(json!({ "type": "bridge_voice", "deafened": false }))),
             _ => None,
         },
         // Version 3: one setup in the Hydra window.
@@ -170,6 +174,7 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
             && url.query_pairs().count() == 2 && id().is_some_and(|n| n > 0) => Some(BridgeAct::OpenDesktopSettings),
         // W5 contract 1: the owner changed the agent settings in this window; the Mac reads them again now.
         "settings" => Some(BridgeAct::Sidecar(json!({ "type": "hydra_settings_changed" }))),
+        "voice-state" => Some(BridgeAct::Sidecar(json!({ "type": "bridge_voice_state" }))),
         "wake" => Some(BridgeAct::Sidecar(json!({ "type": "agent_power", "on": true, "from": "web" }))),
         "sleep" => Some(BridgeAct::Sidecar(json!({ "type": "agent_power", "on": false, "from": "web" }))),
         "chat-start" => Some(BridgeAct::Sidecar(json!({ "type": "local_chat_turn", "id": id().filter(|n| *n > 0)?, "active": true }))),
@@ -209,7 +214,7 @@ pub fn bridge_js(token: &str) -> String {
 const BRIDGE_JS: &str = r#"(() => {
   if (location.origin !== 'https://hydra-olive-one.vercel.app' || window.hydraDesktop || window.top !== window) return;
   const T = '__HYDRA_TOKEN__';
-  let snap = { state: 'Asleep', wake: 'off', micLevel: 0, outputLevel: 0, detached: false, muted: false, paused: false, reply: null, heard: null, ui: null };
+  let snap = { state: 'Asleep', wake: 'off', micLevel: 0, outputLevel: 0, detached: false, muted: false, paused: false, deafened: false, reply: null, heard: null, ui: null };
   let notificationSoundClick = null;
   const hasDesktopSettings = __HYDRA_DESKTOP_SETTINGS__;
   let settingsFocus = null;
@@ -219,6 +224,7 @@ const BRIDGE_JS: &str = r#"(() => {
     if (prior?.isConnected) prior.focus({ preventScroll: true });
   } });
   const subs = new Set(), waiting = new Map();
+  let requestedVoiceState = false;
   // Request ids start at a random point on each page load, so an answer meant for the page before a reload never
   // resolves a call on this one (they stay 9 digits, as the app checks).
   let n = Math.floor(Math.random() * 4e8);
@@ -266,7 +272,12 @@ const BRIDGE_JS: &str = r#"(() => {
     get micLevel() { return snap.micLevel; },
     get outputLevel() { return snap.outputLevel; },
     snapshot: () => ({ ...snap }),
-    subscribe(fn) { subs.add(fn); try { fn({ ...snap }); } catch {} return () => subs.delete(fn); },
+    subscribe(fn) {
+      subs.add(fn);
+      try { fn({ ...snap }); } catch {}
+      if (!requestedVoiceState) { requestedVoiceState = true; call('voice-state'); }
+      return () => subs.delete(fn);
+    },
     wake: () => call('wake'),
     sleep: () => call('sleep'),
     beginChatTurn: () => { const id = ++n; call('chat-start', '', id); return id; },
@@ -278,6 +289,7 @@ const BRIDGE_JS: &str = r#"(() => {
     pause: () => call('pause'),
     resume: () => call('resume'),
     setMuted: (muted) => call('mute', '&on=' + (muted ? 1 : 0)),
+    setDeafened: (deafened) => call('deafen', '&on=' + (deafened ? 1 : 0)),
     setup: () => ask('setup'),
     pair: (code) => ask('pair', '&code=' + encodeURIComponent(String(code))),
     signInClaude: () => ask('claude', '', 600000),
@@ -551,12 +563,16 @@ pub fn clean_push(msg: &Value) -> Option<Value> {
     }
     // Build 4 E4: Hydra woke to a double clap or the key phrase (the web orb plays its wake burst once per `at`).
     if let Some(w) = msg.get("woke") {
+        if w.is_null() { out.insert("woke".into(), Value::Null); }
         if let (Some(at), Some(from)) = (w.get("at").and_then(Value::as_u64), w.get("from").and_then(Value::as_str).filter(|f| ["clap", "phrase"].contains(f))) {
             out.insert("woke".into(), json!({ "at": at, "from": from }));
         }
     }
-    for k in ["detached", "muted", "paused"] {
+    for k in ["detached", "muted", "paused", "deafened"] {
         if let Some(d) = msg.get(k).and_then(Value::as_bool) { out.insert(k.into(), json!(d)); }
+    }
+    if let Some(revision) = msg.get("stopRevision").and_then(Value::as_u64).filter(|n| (1..=9_007_199_254_740_991).contains(n)) {
+        out.insert("stopRevision".into(), json!(revision));
     }
     match msg.get("reply") {
         Some(Value::Null) => { out.insert("reply".into(), Value::Null); }
@@ -846,10 +862,14 @@ mod tests {
         let b = |s: &str| bridge_action(&u(&format!("hydra-desktop://{s}")), t, true);
         let sc = |v: Value| Some(BridgeAct::Sidecar(v));
         assert_eq!(b(&format!("stop?t={t}")), sc(json!({ "type": "menu", "id": "stop", "via": "web" })));
-        assert_eq!(b(&format!("pause?t={t}")), sc(json!({ "type": "bridge_voice", "paused": true })));
-        assert_eq!(b(&format!("resume?t={t}")), sc(json!({ "type": "bridge_voice", "paused": false })));
+        assert_eq!(b(&format!("pause?t={t}")), sc(json!({ "type": "menu", "id": "stop", "via": "web" })));
+        assert_eq!(b(&format!("resume?t={t}")), None);
         assert_eq!(b(&format!("mute?t={t}&on=1")), sc(json!({ "type": "bridge_voice", "muted": true })));
         assert_eq!(b(&format!("mute?t={t}&on=0")), sc(json!({ "type": "bridge_voice", "muted": false })));
+        assert_eq!(b(&format!("deafen?t={t}&on=1")), sc(json!({ "type": "bridge_voice", "deafened": true })));
+        assert_eq!(b(&format!("deafen?t={t}&on=0")), sc(json!({ "type": "bridge_voice", "deafened": false })));
+        assert_eq!(b(&format!("deafen?t={t}&on=0&on=1")), None);
+        assert_eq!(b(&format!("deafen?t={t}&on=true")), None);
         assert_eq!(b(&format!("mute?t={t}&on=yes")), None, "mute needs 1 or 0");
         assert_eq!(b(&format!("setup?t={t}&id=7")), Some(BridgeAct::Setup(7)));
         assert_eq!(b(&format!("setup?t={t}")), None, "a promise call needs its id");
@@ -869,14 +889,14 @@ mod tests {
         assert_eq!(bridge_action(&u(&format!("hydra-desktop://settings?t=guess")), t, true), None);
         assert!(bridge_js(t).contains("refreshSettings: () => call('settings')"));
         // The secret and Hydra's own page, as for every call.
-        for c in ["stop", "pause", "resume", "mute?on=1&", "setup?id=1&", "perm?id=1&kind=mic&", "pair?id=1&code=AB12CD34&", "claude?id=1&", "unpair?id=1&"] {
+        for c in ["stop", "pause", "resume", "mute?on=1&", "deafen?on=1&", "setup?id=1&", "perm?id=1&kind=mic&", "pair?id=1&code=AB12CD34&", "claude?id=1&", "unpair?id=1&"] {
             let (host, q) = c.split_once('?').map(|(h, q)| (h, q.to_owned())).unwrap_or((c, String::new()));
             assert_eq!(bridge_action(&u(&format!("hydra-desktop://{host}?{q}t=guess")), t, true), None, "{c} with a wrong secret");
             assert_eq!(bridge_action(&u(&format!("hydra-desktop://{host}?{q}t={t}")), t, false), None, "{c} from a page that isn't Hydra");
         }
         let js = bridge_js(t);
-        for f in ["stop: () => call('stop')", "pause: () => call('pause')", "resume: () => call('resume')", "setMuted: (muted)", "setup: () => ask('setup')",
-            "pair: (code)", "signInClaude: ()", "requestPermission: (kind)", "unpair: ()", "if (m && m.res)", "muted: false, paused: false, reply: null, heard: null, ui: null",
+        for f in ["stop: () => call('stop')", "pause: () => call('pause')", "resume: () => call('resume')", "setMuted: (muted)", "setDeafened: (deafened)", "setup: () => ask('setup')",
+            "pair: (code)", "signInClaude: ()", "requestPermission: (kind)", "unpair: ()", "if (m && m.res)", "muted: false, paused: false, deafened: false, reply: null, heard: null, ui: null",
             "location.href = url", "'&id=' + id", "if (m.ack === sending) next()", "setTimeout(next, 500)"] {
             assert!(js.contains(f), "the page script has {f}");
         }
@@ -892,6 +912,9 @@ mod tests {
         assert_eq!(p(json!({ "state": "Listening", "wake": "phrase" })), Some(json!({ "state": "Listening", "wake": "phrase" })), "waiting for the key phrase");
         assert_eq!(p(json!({ "state": "Listening", "wake": "clap" })), Some(json!({ "state": "Listening" })), "only phrase or off");
         assert_eq!(p(json!({ "muted": true, "paused": false })), Some(json!({ "muted": true, "paused": false })));
+        assert_eq!(p(json!({ "deafened": true, "woke": null, "stopRevision": 120 })),
+            Some(json!({ "deafened": true, "woke": null, "stopRevision": 120 })));
+        assert_eq!(p(json!({ "deafened": "true", "stopRevision": 0 })), None);
         assert_eq!(p(json!({ "reply": { "id": "r1", "text": "Hello", "final": true, "extra": 1 } })), Some(json!({ "reply": { "id": "r1", "text": "Hello", "final": true } })));
         assert_eq!(p(json!({ "reply": null })), Some(json!({ "reply": null })));
         assert_eq!(p(json!({ "reply": { "text": "no id" } })), None);

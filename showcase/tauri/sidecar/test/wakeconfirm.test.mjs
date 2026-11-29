@@ -70,6 +70,8 @@ test('a late hands-free wake cannot make a tap wake provisional', () => {
 const sidekick = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
 const powerSource = sidekick.match(/^let [^\n]*pendingWake = null,[\s\S]*?^const power = createPower\(\{[\s\S]*?^\}\);/m)[0];
 const voiceSource = sidekick.match(/^const micPick = [^\n]*\n([\s\S]*?^function onVoice\(m\) \{[\s\S]*?^\})/m)[1];
+const voiceInputSource = sidekick.match(/^const voiceInputEnabled = [^\n]+/m)?.[0] ?? '';
+const stopMenu = sidekick.match(/^  else if \(id === 'stop'\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
 const sleepWordSource = sidekick.match(/^const sleepWordNow = [^\n]+/m)[0];
 const voiceConfigSource = sidekick.match(/^let voiceConfigSent = [^\n]*\n[\s\S]*?^const voiceConfig = \(\) => \{[\s\S]*?^\};/m)[0];
 const wakeSource = readFileSync(new URL('../voiceturn.mjs', import.meta.url), 'utf8').match(/^export (function wakeActions\(why\) \{[\s\S]*?^\})/m)[1];
@@ -87,12 +89,17 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0 } = {}) {
     createPower: (options) => powerModule.createPower({ ...options, ...clock }),
     Date: { now: clock.now }, setTimeout: clock.setTimer, clearTimeout: clock.clearTimer,
     config, agentSettings: { current: {} }, servedNow: (field) => Object.hasOwn(state.agentSettings.current, field),
-    VOICE_OK: true, MAC: false, NEEDS_MODEL: false, viewGate: { owner: () => false },
+    VOICE_OK: true, MAC: false, NEEDS_MODEL: false, viewGate: { owner: () => false, stop: noop },
     voiceReady: () => true, phraseListening: () => false, phraseOn: () => false, wakePhraseNow: () => 'Hey Hydra',
     clapTalkOn: () => false, bargeOn: () => false, clapSensitivity: () => 0.5, notchMode: () => 'off',
     busy, queued: 0, voiceBusy: false, voiceHelperUp: true, saidPending: false, emptyTake: false, addOnTake: false,
-    voicePairing: null, voiceResetPending: null, notePairing: () => null, pairingLife: new AbortController(),
+    voicePairing: null, voiceResetPending: null, voiceTakeEpoch: 0, notePairing: () => null, pairingLife: new AbortController(),
     pending: new Map(), yesNoOpen: new Map(), approvalOpen: 0, askTake: null, takeVia: null, cutTake: false, snap: null,
+    clapCalibrating: false, trayClapMeter: false, desktopClapMeter: false, bargeUnavailable: false,
+    autoTurn: null, voiceOnOverlay: false, stopRevision: 0, voiceMuted: false,
+    localChatTurn: null, modelWait: null, controller: null, foldWait: null, barAsk: null, ink: { stop: noop },
+    cancelLocalTurns: noop, endIntro: noop, configToSave: () => config, writeJson: async () => {}, CONFIG_PATH: '',
+    panelNote: noop, randomUUID: () => 'reset-old-process', volumeNow: () => 100, via: 'menu',
     resumedAt: -Infinity, talkHowLong: () => 'Try again', VOICE_ON: () => false,
     whileBusy: ({ busy }) => busy ? 'add_on' : 'new', overReply: () => holdReply ? 'hold' : 'stop',
     afterHeld: () => 'stop', heardTrack: { said: () => '' },
@@ -109,9 +116,11 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0 } = {}) {
     problem: () => ({ text: 'Recognition failed' }),
   };
   const routeSource = `function route(m) { if (false) {}\n${wakeRoutes}\n${cancelRoute}\n}`;
-  const menuSource = `function menuAction(id) { if (false) {}\n${panelWake}\n}`;
-  const { power, onVoice, route, menuAction, voiceConfig } = runInNewContext(
-    `${wakeSource}\n${powerSource}\n${sleepWordSource}\n${voiceConfigSource}\n${voiceSource}\n${routeSource}\n${menuSource}\n({ power, onVoice, route, menuAction, voiceConfig });`, state);
+  const menuSource = `function menuAction(id) { if (false) {}\n${panelWake}\n${stopMenu}\n}`;
+  const { power, onVoice, route, menuAction, voiceConfig, setDeafened, setMuted } = runInNewContext(
+    `${wakeSource}\n${voiceInputSource}\n${powerSource}\n${sleepWordSource}\n${voiceConfigSource}\n${voiceSource}\n${routeSource}\n${menuSource}\n({ power, onVoice, route, menuAction, voiceConfig,
+      setDeafened: typeof setVoiceDeafened === 'function' ? setVoiceDeafened : null,
+      setMuted: typeof setVoiceMuted === 'function' ? setVoiceMuted : null });`, state);
   const voiceState = (state, mode = 'handsfree') => onVoice({
     type: 'voice_state', state, mode: state === 'listening' ? mode : null, ask: state === 'listening' ? false : null,
   });
@@ -129,7 +138,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0 } = {}) {
   };
   power.sleep();
   sent.length = 0;
-  return { clock, power, route, menuAction, voiceConfig, onVoice, voiceState, silentCancel, finishEmpty, finishWords, said, logged, sent, spoken, state, hushed, refreshed };
+  return { clock, power, route, menuAction, voiceConfig, setDeafened, setMuted, onVoice, voiceState, silentCancel, finishEmpty, finishWords, said, logged, sent, spoken, state, hushed, refreshed };
 }
 
 test('voice configuration follows the account sleep word and keeps the Mac fallback', () => {
@@ -140,6 +149,57 @@ test('voice configuration follows the account sleep word and keeps the Mac fallb
   state.agentSettings.current.sleepWord = 'Sleep everywhere';
   voiceConfig();
   assert.equal(sent.findLast((item) => item.type === 'voice_config').sleepWord, 'Sleep everywhere');
+});
+
+test('Deafen prevents voice worker startup even when voice and wake were enabled', () => {
+  const r = sidecar();
+  r.state.config.voiceDeafened = true;
+  r.voiceConfig();
+  assert.equal(r.sent.findLast(({ type }) => type === 'voice_config').enabled, false);
+  r.route({ type: 'agent_power', on: true, from: 'phrase' });
+  assert.equal(r.power.asleep, true);
+  r.route({ type: 'orb_listen', from: 'web' });
+  assert.ok(!r.sent.some(({ type }) => type === 'listen'));
+});
+
+test('Mute keeps voice input; Stop sleeps until a new phrase; Deafen retires the take through rapid off/on', () => {
+  const r = sidecar();
+  r.setMuted(true);
+  r.route({ type: 'agent_power', on: true, from: 'phrase' });
+  assert.equal(r.power.asleep, false);
+  r.voiceState('listening', 'wake');
+  r.menuAction('stop');
+  assert.equal(r.power.asleep, true);
+  const reset = r.sent.findLast(({ pairingReset }) => pairingReset).pairingReset;
+  r.route({ type: 'agent_power', on: true, from: 'phrase' });
+  assert.equal(r.power.asleep, true, 'queued event from the stopped helper');
+  r.onVoice({ type: 'voice_take_reset', reset });
+  r.onVoice({ type: 'voice_ready' });
+  r.route({ type: 'agent_power', on: true, from: 'phrase' });
+  assert.equal(r.power.asleep, false, 'the current worker can wake Hydra');
+
+  r.voiceState('listening', 'wake');
+  r.setDeafened(true);
+  assert.equal(r.sent.findLast(({ type }) => type === 'voice_config').enabled, false);
+  assert.equal(r.state.voiceBusy, false);
+  assert.equal(r.state.voiceMuted, true);
+  r.finishWords('retired voice');
+  assert.deepEqual(r.spoken, []);
+  r.setDeafened(false);
+  assert.equal(r.sent.findLast(({ type }) => type === 'voice_config').enabled, true);
+  r.voiceState('listening', 'wake');
+  r.finishWords('previous helper');
+  assert.deepEqual(r.spoken, [], 'rapid toggle waits for worker retirement');
+  r.onVoice({ type: 'voice_take_reset', reset });
+  r.onVoice({ type: 'voice_ready' });
+  r.voiceState('listening', 'wake');
+  r.finishWords('new helper');
+  assert.deepEqual(r.spoken, ['new helper']);
+
+  r.setDeafened(true);
+  r.state.config.voice = false;
+  r.setDeafened(false);
+  assert.equal(r.sent.findLast(({ type }) => type === 'voice_config').enabled, false, 'undeafen preserves Voice Off');
 });
 
 test('idle releases the take and unhushes before arming a waiting voiced ask', () => {

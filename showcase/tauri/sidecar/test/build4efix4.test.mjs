@@ -89,7 +89,7 @@ function overlayPlayer(c) {
     createBufferSource() { return { connect: noop, stop: noop, start() {} }; }
   }
   const window = { Roamie: {} };
-  vm.runInNewContext(voiceOutJs, { window, AudioContext, Float32Array, Math, Set, setTimeout: (f, ms) => c.setTimer(f, ms), atob: (s) => Buffer.from(s, 'base64').toString('latin1') });
+  vm.runInNewContext(voiceOutJs, { window, AudioContext, Float32Array, Math, Set, setTimeout: (f, ms) => c.setTimer(f, ms), clearTimeout: c.clearTimer, atob: (s) => Buffer.from(s, 'base64').toString('latin1') });
   return window.Roamie.voiceOut;
 }
 const pcmOf = (secs, rate = 44100) => Buffer.alloc(Math.round(secs * rate) * 2).toString('base64');
@@ -100,7 +100,7 @@ const pcmOf = (secs, rate = 44100) => Buffer.alloc(Math.round(secs * rate) * 2).
 // the question's own audio still to come.
 {
   const c = fakeClock(), player = overlayPlayer(c), sent = [];
-  const st = { power: { asleep: false }, yesNoOpen: new Map(), turnVoice: null, voiceBusy: false, askTake: null, send: (m) => sent.push(m),
+  const st = { power: { asleep: false }, voiceInputEnabled: () => true, yesNoOpen: new Map(), turnVoice: null, voiceBusy: false, askTake: null, send: (m) => sent.push(m),
     Date: { now: c.now }, setTimeout: (f, ms) => c.setTimer(f, ms), clearTimeout: (h) => h && c.clearTimer(h) };
   Object.assign(st, piece('function askPlayed(mark) {', 'function showAsk(', ['askPlayed', 'askArm', 'askTakeEnd'], st));
   player.onPlayed = (_id, mark) => st.askPlayed(mark);
@@ -157,6 +157,12 @@ const pcmOf = (secs, rate = 44100) => Buffer.alloc(Math.round(secs * rate) * 2).
   assert.equal(got.length, 2, 'a stopped reply never reports');
   p.setNative(true); p.handle({ id: 's3', rate: 44100, pcm: pcmOf(1) }); p.handle({ id: 's3', mark: 'q4' }); c.advance(5000);
   assert.equal(got.length, 2, 'native: the helper reports, not the overlay');
+  p.setNative(false);
+  assert.deepEqual(got.map((g) => g[1]), ['q1', 'q2', 'q4'], 'the audible overlay completes the shadow mark on handoff');
+  p.setNative(true);
+  p.handle({ id: 's4', rate: 44100, pcm: pcmOf(1) }); p.handle({ id: 's4', mark: 'q5' });
+  p.stop(); p.setNative(false); c.advance(2000);
+  assert.equal(got.length, 3, 'stopped shadow marks are discarded before handoff');
   // The bridge: the mark to the helper, its played back to the sidecar; the overlay's report to the sidecar.
   assert.match(voiceRs, /return Some\(json!\(\{ "cmd": "play_mark", "id": id, "mark": mark \}\)\);/);
   assert.match(voiceRs, /Some\("played"\) => to_sidecar\(app, &json!\(\{ "type": "voice_played"/);
@@ -164,6 +170,7 @@ const pcmOf = (secs, rate = 44100) => Buffer.alloc(Math.round(secs * rate) * 2).
   assert.match(mainSwift, /voice\.out\.onPlayed = \{ emit\(\["type": "played", "id": \$0, "mark": \$1\]\) \}/);
   assert.match(hostJs, /Roamie\.voiceOut\.onPlayed = \(id, mark\) => send\(\{ type: 'voice_played', id, mark \}\);/);
   assert.match(side, /else if \(m\.type === 'voice_played'\) askPlayed\(String\(m\.mark \?\? ''\)\);/);
+  assert.ok(side.indexOf("else if (m.type === 'voice_played')") < side.indexOf("else if (m.type?.startsWith('voice'))"), 'the input gate never swallows playback completion');
 }
 
 // ---- 2. (low, principle 1) Clear yes words win over acknowledgement words; a bare acknowledgement is no answer.

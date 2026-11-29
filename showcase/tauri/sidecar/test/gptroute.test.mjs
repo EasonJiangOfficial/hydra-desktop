@@ -144,7 +144,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
     } },
     relayAsk: new AsyncLocalStorage(), localRequestPair: new AsyncLocalStorage(), connectorTool, connectorGroup, connectorLevel, credentialArgs, credentialTurn, SAFE,
     phoneViewAvailable: () => false, notePairing: () => null, problem: (_where, err) => err.message, aloud: (line) => line,
-    pairingLife: new AbortController(), localTurnLife: new AbortController(), pairingChanges: Promise.resolve(), changingPairing: false, voicePairing: null, voiceResetPending: null,
+    pairingLife: new AbortController(), localTurnLife: new AbortController(), pairingChanges: Promise.resolve(), changingPairing: false, voicePairing: null, voiceResetPending: null, voiceTakeEpoch: 0, voiceInputEnabled: () => true,
     path, os, randomUUID,
     limits: createLimits(), limitFrom, firstFree, untilWords, PROVIDER_LABELS: labels, viewGate,
     config: { provider, model, ...config }, agentSettings: { current: { model, effortLive: 'low' }, served: new Set(), refreshForTurn: async () => true },
@@ -229,7 +229,7 @@ function localWakeFixture() {
     heardSleepWord, onSpoken: f.onSpoken, pending: new Map(), snap: null, snapping: false, SNAP_OK: true,
     fs: { unlink: async () => {} }, hands: async () => ({ cancelled: false }), fitImage: noop,
     imageBlock: async () => image, warmUp: noop, wakeTake: null, pendingWake: null, cutTake: false,
-    voiceMuted: true, voicePaused: true, VOICE_ON: () => false,
+    voiceMuted: true, voiceInputEnabled: () => f.st.config.voice === true, VOICE_ON: () => false,
     localChatTurn: null, localChatTimer: null, modelWait: null, foldWait: null,
     interruptQuietly: f.interruptQuietly,
   });
@@ -461,6 +461,7 @@ test('native tray Stop tracks a submitted Ask, including warm-up, and leaves an 
 
 test('a native final transcript wakes once and dispatches once while the sleep word stays local', async () => {
   const f = localWakeFixture();
+  f.st.config.voice = true;
   const take = (id, text) => {
     f.onVoice({ type: 'voice_take_started', take: id });
     f.onVoice({ type: 'voice_state', state: 'listening', mode: 'hold', take: id });
