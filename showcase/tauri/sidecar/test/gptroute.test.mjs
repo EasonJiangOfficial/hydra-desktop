@@ -783,6 +783,43 @@ async function linkedVoiceFixture({ config = {}, settings, saveSettings, watchIm
   return { f, voiceClaude, accesses };
 }
 
+test('the native Mac turn recovers from advised ChatGPT capacity on its selected subscription', async () => {
+  const { f } = await linkedVoiceFixture({ config: { modelMode: 'shared' }, settings: () => ({ model, effortLive: 'medium' }) });
+  const plan = { accessToken: 'synthetic-selected-plan', accountId: 'synthetic-subscription', baseUrl: 'https://api.openai.com/v1' };
+  const slots = [], requests = [], savedFetch = globalThis.fetch;
+  const fixtureCredential = async (slot) => { slots.push(slot); return plan; };
+  Object.assign(f.st, {
+    Agent, auth: { getCredentials: fixtureCredential, resolveCredentials: fixtureCredential },
+    credsFor: () => assert.fail('The selected subscription cannot use the paid key.'),
+    forProvider: (messages) => messages, fitContext: (messages) => messages, withLive: (messages) => messages,
+    problem: explain, aloud: (problem) => problem.text,
+  });
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(input);
+    const body = JSON.parse(init.body);
+    requests.push([url.origin, url.pathname, new Headers(init.headers).get('authorization'), body.model, body.reasoning.effort, body.store]);
+    const item = { type: 'message', id: 'msg_fixture', role: 'assistant', content: [{ type: 'output_text', text: 'Synthetic answer.' }] };
+    const events = requests.length === 1 ? [{ type: 'response.failed', response: {
+      error: { code: 'server_is_overloaded', headers: { 'Retry-After': '0' }, message: 'Synthetic private provider text' },
+    } }] : [
+      { type: 'response.output_item.added', output_index: 0, item },
+      { type: 'response.output_text.delta', item_id: item.id, content_index: 0, delta: item.content[0].text },
+      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.completed', response: { id: 'resp_fixture', status: 'completed', usage: { input_tokens: 5, output_tokens: 1 }, output: [item] } },
+    ];
+    return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+  };
+  try {
+    await f.enqueue('Synthetic owner request.', { byVoice: true });
+    assert.deepEqual(requests, Array(2).fill(['https://api.openai.com', '/v1/responses', 'Bearer synthetic-selected-plan', model, 'medium', false]));
+    assert.ok(slots.length >= 2 && slots.every((slot) => slot === OPENAI_CHATGPT_KEY));
+    assert.deepEqual(logsOf(f, 'model_retry').map(({ reason, status, retryAfterMs }) => [reason, status, retryAfterMs]), [['overloaded', 200, 0]]);
+    assert.deepEqual(eventsOf(f.ui, 'error'), []);
+    assert.equal(textOf(f.ui, 'text'), 'Synthetic answer.');
+    assert.equal(f.ui.at(-1).type, 'done');
+  } finally { globalThis.fetch = savedFetch; }
+});
+
 test('the Mac menu sees saved account changes and its model and effort edits reach the next turn', async () => {
   const opus = 'claude-opus-5-5';
   const sonnet = 'claude-sonnet-5-5';

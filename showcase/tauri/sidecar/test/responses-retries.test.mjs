@@ -16,8 +16,8 @@ const jsonFailure = (status, message, code, retryAfter) => (reply) => {
   reply.end(JSON.stringify({ error: { message, code, request_id: 'synthetic-private-id' } }));
 };
 
-const sse = (events) => (reply) => {
-  reply.writeHead(200, { 'content-type': 'text/event-stream' });
+const sse = (events, headers = {}) => (reply) => {
+  reply.writeHead(200, { 'content-type': 'text/event-stream', ...headers });
   reply.end(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''));
 };
 
@@ -256,6 +256,48 @@ for (const [type, code, reason] of [
     assert.equal(requests.length, 1);
   }));
 }
+
+const upstreamError = (type, error) => type === 'error' ? { type, error } : { type, response: { error } };
+
+for (const type of ['error', 'response.failed']) {
+  test(`ChatGPT plan ${type} retries advised capacity and recovers`, () => withResponses([sse([
+    upstreamError(type, { type: 'service_unavailable_error', code: 'server_is_overloaded', headers: { 'Retry-After': '0' }, message: 'Synthetic private capacity detail' }),
+  ]), succeeded], async ({ baseUrl, requests }) => {
+    const { attempts, done, visible } = run(baseUrl, { cancelOnRetry: false });
+    await done;
+    assert.deepEqual(visible, ['Synthetic reply.']);
+    assert.equal(requests.length, 2);
+    assert.deepEqual(attempts.map(({ reason, responseFailure }) => ({ reason, responseFailure })), [
+      { reason: 'overloaded', responseFailure: { source: 'stream', status: 200, retryAfterMs: 0 } },
+    ]);
+  }));
+
+  test(`ChatGPT plan ${type} surfaces unadvised capacity without replay or private details`, () => withResponses([sse([
+    upstreamError(type, { type: 'service_unavailable_error', code: 'server_is_overloaded', headers: { 'Retry-After': 'malformed' }, message: 'Synthetic private capacity detail', request_id: 'synthetic-private-id' }),
+  ], { 'retry-after': '1' }), succeeded], async ({ baseUrl, requests }) => {
+    const { attempts, done } = run(baseUrl);
+    await assert.rejects(done, (error) => {
+      const display = explain('reply', error, { who: 'OpenAI' });
+      assert.equal(display.code, 'E27');
+      assert.deepEqual(responseFailureFields(error.openAIResponsesFailure), { source: 'stream', status: 200, code: 'server_is_overloaded' });
+      assert.doesNotMatch(`${error.stack} ${display.raw}`, /Synthetic private capacity detail|synthetic-private-id/);
+      return true;
+    });
+    assert.deepEqual(attempts, []);
+    assert.equal(requests.length, 1);
+  }));
+}
+
+test('ChatGPT plan slow_down is a rate limit and Stop prevents re-dispatch', () => withResponses([sse([
+  upstreamError('response.failed', { code: 'slow_down', headers: { 'Retry-After': '7' }, message: 'Synthetic private rate limit detail' }),
+]), succeeded], async ({ baseUrl, requests }) => {
+  const { attempts, done } = run(baseUrl);
+  await done;
+  assert.equal(requests.length, 1);
+  assert.deepEqual(attempts.map(({ reason, delayMs, responseFailure }) => ({ reason, delayMs, responseFailure })), [
+    { reason: 'rate_limit', delayMs: 7_000, responseFailure: { source: 'stream', status: 200, retryAfterMs: 7_000 } },
+  ]);
+}));
 
 test('Responses leaves a tool that completed before an overload alone', () => {
   const item = { id: 'fc_fixture', type: 'function_call', call_id: 'call_fixture', name: 'apply_fixture', arguments: '{}' };

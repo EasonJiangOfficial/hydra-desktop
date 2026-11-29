@@ -126,6 +126,7 @@ const fitter = (ctx) => {
 
 const FIELDS = ['code', 'reason', 'status', 'detail', 'returning', 'retried', 'callbackToExchangeMs'];
 const RESPONSE_REASONS = new Map([['rate_limit', 'rate_limit'], ['overloaded', 'overloaded'], ['provider_error', 'internal server error']]);
+const RESPONSE_WIRE_CODES = new Map([['server_is_overloaded', 'overloaded'], ['slow_down', 'rate_limit']]);
 const RESPONSE_CODES = new Map([
   ['insufficient_quota', 'insufficient_quota'], ['billing_hard_limit_reached', 'billing'], ['usage_limit_reached', 'usage_limit'],
   ['subscription_sharing_usage_limit_exceeded', 'subscription_sharing_usage_limit_exceeded'],
@@ -139,9 +140,9 @@ const RESPONSE_CODES = new Map([
 export function responseFailureFields(failure) {
   if (failure?.source === 'transport' && failure.status === undefined) return { source: 'transport' };
   if (!failure || !['http', 'stream'].includes(failure.source) || !Number.isInteger(failure.status) || failure.status < 100 || failure.status > 599) return {};
-  const { source, status, retryAfterMs } = failure;
+  const { source, status, retryAfterMs, code } = failure;
   const indicated = typeof retryAfterMs === 'number' && retryAfterMs >= 0 && retryAfterMs <= 30_000;
-  return { source, status, ...(indicated ? { retryAfterMs } : {}) };
+  return { source, status, ...(indicated ? { retryAfterMs } : {}), ...(RESPONSE_WIRE_CODES.has(code) ? { code } : {}) };
 }
 
 // Responses errors can echo request data. Both user-facing errors and native fallback decisions use this summary.
@@ -149,7 +150,7 @@ export function openAIResponseSummary(err) {
   const failure = err?.openAIResponsesFailure;
   const { source, status, retryAfterMs } = responseFailureFields(failure);
   if (!source) return null;
-  const reason = RESPONSE_CODES.get(failure.code) ?? RESPONSE_REASONS.get(failure.reason);
+  const reason = RESPONSE_CODES.get(failure.code) ?? RESPONSE_WIRE_CODES.get(failure.code) ?? RESPONSE_REASONS.get(failure.reason);
   return { ...(status === undefined ? {} : { status }), ...(reason ? { reason } : {}), ...(retryAfterMs === undefined ? {} : { retryAfter: retryAfterMs / 1000 }) };
 }
 
