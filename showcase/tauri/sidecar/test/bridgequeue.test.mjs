@@ -25,7 +25,10 @@ function page({ origin = 'https://hydra-olive-one.vercel.app', framed = false, n
   const win = { location, document, Date: { now }, setTimeout: timers, clearTimeout, CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } }, dispatchEvent() {} };
   win.window = win; win.top = framed ? {} : win;
   vm.createContext(win);
-  vm.runInContext(js.replace('__HYDRA_TOKEN__', TOKEN).replaceAll('__HYDRA_NOTIFICATION_WINDOW_MS__', String(WINDOW_MS)), win);
+  const script = js.replace('__HYDRA_TOKEN__', TOKEN)
+    .replaceAll('__HYDRA_NOTIFICATION_WINDOW_MS__', String(WINDOW_MS))
+    .replace('__HYDRA_DESKTOP_SETTINGS__', String(process.platform === 'darwin'));
+  vm.runInContext(script, win);
   return {
     win, navs, bridge: win.hydraDesktop,
     click(fn, isTrusted = true) {

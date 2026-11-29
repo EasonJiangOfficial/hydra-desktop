@@ -393,7 +393,7 @@ test('native tray Stop tracks a submitted Ask, including warm-up, and leaves an 
   f.st.menu = f.trayMenu;
   f.st.orbDetached = () => false;
   f.st.update = {};
-  f.st.remoteView = { available: () => false };
+  f.st.phoneViewAvailable = () => false;
   f.st.ink.stop = noop;
   f.st.voicePaused = false;
   f.st.ask = () => draft.promise;
@@ -480,8 +480,9 @@ test('embedded Chat only wakes and holds for the current activity marker, with a
 
 test('the embedded bridge serializes Chat start and end through the existing acknowledgement queue', () => {
   const shell = fs.readFileSync(new URL('../../src-tauri/src/hydra.rs', import.meta.url), 'utf8');
-  const script = shell.match(/const BRIDGE_JS: &str = r#"([^]*?)"#;/)?.[1];
-  assert.ok(script);
+  const template = shell.match(/const BRIDGE_JS: &str = r#"([^]*?)"#;/)?.[1];
+  assert.ok(template);
+  const script = template.replace('__HYDRA_DESKTOP_SETTINGS__', String(process.platform === 'darwin'));
   const navigations = [];
   const window = {};
   window.top = window;
