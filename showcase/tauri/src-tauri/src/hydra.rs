@@ -157,6 +157,9 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
             req("pair", json!({ "code": code }))
         }
         "claude" => req("signInClaude", json!({})),
+        "chatgpt" if url.path().is_empty() && url.fragment().is_none()
+            && url.username().is_empty() && url.password().is_none() && url.port().is_none()
+            && url.query_pairs().count() == 2 && id().is_some_and(|n| n > 0) => req("signInChatGPT", json!({})),
         "unpair" => req("unpair", json!({})),
         "context-usage" if url.path().is_empty() && url.fragment().is_none() && url.username().is_empty()
             && url.password().is_none() && url.port().is_none()
@@ -297,6 +300,7 @@ const BRIDGE_JS: &str = r#"(() => {
     setup: () => ask('setup'),
     pair: (code) => ask('pair', '&code=' + encodeURIComponent(String(code))),
     signInClaude: () => ask('claude', '', 600000),
+    signInChatGPT: () => ask('chatgpt', '', 600000),
     requestPermission: (kind) => ask('perm', '&kind=' + encodeURIComponent(String(kind)), 150000),
     unpair: () => ask('unpair').then(() => undefined),
     async testNotificationSound() {
@@ -378,6 +382,12 @@ pub fn open_main(app: &AppHandle) {
                 let current = nav_app.get_webview_window(MAIN_LABEL).and_then(|w| w.url().ok());
                 let on_hydra = current.as_ref().is_some_and(is_hydra);
                 match bridge_action(url, bridge_token(), on_hydra) {
+                    Some(BridgeAct::Sidecar(msg)) if msg["cmd"] == "signInChatGPT" => {
+                        if current.as_ref().is_some_and(is_settings_page) { crate::to_sidecar(&nav_app, &msg); }
+                        else if let Some(id) = call_id(url) {
+                            answer(&nav_app, id, json!({ "ok": false, "error": "ChatGPT sign-in did not finish." }));
+                        }
+                    }
                     Some(BridgeAct::Sidecar(msg)) => crate::to_sidecar(&nav_app, &msg),
                     Some(BridgeAct::Open(link)) => open_in_browser(&link),
                     Some(BridgeAct::Setup(id)) => crate::bridge_setup(&nav_app, id),
@@ -515,6 +525,11 @@ fn movie_target(current: &Url, action: &Value, expected_path: Option<&str>) -> R
     Url::parse(&format!("{HYDRA_ORIGIN}{prefix}/entertainment/play/movie/{id}?{AGENT_PLAY_PARAM}=1")).map_err(|_| invalid)
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn window_path(url: &Url) -> Option<&str> {
+    (is_hydra(url) && is_internal_href(url.path())).then(|| url.path())
+}
+
 #[cfg(target_os = "macos")]
 pub fn movie_request(app: &AppHandle, kind: &str, msg: &Value) {
     let Some(id) = msg.get("id").and_then(Value::as_u64).filter(|n| *n > 0) else { return };
@@ -522,8 +537,8 @@ pub fn movie_request(app: &AppHandle, kind: &str, msg: &Value) {
     let window = app.get_webview_window(MAIN_LABEL);
     let current = window.as_ref().and_then(|window| window.url().ok());
     if kind == "movie_page" {
-        if let Some(url) = current.as_ref().filter(|url| movie_detail(url).is_some()) {
-            answer["pathname"] = json!(url.path());
+        if let Some(path) = current.as_ref().and_then(window_path) {
+            answer["pathname"] = json!(path);
         }
     } else {
         // Sidecar output is dispatched on the main thread, so the page check and navigation are one step.
@@ -928,6 +943,35 @@ mod tests {
         }
         // Top-level navigations (CSP doesn't block them), never a frame (frame-src would).
         assert!(!js.contains("iframe"), "no frame transport");
+    }
+
+    #[test]
+    fn current_window_path_includes_only_hydra_app_pathnames() {
+        let parse = |url: &str| url.parse::<Url>().unwrap();
+        assert_eq!(window_path(&parse(&format!("{HYDRA_ORIGIN}/content/brand?view=grid#block"))), Some("/content/brand"));
+        assert_eq!(window_path(&parse(&format!("{HYDRA_ORIGIN}/entertainment/movie/42"))), Some("/entertainment/movie/42"));
+        assert_eq!(window_path(&parse(&format!("{HYDRA_ORIGIN}/login"))), None);
+        assert_eq!(window_path(&parse(&format!("{HYDRA_ORIGIN}/entertainment/play/movie/42"))), None);
+        assert_eq!(window_path(&parse("https://outside.example/content/brand")), None);
+    }
+
+    #[test]
+    fn chatgpt_sign_in_accepts_only_the_authenticated_settings_request_shape() {
+        let t = "fixture";
+        let call = |suffix: &str, trusted: bool| {
+            bridge_action(&format!("hydra-desktop://chatgpt{suffix}").parse().unwrap(), t, trusted)
+        };
+        assert_eq!(call("?t=fixture&id=7", true), Some(BridgeAct::Sidecar(
+            json!({ "type": "bridge_req", "id": 7, "cmd": "signInChatGPT" })
+        )));
+        assert_eq!(call("?t=fixture&id=7", false), None);
+        for suffix in ["?t=guess&id=7", "?t=fixture&id=0", "?t=fixture", "?t=fixture&id=7&id=8",
+            "/different?t=fixture&id=7", "?t=fixture&id=7#other", "?t=fixture&id=7&key=fixture"] {
+            assert_eq!(call(suffix, true), None, "{suffix}");
+        }
+        assert!(is_settings_page(&format!("{HYDRA_ORIGIN}/settings?tab=agent").parse().unwrap()));
+        assert!(!is_settings_page(&format!("{HYDRA_ORIGIN}/planning").parse().unwrap()));
+        assert!(bridge_js(t).contains("signInChatGPT: () => ask('chatgpt', '', 600000)"));
     }
 
     #[test]

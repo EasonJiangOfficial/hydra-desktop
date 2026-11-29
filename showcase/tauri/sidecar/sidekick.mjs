@@ -9,9 +9,10 @@ import { baseDir, CONFIG_PATH, DATA_DIR, OLDER_DATA, ROAMIES_DIR } from './datad
 import { noSystemMute, MUTE_NOTICE } from './nosystemmute.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { ClaudeCodeAgent, claudeAiEnv, claudeCodeInstaller, closeSpare, connectorTool } from './claudecode.mjs';
-import { HYDRA_ORIGIN, createHydraTools, hydraApi, pairDevice, pairingBinding, setCapabilities, showTool } from './hydramcp.mjs';
+import { HYDRA_ORIGIN, createHydraTools, hydraApi, pairDevice, pairingBinding, relayLayoutUi, setCapabilities, showTool, watchHydraTools } from './hydramcp.mjs';
 import { MOVIE_PROMPT, createMoviePlayerBridge, isHydraPlayerUrl, relayMoviePlayback } from './movieplayback.mjs';
 import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, requestContext, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
+import { fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, routineModelPick, routineSettingsUnavailable, routineUnavailable, runRoutineModel } from './routine-model.mjs';
 import { avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
 import { BLOCK, SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, approveAllSays, credentialArgs, deletesCall, isYes, moneyCall, redactArgs } from './safety.mjs';
 import { credentialTurn } from './hardlimits-core.mjs';
@@ -20,7 +21,7 @@ import { agentEvents, stallWatch } from './agentstream.mjs';
 import { CATALOG_PROVIDERS, createCatalogs } from './catalogs.mjs';
 import {
   AUTH_PROVIDERS, AuthStorage, CHATGPT_USAGE_URL, NotLoggedInError, OPENAI_CHATGPT_KEY, apiKeyStorageKeys, claudeCodeEnv, dualAuthProvider, ensureClaudeCodeBinary, getAuthStorageKeys, getContextWindow, getDefaultModel, getModel,
-  getModelsForProvider, getSupportedThinkingLevels, loginChatGPT, ollamaServedContext, parseLocalModelId, pointScale, registerRuntimeModels, resolveClaudeCodeBinary, revokeChatGPTSignIn, signInWithClaudeCode,
+  getModelsForProvider, getSupportedThinkingLevels, loginChatGPT, ollamaServedContext, parseLocalModelId, pointScale, recordClaudeCodeRateLimit, registerRuntimeModels, resolveClaudeCodeBinary, revokeChatGPTSignIn, signInWithClaudeCode,
   signOutOfClaudeCode, storageKeyProvider,
 } from '@kenkaiiii/gg-core';
 import { execFile, execFileSync, fork } from 'node:child_process';
@@ -142,6 +143,12 @@ const ob = (msg) => send({ type: 'onboard', msg: msg.kind?.startsWith('chat') ? 
 // The reply being written and spoken goes to the web app's orb card as it streams (reply), as do the audio controls.
 const pushWeb = (msg) => send({ type: 'hydra_push', msg });
 const moviePlayer = createMoviePlayerBridge((message) => send(message));
+let windowUiAt = 0;
+function pushWindowUi(action) {
+  if (action.kind === 'navigate' || action.kind === 'openPanel') send({ type: 'main_show' });
+  windowUiAt = Math.max(Date.now(), windowUiAt + 1);
+  pushWeb({ ui: { ...action, at: windowUiAt } });
+}
 let voiceMuted = false, voiceOnOverlay = false, stopRevision = Date.now();
 let replySeq = 0, replyNow = null, replyAt = 0, replyTimer = null;
 function replyPush(final) {
@@ -428,6 +435,7 @@ const power = createPower({
     menu();
     // Every wake listens at once (E4, wakeActions): the wake chime and a take, no greeting. Woken by the key phrase, the
     // phrase's own take is already listening (the owner is mid-sentence). A clap or the phrase: the orb's wake burst.
+    if (!asleep) refreshHydraTools();
     if (!asleep && voiceInputEnabled()) {
       const notifyWake = () => {
         pushWeb({ woke: { at: Date.now(), from: why } });
@@ -507,11 +515,12 @@ let pairingLife = new AbortController(), pairingChanges = Promise.resolve(), cha
 let guideEpoch = randomUUID();
 const notePairing = () => hydraRevoked ? null : pairingBinding(hydraKey);
 const localRequestPair = new AsyncLocalStorage();
-const hydraHttp = hydraApi({ base: HYDRA_ORIGIN, moviePlayback: MAC, getKey: async () => {
+const hydraHttp = hydraApi({ base: HYDRA_ORIGIN, moviePlayback: MAC, routineModels: true, getKey: async () => {
   const request = localRequestPair.getStore();
   return request && (request.pairingSignal.aborted || !request.pairBinding || request.pairBinding !== notePairing()) ? null : hydraKey;
 } });
 const hydraTools = createHydraTools({ api: hydraHttp, log: (k, d) => logLine(k, d) });
+let hydraToolsWatch = null, refreshHydraTools = () => {};
 // Hydra's shared agent settings (W5 contract 1): wake phrase, sleep word, model and effort, read at start, on a change
 // push from the Hydra window (refreshSettings) and every 60 s.
 const agentSettings = createSettingsWatch({ api: hydraHttp, log: (k, d) => logLine(k, d), onInitialModel: (model) => { rememberNativeSharedBaseline(model); menu(); },
@@ -1012,11 +1021,11 @@ function credentialsForModel({ provider, model, chatgptPlan }) {
 }
 async function chatgptCredentials() {
   // The generic OpenAI slot may return a paid API key when the plan is unavailable or at its limit.
-  const limited = () => Object.assign(new Error('ChatGPT has reached its plan limit. Try again after the limit resets.'), { code: 'mac_chatgpt_limit' });
+  const limited = (resetAt) => Object.assign(new Error('ChatGPT has reached its plan limit. Try again after the limit resets.'), { code: 'mac_chatgpt_limit', resetAt });
   let plan;
   try {
     const saved = await auth.getCredentials(OPENAI_CHATGPT_KEY);
-    if (saved?.usageExhaustedUntil > Date.now()) throw limited();
+    if (saved?.usageExhaustedUntil > Date.now()) throw limited(saved.usageExhaustedUntil);
     plan = await auth.resolveCredentials(OPENAI_CHATGPT_KEY);
   } catch (error) {
     if (error?.code === 'mac_chatgpt_limit') throw error;
@@ -1025,7 +1034,7 @@ async function chatgptCredentials() {
   if (!plan?.accessToken || !plan.accountId) {
     throw Object.assign(new Error('Sign in to ChatGPT in Hydra Desktop to use this model.'), { code: 'mac_signed_out' });
   }
-  if (plan.usageExhaustedUntil > Date.now()) throw limited();
+  if (plan.usageExhaustedUntil > Date.now()) throw limited(plan.usageExhaustedUntil);
   return plan;
 }
 
@@ -2194,10 +2203,13 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     runFrom = agent.getMessages().length;
     if (pairingChanged()) { voice?.abort(); return; }
     ctl.signal.throwIfAborted();
-    if (MAC && request && own && !config.lite && hydraTools.hasMoviePlayback === true) {
-      const signal = AbortSignal.any([ctl.signal, pairingSignal]);
-      request.moviePlayback = { signal, page: await moviePlayer.page(signal), requested: false };
-      signal.throwIfAborted();
+    if (MAC && request && own && !config.lite) {
+      if (drawPair && hydraTools.hasLayout) request.layoutLife = new AbortController();
+      if (hydraTools.hasMoviePlayback) {
+        const signal = AbortSignal.any([ctl.signal, pairingSignal]);
+        request.moviePlayback = { signal, page: await moviePlayer.page(signal), requested: false };
+        signal.throwIfAborted();
+      }
     }
     const run = agent.prompt(content);
     runTag = tagRun(agent.getMessages()[runFrom]); // found by its tag after the run (runStart): a hard trim moves it
@@ -2368,6 +2380,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       ui({ kind: 'agent', e: { type: 'error', message: msg, speech: sid } });
     }
   } finally {
+    request?.layoutLife?.abort();
     if (drawTurn != null) noteSync.turnEnded(drawTurn);
     doneWriting();
     watch?.stop();
@@ -4215,7 +4228,15 @@ function hydraOnline() {
   hydraLink.setKey(hydraKey);
   relay.start();
   remoteView.start(); // RV: polls only while Phone View is on and both permissions hold
-  hydraTools.refresh().then(() => { agentStale = true; panel(); }).catch((e) => logLine('hydra_tools', { error: String(e?.message ?? e).slice(0, 160) }));
+  if (hydraToolsWatch === pairingLife.signal) refreshHydraTools();
+  else {
+    hydraToolsWatch = pairingLife.signal;
+    refreshHydraTools = watchHydraTools({
+      refresh: hydraTools.refresh, signal: hydraToolsWatch, pairBinding: notePairing(),
+      onRefresh: () => { agentStale = true; if (panelOpen) panel(); },
+      onError: () => logLine('hydra_tools', { error: 'refresh_failed' }),
+    });
+  }
   agentSettings.start();
   useTts(tts().id).catch(() => {}); // Hydra's own voice from now on
   noteSync.flush(); // drawings queued for this pairing while offline
@@ -4251,6 +4272,16 @@ function localHydraTools() {
     ...hydraTools.tools({
       onConfirm: ({ summary }) => say(`That needs your yes in Hydra: ${summary}`, 'concerned'),
       onWait: (on) => { approvalOpen += on ? 1 : -1; if (approvalOpen < 0) approvalOpen = 0; pendingNow(); },
+      localLayout: MAC ? async (ctx) => {
+        const request = localRequestPair.getStore();
+        const pairBinding = notePairing();
+        if (!busy || !request?.layoutLife || request.layoutLife.signal.aborted || request.pairingSignal.aborted
+            || !pairBinding || request.pairBinding !== pairBinding || viewGate.owner()) return null;
+        const signal = AbortSignal.any([request.layoutLife.signal, request.pairingSignal, ...(ctx?.signal ? [ctx.signal] : [])]);
+        const { path } = await moviePlayer.context(signal);
+        if (!path || signal.aborted || notePairing() !== pairBinding || viewGate.owner()) return null;
+        return { path, pairBinding, signal };
+      } : undefined,
       playback: MAC ? (ctx) => {
         const turn = localRequestPair.getStore()?.moviePlayback;
         if (!turn || !busy) return null;
@@ -4265,7 +4296,7 @@ function localHydraTools() {
         };
       } : undefined,
     }),
-    showTool({ onUi: (action) => { send({ type: 'main_show' }); pushWeb({ ui: { ...action, at: Date.now() } }); } }),
+    showTool({ onUi: pushWindowUi }),
   ];
 }
 // The desktop risk gate for the owner's claude.ai connectors (Gmail, Calendar...), which bypass Hydra's own gate:
@@ -4337,97 +4368,163 @@ async function relayTurn(turn, h) {
     throw Object.assign(new Error('Hydra could not check your selected model. Try again.'), { code: 'agent_settings_unavailable' });
   }
   h.signal?.throwIfAborted();
-  const { model, thinking } = picked ? { model: picked.model, thinking: picked.effort } : brainFor(agentSettings.current, turn.surface);
-  const route = picked ?? gptRoute({ model, chatgpt: !!oauthOn.get('openai') });
-  const runModel = route.model, provider = route.provider ?? sharedModelProvider(route.model) ?? 'anthropic';
-  let cc = null;
-  let credentials;
-  if (provider === 'openai') {
-    if (!oauthOn.get('openai')) throw Object.assign(new Error('Sign in to ChatGPT in Hydra Desktop to use this model.'), { code: 'mac_signed_out' });
-    credentials = await chatgptCredentials();
-  } else if (provider === 'xai') {
-    if (canRun('xai', runModel)) credentials = await credsFor('xai', runModel).catch(() => null);
-    if (!credentials?.accessToken) throw Object.assign(new Error('Grok is not connected in Hydra Desktop. Connect Grok on this Mac to use it here.'), { code: 'mac_model_unavailable' });
-  } else {
-    try { cc = await claudeCodeRoute('anthropic'); } catch (e) { throw Object.assign(new Error(String(e?.message ?? e)), { code: 'mac_claude' }); }
-    if (!cc) throw Object.assign(new Error('Hydra Desktop is not signed in with Claude.'), { code: 'mac_signed_out' });
+  let routineSettings;
+  if (negotiatedDefaultRoutine(turn)) {
+    if (drawPair && drawPair === h.pairBinding) {
+      routineSettings = await agentSettings.readRoutineForTurn({ signal: h.signal, pairBinding: drawPair });
+    }
+    h.signal?.throwIfAborted();
+    if (!routineSettings || drawPair !== notePairing()) throw routineSettingsUnavailable();
   }
-  h.signal?.throwIfAborted();
-  const said = turnPrompt(turn);
+  const chatgpt = !!oauthOn.get('openai');
+  const routine = turn.surface === 'routine' && routineModelPick(turn, routineSettings, { chatgpt });
+  const defaultPick = brainFor(agentSettings.current, turn.surface);
+  const selected = picked ? { ...picked, thinking: picked.effort }
+    : { ...gptRoute({ model: defaultPick.model, chatgpt }), thinking: defaultPick.thinking };
+  const turnWords = turnPrompt(turn);
   const hasFiles = !!turn.input?.attachmentIds?.length;
-  if (!said.said && !hasFiles) throw new Error('The turn had no words.');
-  const onlyFiles = hasFiles && !said.said;
-  const may = toolFilter(turn.allowedTools);
-  const routineCall = turn.routineCallEvidence === true ? routineCallIdentity(turn) : undefined;
-  const callFields = (event) => {
-    const origin = routineCall?.(event.toolInvocationId ?? event.toolCallId);
-    return origin ? { callId: origin.callId } : {};
-  };
-  const asking = { live: true, turn: drawTurn, words: isSubturn(turn) ? '' : said.said, pairBinding: drawPair, ask: relayAsker(approve), alive,
-    modelRoute: { provider, model: runModel, thinking, chatgptPlan: provider === 'openai' },
-    ownerWords: () => isSubturn(turn) ? '' : `${said.said}\n${h.ownerAdditions?.() ?? ''}`,
-  };
-  const inRelay = (fn) => relayAsk.run(asking, fn);
-  // A turn the server tagged hard "money" (A3): every Mac tool that acts asks first, a money ask (moneyTools).
-  const macTools = moneyTools(tools.filter((t) => may('mac', t.name)), { money: h.money ?? moneyTurn(turn), ask: asking.ask, reads: MAC_READS, no: (n) => `${userName} said no, so ${n} didn't run.` });
-  // RV: busy for the phone view the whole turn, and Stop from the phone aborts it (its signal); done in the finally.
+  if (!turnWords.said && !hasFiles) throw new Error('The turn had no words.');
+  // Busy for the whole turn, including a permitted model fallback. Stop from the phone aborts both attempts.
   const vt = viewGate.turn(h.signal), signal = vt.signal;
   h = { ...h, signal };
+  const prepare = async (route) => {
+    const runModel = route.model, provider = route.provider ?? sharedModelProvider(runModel) ?? 'anthropic';
+    let cc = null;
+    let credentials;
+    if (provider === 'openai') {
+      if (!oauthOn.get('openai')) throw routine ? routineUnavailable('openai')
+        : Object.assign(new Error('Sign in to ChatGPT in Hydra Desktop to use this model.'), { code: 'mac_signed_out' });
+      credentials = await chatgptCredentials();
+    } else if (provider === 'xai') {
+      if (routine) {
+        if (!drawPair || drawPair !== h.pairBinding || !(await alive())) throw new Error(TURN_OVER);
+        credentials = { accessToken: await fetchRoutineXaiKey(hydraHttp, { signal, pairBinding: drawPair }) };
+      } else if (canRun('xai', runModel)) credentials = await credsFor('xai', runModel).catch(() => null);
+      if (!credentials?.accessToken) throw Object.assign(new Error('Grok is not connected in Hydra Desktop. Connect Grok on this Mac to use it here.'), { code: 'mac_model_unavailable' });
+    } else {
+      try { cc = await claudeCodeRoute('anthropic'); } catch (e) { throw Object.assign(new Error(String(e?.message ?? e)), { code: 'mac_claude' }); }
+      if (!cc) throw routine ? routineUnavailable('anthropic')
+        : Object.assign(new Error('Hydra Desktop is not signed in with Claude.'), { code: 'mac_signed_out' });
+    }
+    signal?.throwIfAborted();
+    return { cc, credentials, provider };
+  };
+  const runRoute = async (route, connection, markWork = () => {}) => {
+    const runModel = route.model, thinking = route.thinking;
+    const { cc, provider } = connection;
+    let { credentials } = connection;
+    const said = turnWords;
+    const onlyFiles = hasFiles && !said.said;
+    const may = toolFilter(turn.allowedTools);
+    const routineCall = turn.routineCallEvidence === true ? routineCallIdentity(turn) : undefined;
+    const callFields = (event) => {
+      const origin = routineCall?.(event.toolInvocationId ?? event.toolCallId);
+      return origin ? { callId: origin.callId } : {};
+    };
+    const asking = { live: true, turn: drawTurn, words: isSubturn(turn) ? '' : said.said, pairBinding: drawPair, ask: relayAsker((details) => { markWork(); return approve(details); }), alive,
+      modelRoute: { provider, model: runModel, thinking, chatgptPlan: provider === 'openai' },
+      ownerWords: () => isSubturn(turn) ? '' : `${said.said}\n${h.ownerAdditions?.() ?? ''}`,
+    };
+    const inRelay = (fn) => relayAsk.run(asking, fn);
+    // A turn the server tagged hard "money" (A3): every Mac tool that acts asks first, a money ask (moneyTools).
+    const macTools = moneyTools(tools.filter((t) => may('mac', t.name)), { money: h.money ?? moneyTurn(turn), ask: asking.ask, reads: MAC_READS, no: (n) => `${userName} said no, so ${n} didn't run.` });
+    const list = [
+      ...macTools.map((t) => ({ ...t, execute: async (a, ctx) => {
+        if (!MAC_READS.has(t.name) && !(await alive())) throw new Error(TURN_OVER);
+        return inRelay(() => t.execute(a, ctx));
+      } })),
+      ...hydraTools.tools({ onConfirm: (c) => emit({ type: 'confirm', ...c }), beforeRun: alive, routineCall,
+        playback: relayMoviePlayback(turn, h), layout: relayLayoutUi(turn, h, drawPair) }).filter((t) => may('hydra', t.name)),
+      // A sub-turn's events never reach a window (the brain tells the owner), so it moves none.
+      ...(isSubturn(turn) ? [] : [showTool({ onUi: (action) => emit({ type: 'ui', action }) })]),
+    ].map((tool) => routine ? { ...tool, execute(...args) { markWork(); return tool.execute(...args); } } : tool);
+    const words = (n) => n.replace(/^hydra_/, '').replace(/_/g, ' ');
+    const content = hasFiles ? await attachedTurnContent(turn, said, {
+      documents: !!cc, images: !!cc || seesImages(provider, runModel), signal,
+    }) : said.text;
+    if (route.note) emit({ type: 'text', delta: `${route.note} ` });
+    if (!routine && (picked || route.fallback || provider === 'openai')) {
+      const effort = thinking || 'low';
+      logLine('relay_model', { id: turn.id, model: runModel, effort, fallback: route.fallback });
+      emit({ type: 'model', model: runModel, effort, ...(route.fallback ? { fallback: route.fallback } : {}) });
+    }
+    let quotaRejection = null;
+    const agentRun = credentials
+      ? new Agent({
+        model: runModel, provider, system: system(), tools: onlyFiles ? [] : list, maxTurns: 24, thinking, signal,
+        ...(routine && provider === 'xai'
+          ? { resolveCredentials: async () => { signal.throwIfAborted(); return { apiKey: credentials?.accessToken }; } }
+          : { apiKey: credentials.accessToken, accountId: credentials.accountId, baseUrl: credentials.baseUrl }),
+      })
+      : new ClaudeCodeAgent({
+        model: runModel, system: system(), tools: onlyFiles ? [] : list, maxTurns: 24, thinking,
+        ...(hasFiles ? { persistSession: false } : {}),
+        executable: cc.executable, env: onlyFiles || routine ? claudeAiEnv(cc.env ?? process.env) : cc.env, cwd: WORKDIR, signal, connectors: !onlyFiles,
+        gate: (name, input, s) => { markWork(); return inRelay(() => connectorGate(name, input, s, may)); },
+        ...(routine && { onRateLimit: (info) => {
+          void recordClaudeCodeRateLimit(info).catch(() => {});
+          quotaRejection = info?.status === 'rejected' ? info : null;
+        } }),
+      });
+    const names = new Map();
+    logLine('relay_request', { surface: turn.surface, chars: said.said.length, history: said.history, model: runModel, thinking, sub: isSubturn(turn) });
+    // Only the final answer is the reply, without emote tags (W5 contract 7).
+    const reply = new FinalText((t) => emit({ type: 'text', delta: t }));
+    try {
+      // What the owner adds on the web or the phone while this runs goes into the same session (W5 contract 2), and a
+      // done Hydra holds for his words is answered in it too (relaySession: relay.mjs, which sends the usage snake_case).
+      await relaySession({
+        agent: agentRun, text: content, h, onRound: () => reply.flush(),
+        contextRoute: credentials ? { model: runModel, provider, accountId: credentials.accountId } : undefined,
+        modelRetries: routine ? undefined : { id: turn.id, provider: PROVIDER_LABELS[provider], log: logLine },
+        onEvent: (e) => {
+          if ((e.type === 'text_delta' && e.text) || ['tool_call_start', 'server_tool_call'].includes(e.type)) markWork();
+          if (e.type === 'text_delta') reply.push(e.text);
+          else if (e.type === 'turn_end') reply.turnEnd(e.stopReason);
+          else if (e.type === 'tool_call_start') { reply.tool(); names.set(e.toolInvocationId ?? e.toolCallId, e.name); emit({ type: 'tool', name: e.name, status: 'start', summary: words(e.name), ...callFields(e) }); }
+          else if (e.type === 'tool_call_end') { const n = names.get(e.toolInvocationId ?? e.toolCallId) ?? 'tool'; emit({ type: 'tool', name: n, status: e.isError ? 'error' : 'done', summary: e.isError ? resultText(e.result).slice(0, 160) : words(n), ...callFields(e) }); }
+        },
+      });
+    } catch (error) {
+      if (routine && quotaRejection && !signal.aborted) throw Object.assign(new Error('Claude plan limit reached.'), { code: 'model_quota', resetAt: quotaRejection.resetsAt * 1000 });
+      if (routine && provider === 'xai' && !routineFailureReason(error) && !signal.aborted) {
+        // Provider errors are allowed to echo caller content. Do not send a Grok SDK error across the relay.
+        throw Object.assign(new Error('Grok could not finish this routine.'), { code: 'model_provider_unavailable' });
+      }
+      throw error;
+    } finally {
+      asking.live = false;
+      credentials = null;
+      connection.credentials = null;
+    }
+  };
   try {
-  const list = [
-    ...macTools.map((t) => ({ ...t, execute: async (a, ctx) => {
-      if (!MAC_READS.has(t.name) && !(await alive())) throw new Error(TURN_OVER);
-      return inRelay(() => t.execute(a, ctx));
-    } })),
-    ...hydraTools.tools({ onConfirm: (c) => emit({ type: 'confirm', ...c }), beforeRun: alive, routineCall,
-      playback: relayMoviePlayback(turn, h) }).filter((t) => may('hydra', t.name)),
-    // A sub-turn's events never reach a window (the brain tells the owner), so it moves none.
-    ...(isSubturn(turn) ? [] : [showTool({ onUi: (action) => emit({ type: 'ui', action }) })]),
-  ];
-  const words = (n) => n.replace(/^hydra_/, '').replace(/_/g, ' ');
-  const content = hasFiles ? await attachedTurnContent(turn, said, {
-    documents: !!cc, images: !!cc || seesImages(provider, runModel), signal,
-  }) : said.text;
-  if (route.note) emit({ type: 'text', delta: `${route.note} ` });
-  if (picked || route.fallback || provider === 'openai') {
-    const effort = thinking || 'low';
-    logLine('relay_model', { id: turn.id, model: runModel, effort, fallback: route.fallback });
-    emit({ type: 'model', model: runModel, effort, ...(route.fallback ? { fallback: route.fallback } : {}) });
+    if (routine) return await runRoutineModel(routine, h, { prepare, run: runRoute });
+    return await runRoute(selected, await prepare(selected));
+  } finally {
+    noteSync.turnEnded(drawTurn);
+    vt.done();
   }
-  const agentRun = credentials
-    ? new Agent({
-      model: runModel, provider, system: system(), tools: onlyFiles ? [] : list, maxTurns: 24, thinking, signal,
-      apiKey: credentials.accessToken, accountId: credentials.accountId, baseUrl: credentials.baseUrl,
-    })
-    : new ClaudeCodeAgent({
-    model: runModel, system: system(), tools: onlyFiles ? [] : list, maxTurns: 24, thinking,
-    ...(hasFiles ? { persistSession: false } : {}),
-    executable: cc.executable, env: onlyFiles ? claudeAiEnv(cc.env ?? process.env) : cc.env, cwd: WORKDIR, signal, connectors: !onlyFiles,
-    gate: (name, input, s) => inRelay(() => connectorGate(name, input, s, may)),
-  });
-  const names = new Map();
-  logLine('relay_request', { surface: turn.surface, chars: said.said.length, history: said.history, model: runModel, thinking, sub: isSubturn(turn) });
-  // Only the final answer is the reply, without emote tags (W5 contract 7).
-  const reply = new FinalText((t) => emit({ type: 'text', delta: t }));
-  try {
-    // What the owner adds on the web or the phone while this runs goes into the same session (W5 contract 2), and a
-    // done Hydra holds for his words is answered in it too (relaySession: relay.mjs, which sends the usage snake_case).
-    await relaySession({
-      agent: agentRun, text: content, h, onRound: () => reply.flush(),
-      contextRoute: credentials ? { model: runModel, provider, accountId: credentials.accountId } : undefined,
-      modelRetries: { id: turn.id, provider: PROVIDER_LABELS[provider], log: logLine },
-      onEvent: (e) => {
-        if (e.type === 'text_delta') reply.push(e.text);
-        else if (e.type === 'turn_end') reply.turnEnd(e.stopReason);
-        else if (e.type === 'tool_call_start') { reply.tool(); names.set(e.toolInvocationId ?? e.toolCallId, e.name); emit({ type: 'tool', name: e.name, status: 'start', summary: words(e.name), ...callFields(e) }); }
-        else if (e.type === 'tool_call_end') { const n = names.get(e.toolInvocationId ?? e.toolCallId) ?? 'tool'; emit({ type: 'tool', name: n, status: e.isError ? 'error' : 'done', summary: e.isError ? resultText(e.result).slice(0, 160) : words(n), ...callFields(e) }); }
-      },
-    });
-  } finally { asking.live = false; noteSync.turnEnded(drawTurn); }
-  } finally { vt.done(); } // RV
 }
-// The bridge's promise calls (hydra.rs): setup, pair, signInClaude, unpair. The answer goes back through the push
+// The bridge's promise calls (hydra.rs): setup, pair, provider sign-in, unpair. The answer goes back through the push
 // channel with the call's id; it never carries the device key or the pairing code.
+let bridgeChatGPTSignIn = null;
+function signInChatGPTFromSettings() {
+  bridgeChatGPTSignIn ??= (async () => {
+    const failure = { ok: false, error: 'ChatGPT sign-in did not finish.' };
+    try {
+      await refreshAuth();
+      if (!oauthOn.get('openai')) {
+        await oauthLogin('openai');
+        await refreshAuth();
+      }
+      return oauthOn.get('openai') ? { ok: true } : failure;
+    } catch {
+      return failure;
+    }
+  })().finally(() => { bridgeChatGPTSignIn = null; });
+  return bridgeChatGPTSignIn;
+}
 async function onBridge(m) {
   const id = Number(m.id);
   if (!Number.isInteger(id) || id < 1) return;
@@ -4450,7 +4547,8 @@ async function onBridge(m) {
       await refreshAuth();
       if (!oauthOn.get('anthropic')) { await oauthLogin('anthropic'); await refreshAuth(); }
       answer(oauthOn.get('anthropic') ? { ok: true } : { ok: false, error: 'Claude sign-in did not finish.' });
-    } else if (m.cmd === 'unpair') { await unpairHere(); answer(null); }
+    } else if (m.cmd === 'signInChatGPT') answer(await signInChatGPTFromSettings());
+    else if (m.cmd === 'unpair') { await unpairHere(); answer(null); }
     else if (m.cmd === 'testNotificationSound' && MAC) {
       // Read the live local settings. Only the shell picks the sound and reports playback to the page.
       send({ type: 'notification_sound_volume', id, volume: config.sound ? volumeNow() : 0 });
@@ -4605,7 +4703,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'draw_image') noteSync.image({ id: String(m.id), part: String(m.part ?? ''), data: m.data, error: m.error });
   else if (m.type === 'draw_images_done') noteSync.imagesDone(String(m.id), m.skipped);
   // "Saved to Notes" clicked: that note in the Hydra window.
-  else if (m.type === 'open_note' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(m.note))) { send({ type: 'main_show' }); pushWeb({ ui: { kind: 'navigate', href: `/notes?note=${m.note}`, at: Date.now() } }); }
+  else if (m.type === 'open_note' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(m.note))) pushWindowUi({ kind: 'navigate', href: `/notes?note=${m.note}` });
   else if (m.type === 'update_status') onUpdateStatus(m);
   // Wayland: the guide or panel copies one of the commands to bind (only those, never other text).
   else if (m.type === 'copy_bind' && Object.hasOwn(BIND, String(m.which))) shellCall({ type: 'clipboard', text: BIND[m.which] }).then((r) => send({ type: onboarding ? 'onboard' : 'panel', msg: { kind: 'copied', which: String(m.which), ok: !!r?.ok } }));

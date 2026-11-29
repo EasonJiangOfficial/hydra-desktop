@@ -62,6 +62,7 @@ interface HydraDesktop {
   setup(): Promise<{ paired: boolean; claude: 'signed_in' | 'signed_out'; permissions: { mic: Perm; accessibility: Perm; screen: Perm }; version: string }>;
   pair(code: string): Promise<{ ok: true } | { ok: false; error: string }>; // the one-time code from POST /api/agent/devices/pair
   signInClaude(): Promise<{ ok: true } | { ok: false; error: string }>;
+  signInChatGPT?(): Promise<{ ok: true } | { ok: false; error: string }>; // from Settings, uses Hydra's own ChatGPT sign-in
   requestPermission(kind: 'mic' | 'accessibility' | 'screen'): Promise<Perm>; // the prompt or Settings; the new state (2 min max)
   unpair(): Promise<void>; // forgets the device key here (the web revokes it on the server, after asking)
   refreshSettings?(): void; // version 3, added (W5): the agent settings changed (PATCH /api/agent/state); the Mac reads
@@ -77,6 +78,17 @@ The same updates also fire as a `hydradesktop` event on `window` (`event.detail`
 The chat reads `nativeContext()` when its Context popover opens and again when `contextRevision` changes. The active
 paired Mac returns counts for its local voice session using `desktopContextSchema` from the shared relay contract.
 The embedded chat's typed relay turn has its own context report. Native context reads send no request to a model.
+
+A local layout tool can read the Hydra window's current pathname through the existing private sidecar/window exchange.
+It checks the page at tool invocation, omits the query and fragment, and sends the pathname only to Hydra's layout API
+as the explicit target. The path does not enter the native prompt or survive the local request.
+A layout action originating from a paired relay turn reaches only the turn's original Hydra surface. Its active claim
+is attached outside the model's tool arguments and checked again before dispatch. The response uses existing Navigate
+and Highlight actions in order. Refreshes of the tool list run at pairing, on wake, and every ten minutes.
+Routine runners declare `routineModels: 1` and report which model, effort and billing route an accepted claim uses.
+A negotiated Default reads the model and Routine effort together through the scoped settings endpoint before running.
+If an established Default fallback changes the model, the receipt also carries the requested model and reason. An
+older server can continue sending Default routines without the new receipt fields.
 
 ## Attached and detached (version 2)
 

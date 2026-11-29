@@ -1,3 +1,5 @@
+import { internalHref } from './relayschema.mjs';
+
 export const HYDRA_ORIGIN = 'https://hydra-olive-one.vercel.app';
 export const PLAY_MOVIE = 'ent_play_movie';
 export const MOVIE_PROMPT = 'For an explicit Hydra movie playback request, use hydra_ent_play_movie with the title, or current:true when asked to play the movie on the open detail page. Ask which movie if the result is ambiguous. If playback is unavailable, use hydra_ent_open_title and say where to press Play. Never send a player URL to the browser or claim the movie has started.';
@@ -67,6 +69,12 @@ export function createMoviePlayerBridge(send, { timeout = 1500 } = {}) {
     async page(signal) {
       const result = await request('movie_page', signal);
       return moviePage(result?.pathname);
+    },
+    async context(signal) {
+      const result = await request('movie_page', signal);
+      const pathname = result?.pathname;
+      const path = typeof pathname === 'string' && !/[?#]/.test(pathname) && internalHref.safeParse(pathname).success ? pathname : null;
+      return { path, movie: moviePage(path) };
     },
     async play(action, signal, page) {
       const result = await request('movie_play', signal, {
