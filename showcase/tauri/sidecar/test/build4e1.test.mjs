@@ -10,6 +10,7 @@
 // C6 (the clap level while Hydra speaks with no echo reference) is in the voice helper's --test-clap.
 // Run: npm test
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,6 +20,7 @@ import { FILLERS, PROGRESS, createSpeaker } from '../speaker.mjs';
 import { spokenText, SystemVoice } from '../sysvoice.mjs';
 import { createPower, heardSleepWord, SLEEP_AFTER_MS } from '../power.mjs';
 import { createTools, oneYesNoAtATime } from '../tools.mjs';
+import { createWindowSequence } from '../hydramcp.mjs';
 
 const side = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
 const panel = readFileSync(new URL('../../../panel/panel.js', import.meta.url), 'utf8');
@@ -62,7 +64,7 @@ function fakeClock() {
   const retiredPairingPrompt = Promise.withResolvers();
   const state = {
     busy: true, running: Promise.resolve(), queued: 0, requestPair: 'pair-a', pairingLife: life,
-    ownTurn, AbortController, localTurnLife: new AbortController(), localStopSequence: 0, pendingLocalStop: null, pendingNativeModel: null,
+    console, ownTurn, AbortController, randomUUID, createWindowSequence, localTurnLife: new AbortController(), localStopSequence: 0, pendingLocalStop: null, pendingNativeModel: null,
     localChatTurn: null, pending: new Map(),
     ui: ({ id }) => stopIds.push(id), menu: () => {}, power: { busy: () => idleRestarts++ },
     notePairing: () => pairing, localRequestPair: { run: (_binding, fn) => fn() },
