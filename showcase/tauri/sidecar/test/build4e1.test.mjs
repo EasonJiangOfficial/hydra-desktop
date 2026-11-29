@@ -10,12 +10,15 @@
 // C6 (the clap level while Hydra speaks with no echo reference) is in the voice helper's --test-clap.
 // Run: npm test
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { ASK_DEADLINE_MS, FILLER_MS, PROGRESS_MS, addOnTo, endNote, ownTurn, skippedLine, spokenAnswer, spokenQuestion, startProgress, trackAsk, whileBusy } from '../voiceturn.mjs';
+import { ASK_DEADLINE_MS, FILLER_MS, PROGRESS_MS, addOnTo, askForTake, endNote, ownTurn, skippedLine, spokenAnswer, spokenQuestion, startProgress, trackAsk, whileBusy } from '../voiceturn.mjs';
 import { FILLERS, PROGRESS, createSpeaker } from '../speaker.mjs';
+import { spokenText, SystemVoice } from '../sysvoice.mjs';
 import { createPower, heardSleepWord, SLEEP_AFTER_MS } from '../power.mjs';
-import { oneYesNoAtATime } from '../tools.mjs';
+import { createTools, oneYesNoAtATime } from '../tools.mjs';
 
 const side = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
 const panel = readFileSync(new URL('../../../panel/panel.js', import.meta.url), 'utf8');
@@ -208,10 +211,137 @@ function fakeClock() {
   for (const t of ['open Safari', 'yes no', 'no, open the other one', 'I said yes to the email', '', 'what is the weather like today in Paris']) assert.equal(spokenAnswer(t), null, t);
   assert.equal(spokenQuestion('Open https://ui.elevenlabs.io/?'), 'Can I open ui.elevenlabs.io? Say yes or no.', 'the owner\'s case, as he hears it');
   assert.equal(spokenQuestion('Search the web for "orbs"?'), 'Can I search the web for "orbs"? Say yes or no.');
-  assert.match(spokenQuestion('In Notes, every step I\'d take:\n1. Click New'), /^Can I act in Notes\? The steps are on the screen\. Say yes or no\.$/, 'a plan names its app and points at the screen');
+  assert.equal(spokenQuestion('In Notes, every step I\'d take:\n1. Click New'), 'Can I act in Notes? The steps are on the screen. Say yes or no.');
   assert.equal(skippedLine('Open https://ui.elevenlabs.io/?'), "I didn't hear a yes, so I skipped opening it.");
   assert.equal(skippedLine('Weird question?'), "I didn't hear a yes, so I skipped that.");
   assert.equal(ASK_DEADLINE_MS, 60_000);
+
+  // The exact destination remains on the card. A voice yes cannot act on the shortened announcement.
+  for (const [question, approvalTarget, announcement] of [
+    [
+      'Open https://example.com/share?view=grid&item=blue%20widget in Safari?',
+      { action: 'open', kind: 'link', target: 'https://example.com/share?view=grid&item=blue%20widget', app: 'Safari' },
+      'Can I open this link on example.com in Safari? Review the full address and choose Allow on screen.',
+    ],
+    [
+      'Open /tmp/fixture/report_final%2026.txt in TextEdit?',
+      { action: 'open', kind: 'path', target: '/tmp/fixture/report_final%2026.txt', app: 'TextEdit' },
+      'Can I open this item in TextEdit? Review the full path and choose Allow on screen.',
+    ],
+    [
+      'Open mailto:fixture@example.test?subject=a&body=' + 'fixture%20words'.repeat(12) + '?',
+      { action: 'open', kind: 'link', target: 'mailto:fixture@example.test?subject=a&body=' + 'fixture%20words'.repeat(12) },
+      'Can I open this email draft? Review the recipient and full link and choose Allow on screen.',
+    ],
+    [
+      'Fetch these pages:\n- https://one.example.test\n- https://two.example.test?',
+      null,
+      'Can I fetch these pages? Review the full details and confirm on screen.',
+    ],
+  ]) {
+    const playback = [], approvals = [], clock = fakeClock();
+    const check = trackAsk({
+      id: 'review', route: 'panel', question, approvalTarget, choices: true, ...clock,
+      voice: { progress: (line, kind) => { playback.push([line, kind]); return 'playing'; } },
+      resolve: (answer) => approvals.push(answer),
+    });
+    assert.equal(check.question, question);
+    assert.deepEqual(playback, [[announcement, 'progress']]);
+    assert.equal(spokenText(playback[0][0]), announcement, 'the Mac backend hears the same sentence');
+    assert.equal(check.mark, null);
+    check.played(100);
+    assert.equal(askForTake([['review', { a: check }]], { text: 'yes', takeAt: 200 }), null);
+    assert.equal(check.answer('yes', 'voice'), false, 'direct voice path also refuses');
+    assert.deepEqual(approvals, []);
+    assert.equal(check.answer('yes'), true, 'the existing visual Allow can answer it');
+    assert.deepEqual(approvals, ['yes']);
+    assert.equal(clock.pending, 0);
+  }
+  assert.equal(spokenText(spokenQuestion('Open /tmp/fixture/Report_[draft]_2026.txt in TextEdit?', {
+    action: 'open', kind: 'path', target: '/tmp/fixture/Report_[draft]_2026.txt', app: 'TextEdit',
+  })), 'Can I open /tmp/fixture/Report underscore left bracket draft right bracket underscore 2026.txt in TextEdit? Say yes or no.');
+  assert.equal(spokenQuestion('Open https://example.com/help in Safari?', { action: 'open', kind: 'link', target: 'https://example.com/help', app: 'Safari' }),
+    'Can I open example.com/help in Safari? Say yes or no.');
+  assert.equal(spokenText(spokenQuestion("Open App_[draft] to read its window? It isn't open now.")),
+    "Can I open App underscore left bracket draft right bracket to read its window? It isn't open now? Say yes or no.");
+  const readableLink = 'https://example.com/annual-accounts-for-the-calendar-year-2026';
+  assert.equal(spokenQuestion(`Open ${readableLink}?`, { action: 'open', kind: 'link', target: readableLink }),
+    'Can I open example.com/annual-accounts-for-the-calendar-year-2026? Say yes or no.');
+
+  // These real Open and Write calls show their original Allow prompt. Neither fake TTS reads raw encoded
+  // destinations, changes literal file names, or allows a local HTML warning to be approved by voice.
+  // macOS TMPDIR can be under /private/var, which the real Open guard correctly blocks as a system path.
+  const fixtureTemp = process.platform === 'darwin' ? '/private/tmp' : os.tmpdir();
+  const directory = mkdtempSync(path.join(fixtureTemp, 'hydra-confirmation-fixture-'));
+  try {
+    const root = realpathSync(directory);
+    const link = 'https://example.test/share?view=grid&item=blue%20widget';
+    const mail = 'mailto:fixture@example.test?subject=a&body=fixture%20words';
+    const html = path.join(root, 'chart.html');
+    writeFileSync(html, '<p>Fixture</p>');
+    const file = path.join(root, 'Report_[draft]_2026.txt');
+    const oldFile = path.join(root, 'Existing_[draft]_2026.txt');
+    writeFileSync(oldFile, 'original');
+    const fixtures = [
+      ['open', { target: link, app: 'Safari' }, `Open ${link} in Safari?`, false,
+        'Can I open this link on example.test in Safari? Review the full address and choose Allow on screen.'],
+      ['open', { target: mail }, `Open ${mail}?`, false,
+        'Can I open this email draft? Review the recipient and full link and choose Allow on screen.'],
+      ['open', { target: html }, `Open ${html}? A page like that can run script when it opens.`, false,
+        `Can I open ${html}? Review the full details and choose Allow on screen.`],
+      ['write_file', { path: file, content: 'fixture' }, `Create ${file}?`, true,
+        `Can I create ${root}/Report underscore left bracket draft right bracket underscore 2026.txt? Say yes or no.`],
+      ['write_file', { path: oldFile, content: 'fixture' }, `Overwrite ${oldFile}?`, true,
+        `Can I overwrite ${root}/Existing underscore left bracket draft right bracket underscore 2026.txt? Say yes or no.`],
+    ];
+    for (const provider of ['voicestudio', 'fish']) {
+      const heard = [];
+      class LocalVoice extends SystemVoice {
+        async render(text) { heard.push(text); return null; }
+      }
+      class CloudVoice {
+        open() { return this; }
+        say(text) { heard.push(text); }
+        end() {}
+        abort() {}
+      }
+      const speaker = createSpeaker({
+        emit: () => {}, LocalVoiceImpl: LocalVoice, FishVoiceImpl: CloudVoice, beatPhrases: [], bundled: () => null,
+        localStatus: async () => ({ ok: true }), account: async () => ({ ok: true, credit: 1 }),
+      });
+      const approved = [];
+      speaker.setProvider(provider);
+      if (provider === 'fish') await speaker.setKey('fixture-no-network');
+      for (const [name, args, question, allowsVoice, sentence] of fixtures) {
+        const voice = speaker.start();
+        const { tools } = createTools({
+          allowActions: () => true, ui: () => {}, ask: async (opts) => {
+            assert.equal(opts.placeholder, question, 'all details are still shown on screen');
+            assert.deepEqual(opts.choices, ['Allow', "Don't allow"]);
+            return new Promise((resolve) => {
+              const ask = trackAsk({
+                id: 'tool', route: 'panel', question: opts.placeholder, approvalTarget: opts.approvalTarget, choices: true, voice,
+                resolve: (decision) => { approved.push(decision); resolve('no'); }, // the fixture never opens or edits anything
+              });
+              assert.equal(ask.voiced, allowsVoice);
+              const yes = ask.answer('yes', 'voice');
+              assert.equal(yes, allowsVoice);
+              if (!yes) ask.answer('no');
+            });
+          },
+        });
+        await assert.rejects(() => tools.find((tool) => tool.name === name).execute(args), /said no/);
+        assert.equal(heard.at(-1), sentence, provider);
+        voice.abort();
+      }
+      assert.deepEqual(approved, ['no', 'no', 'no', 'yes', 'yes']);
+      speaker.stopWarm();
+    }
+    assert.equal(existsSync(file), false);
+    assert.equal(readFileSync(oldFile, 'utf8'), 'original');
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
 
   // A voice-turn ask: logged, said, then given up after 60 s, said too, closed and answered no.
   const c = fakeClock(), logs = [], said = [];
@@ -263,7 +393,7 @@ function fakeClock() {
   c2.advance(ASK_DEADLINE_MS); assert.equal(await second, null);
 
   // Wiring: every local ask goes through trackAsk; a spoken yes or no reaches the ask Hydra said, not the turn.
-  assert.match(side, /const a = trackAsk\(\{ id, route, question: opts\.prompt \|\| opts\.placeholder, choices: !!opts\.choices, voice, log: logLine,/);
+  assert.match(side, /const a = trackAsk\(\{ id, route, question: opts\.prompt \|\| opts\.placeholder, approvalTarget, choices: !!opts\.choices, voice, log: logLine,/);
   assert.match(side, /const voice = opts\.choices && !onboarding && busy && turnVoice && !voiceMuted \? turnVoice : null;/, 'said only in a voice turn');
   assert.match(side, /const asked = askForTake\(yesNoOpen, \{ text, takeAt \}\);\n  if \(asked\) \{[^\n]*w\.a\.answer\(said === 'yes' \? 'yes' : null, 'voice'\); return; \}\n  if \(addOnTake\)/, 'a yes or no answers the ask before the add-on');
   assert.match(side, /waiting: \(\) => yesNoOpen\.size > 0/, 'no progress line over an ask');

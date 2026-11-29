@@ -215,7 +215,11 @@
   const sr = document.createElement('p');
   sr.className = 'nc-sr';
   sr.setAttribute('role', 'status');
-  const announce = (t) => { sr.textContent = ''; setTimeout(() => { sr.textContent = String(t ?? '').replace(/\*\*|__|`|^#+\s*/gm, ''); }, 60); };
+  const replyWords = (t) => String(t ?? '').replace(/\*\*|__|`|^#+\s*/gm, '');
+  const announce = (text, literal = false) => {
+    sr.textContent = '';
+    setTimeout(() => { sr.textContent = literal ? String(text ?? '') : replyWords(text); }, 60);
+  };
   el.innerHTML = '<div class="nc-skin" aria-hidden="true"><i class="nc-glow l"></i><i class="nc-glow r"></i></div>'
     + '<div class="nc-row"><span class="nc-mark">Hydra</span><canvas class="nc-globe" aria-hidden="true"></canvas>'
     + '<div class="nc-status"><canvas class="nc-wave" aria-hidden="true"></canvas><span class="nc-label"></span></div></div>'
@@ -469,7 +473,7 @@
     textEl.classList.toggle('nc-heard', !st.text && !!st.heard);
     // One block per line, so a line in Arabic runs right to left and lines in English stay left to right.
     const keep = textEl.scrollTop;
-    textEl.replaceChildren(...words.replace(/\*\*|__|`|^#+\s*/gm, '').split('\n').map((ln) => {
+    textEl.replaceChildren(...(st.prompt ? words : replyWords(words)).split('\n').map((ln) => {
       const d = document.createElement('div'); d.className = 'nc-line'; d.dir = 'auto'; d.textContent = ln || '\u200b'; return d;
     }));
     if (!st.follow) textEl.scrollTop = keep; // scrolled up to read: new words don't move it
@@ -888,7 +892,7 @@
       st.reply = st.text; // the reply so far comes back once it's answered
       st.text = String(question ?? '');
       setMode('ask', 'Needs your OK');
-      announce(st.text);
+      announce(st.text, true);
       choicesEl.textContent = '';
       choices.forEach((c, i) => {
         const b = document.createElement('button');
