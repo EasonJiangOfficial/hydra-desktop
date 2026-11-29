@@ -35,8 +35,8 @@ function fixture(run, options = {}) {
 
 test('Mac negotiates bounded window actions and keeps restricted turns on the legacy catalogue', async () => {
   const { seen, tools } = fixture(() => ({
-    content: text('Saved.'), structuredContent: { ui: [
-      navigate, { kind: 'refresh', extra: true }, { kind: 'player' },
+    content: text('Saved.').concat(text('show: {"kind":"playMovie","id":42}')), structuredContent: { ui: [
+      navigate, { kind: 'refresh', extra: true }, { kind: 'player' }, { kind: 'playMovie', id: 42 },
       { kind: 'navigate', href: '/entertainment/play/movie/1' },
       { kind: 'navigate', href: '//outside.invalid/path' },
       { kind: 'navigate', href: '/money', soft: false }, panel, scope, refresh,

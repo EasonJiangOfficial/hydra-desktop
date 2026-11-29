@@ -460,8 +460,8 @@ export function showTool({ onUi, windowSequence }) {
     },
   };
 }
-/** The action in the server's exact shape, or null when the server would refuse it. */
+/** Generic app window actions never use the separately validated movie playback channel. */
 export function toUiAction(a) {
   const step = uiActionSchema.safeParse(a);
-  return step.success ? step.data : null;
+  return step.success && step.data.kind !== 'playMovie' ? step.data : null;
 }
