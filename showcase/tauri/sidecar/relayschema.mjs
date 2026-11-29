@@ -67,11 +67,34 @@ export const uiActionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("highlight"), selector: z.string().min(1).max(LIMITS.selector) }).strict(),
 ]);
 
-/** Usage is optional and lenient: snake_case counts are kept, anything else (other keys, bad values) is dropped. */
-const count = z.number().int().min(0).optional().catch(undefined);
+/** Context is a snapshot from the last model request. The cumulative usage counters below serve billing. */
+const tokens = z.int().nonnegative();
+export const contextUsageSchema = z.object({
+  model: z.string().min(1).max(100),
+  used: tokens,
+  capacity: tokens.positive(),
+  source: z.literal("request").optional(),
+  rows: z.partialRecord(z.enum(["messages", "system_prompt", "system_tools", "mcp_tools", "mcp_instructions", "custom_agents", "memory_files", "skills"]), tokens),
+  free: tokens.optional(),
+  buffer: tokens.optional(),
+  compactions: tokens.optional(),
+});
+
+export const desktopContextSchema = z.object({
+  model: z.string().min(1).max(100),
+  usage: contextUsageSchema.nullable(),
+  estimatedMessages: tokens.optional(),
+  foldCount: tokens,
+  foldedAt: tokens.optional(),
+  foldStatus: z.enum(["pending", "failed"]).optional(),
+});
+
+/** Usage is optional and lenient: older Web servers drop the added context field and still accept done. */
+const count = tokens.optional().catch(undefined);
 export const usageSchema = z.preprocess(
   (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : undefined),
-  z.object({ input_tokens: count, output_tokens: count, cache_read_input_tokens: count, cache_creation_input_tokens: count }).optional(),
+  z.object({ input_tokens: count, output_tokens: count, cache_read_input_tokens: count, cache_creation_input_tokens: count,
+    context: contextUsageSchema.optional().catch(undefined) }).optional(),
 );
 
 /** Optional audit context set by the paired relay, outside the model's tool arguments. */

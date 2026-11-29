@@ -21,6 +21,7 @@ interface HydraDesktopState {
                           // state 'Listening' with wake 'off'. Absent from an older app: treat as 'off'.
   micLevel: number;    // 0..1, the owner's microphone while he talks (0 otherwise)
   outputLevel: number; // 0..1, Hydra's voice while it speaks (0 otherwise)
+  contextRevision?: number; // the local voice session's context or fold changed
   detached: boolean;   // version 2: true when the orb floats on the desktop instead of living in this window
   muted: boolean;      // version 3: Hydra's voice is silent (replies still stream as text)
   paused?: boolean;    // legacy voice control; current builds leave it false
@@ -45,6 +46,7 @@ interface HydraDesktop {
   readonly detached: boolean;
   snapshot(): HydraDesktopState;
   subscribe(fn: (s: HydraDesktopState) => void): () => void; // called at once, then on every change
+  nativeContext?(): Promise<unknown>; // numeric usage and fold status for the local voice session
   wake(): void; sleep(): void; attach(): void;
   beginChatTurn?(): number; endChatTurn?(id: number): void; // embedded Chat activity, independent of voice controls
   detach(drag?: { x: number; y: number; dragging: true }): void; // build 4, added: drag (the pointer's screen point, in
@@ -71,6 +73,10 @@ declare global { interface Window { hydraDesktop?: HydraDesktop } }
 
 The same updates also fire as a `hydradesktop` event on `window` (`event.detail` is the state). Detect it with
 `if (window.hydraDesktop)`; in a normal browser (the phone) it is absent.
+
+The chat reads `nativeContext()` when its Context popover opens and again when `contextRevision` changes. The active
+paired Mac returns counts for its local voice session using `desktopContextSchema` from the shared relay contract.
+The embedded chat's typed relay turn has its own context report. Native context reads send no request to a model.
 
 ## Attached and detached (version 2)
 

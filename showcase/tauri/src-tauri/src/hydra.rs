@@ -158,6 +158,9 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
         }
         "claude" => req("signInClaude", json!({})),
         "unpair" => req("unpair", json!({})),
+        "context-usage" if url.path().is_empty() && url.fragment().is_none() && url.username().is_empty()
+            && url.password().is_none() && url.port().is_none()
+            && url.query_pairs().count() == 2 && id().is_some_and(|n| n > 0) => req("contextUsage", json!({})),
         "test-notification-sound"
             if url.path().is_empty() && url.fragment().is_none() && url.username().is_empty()
                 && url.password().is_none() && url.port().is_none() && url.query_pairs().count() == 3 =>
@@ -278,6 +281,7 @@ const BRIDGE_JS: &str = r#"(() => {
       if (!requestedVoiceState) { requestedVoiceState = true; call('voice-state'); }
       return () => subs.delete(fn);
     },
+    nativeContext: () => ask('context-usage', '', 3000),
     wake: () => call('wake'),
     sleep: () => call('sleep'),
     beginChatTurn: () => { const id = ++n; call('chat-start', '', id); return id; },
@@ -571,8 +575,10 @@ pub fn clean_push(msg: &Value) -> Option<Value> {
     for k in ["detached", "muted", "paused", "deafened"] {
         if let Some(d) = msg.get(k).and_then(Value::as_bool) { out.insert(k.into(), json!(d)); }
     }
-    if let Some(revision) = msg.get("stopRevision").and_then(Value::as_u64).filter(|n| (1..=9_007_199_254_740_991).contains(n)) {
-        out.insert("stopRevision".into(), json!(revision));
+    for key in ["stopRevision", "contextRevision"] {
+        if let Some(revision) = msg.get(key).and_then(Value::as_u64).filter(|n| (1..=9_007_199_254_740_991).contains(n)) {
+            out.insert(key.into(), json!(revision));
+        }
     }
     match msg.get("reply") {
         Some(Value::Null) => { out.insert("reply".into(), Value::Null); }
@@ -826,6 +832,26 @@ mod tests {
                 assert_eq!(bridge_action(&malformed, t, true), None);
             }
         }
+    }
+
+    #[test]
+    fn context_usage_is_an_argument_free_read_from_hydra() {
+        let t = "0123456789abcdef0123456789abcdef";
+        let good: Url = format!("hydra-desktop://context-usage?t={t}&id=7").parse().unwrap();
+        let expected = Some(BridgeAct::Sidecar(json!({ "type": "bridge_req", "id": 7, "cmd": "contextUsage" })));
+        assert_eq!(bridge_action(&good, t, true), expected);
+        assert_eq!(bridge_action(&good, t, true), expected); // A repeated read has the same argument-free shape.
+        assert_eq!(bridge_action(&good, t, false), None);
+        assert_eq!(bridge_action(&good, "different", true), None);
+        for suffix in ["&id=0", "&id=7&threadId=another", "&id=7#fragment"] {
+            let bad: Url = format!("hydra-desktop://context-usage?t={t}{suffix}").parse().unwrap();
+            assert_eq!(bridge_action(&bad, t, true), None);
+        }
+        assert_eq!(clean_push(&json!({ "contextRevision": 3, "tokens": "private" })), Some(json!({ "contextRevision": 3 })));
+        assert_eq!(clean_push(&json!({ "contextRevision": 3, "stopRevision": 4, "deafened": true, "muted": true })),
+            Some(json!({ "contextRevision": 3, "stopRevision": 4, "deafened": true, "muted": true })));
+        assert_eq!(clean_push(&json!({ "contextRevision": "3" })), None);
+        assert_eq!(clean_push(&json!({ "contextRevision": 9_007_199_254_740_992u64, "stopRevision": 0 })), None);
     }
 
     #[test]

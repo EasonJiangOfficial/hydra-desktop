@@ -11,7 +11,7 @@ import { Agent } from '@kenkaiiii/gg-agent';
 import { ClaudeCodeAgent, claudeAiEnv, claudeCodeInstaller, closeSpare, connectorTool } from './claudecode.mjs';
 import { HYDRA_ORIGIN, createHydraTools, hydraApi, pairDevice, pairingBinding, setCapabilities, showTool } from './hydramcp.mjs';
 import { MOVIE_PROMPT, createMoviePlayerBridge, isHydraPlayerUrl, relayMoviePlayback } from './movieplayback.mjs';
-import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
+import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, requestContext, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
 import { avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
 import { BLOCK, SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, approveAllSays, credentialArgs, deletesCall, isYes, moneyCall, redactArgs } from './safety.mjs';
 import { credentialTurn } from './hardlimits-core.mjs';
@@ -1594,6 +1594,33 @@ const syncSession = (upTo) => {
 // system prompt) never counts: no fold can cut it. fitContext's hard trim and the overflow retry stay as safety nets.
 let lastInput = null; // { session, chat, fixed, total, measured } after the newest request
 let compacting = null, pendingFold = null;
+let foldingSession = null;
+let contextRevision = 0;
+let contextModel = null;
+const contextChanged = () => pushWeb({ contextRevision: ++contextRevision });
+
+/** Counts only. The web chat and the current Mac voice session retain different histories. */
+function nativeContext() {
+  if (!notePairing() || intro) return null;
+  const { model } = menuModel();
+  if (!model) return null;
+  const usage = busy || session?.contextUsage?.model !== model ? null : session.contextUsage;
+  const fold = session?.contextFold;
+  return {
+    model,
+    usage,
+    ...(session?.messages.length && !usage ? { estimatedMessages: approxTokens(session.messages) } : {}),
+    foldCount: fold?.count ?? 0,
+    foldedAt: fold?.at,
+    foldStatus: session && (foldingSession === session || pendingFold?.session === session) ? 'pending' : fold?.failed ? 'failed' : undefined,
+  };
+}
+
+function recordFoldFailure(s) {
+  s.contextFold = { ...s.contextFold, failed: true };
+  saveSession(s);
+  if (session === s) contextChanged();
+}
 let foldFails = 0, failedAt = 0; // failed folds in a row, and the chat size at the last one
 const FOLD_CAP = 40_000; // estimated tokens one fold summarises; the oldest slice goes first
 let floorLogged = false; // the fixed floor, once per process
@@ -1613,6 +1640,8 @@ function maybeCompact() {
   logLine('compact_check', { session: session.id, chat, fixed: li?.fixed ?? null, total: li?.total ?? null, measured: !!li?.measured, trigger, ...(plan.ok ? { fold: plan.end - plan.start, foldTokens: plan.tokens } : { skip: plan.reason }) });
   if (!plan.ok) return;
   const s = session, t0 = Date.now();
+  foldingSession = s;
+  contextChanged();
   compacting = (async () => {
     try {
       const facts = liveFacts();
@@ -1628,19 +1657,23 @@ function maybeCompact() {
       if (!busy) applyPendingFold();
     } catch (e) {
       foldFails++; failedAt = chat;
+      recordFoldFailure(s);
       logLine('compact_failed', { session: s.id, ms: Date.now() - t0, fails: foldFails, error: responseFailureDiagnostic(e) ?? String(e?.message ?? e).slice(0, 300) });
     }
-  })().finally(() => { compacting = null; });
+  })().finally(() => { compacting = null; foldingSession = null; if (s === session) contextChanged(); });
 }
 function applyPendingFold() {
   const f = pendingFold; pendingFold = null;
   const s = f.session, next = applyFold(s.messages, f.plan, f.summary);
-  if (!next) { logLine('compact_dropped', { session: s.id, why: 'history changed' }); saveSession(s); return; }
+  if (!next) { logLine('compact_dropped', { session: s.id, why: 'history changed' }); recordFoldFailure(s); return; }
   archiveFolded(s.id, s.messages.slice(f.plan.start, f.plan.end)).catch((e) => console.error('[store] archive failed', e.message));
   s.messages = next;
+  s.contextFold = { count: (s.contextFold?.count ?? 0) + 1, at: Date.now() };
+  delete s.contextUsage; // The estimate predates the summary replacing those turns.
   saveSession(s);
   foldImages = agent ? newestImages(agent.getMessages()) : null; // before the agent goes: its messages still hold them
   agent = null; lastInput = null; // rebuilt from the folded history; Claude Code is re-seeded (its resume no longer matches)
+  contextChanged();
   logLine('compacted', { session: s.id, model: f.model, ms: f.ms, folded: f.plan.end - f.plan.start, foldTokens: f.plan.tokens, keptMessages: next.length - 1, facts: f.facts });
 }
 
@@ -1783,6 +1816,7 @@ async function lessonPass(r, correction) {
 function freshSession(why, signal) {
   const old = session;
   session = newSession(config.provider, config.model); liveBlocks.clear(); agent = null; pendingFold = null; lastInput = null; quizDone = null; lastRequest = null; pruneSessions(); foldFails = 0;
+  contextChanged();
   foldImages = null; // a fold's kept screenshots belong to the conversation it folded
   return why && old?.messages.length ? memoryPass(old, why, signal) : Promise.resolve([]);
 }
@@ -2047,6 +2081,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     return say(notReady, 'concerned');
   }
   busy = true; quiet = false; autoTurn = null; rvTurn?.done(); rvTurn = viewGate.turn(); // RV
+  contextChanged();
   saidPending = true; clearTimeout(saidCap); stir();
   holdWake(true);
   if (own) activity.asked(text);
@@ -2081,6 +2116,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   const doneWriting = () => { clearTimeout(writing); writing = null; };
   let runFrom = -1, runTag = null; // where this request's own messages start in the agent's history; its first one's tag
   let lastSeen = 0; // the newest call's whole prompt (cache log): tools, system prompt and chat
+  let usageReport = null;
   let drawTurn = null; // this request's number, so its drawings' note is ended even when it throws (finally)
   try {
     // Voice: a short first line before a tool ("On it, checking Paris.") is a beat: it's spoken, but not
@@ -2207,12 +2243,14 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         const u = e.usage ?? {};
         const seen = (u.inputTokens ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
         if (seen) lastSeen = seen;
+        if (agentRoute === 'api') usageReport = requestContext(u, { model: config.model, provider: config.provider, accountId: credsAccountId });
         use.calls++; use.in += u.inputTokens ?? 0; use.cacheRead += u.cacheRead ?? 0; use.cacheWrite += u.cacheWrite ?? 0; use.out += u.outputTokens ?? 0;
         if (process.env.ROAMIES_USAGE) console.error(`[usage] in=${u.inputTokens ?? '?'} cacheRead=${u.cacheRead ?? 0} cacheWrite=${u.cacheWrite ?? 0} out=${u.outputTokens ?? '?'}`);
       }
       // What Claude Code's session holds once the run ends (E3): the chat apart from the fixed floor.
       else if (e.type === 'context_usage') {
-        lastInput = { session: session?.id, chat: e.chat, fixed: e.fixed, total: lastSeen || e.chat + e.fixed, measured: true };
+        if (e.chat !== null) lastInput = { session: session?.id, chat: e.chat, fixed: e.fixed, total: lastSeen || e.chat + e.fixed, measured: true };
+        usageReport = e.report ?? null;
         if (!floorLogged) { floorLogged = true; logLine('context_floor', { chat: e.chat, fixed: e.fixed, deferred: e.deferred, top: e.top }); }
       }
       else if (e.type === 'thinking_delta') ui({ kind: 'agent', e: { type: 'thinking', text: e.text } });
@@ -2346,7 +2384,11 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     // A tool cut off by Stop never reports back: end its tag too, or the Sidekick kept showing it ("looking at
     // CapCut") on every later request, with their own tags queued behind it.
     for (const id of activity.stopped()) ui({ kind: 'agent', e: { type: 'tool_end', id, isError: true } });
-    if (!guide || (guide === intro && !pairingSignal.aborted)) syncSession(retryNext ? runStart(agent?.getMessages?.() ?? [], runTag, runFrom) : undefined);
+    if (!guide || (guide === intro && !pairingSignal.aborted)) {
+      if (session && !retryNext) session.contextUsage = usageReport;
+      syncSession(retryNext ? runStart(agent?.getMessages?.() ?? [], runTag, runFrom) : undefined);
+      contextChanged();
+    }
     // Its history is saved without the run the retry repeats: no later sync may write that run back.
     if (retryNext) agent = null;
     // This request's turns, once they're in the session: the skill pass may learn from them (after their next message).
@@ -2980,6 +3022,7 @@ function setPhoneView(on) {
 // The right-click menu: the basics. The panel and Desktop Settings hold the preferences.
 function menu() {
   const selected = menuModel();
+  if (contextModel !== selected.model) { contextModel = selected.model; contextChanged(); }
   const current = getModel(selected.model);
   const phone = phoneConsent.state();
   const status = busy ? `${lookName()} is working…` : loggingIn ? `Signing in to ${PROVIDER_LABELS[loggingIn]}…` : current ? `${current.name} · ${PROVIDER_LABELS[selected.provider] ?? selected.provider}` : 'Not signed in';
@@ -4371,6 +4414,7 @@ async function relayTurn(turn, h) {
     // done Hydra holds for his words is answered in it too (relaySession: relay.mjs, which sends the usage snake_case).
     await relaySession({
       agent: agentRun, text: content, h, onRound: () => reply.flush(),
+      contextRoute: credentials ? { model: runModel, provider, accountId: credentials.accountId } : undefined,
       modelRetries: { id: turn.id, provider: PROVIDER_LABELS[provider], log: logLine },
       onEvent: (e) => {
         if (e.type === 'text_delta') reply.push(e.text);
@@ -4398,6 +4442,9 @@ async function onBridge(m) {
       const perm = (v) => (['granted', 'denied', 'not_determined'].includes(v) ? v : 'not_determined');
       const p = m.perms ?? {};
       answer({ paired: !!hydraKey && !hydraRevoked, claude: oauthOn.get('anthropic') ? 'signed_in' : 'signed_out', permissions: { mic: perm(p.mic), accessibility: perm(p.accessibility), screen: perm(p.screen) }, version: VERSION });
+    } else if (m.cmd === 'contextUsage') {
+      await resumed;
+      answer(nativeContext());
     } else if (m.cmd === 'pair') answer(await pairHere(String(m.code ?? '')));
     else if (m.cmd === 'signInClaude') {
       await refreshAuth();

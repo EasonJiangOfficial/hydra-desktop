@@ -160,4 +160,35 @@ for (const delay of [2000, WINDOW_MS]) {
     assert.equal((await result).status, 'muted');
   }
 }
+{
+  const { win, navs, bridge } = page();
+  let latest;
+  bridge.subscribe((snapshot) => { latest = snapshot; });
+  const initial = parse(navs[0][0]);
+  assert.equal(initial.cmd, 'voice-state');
+  win.__hydraDesktopPush({ ack: Number(initial.id) });
+  win.__hydraDesktopPush({ contextRevision: 5, stopRevision: 7, deafened: true, muted: true });
+  assert.equal(latest.contextRevision, 5);
+  assert.equal(latest.stopRevision, 7);
+  assert.equal(latest.deafened, true);
+  assert.equal(latest.muted, true);
+  const first = bridge.nativeContext();
+  const second = bridge.nativeContext();
+  const ackContext = (index) => {
+    const call = parse(navs[index][0]);
+    assert.equal(call.cmd, 'context-usage');
+    assert.deepEqual([...call.q.keys()], ['t', 'id']);
+    const id = Number(call.id);
+    win.__hydraDesktopPush({ ack: id });
+    return id;
+  };
+  const earlier = ackContext(1);
+  const later = ackContext(2);
+  const failed = { foldCount: 2, foldStatus: 'failed' };
+  win.__hydraDesktopPush({ res: { id: later, result: failed } });
+  assert.equal(await second, failed);
+  const pending = { foldCount: 2, foldStatus: 'pending' };
+  win.__hydraDesktopPush({ res: { id: earlier, result: pending } });
+  assert.equal(await first, pending, 'a late answer reaches only its own promise');
+}
 console.log('bridgequeue: ok');

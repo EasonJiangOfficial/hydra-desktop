@@ -35,11 +35,12 @@ import { agentEvents } from './agentstream.mjs';
 import { retryGate } from './voiceturn.mjs';
 import { explain, responseFailureFields } from './errors.mjs';
 import { explicitModelRoute } from './agentsettings.mjs';
+import { getModel } from '@kenkaiiii/gg-core';
 // The server's shapes and limits (src/lib/agent/relay-schema.ts, copied verbatim).
 import { z } from 'zod';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { ADDED_PREFIX, LIMITS, localTurnSchema, relayEventSchema, routineCallSchema, scopeSchema } from './relayschema.mjs';
+import { ADDED_PREFIX, LIMITS, contextUsageSchema, localTurnSchema, relayEventSchema, routineCallSchema, scopeSchema } from './relayschema.mjs';
 /** A3: a /relay/next turn the server tagged hard "money", at the top level (hard: "money") or in its input
  *  ({text, hard: "money"}): the Mac treats every action in it as a money action (relay-schema relaySubturnSchema hard). */
 export const moneyTurn = (turn) => turn?.hard === 'money' || turn?.input?.hard === 'money';
@@ -149,7 +150,23 @@ export function snakeUsage(u) {
     cache_read_input_tokens: n(u.cache_read_input_tokens ?? u.cacheRead), cache_creation_input_tokens: n(u.cache_creation_input_tokens ?? u.cacheWrite),
   };
   for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
+  const context = contextUsageSchema.safeParse(u.context);
+  if (context.success) out.context = context.data;
   return Object.keys(out).length ? out : undefined;
+}
+
+/** gg-ai 5.105 reports disjoint uncached, cached and cache-write input counters per provider request. */
+export function requestContext(usage, { model, provider, accountId }) {
+  if (!['openai', 'xai', 'anthropic'].includes(provider) || !Number.isSafeInteger(usage?.inputTokens)) return;
+  const info = getModel(model);
+  if (info?.provider !== provider || info.contextWindowKnown === false) return;
+  const capacity = provider === 'openai' && accountId ? info.codexContextWindow : info.contextWindow;
+  const counts = [usage.inputTokens, usage.cacheRead ?? 0, usage.cacheWrite ?? 0];
+  if (counts.some((n) => !Number.isSafeInteger(n) || n < 0)) return;
+  const used = counts[0] + counts[1] + counts[2];
+  if (!used) return;
+  const parsed = contextUsageSchema.safeParse({ model, used, capacity, rows: {}, source: 'request' });
+  if (parsed.success) return parsed.data;
 }
 /** One opaque audit ID for the runtime's start, execution, confirmation and finish of a call. */
 export function routineCallIdentity(turn) {
@@ -278,10 +295,10 @@ export function askSummary(app, action, input, max = LIMITS.confirmSummary) {
  * Without h.done (a runner called directly) it ends with a plain done event. modelRetries opts the Mac into tracking
  * and capping retries, with a signal scoped to each prompt so giving up does not Stop the relay turn itself.
  */
-export async function relaySession({ agent, text, h, modelRetries, onEvent = () => {}, onRound = () => {} }) {
+export async function relaySession({ agent, text, h, modelRetries, contextRoute, onEvent = () => {}, onRound = () => {} }) {
   const { emit, signal, onInput = () => {}, done } = h;
   const usage = {};
-  let prompt = text, again = 0;
+  let prompt = text, again = 0, compactions = 0;
   // carried: this run's prompt is the owner's additions (missed, or held at done), already counted seen. Each run whose
   // own prompt didn't get its answer (an error, max turns, a stream that just ended) says so, once for that run's words;
   // one that answered them never does (R11i-6, B4-4..B4-7). Words a run left (missed) are named by the run they're
@@ -296,7 +313,7 @@ export async function relaySession({ agent, text, h, modelRetries, onEvent = () 
     const retries = modelRetries && retryGate();
     const runCtrl = retries && new AbortController();
     if (runCtrl) agent.setSignal(signal ? AbortSignal.any([runCtrl.signal, signal]) : runCtrl.signal);
-    let cut = false, retryEnd = null, modelBusy = false;
+    let cut = false, retryEnd = null, modelBusy = false, context;
     const closeModelTool = () => {
       if (!modelBusy) return;
       modelBusy = false;
@@ -326,6 +343,8 @@ export async function relaySession({ agent, text, h, modelRetries, onEvent = () 
         if (e.type === 'error') throw e.error ?? new Error('The model could not finish.');
         if (e.type === 'text_delta' && e.text) closeModelTool();
         if (e.type === 'agent_done') for (const [k, v] of Object.entries(e.totalUsage ?? {})) if (Number.isFinite(v)) usage[k] = (usage[k] ?? 0) + v;
+        if (e.type === 'turn_end' && contextRoute) context = requestContext(e.usage, contextRoute);
+        if (e.type === 'context_usage') context = e.report;
         if (e.type === 'max_turns') cut = true;
         onEvent(e);
       }
@@ -348,6 +367,7 @@ export async function relaySession({ agent, text, h, modelRetries, onEvent = () 
     }
     if (signal?.aborted) throw new Error('Stopped.');
     onRound();
+    if (context?.compactions !== undefined) compactions += context.compactions;
     if (carried && !answered()) { unsaid(); agent.forget?.(); }
     // Taken but not answered (it hit max turns): answered in the same session before the turn ends, capped.
     const missed = left();
@@ -357,7 +377,10 @@ export async function relaySession({ agent, text, h, modelRetries, onEvent = () 
       emit(TOO_MANY_ADDED);
       return;
     }
-    const u = Object.keys(usage).length ? { ...usage } : undefined;
+    const u = Object.keys(usage).length || context ? {
+      ...usage,
+      ...(context ? { context: { ...context, ...(context.compactions !== undefined ? { compactions } : {}) } } : {}),
+    } : undefined;
     if (!done) { emit({ type: 'done', ...(u ? { usage: u } : {}) }); return; }
     const more = await done({ usage: u });
     if (!more.length) return;

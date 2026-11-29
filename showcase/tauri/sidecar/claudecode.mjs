@@ -8,6 +8,7 @@ import { recordClaudeCodeRateLimit } from '@kenkaiiii/gg-core';
 import { ZodError, prettifyError } from 'zod';
 import crypto from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { contextUsageSchema } from './relayschema.mjs';
 
 export const MCP_SERVER = 'gg';
 const TOOL_PREFIX = `mcp__${MCP_SERVER}__`;
@@ -485,22 +486,37 @@ function takeSpare(o, resume) {
 // What Claude Code holds after a run (E3), from getContextUsage's rows: chat (the 'messages' row), fixed (every other
 // row in the window: system prompt, tool schemas, MCP instructions...) and deferred (schemas behind ToolSearch, not
 // in the window). top: the 5 biggest MCP tools, so the fixed floor can be seen. null when there is no messages row.
-export function contextOf(u) {
-  const rows = Array.isArray(u?.categories) ? u.categories : [];
+export function contextOf(u, model = u?.model, compactions) {
+  const rows = Array.isArray(u?.categories) ? u.categories.filter((c) => c && typeof c === 'object') : [];
   const chat = rows.find((c) => c.id === 'messages');
-  if (!chat) return null;
-  const kind = (c) => c.kind ?? (c.isDeferred ? 'deferred' : /free|buffer/i.test(c.id ?? c.name ?? '') ? 'free' : 'used');
+  const kind = (c) => c.kind ?? (c.isDeferred ? 'deferred' : /buffer/i.test(c.id ?? c.name ?? '') ? 'buffer' : /free/i.test(c.id ?? c.name ?? '') ? 'free' : 'used');
   const sum = (f) => rows.filter((c) => c !== chat && f(kind(c))).reduce((n, c) => n + num(c.tokens), 0);
-  const top = (Array.isArray(u.mcpTools) ? u.mcpTools : []).filter((t) => t && !t.isDeferred).sort((a, b) => num(b.tokens) - num(a.tokens)).slice(0, 5)
+  const top = (Array.isArray(u?.mcpTools) ? u.mcpTools : []).filter((t) => t && !t.isDeferred).sort((a, b) => num(b.tokens) - num(a.tokens)).slice(0, 5)
     .map((t) => ({ name: String(t.name), server: String(t.serverName ?? ''), tokens: num(t.tokens), ...(t.isLoaded === false ? { loaded: false } : {}) }));
-  return { type: 'context_usage', chat: num(chat.tokens), fixed: sum((k) => k === 'used'), deferred: sum((k) => k === 'deferred'), top };
+  // The SDK's summary estimates individual rows. Its own maxTokens is the window it used as the denominator.
+  // Send only the recognized category IDs and counts, never tool names or the report's files or instructions.
+  const counts = {};
+  const categories = contextUsageSchema.shape.rows.keyType;
+  const totals = {};
+  for (const row of rows) {
+    if (!Number.isSafeInteger(row.tokens) || row.tokens < 0) continue;
+    const classified = kind(row);
+    if (classified === 'free' || classified === 'buffer') totals[classified] = (totals[classified] ?? 0) + row.tokens;
+    if (classified === 'used' && categories.safeParse(row.id).success && !(row.id in counts)) counts[row.id] = row.tokens;
+  }
+  // Anthropic may return a pinned model revision or the long-window suffix. Do not relabel another model's window.
+  const observed = typeof u?.model === 'string' ? u.model.toLowerCase().replace(/\[1m\]$/, '') : '';
+  const sameModel = observed === model || observed.replace(/-\d{8}$/, '') === model;
+  const report = sameModel ? contextUsageSchema.safeParse({ model, used: u.totalTokens, capacity: u.maxTokens, rows: counts, ...totals, compactions }) : null;
+  if (!chat && !report?.success) return null;
+  return { type: 'context_usage', chat: chat ? num(chat.tokens) : null, fixed: sum((k) => k === 'used'), deferred: sum((k) => k === 'deferred'), top, ...(report?.success ? { report: report.data } : {}) };
 }
 const CONTEXT_USAGE_MS = 3_000; // 'summary' answers locally; a CLI that never answers must not hold the turn
-async function contextUsage(q) {
+async function contextUsage(q, model, compactions) {
   if (typeof q?.getContextUsage !== 'function') return null;
   let timer;
   const late = new Promise((r) => { timer = setTimeout(() => r(null), CONTEXT_USAGE_MS); });
-  try { return contextOf(await Promise.race([Promise.resolve().then(() => q.getContextUsage({ detail: 'summary' })), late])); }
+  try { return contextOf(await Promise.race([Promise.resolve().then(() => q.getContextUsage({ detail: 'summary' })), late]), model, compactions); }
   catch { return null; } finally { clearTimeout(timer); }
 }
 
@@ -602,6 +618,7 @@ async function* claudeCodeLoop(messages, o) {
   if (aborted) onAbort(); else o.signal?.addEventListener('abort', onAbort, { once: true });
 
   let hitMaxTurns = false, usage = null;
+  const compactions = new Set();
   try {
     for await (const item of channel) {
       if (item.kind === 'wake') continue;
@@ -617,6 +634,7 @@ async function* claudeCodeLoop(messages, o) {
       // After Stop, keep the transcript in step until Claude Code reports the interrupted result, but stop emitting.
       if (aborted) { if (message.type === 'result') break; mapper.handle(message); continue; }
       if (message.type !== 'result') {
+        if (message.type === 'system' && message.subtype === 'compact_boundary' && typeof message.uuid === 'string') compactions.add(message.uuid);
         // An assistant message that starts after an addition is its answer (or takes it in).
         if (!message.parent_tool_use_id) {
           if (message.type === 'stream_event' && message.event?.type === 'message_start') {
@@ -637,7 +655,7 @@ async function* claudeCodeLoop(messages, o) {
       // Read before an error throws or max turns breaks: an error result names what its turn took too (R11f-1).
       const own = tookOf(message), took = own ?? turnTook;
       if (message.subtype !== 'success' || message.is_error) settle(took, false, !own);
-      if (message.subtype === 'error_max_turns') { hitMaxTurns = cut = true; o.takeInput?.(null); usage = await contextUsage(q); break; }
+      if (message.subtype === 'error_max_turns') { hitMaxTurns = cut = true; o.takeInput?.(null); usage = await contextUsage(q, o.model, compactions.size); break; }
       if (message.subtype !== 'success') {
         const detail = (message.errors ?? []).join('\n') || mapper.syntheticError || stderrTail.trim();
         throw new Error(detail || `Claude Code stopped: ${message.subtype}`);
@@ -655,7 +673,7 @@ async function* claudeCodeLoop(messages, o) {
       // The run is over: no more additions into it (one sent during the count's round trip went to a run that would
       // never answer it), so the next is refused and becomes the next request (addOnTo).
       o.takeInput?.(null);
-      usage = await contextUsage(q); // before close: what the session now holds
+      usage = await contextUsage(q, o.model, compactions.size); // before close: what the session now holds
       break;
     }
   } catch (e) { cut = true; throw e; } finally {
