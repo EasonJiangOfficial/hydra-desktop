@@ -82,7 +82,7 @@ import { whatsNewOnStart } from './whatsnew.mjs';
 import { createMcp, createMcpTools } from './mcp.mjs';
 // RV: the phone's view of this Mac (remoteview.mjs) and the agent's gate for it (viewgate.mjs). Lazy: config, the
 // device key and the log are read when used.
-import { createViewGate } from './viewgate.mjs';
+import { createViewGate, guardPhoneMacTool } from './viewgate.mjs';
 import { createRemoteView } from './remoteview.mjs';
 import { createPhoneViewConsent } from './phoneview-consent.mjs';
 import { setHandsStep } from './tools.mjs';
@@ -523,7 +523,7 @@ let pairingLife = new AbortController(), pairingChanges = Promise.resolve(), cha
 let guideEpoch = randomUUID();
 const notePairing = () => hydraRevoked ? null : pairingBinding(hydraKey);
 const localRequestPair = new AsyncLocalStorage();
-const hydraHttp = hydraApi({ base: HYDRA_ORIGIN, moviePlayback: MAC, routineModels: true, getKey: async () => {
+const hydraHttp = hydraApi({ base: HYDRA_ORIGIN, moviePlayback: MAC, routineModels: true, phoneMacChoice: MAC, getKey: async () => {
   const request = localRequestPair.getStore();
   return request && (request.pairingSignal.aborted || !request.pairBinding || request.pairBinding !== notePairing()) ? null : hydraKey;
 } });
@@ -4557,7 +4557,7 @@ async function relayTurn(turn, h) {
     };
     const inRelay = (fn) => relayAsk.run(asking, fn);
     // A turn the server tagged hard "money" (A3): every Mac tool that acts asks first, a money ask (moneyTools).
-    const macTools = moneyTools(tools.filter((t) => may('mac', t.name)), { money: h.money ?? moneyTurn(turn), ask: asking.ask, reads: MAC_READS, no: (n) => `${userName} said no, so ${n} didn't run.` });
+    const macTools = moneyTools(tools.filter((t) => may('mac', t.name)), { money: h.money ?? moneyTurn(turn), ask: asking.ask, reads: MAC_READS, no: (n) => `${userName} said no, so ${n} didn't run.` }).map((tool) => guardPhoneMacTool(turn, tool));
     const appUi = relayMcpHooks(turn, emit, h.pairBinding ?? drawPair);
     const list = [
       ...macTools.map((t) => ({ ...t, execute: async (a, ctx) => {

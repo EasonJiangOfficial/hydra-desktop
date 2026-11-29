@@ -3,10 +3,24 @@
 // call cleanly, Stop rejects the wait and runs the Stop path once; captions per tool and per step, never typed text;
 // with no session live the wrapper sends nothing. Run: npm test
 import assert from 'node:assert/strict';
-import { createViewGate, stepCaption, HANDBACK_LINE, STILL_LINE } from '../viewgate.mjs';
+import { createViewGate, guardPhoneMacTool, stepCaption, HANDBACK_LINE, STILL_LINE } from '../viewgate.mjs';
 import { fakeClock, flush } from './fakeremote.mjs';
 
 const tool = (name, fn = async () => `${name} done`) => ({ name, description: '', parameters: null, execute: fn });
+
+{
+  const ambiguous = { surface: 'phone', context: { phoneMacChoiceRequired: true } };
+  let ran = 0;
+  for (const name of ['open', 'manage_app', 'act_in_app', 'take_screenshot', 'write_file', 'restore_deleted']) {
+    const mac = tool(name, async () => { ran++; });
+    assert.match(await guardPhoneMacTool(ambiguous, mac).execute(), /Choose a Mac in Computer/);
+    assert.equal(guardPhoneMacTool({ surface: 'phone', context: {} }, mac), mac);
+    assert.equal(guardPhoneMacTool({ ...ambiguous, surface: 'desktop' }, mac), mac);
+  }
+  assert.equal(ran, 0, 'a tool offered so Hydra can identify the intent never runs before a device is selected');
+  const ordinary = tool('list_commitments');
+  assert.equal(guardPhoneMacTool(ambiguous, ordinary), ordinary);
+}
 
 // ---- T-D3-1 take over, hand back, 75 s ----
 {

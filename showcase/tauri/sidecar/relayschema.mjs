@@ -200,6 +200,11 @@ export const relayApprovalSchema = z.object({
  * Unknown keys and unknown sign-in names are dropped; anything unreadable is {}.
  */
 export const CAPABILITIES_HEADER = "x-hydra-capabilities";
+export const CHOOSE_MAC_MESSAGE = "Choose a Mac in Computer, then send the task there.";
+export const MAC_SCREEN_TOOLS = Object.freeze(["take_screenshot", "list_windows", "read_window", "act_in_app", "draw", "open", "manage_app"]);
+export const PHONE_MAC_TOOLS = Object.freeze([
+  ...MAC_SCREEN_TOOLS, "see_photo", "read_file", "list_files", "search_files", "write_file", "list_deleted", "restore_deleted",
+]);
 export const RELAY_WORKER_FRESH_MS = 45_000;
 export const TURN_HEADER = "x-hydra-turn";
 export const TURN_CLAIM_HEADER = "x-hydra-turn-claim";
@@ -220,6 +225,7 @@ export const capabilitiesSchema = z.preprocess(
       modelRoute: z.literal(1).optional().catch(undefined),
       moviePlayback: z.literal(1).optional().catch(undefined),
       routineModels: z.literal(1).optional().catch(undefined),
+      phoneMacChoice: z.literal(1).optional().catch(undefined),
       ui: z.literal(1).optional().catch(undefined),
       // Filtered entry by entry: an unknown name, a non-string or a long list beside "chatgpt" never drops it.
       signedIn: z
