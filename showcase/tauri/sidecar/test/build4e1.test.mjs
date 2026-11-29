@@ -12,13 +12,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { ASK_DEADLINE_MS, FILLER_MS, PROGRESS_MS, addOnTo, endNote, skippedLine, spokenAnswer, spokenQuestion, startProgress, trackAsk, whileBusy } from '../voiceturn.mjs';
+import { ASK_DEADLINE_MS, FILLER_MS, PROGRESS_MS, addOnTo, endNote, ownTurn, skippedLine, spokenAnswer, spokenQuestion, startProgress, trackAsk, whileBusy } from '../voiceturn.mjs';
 import { FILLERS, PROGRESS, createSpeaker } from '../speaker.mjs';
 import { createPower, heardSleepWord, SLEEP_AFTER_MS } from '../power.mjs';
 import { oneYesNoAtATime } from '../tools.mjs';
 
 const side = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
 const panel = readFileSync(new URL('../../../panel/panel.js', import.meta.url), 'utf8');
+const workingSource = side.match(/^\s*working: (\(\) => .+),$/m)[1];
 
 // A fake clock whose timers fire as it moves on.
 function fakeClock() {
@@ -51,27 +52,59 @@ function fakeClock() {
   assert.doesNotMatch(side, /interruptQuietly\('new request'\)/, 'nor does a request sent while it works');
   assert.deepEqual([...side.matchAll(/interruptQuietly\('(\w+)'\)/g)].map((m) => m[1]), ['sleep'], 'only sleep cancels quietly');
   const fromSource = (name) => side.match(new RegExp(`^function ${name}\\([\\s\\S]*?^}`, 'm'))[0];
-  const additions = [], queuedPrompts = [];
+  const additions = [], queuedPrompts = [], stopIds = [];
   const life = new AbortController();
-  let pairing = 'pair-a';
-  const enqueue = runInNewContext(`${fromSource('enqueue')}\n${fromSource('addOn')}\nenqueue`, {
+  let pairing = 'pair-a', idleRestarts = 0;
+  const newPairingPrompt = Promise.withResolvers();
+  const retiredPairingPrompt = Promise.withResolvers();
+  const state = {
     busy: true, running: Promise.resolve(), queued: 0, requestPair: 'pair-a', pairingLife: life,
+    ownTurn, AbortController, localTurnLife: new AbortController(), localStopSequence: 0, pendingLocalStop: null,
+    localChatTurn: null, pending: new Map(),
+    ui: ({ id }) => stopIds.push(id), menu: () => {}, power: { busy: () => idleRestarts++ },
     notePairing: () => pairing, localRequestPair: { run: (_binding, fn) => fn() },
-    prompt: (text, _image, _note, _voice, _news, _listen, pair, signal) => queuedPrompts.push([text, pair, signal.aborted]),
+    prompt: (text, _image, _note, _voice, _news, _listen, pair, signal) => {
+      queuedPrompts.push([text, pair, signal.aborted]);
+      return text === 'new pairing' ? newPairingPrompt.promise : retiredPairingPrompt.promise;
+    },
     addOnTo, agent: { addInput: (text) => { additions.push(text); return true; } },
     turnWords: 'first', turnIntent: 'first', logLine: () => {}, turnProgress: null, maybeCompact: () => {},
-  });
+  };
+  const { enqueue, cancelLocalTurns, working } = runInNewContext([
+    ...['enqueue', 'addOn', 'publishLocalStop', 'cancelLocalTurns'].map(fromSource),
+    `({ enqueue, cancelLocalTurns, working: ${workingSource} })`,
+  ].join('\n'), state);
   await enqueue('same pairing', { interrupt: true });
   assert.equal(additions.length, 1);
   assert.match(additions[0], /same pairing$/);
   assert.deepEqual(queuedPrompts, []);
   pairing = 'pair-b';
-  await enqueue('new pairing', { interrupt: true, pairingSignal: new AbortController().signal });
+  const first = enqueue('new pairing', { interrupt: true, pairingSignal: new AbortController().signal });
   pairing = 'pair-a';
   life.abort();
-  await enqueue('retired pairing', { interrupt: true, pairBinding: 'pair-a', pairingSignal: life.signal });
+  const second = enqueue('retired pairing', { interrupt: true, pairBinding: 'pair-a', pairingSignal: life.signal });
+  state.busy = false;
+  newPairingPrompt.resolve();
+  await first;
+  assert.equal(working(), true, 'a remaining queued action holds idle sleep');
+  assert.equal(idleRestarts, 0, 'finishing one action does not restart idle timing');
+  retiredPairingPrompt.resolve();
+  await second;
   assert.equal(additions.length, 1, 'a replacement or retired pairing cannot add to the old turn');
   assert.deepEqual(queuedPrompts, [['new pairing', 'pair-b', false], ['retired pairing', 'pair-a', true]]);
+  assert.equal(working(), false, 'the queue no longer holds idle sleep when its last action drains');
+  assert.equal(idleRestarts, 1, 'the last action restarts the five-minute idle clock');
+  assert.deepEqual(stopIds, [1, null], 'normal completion clears the Stop indicator');
+
+  const stopped = enqueue('canceled before starting', { pairingSignal: new AbortController().signal });
+  assert.deepEqual(stopIds, [1, null, 2], 'a new submission has its own Stop indicator');
+  cancelLocalTurns('stop');
+  assert.deepEqual(stopIds, [1, null, 2, null], 'Stop clears the indicator immediately');
+  await stopped;
+  assert.deepEqual(stopIds, [1, null, 2, null], 'cancel cleanup leaves the Stop indicator clear');
+  assert.equal(working(), false, 'a canceled submission does not hold idle sleep after draining');
+  assert.equal(idleRestarts, 2, 'draining the canceled submission restarts idle timing');
+  assert.equal(queuedPrompts.length, 2, 'the canceled submission never starts');
   assert.match(side, /state === 'listening' && whileBusy\(\{ busy \}\) === 'add_on'\) \{\n\s+addOnTake = true;[\s\S]*?else hush\(true\);/, 'Hydra holds its voice while the owner talks; a clap cuts it');
   assert.match(side, /m\.state === 'idle'\) \{ voicePairing = null; addOnTake = false; hush\(false\);/, 'a take that ends (heard nothing) clears the add-on and lets the voice go on');
 }
@@ -240,20 +273,26 @@ function fakeClock() {
 // ---- C4: idle sleep never comes while a turn or an ask is open; the 5 minutes count from its end.
 {
   const c = fakeClock();
-  let working = true;
+  const state = { busy: true, queued: 0, localChatTurn: null, pending: new Map() };
+  const working = runInNewContext(workingSource, state);
   const changes = [];
-  const p = createPower({ ...c, working: () => working, onChange: (x) => changes.push(x) });
+  const p = createPower({ ...c, working, onChange: (x) => changes.push(x) });
   c.advance(6 * 60_000);
   assert.equal(p.asleep, false, 'a 6 minute turn: still awake');
-  working = false; p.busy(); // as prompt()'s end and an answered ask do in sidekick.mjs
+  state.busy = false;
+  state.pending.set('approval', true);
+  assert.equal(working(), true, 'a pending ask counts as working');
+  state.pending.clear();
+  state.localChatTurn = { active: true };
+  assert.equal(working(), true, 'active local Chat counts as working');
+  state.localChatTurn = null;
+  p.busy(); // as the queue draining and an answered ask do in sidekick.mjs
   c.advance(SLEEP_AFTER_MS - 2000);
   assert.equal(p.asleep, false, 'the 5 minutes count from the end of the turn');
   c.advance(4000);
   assert.equal(p.asleep, true);
   assert.deepEqual(changes, [{ asleep: true, why: 'idle' }]);
   p.stop();
-  assert.match(side, /working: \(\) => busy \|\| pending\.size > 0,/, 'a turn or any ask counts as working');
-  assert.match(side, /busy = false; turnVoice = null; turnImage = null; addOnTake = false;\n    power\.busy\(\);/, 'the turn\'s end restarts the 5 minutes');
 }
 
 // ---- C5: the sleep word is exact while a turn runs, and what was heard is logged.

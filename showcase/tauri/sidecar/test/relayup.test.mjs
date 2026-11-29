@@ -297,9 +297,9 @@ const askMac = (hydra, parent, o = {}) => askMacTool({ api: hydra.api('brain-1',
   assert.deepEqual(bad.events.filter((e) => e.type === 'ui'), [], 'never a scope the server refuses');
 }
 
-// ---- 6. The web's relay schema at 457bd57, byte for byte, and its navigation rules shared with the Rust bridge.
+// ---- 6. The web's relay schema, byte for byte, and its navigation rules shared with the Rust bridge.
 {
-  const WEB_SHA256 = '663fd02bc86756d5eb0323223cf126e0297facb5f34087122a20cdcd7005cad1';
+  const WEB_SHA256 = 'ead70efa7d5eda2b3ec9445c6307812462715758fe81698acf0bd1f3a05fc611';
   const mine = fs.readFileSync(new URL('../relayschema.mjs', import.meta.url));
   assert.equal(crypto.createHash('sha256').update(mine).digest('hex'), WEB_SHA256, 'relayschema.mjs differs from the web\'s relay-schema.ts: copy it again and update the hash');
   assert.ok(relayEventsAnswerSchema.safeParse({ ok: true, status: 'claimed', inputs: [{ seq: 1, text: 'x' }] }).success);

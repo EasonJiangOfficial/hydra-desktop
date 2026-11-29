@@ -382,7 +382,9 @@ const done = { type: 'result', subtype: 'success', is_error: false, result: 'ok'
   assert.match(side, /state === 'listening' && whileBusy\(\{ busy \}\) === 'add_on'\) \{\n\s+addOnTake = true;[\s\S]*?else hush\(true\);/, 'any take while thinking adds on; a clap cuts the speech');
   assert.doesNotMatch(side, /interruptQuietly\('listening'\)|interruptQuietly\('new request'\)/, 'never a quiet cancel by a take or a request');
   // gptroute.test.mjs exercises additions through onSpoken; voiceturn.test.mjs covers routing into the turn or queue.
-  assert.match(side, /await relaySession\(\{\n\s+agent: agentRun, text: said\.text, h,/, 'relay additions into the session (relaySession: behavior in relayup.test.mjs)');
+  assert.match(side, /const content = hasFiles \? await attachedTurnContent\(turn, said, \{[^}]+\}\) : said\.text;/,
+    'relay preserves the words and folds in available attachments (attached-turn.test.mjs)');
+  assert.match(side, /await relaySession\(\{\n\s+agent: agentRun, text: content, h,/, 'relay additions into the session (relaySession: behavior in relayup.test.mjs)');
   assert.match(side, /if \(m\.via === 'barge' \|\| \(m\.via === 'clap' && heardTrack\.playing\)\) noteInterrupted\(\);/, 'barge-in and a clap while speech plays note what was heard');
   assert.match(side, /the owner heard only: "\$\{cut\}"/, 'and the next turn carries it');
   assert.match(side, /const progress = turnProgress = startProgress\(\{ voice: own && voice, live: \(\) => busy && turnVoice === voice, muted: \(\) => voiceMuted \|\| voiceBusy,/, 'a filler after 1.1 s and progress lines, never muted (startProgress: behavior in voiceturn.test.mjs, build4e1.test.mjs)');

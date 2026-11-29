@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { test } from 'node:test';
+import vm from 'node:vm';
 import { AUTH_PROVIDERS } from '@kenkaiiii/gg-core';
 import { agentEvents, stallWatch } from '../agentstream.mjs';
 import { brainFor, gptRoute } from '../agentsettings.mjs';
@@ -16,6 +17,8 @@ import { credentialTurn } from '../hardlimits-core.mjs';
 import { createLimits, firstFree, limitFrom, untilWords } from '../limits.mjs';
 import { cleanEvent, connectorGroup, connectorLevel, createLocalSync, createRelay, INPUT_PREFIX, isSubturn, moneyTools, moneyTurn, relaySession, routineCallIdentity, toolFilter, turnPrompt } from '../relay.mjs';
 import { relayBatchSchema } from '../relayschema.mjs';
+import { explain } from '../errors.mjs';
+import { createPower, heardSleepWord, SLEEP_AFTER_MS } from '../power.mjs';
 import { EchoFilter, FinalText, ReplyStream } from '../reply.mjs';
 import { CueFilter, SpeechText } from '../speech.mjs';
 import { SAFE, credentialArgs } from '../safety.mjs';
@@ -46,10 +49,17 @@ function sidekick(stubs) {
     has: (_, key) => typeof key === 'string' && (key in stubs || !(key in globalThis)),
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
-  const signatures = ['function makeAgent', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech'];
+  const signatures = ['function makeAgent', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
   const names = signatures.map((s) => s.split(' ').at(-1));
-  const body = [...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};')].join('\n');
-  const real = new Function('scope', `with (scope) { ${body}; return { ${names.join(', ')}, emitUi: ui }; }`)(scope);
+  const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
+  const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};')].join('\n');
+  const real = new Function('scope', `with (scope) { ${body}; return { ${names.join(', ')}, emitUi: ui, localChatLimit: LOCAL_CHAT_LIMIT_MS }; }`)(scope);
+  const power = source('const power = createPower({', '\n});');
+  const startPower = new Function('scope', `with (scope) { ${power}; return power; }`);
+  real.startPower = () => startPower(scope);
+  real.prepareAgent = new Function('scope', `with (scope) { ${source('async function readyAgent(')}; return readyAgent; }`)(scope);
+  real.prefetchAgent = new Function('scope', `with (scope) { ${source('async function waitForModel(')}; ${source('function warmUp(')}; return warmUp; }`)(scope);
+  real.trayMenu = new Function('scope', `with (scope) { ${source('function menu(')}; return menu; }`)(scope);
   const memory = ['async function memoryYes', 'function ask', 'function showAsk'].map((s) => source(`${s}(`)).join('\n');
   real.memoryYes = new Function('scope', `with (scope) { ${memory}; return memoryYes; }`)(scope);
   return real;
@@ -118,7 +128,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
     brainFor, gptRoute, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
     relayAsk: new AsyncLocalStorage(), localRequestPair: new AsyncLocalStorage(), connectorTool, connectorGroup, connectorLevel, credentialArgs, credentialTurn, SAFE,
     notePairing: () => null, problem: (_where, err) => err.message, aloud: (line) => line,
-    pairingLife: new AbortController(), pairingChanges: Promise.resolve(), changingPairing: false, voicePairing: null, voiceResetPending: null,
+    pairingLife: new AbortController(), localTurnLife: new AbortController(), pairingChanges: Promise.resolve(), changingPairing: false, voicePairing: null, voiceResetPending: null,
     path, os, randomUUID,
     limits: createLimits(), limitFrom, firstFree, untilWords, PROVIDER_LABELS: labels, viewGate,
     config: { provider, model, ...config }, agentSettings: { current: { model, effortLive: 'low' } },
@@ -128,7 +138,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
     relayAsker: noop, noteSync: { turnEnded: (turn) => lifecycle.push(['turnEnded', turn]) },
     system: () => '', getModel: () => ({}), forProvider: () => [], thinkingFor: () => 'low',
     intro: null, retryInfo: null, retryNext: null, session: null, hydraKey: null, skillsUsed: new Set(),
-    heardSleepWord: () => false, takeAt: null, addOnTake: false, takeSnap: () => null, queued: 0, running: Promise.resolve(),
+    heardSleepWord: () => false, takeAt: null, addOnTake: false, takeSnap: () => null, queued: 0, localStopSequence: 0, pendingLocalStop: null, running: Promise.resolve(),
     routeForTurn: () => null, foldFirst: () => null, frontWithin: async () => '', briefNote: () => null,
     interruptedAfter: '', takeQuizNote: () => '', ink: { listNote: () => '' }, desk: { along: () => '', started: noop },
     delegateNote: () => '', wantsAgent: () => false, foldImages: null, yesNoOpen: new Map(),
@@ -152,6 +162,331 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
   return { ...real, logs, ui, sent, spoken, runs, lifecycle, stopSignals, time, viewGate, st };
 }
 const request = 'What is on Thursday?';
+
+function localWakeFixture() {
+  const f = fixture({ script: async function* () { yield* reply('Synthetic reply.'); } });
+  const image = { type: 'image', mimeType: 'image/png', data: 'aW5lcnQ=' };
+  Object.assign(f.st, {
+    createPower: (options) => createPower({ ...options, ...f.time }),
+    problem: (area, err, ctx) => explain(area, err, ctx).text,
+    say: (text, mood) => f.emitUi({ kind: 'say', text, mood }),
+    heardSleepWord, onSpoken: f.onSpoken, pending: new Map(), snap: null, snapping: false, SNAP_OK: true,
+    fs: { unlink: async () => {} }, hands: async () => ({ cancelled: false }), fitImage: noop,
+    imageBlock: async () => image, warmUp: noop, wakeTake: null, pendingWake: null, cutTake: false,
+    voiceMuted: true, voicePaused: true, VOICE_ON: () => false,
+    localChatTurn: null, localChatTimer: null, modelWait: null, foldWait: null,
+    interruptQuietly: f.interruptQuietly,
+  });
+  f.st.power = f.startPower();
+  f.time.advance(SLEEP_AFTER_MS);
+  assert.equal(f.st.power.asleep, true);
+  return { ...f, image };
+}
+
+test('native screenshot keeps sleep on cancel and wakes exactly once on Send with an empty caption', async () => {
+  const f = localWakeFixture();
+  f.st.ask = async () => null;
+  await f.areaSnap();
+  assert.equal(f.st.power.asleep, true);
+  assert.equal(f.runs.length, 0);
+  f.st.ask = async () => '';
+  await f.areaSnap();
+  await f.st.running;
+  assert.equal(f.st.power.asleep, false);
+  assert.equal(f.runs.length, 1);
+  assert.ok(f.runs[0].text.includes(f.image));
+  assert.match(f.runs[0].text.find((part) => part.type === 'text').text, /What is this\?/);
+  assert.equal(textOf(f.ui), 'Synthetic reply.');
+  assert.deepEqual(logsOf(f, 'power').map(({ asleep, why }) => [asleep, why]), [[true, 'idle'], [false, 'talk']]);
+  assert.equal(f.sent.some(({ type }) => type === 'listen'), false);
+});
+
+test('a late native Escape for an old submission cannot stop a newer submission', async () => {
+  const f = localWakeFixture();
+  const first = Promise.withResolvers(), second = Promise.withResolvers();
+  f.st.ink.stop = noop;
+  f.st.remoteView = null;
+  f.st.voicePaused = false;
+  f.st.ask = async () => 'Synthetic request';
+  f.st.readyAgent = () => first.promise;
+  const marker = () => f.sent.findLast(({ msg }) => msg?.kind === 'local_turn_stop').msg.id;
+  await f.typeToAsk();
+  const prior = marker();
+  await f.onMenu('stop', 'esc', prior);
+  await f.st.running;
+  assert.equal(marker(), null);
+  f.st.readyAgent = () => second.promise;
+  await f.typeToAsk();
+  const current = marker();
+  assert.notEqual(current, prior);
+  await f.onMenu('stop', 'esc', prior);
+  assert.equal(marker(), current);
+  await f.onMenu('stop', 'esc', current);
+  await f.st.running;
+  assert.equal(marker(), null);
+  assert.equal(f.runs.length, 0);
+});
+
+test('native Ask stays awake through model preparation, reports the existing network error and can be retried', async () => {
+  const f = localWakeFixture();
+  const prep = Promise.withResolvers();
+  const ready = f.st.readyAgent;
+  f.st.ask = async () => 'Synthetic typed request';
+  f.st.readyAgent = () => prep.promise;
+  await f.typeToAsk();
+  f.time.advance(SLEEP_AFTER_MS + 40_000);
+  assert.equal(f.st.power.asleep, false);
+  prep.reject(new Error('ECONNREFUSED'));
+  await f.st.running;
+  assert.equal(f.runs.length, 0);
+  assert.match(f.sent.find(({ msg }) => msg?.kind === 'say').msg.text, /Check your internet\./);
+  assert.equal(f.sent.some(({ msg }) => msg?.kind === 'voice_pause' || msg?.kind === 'volume'), false);
+  f.st.readyAgent = ready;
+  await f.typeToAsk();
+  await f.st.running;
+  assert.equal(f.runs.length, 1);
+  assert.equal(textOf(f.ui), 'Synthetic reply.');
+  f.time.advance(SLEEP_AFTER_MS - 1);
+  assert.equal(f.st.power.asleep, false);
+  f.time.advance(1);
+  assert.equal(f.st.power.asleep, true);
+});
+
+test('native Ask retires late preparation failures without showing their diagnostics in another pairing', async () => {
+  const f = localWakeFixture();
+  const prep = Promise.withResolvers(), started = Promise.withResolvers();
+  let pair = 'original';
+  f.st.notePairing = () => pair;
+  f.st.ask = async () => 'Synthetic typed request';
+  f.st.readyAgent = () => { started.resolve(); return prep.promise; };
+  const effects = [];
+  f.st.problem = () => { effects.push('problem'); return {}; };
+  f.st.aloud = () => { effects.push('usage settings'); return 'Synthetic preparation failure'; };
+  await f.typeToAsk();
+  await started.promise;
+  f.st.pairingLife.abort();
+  f.st.pairingLife = new AbortController();
+  pair = 'replacement';
+  prep.reject(new Error('subscription_sharing_usage_limit_exceeded'));
+  await f.st.running;
+  assert.deepEqual(effects, []);
+  assert.equal(f.runs.length, 0);
+  assert.equal(f.sent.some(({ msg }) => msg?.kind === 'say'), false);
+  assert.deepEqual(eventsOf(f.ui, 'error').map((e) => e.message), ['The device pairing changed. Ask again.']);
+});
+
+test('native Ask does not open Model when its auth preparation finishes after pairing changes', async () => {
+  const f = localWakeFixture();
+  const auth = Promise.withResolvers(), started = Promise.withResolvers();
+  let pair = 'original';
+  f.st.notePairing = () => pair;
+  f.st.ask = async () => 'Synthetic typed request';
+  f.st.readyAgent = f.prepareAgent;
+  f.st.refreshAuth = () => { started.resolve(); return auth.promise; };
+  f.st.ensureModel = () => false;
+  const panels = [];
+  f.st.openPanel = (page) => panels.push(page);
+  await f.typeToAsk();
+  await started.promise;
+  f.st.pairingLife.abort();
+  f.st.pairingLife = new AbortController();
+  pair = 'replacement';
+  auth.resolve();
+  await f.st.running;
+  assert.deepEqual(panels, []);
+  assert.equal(f.runs.length, 0);
+  assert.equal(f.sent.some(({ msg }) => msg?.kind === 'say'), false);
+  assert.deepEqual(eventsOf(f.ui, 'error').map((e) => e.message), ['The device pairing changed. Ask again.']);
+});
+
+test('native Sleep and Stop cancel pending model preparation without delaying the next Ask', async () => {
+  for (const action of ['sleep', 'stop']) {
+    const f = localWakeFixture();
+    const prep = Promise.withResolvers(), started = Promise.withResolvers();
+    const ready = f.st.readyAgent;
+    f.st.ask = async () => 'First synthetic request';
+    f.st.readyAgent = () => { started.resolve(); return prep.promise; };
+    f.st.ink.stop = noop;
+    f.st.voicePaused = false;
+    await f.typeToAsk();
+    await started.promise;
+    if (action === 'sleep') f.st.power.sleep('asked');
+    else await f.onMenu('stop', 'web');
+    let settled = false;
+    f.st.running.then(() => { settled = true; });
+    await wait(0);
+    assert.equal(settled, true, action);
+    assert.equal(f.runs.length, 0);
+    assert.deepEqual(eventsOf(f.ui, 'error').map((e) => e.message), [voiceTurn.endNote({ how: action }).line]);
+    f.st.ask = async () => 'Second synthetic request';
+    f.st.readyAgent = ready;
+    await f.typeToAsk();
+    await f.st.running;
+    prep.reject(new Error('First synthetic preparation ended late'));
+    await wait(0);
+    assert.equal(f.runs.length, 1);
+    assert.match(f.runs[0].text, /Second synthetic request/);
+    assert.equal(textOf(f.ui), 'Synthetic reply.');
+    assert.equal(f.sent.some(({ type }) => type === 'listen'), false);
+  }
+});
+
+test('native Stop removes a submitted Ask behind a stalled warm-up and a new Ask can run', async () => {
+  const f = localWakeFixture();
+  const prep = Promise.withResolvers(), started = Promise.withResolvers();
+  const ready = f.st.readyAgent;
+  f.st.readyAgent = () => { started.resolve(); return prep.promise; };
+  f.st.warmUp = f.prefetchAgent;
+  f.st.ask = async () => 'Old queued request';
+  f.st.ink.stop = noop;
+  f.st.voicePaused = false;
+  await f.typeToAsk();
+  await started.promise;
+  await f.onMenu('stop', 'web');
+  let settled = false;
+  f.st.running.then(() => { settled = true; });
+  await wait(0);
+  assert.equal(settled, true);
+  assert.equal(f.runs.length, 0);
+  f.st.ask = async () => 'New queued request';
+  f.st.readyAgent = ready;
+  await f.typeToAsk();
+  await f.st.running;
+  prep.reject(new Error('Old warm-up ended late'));
+  await wait(0);
+  assert.equal(f.runs.length, 1);
+  assert.match(f.runs[0].text, /New queued request/);
+});
+
+test('native Sleep during the post-preparation window lookup prevents provider dispatch', async () => {
+  const f = localWakeFixture();
+  const front = Promise.withResolvers(), started = Promise.withResolvers();
+  f.st.ask = async () => 'Synthetic request before sleep';
+  f.st.frontWithin = () => { started.resolve(); return front.promise; };
+  await f.typeToAsk();
+  await started.promise;
+  f.st.power.sleep('asked');
+  front.resolve('');
+  await f.st.running;
+  assert.equal(f.runs.length, 0);
+  assert.deepEqual(eventsOf(f.ui, 'error').map((e) => e.message), [voiceTurn.endNote({ how: 'sleep' }).line]);
+});
+
+test('native tray Stop tracks a submitted Ask, including warm-up, and leaves an open draft alone', async () => {
+  const f = localWakeFixture();
+  const draft = Promise.withResolvers(), prep = Promise.withResolvers();
+  f.st.menu = f.trayMenu;
+  f.st.orbDetached = () => false;
+  f.st.update = {};
+  f.st.remoteView = { available: () => false };
+  f.st.ink.stop = noop;
+  f.st.voicePaused = false;
+  f.st.ask = () => draft.promise;
+  f.st.readyAgent = () => prep.promise;
+  f.st.warmUp = f.prefetchAgent;
+  const latestStop = () => f.sent.findLast((m) => m.type === 'menu').items.find((item) => item.id === 'stop');
+  f.st.busy = true;
+  f.trayMenu();
+  assert.equal(latestStop().enabled, true, 'the tray still offers Stop during a reply');
+  f.st.busy = false;
+  f.trayMenu();
+  const submitted = f.typeToAsk();
+  assert.equal(latestStop().enabled, false);
+  draft.resolve('(Synthetic typed request)');
+  await submitted;
+  const item = latestStop();
+  assert.equal(item.enabled, true, 'the tray offers Stop after Send');
+  await f.onMenu(item.id);
+  await f.st.running;
+  assert.equal(latestStop().enabled, false);
+  assert.equal(f.runs.length, 0);
+  assert.equal(f.sent.some(({ type }) => type === 'listen'), false);
+});
+
+test('a native final transcript wakes once and dispatches once while the sleep word stays local', async () => {
+  const f = localWakeFixture();
+  const take = (id, text) => {
+    f.onVoice({ type: 'voice_take_started', take: id });
+    f.onVoice({ type: 'voice_state', state: 'listening', mode: 'hold', take: id });
+    f.onVoice({ type: 'voice_state', state: 'processing', mode: 'hold', take: id });
+    f.onVoice({ type: 'voice', text, take: id });
+    f.onVoice({ type: 'voice', text, take: id });
+    f.onVoice({ type: 'voice_state', state: 'idle', take: id });
+  };
+  take('native-voice-1', 'Synthetic spoken request');
+  await f.st.running;
+  assert.equal(f.runs.length, 1);
+  assert.equal(textOf(f.ui), 'Synthetic reply.');
+  assert.equal(f.st.power.asleep, false);
+  assert.deepEqual(logsOf(f, 'power').map(({ asleep, why }) => [asleep, why]), [[true, 'idle'], [false, 'talk']]);
+  take('native-voice-2', 'Hydra, sleep.');
+  await f.st.running;
+  assert.equal(f.runs.length, 1);
+  assert.equal(f.st.power.asleep, true);
+  assert.equal(f.sent.some(({ type }) => type === 'listen'), false);
+});
+
+test('embedded Chat only wakes and holds for the current activity marker, with a cap for abandoned requests', () => {
+  const f = localWakeFixture();
+  assert.equal(f.localChatLimit, 6 * 60_000);
+  const mark = (id, active) => f.onLocalChat({ id, active });
+  mark(0, true);
+  mark(11, 'true');
+  mark(11, false);
+  assert.equal(f.st.power.asleep, true);
+  mark(11, true);
+  mark(11, true);
+  assert.equal(f.st.power.asleep, false);
+  assert.deepEqual(logsOf(f, 'power').map(({ asleep, why }) => [asleep, why]), [[true, 'idle'], [false, 'talk']]);
+  f.time.advance(30_000);
+  mark(12, true);
+  mark(11, false);
+  f.time.advance(SLEEP_AFTER_MS + 10_000);
+  assert.equal(f.st.power.asleep, false);
+  mark(12, false);
+  f.time.advance(SLEEP_AFTER_MS - 1);
+  mark(12, false);
+  mark(12, true);
+  f.time.advance(1);
+  assert.equal(f.st.power.asleep, true);
+  mark(13, true);
+  f.time.advance(f.localChatLimit + SLEEP_AFTER_MS);
+  assert.equal(f.st.power.asleep, true);
+  mark(14, true);
+  f.st.power.sleep('asked');
+  mark(14, true);
+  mark(14, false);
+  assert.equal(f.st.power.asleep, true);
+  assert.equal(f.runs.length, 0);
+  assert.equal(f.st.voiceMuted, true);
+  assert.equal(f.st.voicePaused, true);
+  assert.equal(f.sent.some(({ type, msg }) => type === 'listen' || msg?.kind === 'voice_pause' || msg?.kind === 'volume'), false);
+});
+
+test('the embedded bridge serializes Chat start and end through the existing acknowledgement queue', () => {
+  const shell = fs.readFileSync(new URL('../../src-tauri/src/hydra.rs', import.meta.url), 'utf8');
+  const script = shell.match(/const BRIDGE_JS: &str = r#"([^]*?)"#;/)?.[1];
+  assert.ok(script);
+  const navigations = [];
+  const window = {};
+  window.top = window;
+  const location = { origin: 'https://hydra-olive-one.vercel.app', set href(value) { navigations.push(new URL(value)); } };
+  vm.runInNewContext(script, { window, location, document: { addEventListener: noop }, setTimeout: noop, clearTimeout: noop });
+  const { beginChatTurn, endChatTurn } = window.hydraDesktop;
+  const id = beginChatTurn();
+  endChatTurn(id);
+  endChatTurn(-1);
+  assert.equal(navigations.length, 1);
+  assert.equal(navigations[0].hostname, 'chat-start');
+  assert.equal(navigations[0].searchParams.get('id'), String(id));
+  const ack = (n) => window.__hydraDesktopPush({ ack: Number(navigations[n].searchParams.get('id')) });
+  ack(0);
+  assert.equal(navigations.length, 2);
+  assert.equal(navigations[1].hostname, 'chat-end');
+  assert.equal(navigations[1].searchParams.get('turn'), String(id));
+  ack(1);
+  assert.equal(navigations.length, 2);
+});
 
 async function relayRun(f, { inputs = [], runTurn = f.relayTurn, turnFields = {} } = {}) {
   const turn = { id: randomUUID(), claimId: randomUUID(), surface: 'phone', input: { text: request }, history: [], ...turnFields };

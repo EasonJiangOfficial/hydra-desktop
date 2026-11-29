@@ -171,6 +171,7 @@
 
   // ---------- agent events -> body language ----------
   let speech = null, thought = null, nextMood = null, listen = null, heard = null, responding = false;
+  let localTurnId = null;
   // waveTurn: a spoken question whose "thinking" shows as dots beside the cursor (macOS), so the Sidekick
   // shows no thought cloud of its own. research: this turn's answer broke down into points, so it goes on the card.
   let hearing = false; // a voice take is open (the mic is on), so Esc can cancel it
@@ -574,7 +575,12 @@
     // The Mac's voice helper plays Hydra's voice (W5 contract 6): here it only keeps time, silently.
     if (m.kind === 'voice_native') { Roamie.voiceOut?.setNative?.(m.on); return; }
     if (m.kind === 'volume') { Roamie.voiceOut?.setVolume(m.v); if (Roamie.sfx) Roamie.sfx.volume = m.v; return; }
-    if (held) { held.q.push(m); return; }
+    if (m.kind === 'local_turn_stop') { localTurnId = Number.isSafeInteger(m.id) && m.id > 0 ? m.id : null; syncEscWatch(); return; }
+    if (held) {
+      // This Escape belongs to the request that was current before the move finished.
+      held.q.push(m.kind === 'esc' && m.localTurnId === undefined ? { ...m, localTurnId } : m);
+      return;
+    }
     if (m.kind === 'notch') { if (Roamie.notch) { Roamie.notch.enabled = !!m.on; if (m.style) Roamie.notch.style = m.style; if (!m.on) Roamie.notch.close(); } return; }
     if (m.kind === 'sound') { if (Roamie.sfx) Roamie.sfx.enabled = m.on; return; }
     // Hydra asleep (5 minutes without talk, or the sleep word) or awake: the orb holds still and pale while asleep.
@@ -627,7 +633,7 @@
     // Launch (and the relaunch after an update): the capsule says hi when it's on, else the Roamie waves by the cursor.
     if (m.kind === 'greet') { if (notchOn()) N().hello(); else getAgent().act('wave'); return; }
     if (m.kind === 'intro') { if (capR()) N().say(m.text); else getAgent().intro(m.x, m.text); return; }
-    if (m.kind === 'esc') { onEsc(); return; }
+    if (m.kind === 'esc') { if (m.localTurnId === undefined || m.localTurnId === localTurnId) onEsc(); return; }
     if (m.kind === 'summon') {
       // Hydra's orb stays docked and on screen: the shortcut only brings it back if it isn't there (never to the cursor).
       if (Roamie.hydra && !notchOn()) { const a = getAgent(); if (!a.visible) a.show({ summoned: true }); return; }
@@ -664,14 +670,18 @@
   // A drawing counts while it plays and a short while after (ink.js ESC_REST): it stays until it's closed, by Esc then
   // or later by its × or the Clear chip, so a card left up never takes Esc from other apps. Pinned cards don't count. The reminders card does while it shows (it goes by itself in a few seconds).
   // A voice turn counts too: on macOS the sidekick steps away while the mic is on and until the answer shows.
-  const up = () => !!(getAgent()?.visible || Roamie.notch?.active || ask || Roamie.panel?.isOpen || Roamie.ink?.holding || Roamie.ink?.reminding || hearing || waveTurn || Roamie.voiceOut?.playing());
+  const up = () => localTurnId !== null || !!(getAgent()?.visible || Roamie.notch?.active || ask || Roamie.panel?.isOpen || Roamie.ink?.holding || Roamie.ink?.reminding || hearing || waveTurn || Roamie.voiceOut?.playing());
   function onEsc() {
     dropAutoListen();
     const a = getAgent();
-    if (!a || !up()) return;
+    if ((!a && localTurnId === null) || !up()) return;
     if (ask) { finishAsk(null); return; }
     if (hearing) { hearing = false; send({ type: 'listen_cancel' }); return; }
-    if (responding || Roamie.voiceOut?.playing()) { send({ type: 'menu', id: 'stop', via: 'esc' }); Roamie.voiceOut?.stop(); return; }
+    if (localTurnId !== null || responding || Roamie.voiceOut?.playing()) {
+      send({ type: 'menu', id: 'stop', via: 'esc', ...(localTurnId !== null ? { localTurnId } : {}) });
+      Roamie.voiceOut?.stop();
+      return;
+    }
     // A drawing playing or just drawn (ink.js ESC_REST): Esc takes it all away (and the sidecar forgets its parts).
     // Not one left up for a while: in Hydra mode the docked agent keeps Esc held, and an Esc meant for another app
     // (closing its dialog) must not wipe the drawings (review r3).
@@ -682,10 +692,11 @@
     if (a.visible) a.hide();
   }
   let escUp = null;
-  setInterval(() => {
+  function syncEscWatch() {
     const on = up();
     if (on !== escUp) { escUp = on; invoke('esc_watch', { on }).catch(() => { escUp = null; }); }
-  }, 150);
+  }
+  setInterval(syncEscWatch, 150);
 
   // Start hidden in auto mode and tell the brain we're listening. It replies with the sound setting,
   // and a greeting wave unless the setup guide is about to open.

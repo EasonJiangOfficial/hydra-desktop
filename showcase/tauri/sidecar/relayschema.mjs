@@ -24,7 +24,7 @@ export const LIMITS = Object.freeze({
 });
 
 /** The URL params the shared kit DetailDrawer reads (DESIGN.md section 7). */
-export const panelParamSchema = z.enum(["tx", "day", "account", "task", "goal", "deal", "category", "routine", "taxline"]);
+export const panelParamSchema = z.enum(["tx", "day", "account", "task", "goal", "deal", "category", "routine", "taxline", "note"]);
 export const PANEL_PARAMS = panelParamSchema.options;
 /** The scope: "all" or any entity slug (businesses the owner adds, 0170_businesses.sql). */
 export const scopeSchema = z.string().regex(/^(all|[a-z0-9][a-z0-9-]{0,39})$/, "all, or an entity slug");
@@ -180,6 +180,7 @@ export const capabilitiesSchema = z.preprocess(
     .object({
       approveAllDeletionTags: z.literal(1).optional().catch(undefined),
       hardTags: z.literal(1).optional().catch(undefined),
+      attachments: z.literal(1).optional().catch(undefined),
       // Filtered entry by entry: an unknown name, a non-string or a long list beside "chatgpt" never drops it.
       signedIn: z
         .array(z.unknown())
@@ -193,6 +194,37 @@ export const capabilitiesSchema = z.preprocess(
 );
 
 /** GET /api/agent/relay/next?slot=: the Mac serves one live turn and one routine turn at a time. */
+// Files in a successful, authorized relay claim (not in the event log).
+export const ATTACHMENT_WIRE_LIMITS = Object.freeze({
+  files: 10,
+  binaryBytes: 20 * 1024 * 1024,
+  imageBytes: 7 * 1024 * 1024,
+  textBytes: 150 * 1024,
+  totalTextBytes: 400 * 1024,
+});
+const attachmentTextPart = z.object({
+  type: z.literal("text"), mime: z.literal("text/plain"),
+  url: z.url(), maxBytes: z.number().int().positive().max(ATTACHMENT_WIRE_LIMITS.textBytes),
+  truncated: z.literal(true).optional(),
+});
+const attachmentPart = z.discriminatedUnion("type", [
+  attachmentTextPart,
+  z.object({ type: z.literal("note"), text: z.string().max(300) }),
+  z.object({
+    type: z.literal("image"), mime: z.enum(["image/jpeg", "image/png", "image/gif", "image/webp"]),
+    url: z.url(), maxBytes: z.number().int().positive().max(ATTACHMENT_WIRE_LIMITS.imageBytes),
+  }),
+  z.object({
+    type: z.literal("document"), mime: z.literal("application/pdf"),
+    url: z.url(), maxBytes: z.number().int().positive().max(ATTACHMENT_WIRE_LIMITS.binaryBytes),
+    fallback: attachmentTextPart.optional(),
+  }),
+]);
+export const claimedAttachmentsSchema = z.array(z.object({
+  id: z.uuid(), name: z.string().min(1).max(255), label: z.string().max(300),
+  parts: z.array(attachmentPart).min(1).max(30),
+})).min(1).max(ATTACHMENT_WIRE_LIMITS.files);
+
 export const slotSchema = z.enum(["live", "routine"]);
 
 /**

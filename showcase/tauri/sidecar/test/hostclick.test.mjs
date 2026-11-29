@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 
 const noop = () => {};
-const calls = [], timers = [];
+const calls = [], timers = [], timeouts = [];
 const el = () => new Proxy({ style: {}, setAttribute: noop, addEventListener: noop, focus: noop }, { get: (t, k) => (k in t ? t[k] : noop) });
 let over = false; // whether the page has something clickable under the cursor
 const window = {
@@ -16,7 +16,9 @@ const window = {
 const ctx = {
   window, Roamie: window.Roamie, navigator: { platform: 'MacIntel' }, performance, Math, JSON, Promise, Set, Map, Array, Object, String, Number, RegExp, Date,
   document: { createElement: el, addEventListener: noop, body: el(), hidden: false },
-  addEventListener: noop, setTimeout: noop, clearTimeout: noop, clearInterval: noop, setInterval: (f, ms) => { timers.push([f, ms]); return timers.length; },
+  addEventListener: noop, dispatchEvent: noop, Event,
+  setTimeout: (f, ms) => { timeouts.push([f, ms]); return timeouts.length; }, clearTimeout: noop,
+  clearInterval: noop, setInterval: (f, ms) => { timers.push([f, ms]); return timers.length; },
   matchMedia: () => ({ matches: false, addEventListener: noop }), requestAnimationFrame: noop, innerWidth: 1512, innerHeight: 982,
 };
 vm.runInNewContext(fs.readFileSync(new URL('../../../roamies/host.js', import.meta.url), 'utf8'), ctx);
@@ -50,4 +52,75 @@ console.log('host click-through tests: passed');
   window.__roamieHost({ kind: 'summon' });
   assert.ok(!calls.some(([c, a]) => c === 'sidecar_send' && a.msg.id === 'stop'));
   console.log('host hide-stops-voice tests: passed');
+}
+
+// The real shell sends the same overlay event for the global Escape key.
+{
+  let hidden = 0, stoppedVoice = 0;
+  const agent = window.Roamie.tiles[0].creature.agent;
+  agent.visible = false;
+  agent.hide = () => { hidden++; agent.visible = false; };
+  window.Roamie.voiceOut = { playing: () => false, stop: () => stoppedVoice++ };
+  const stops = () => calls.filter(([cmd, args]) => cmd === 'sidecar_send' && args.msg.id === 'stop').map(([, args]) => args.msg);
+  const watch = () => calls.filter(([cmd]) => cmd === 'esc_watch').at(-1)?.[1]?.on;
+  calls.length = 0;
+  window.__roamieHost({ kind: 'local_turn_stop', id: 7 });
+  tick();
+  assert.equal(watch(), true, 'a submitted request registers Escape even before a reply appears');
+  window.__roamieHost({ kind: 'esc' });
+  assert.equal(stops().length, 1);
+  assert.equal(stops()[0].localTurnId, 7);
+  assert.equal(hidden, 0);
+  window.__roamieHost({ kind: 'local_turn_stop', id: null });
+  tick();
+  assert.equal(watch(), false, 'settling a request restores the prior Escape registration');
+  window.__roamieHost({ kind: 'esc' });
+  assert.equal(stops().length, 1);
+  assert.equal(stoppedVoice, 1);
+  agent.visible = true;
+  window.__roamieHost({ kind: 'esc' });
+  assert.equal(hidden, 1, 'Escape still dismisses an idle visible overlay');
+  assert.equal(stops().length, 1);
+  agent.visible = true;
+  window.Roamie.voiceOut.playing = () => true;
+  window.__roamieHost({ kind: 'esc' });
+  assert.equal(stops().length, 2);
+  assert.equal(stops()[1].localTurnId, undefined, 'an active reply still stops without a pending marker');
+}
+
+{
+  const agent = window.Roamie.tiles[0].creature.agent;
+  agent.visible = false;
+  window.Roamie.voiceOut = { playing: () => false, stop: noop };
+  const stops = () => calls.filter(([cmd, args]) => cmd === 'sidecar_send' && args.msg.id === 'stop').map(([, args]) => args.msg.localTurnId);
+  const marker = (id) => window.__roamieHost({ kind: 'local_turn_stop', id });
+  const escapeDuringMove = () => {
+    window.__roamieMoved();
+    window.__roamieHost({ kind: 'esc' });
+    return timeouts.findLast(([, ms]) => ms === 150)[0];
+  };
+
+  calls.length = 0;
+  marker(107);
+  const releaseOld = escapeDuringMove();
+  assert.deepEqual(stops(), []);
+  marker(108);
+  releaseOld();
+  assert.deepEqual(stops(), [], 'Escape received for 107 does not stop 108 after the move');
+
+  escapeDuringMove()();
+  assert.deepEqual(stops(), [108], 'Escape still stops the same request after the move');
+
+  marker(null);
+  const releaseIdle = escapeDuringMove();
+  marker(109);
+  releaseIdle();
+  assert.deepEqual(stops(), [108], 'Escape received while idle does not stop a later request');
+
+  marker(null);
+  const releaseIdleOverlay = escapeDuringMove();
+  agent.visible = true;
+  releaseIdleOverlay();
+  assert.equal(agent.visible, false, 'Escape still dismisses an idle overlay after the move');
+  assert.deepEqual(stops(), [108]);
 }
