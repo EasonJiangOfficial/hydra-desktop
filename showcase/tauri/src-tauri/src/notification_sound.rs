@@ -104,7 +104,7 @@ fn is_focused(app: &AppHandle) -> bool {
     })
 }
 
-pub(super) fn request(app: &AppHandle, id: u32, deadline_ms: u64) {
+pub(super) fn request(app: &AppHandle, id: u32, deadline_ms: u64, test_id: Option<&str>) {
     if !is_focused(app) {
         super::answer(app, id, json!({ "status": "unavailable" }));
         return;
@@ -118,7 +118,7 @@ pub(super) fn request(app: &AppHandle, id: u32, deadline_ms: u64) {
     match start {
         Begin::Started => crate::to_sidecar(
             app,
-            &json!({ "type": "bridge_req", "id": id, "cmd": "testNotificationSound" }),
+            &json!({ "type": "bridge_req", "id": id, "cmd": "testNotificationSound", "testId": test_id }),
         ),
         Begin::Busy => super::answer(app, id, json!({ "status": "unavailable" })),
         Begin::Replay => {}
@@ -163,10 +163,19 @@ pub(crate) fn play_with_volume(app: &AppHandle, msg: &Value) {
         return;
     };
     let wav = dir.join("sounds").join("notify.wav");
+    let test_id = msg
+        .get("testId")
+        .and_then(Value::as_str)
+        .filter(|id| super::notification_uuid(id))
+        .map(str::to_owned);
     let worker_app = app.clone();
     if thread::Builder::new()
         .spawn(move || {
             let status = if play(&wav, level as f64 / 100.0, deadline) {
+                crate::to_sidecar(
+                    &worker_app,
+                    &json!({ "type": "notification_preview_played", "testId": test_id }),
+                );
                 "played"
             } else {
                 "unavailable"

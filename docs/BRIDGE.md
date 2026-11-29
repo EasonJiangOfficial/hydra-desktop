@@ -82,7 +82,7 @@ interface HydraDesktop {
                             // them again now instead of at its next 60 s read
   rememberNotificationTestPreview?(id: string): Promise<{ saved: boolean }>;
   notificationDeliveryStatus?(): Promise<{ status: "ready" | "permission_pending" | "permission_denied" | "unpaired" | "unavailable" }>;
-  testNotificationSound?(): Promise<{ status: 'played' | 'muted' | 'unavailable' }>;
+  testNotificationSound?(testId?: string): Promise<{ status: 'played' | 'muted' | 'unavailable' }>;
   page?(pathname: string, windowUi?: 1): void; // AC7. Pass an empty string to clear the last pathname.
 }
 declare global { interface Window { hydraDesktop?: HydraDesktop } }
@@ -146,8 +146,11 @@ and newer Settings emit `hydra:notification-test-sent`; newer Macs recognize tha
 request a native pull. When a preview was played locally, newer Settings persist its exact UUID in the native
 receipt ledger before the POST. The Mac also imports the shipped WebKit preview keys for cached Settings clients.
 If the Mac claims a test while the cached client's POST is still in flight, native checks the exact key in the
-same-origin WebKit store before spending a cue. The receipt suppresses a repeated cue for that row if this Mac
-is paired later. Other rows remain eligible.
+same-origin WebKit store before spending a cue. A successful cached-client preview can have no observable receipt.
+For up to one hour, a test-only batch with an unidentified UUID may show its banner silently in that case.
+This can also affect another bare legacy test with no distinguishing receipt. Current Settings supplies the exact
+request UUID to the trusted preflight and sends the same UUID to the server. Ordinary notifications and identified
+current tests remain eligible. The receipt suppresses a repeated cue for the exact row if the Mac is paired later.
 The optional `notificationDeliveryStatus()` reports the authenticated pull and local permission independently
 from test creation. It does not promise an OS banner or sound played.
 

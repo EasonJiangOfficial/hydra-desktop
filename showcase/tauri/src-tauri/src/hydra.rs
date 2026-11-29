@@ -102,7 +102,7 @@ pub fn bridge_token() -> &'static str {
 /// What a bridge call does: tell the sidecar something, open a link in the default browser, or (version 3, answered
 /// through the push channel with the call's id) report setup or ask macOS for a permission.
 #[derive(Debug, PartialEq)]
-pub enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64 }, OpenDesktopSettings, NotificationTest { id: u32, preview_ids: Vec<String>, pull: bool }, Page { path: String, document_id: Option<String> } }
+pub enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64, test_id: Option<String> }, OpenDesktopSettings, NotificationTest { id: u32, preview_ids: Vec<String>, pull: bool }, Page { path: String, document_id: Option<String> } }
 
 pub(super) fn is_settings_page(url: &Url) -> bool {
     is_hydra(url) && matches!(url.path(), "/settings" | "/settings/")
@@ -192,14 +192,17 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
             && url.query_pairs().count() == 2 && id().is_some_and(|n| n > 0) => req("contextUsage", json!({})),
         "test-notification-sound"
             if url.path().is_empty() && url.fragment().is_none() && url.username().is_empty()
-                && url.password().is_none() && url.port().is_none() && url.query_pairs().count() == 3 =>
+                && url.password().is_none() && url.port().is_none() =>
         {
             let id = id().filter(|n| *n > 0)?;
             let deadline = param("deadline")?;
             if !(1..=16).contains(&deadline.len()) || !deadline.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
-            Some(BridgeAct::TestNotificationSound { id, deadline_ms: deadline.parse().ok()? })
+            let test_id = param("test");
+            let expected_params = if test_id.is_some() { 4 } else { 3 };
+            if url.query_pairs().count() != expected_params || test_id.as_deref().is_some_and(|id| !notification_uuid(id)) { return None; }
+            Some(BridgeAct::TestNotificationSound { id, deadline_ms: deadline.parse().ok()?, test_id })
         }
         cmd @ ("notifications-changed" | "notification-preview") if url.path().is_empty() && url.fragment().is_none()
             && url.username().is_empty() && url.password().is_none() && url.port().is_none() => {
@@ -297,11 +300,11 @@ const BRIDGE_JS: &str = r#"(() => {
   }
   if (hasDesktopSettings) {
     Object.defineProperty(window, '__hydraNotificationTestReceipts', { value: (ids) => {
-      if (!Array.isArray(ids) || ids.length > 20) return [];
+      if (!Array.isArray(ids) || ids.length > 20) return null;
       try {
         const now = Date.now();
         return ids.filter((id) => notificationTestId(id) && Number(localStorage.getItem(testPreviewPrefix + id)) > now);
-      } catch { return []; }
+      } catch { return null; }
     } });
     window.addEventListener?.('hydra:notification-test-sent', () => {
       latestNotificationTest = ask('notifications-changed', previewArg(savedTestPreviews()), 15000)
@@ -413,7 +416,7 @@ const BRIDGE_JS: &str = r#"(() => {
         : Promise.resolve({ saved: false }),
       notificationDeliveryStatus: () => latestNotificationTest ?? Promise.resolve({ status: 'unavailable' }),
     } : {}),
-    async testNotificationSound() {
+    async testNotificationSound(testId) {
       // The trusted click must still be dispatching (including keyboard activation of the button).
       if (!notificationSoundClick?.event.eventPhase) return { status: 'unavailable' };
       const { deadline } = notificationSoundClick;
@@ -421,7 +424,8 @@ const BRIDGE_JS: &str = r#"(() => {
       const remaining = Math.min(__HYDRA_NOTIFICATION_WINDOW_MS__, deadline - Date.now());
       if (remaining <= 0) return { status: 'unavailable' };
       try {
-        const result = await ask('test-notification-sound', '&deadline=' + deadline, remaining, deadline);
+        const test = notificationTestId(testId) ? '&test=' + encodeURIComponent(testId) : '';
+        const result = await ask('test-notification-sound', '&deadline=' + deadline + test, remaining, deadline);
         if (result?.status === 'played' || result?.status === 'muted') return { status: result.status };
       } catch {}
       return { status: 'unavailable' };
@@ -529,7 +533,7 @@ pub fn open_main(app: &AppHandle) {
                     Some(BridgeAct::Setup(id)) => crate::bridge_setup(&nav_app, id),
                     Some(BridgeAct::Permission(id, kind)) => crate::bridge_permission(&nav_app, id, kind),
                     #[cfg(target_os = "macos")]
-                    Some(BridgeAct::TestNotificationSound { id, deadline_ms }) => notification_sound::request(&nav_app, id, deadline_ms),
+                    Some(BridgeAct::TestNotificationSound { id, deadline_ms, test_id }) => notification_sound::request(&nav_app, id, deadline_ms, test_id.as_deref()),
                     #[cfg(not(target_os = "macos"))]
                     Some(BridgeAct::TestNotificationSound { id, .. }) => answer(&nav_app, id, json!({ "status": "unavailable" })),
                     #[cfg(target_os = "macos")]
@@ -1178,7 +1182,10 @@ mod tests {
         let t = "0123456789abcdef0123456789abcdef";
         let u = |s: &str| s.parse::<Url>().unwrap();
         let valid = u(&format!("hydra-desktop://test-notification-sound?t={t}&id=14&deadline=1700000001000"));
-        assert_eq!(bridge_action(&valid, t, true), Some(BridgeAct::TestNotificationSound { id: 14, deadline_ms: 1700000001000 }));
+        assert_eq!(bridge_action(&valid, t, true), Some(BridgeAct::TestNotificationSound { id: 14, deadline_ms: 1700000001000, test_id: None }));
+        let test_id = "03e8aebb-5a66-429e-9150-000000000001".to_owned();
+        let identified = u(&format!("hydra-desktop://test-notification-sound?t={t}&id=14&deadline=1700000001000&test={test_id}"));
+        assert_eq!(bridge_action(&identified, t, true), Some(BridgeAct::TestNotificationSound { id: 14, deadline_ms: 1700000001000, test_id: Some(test_id) }));
         assert_eq!(bridge_action(&valid, t, false), None);
         assert_eq!(bridge_action(&valid, "guessed", true), None);
         for suffix in [
@@ -1192,6 +1199,7 @@ mod tests {
             "&id=1000000000&deadline=1700000001000",
             "&id=14&id=15&deadline=1700000001000",
             "&id=14&volume=1&deadline=1700000001000",
+            "&id=14&test=bogus&deadline=1700000001000",
             "&id=14&url=file%3A%2F%2F%2Fsecret.wav&deadline=1700000001000",
             "&id=14&deadline=1700000001000#anything",
         ] {

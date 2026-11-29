@@ -222,19 +222,19 @@ pub fn test_receipts(app: &AppHandle, msg: &Value) {
         .filter(|window| window.url().is_ok_and(|url| hydra::is_hydra(&url)));
     if let Some(window) = window.filter(|_| !ids.is_empty()) {
         let script = format!(
-            "location.origin === {:?} && window.top === window ? (window.__hydraNotificationTestReceipts?.({}) ?? []) : []",
+            "location.origin === {:?} && window.top === window ? (window.__hydraNotificationTestReceipts?.({}) ?? null) : null",
             HYDRA_ORIGIN, json!(ids),
         );
         let app = app.clone();
         if window.eval_with_callback(script, move |result| {
-            let covered: Vec<String> = serde_json::from_str(&result).unwrap_or_default();
-            let exact = ids.iter().filter(|id| covered.contains(id)).collect::<Vec<_>>();
-            crate::to_sidecar(&app, &json!({ "type": "notification_test_receipts_done", "id": id, "covered": exact }));
+            let covered: Option<Vec<String>> = serde_json::from_str(&result).unwrap_or_default();
+            let exact = ids.iter().filter(|id| covered.as_ref().is_some_and(|rows| rows.contains(id))).collect::<Vec<_>>();
+            crate::to_sidecar(&app, &json!({ "type": "notification_test_receipts_done", "id": id, "known": covered.is_some(), "covered": exact }));
         }).is_ok() { return; }
     }
     crate::to_sidecar(
         app,
-        &json!({ "type": "notification_test_receipts_done", "id": id, "covered": [] }),
+        &json!({ "type": "notification_test_receipts_done", "id": id, "known": false, "covered": [] }),
     );
 }
 

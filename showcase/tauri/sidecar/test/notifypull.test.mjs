@@ -336,7 +336,7 @@ test('a cached Web preview key suppresses its test cue even when the claim beats
   assert.equal(h.banners.length, 1);
   assert.deepEqual(h.cues, []);
   // The device ledger has not seen the old Web's post-success event. The WebKit store already has the key.
-  receipt.resolve([id]);
+  receipt.resolve({ known: true, covered: [id] });
   await settled();
   assert.deepEqual(h.cues, []);
 
@@ -344,4 +344,34 @@ test('a cached Web preview key suppresses its test cue even when the claim beats
   assert.equal(await h.pull.testSent(), 'ready');
   assert.deepEqual(probed, [[id]], 'the normal row does not wait on WebKit');
   assert.deepEqual(h.cues, [0], 'the suppressed test did not use up the cooldown');
+});
+
+test('unknown WebKit storage is conservative only with an actual unresolved legacy preview', async () => {
+  let persisted = [];
+  const restore = () => createNotificationPreviewLedger({
+    load: persisted, save: async (data) => { persisted = data; }, now: () => EPOCH,
+  });
+  const legacy = restore();
+  assert.equal(legacy.hasUnidentifiedPreview(), false);
+  assert.equal(await legacy.recordPlayback(), true);
+  assert.equal(await legacy.identify(uuid(2)), true);
+  const loaded = restore();
+  const h = harness({}, {
+    knownTest: (id) => loaded.isKnownTest(id), unidentifiedPreview: () => loaded.hasUnidentifiedPreview(),
+    testReceipts: async () => ({ known: false, covered: [] }),
+  });
+  h.replies.push(response([row(1, { kind: 'info' })]));
+  h.pull.start();
+  await settled();
+  assert.equal(h.banners.length, 1);
+  assert.deepEqual(h.cues, [], 'unidentified legacy test keeps its earlier local cue');
+  h.replies.push(response([row(2, { kind: 'info' })]));
+  await h.pull.testSent();
+  assert.deepEqual(h.cues, [0], 'an explicitly identified current test can still ring');
+
+  const noLocalPreview = harness({}, { testReceipts: async () => { throw new Error('probe timed out'); } });
+  noLocalPreview.replies.push(response([row(3, { kind: 'info' })]));
+  noLocalPreview.pull.start();
+  await settled();
+  assert.deepEqual(noLocalPreview.cues, [0], 'unknown storage alone never silences a test');
 });

@@ -556,11 +556,14 @@ const notificationPull = MAC ? createNotificationPull({
   cue: () => send({ type: 'notify_cue', volume: volumeNow() }),
   speak: (lines) => sayAside(lines.map((line) => stripEmotes(line, true)).join(' ')),
   previewed: (id) => notificationPreviews.has(id),
+  knownTest: (id) => notificationPreviews.isKnownTest(id),
+  unidentifiedPreview: () => notificationPreviews.hasUnidentifiedPreview(),
   testReceipts: async (ids) => {
     const reply = await shellCall({ type: 'notification_test_receipts', ids }, 2000);
-    const confirmed = Array.isArray(reply.covered) ? ids.filter((id) => reply.covered.includes(id)) : [];
+    const known = reply.known === true;
+    const confirmed = known && Array.isArray(reply.covered) ? ids.filter((id) => reply.covered.includes(id)) : [];
     if (confirmed.length) void notificationPreviews.remember(confirmed);
-    return confirmed;
+    return { known, covered: confirmed };
   },
   authLost: (status) => pairingAuth(false, status),
   log: logLine,
@@ -4715,7 +4718,8 @@ async function onBridge(m) {
     } else if (m.cmd === 'signInChatGPT') answer(await signInChatGPTFromSettings());
     else if (m.cmd === 'unpair') { await unpairHere(); answer(null); }
     else if (m.cmd === 'testNotificationSound' && MAC) {
-      send(notificationTestPreview(id, !!notePairing(), config.sound ? volumeNow() : 0));
+      if (m.testId) void notificationPreviews.identify(m.testId);
+      send(notificationTestPreview(id, !!notePairing(), config.sound ? volumeNow() : 0, m.testId));
     } else if (m.cmd === 'notificationPreview' && MAC) {
       const saved = await notificationPreviews.remember(Array.isArray(m.previewIds) ? m.previewIds : []);
       answer({ saved });
@@ -4806,6 +4810,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type?.startsWith('voice')) onVoice(m);
   else if (m.type === 'snap') areaSnap();
   else if (m.type === 'notification_system_wake') notificationPull?.wake();
+  else if (m.type === 'notification_preview_played') void notificationPreviews?.recordPlayback(m.testId);
   else if (m.type === 'write_tap') onWriteTap();
   // The take after a wake (an older overlay still asks for it): listen, silently, unless something runs.
   else if (m.type === 'auto_listen' && m.turn === 'wake') { if (voiceInputEnabled() && !power.asleep && !busy) send({ type: 'listen', via: 'wake', wait: 8 }); }

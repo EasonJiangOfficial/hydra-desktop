@@ -9,53 +9,75 @@ const CUE_WAIT_MS = 30_000;
 const MAX_AGE_MS = 60 * 60_000;
 // A legacy page asks before it stores its test row. The paired Mac owns the cue;
 // the legacy click player remains available when no device can pull that row.
-export function notificationTestPreview(id, paired, volume) {
-  return { type: 'notification_sound_volume', id, ...(paired ? { deferred: true } : { volume }) };
+export function notificationTestPreview(id, paired, volume, testId) {
+  return { ...(testId && { testId }), type: 'notification_sound_volume', id, ...(paired ? { deferred: true } : { volume }) };
 }
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 const PREVIEW_TTL_MS = 2 * MAX_AGE_MS;
 const PREVIEW_LIMIT = 64;
+const UNIDENTIFIED_PREVIEW = 'unidentified-legacy-preview';
+const KNOWN_TEST = 'known-test:';
+const receiptKey = (key) => typeof key === 'string'
+  && (UUID.test(key) || (key.startsWith(KNOWN_TEST) && UUID.test(key.slice(KNOWN_TEST.length))));
 
 export function createNotificationPreviewLedger({ load, save, now = Date.now, log = () => {} }) {
   const entries = new Map();
-  let revision = 0, savedRevision = 0;
+  let revision = 0, savedRevision = 0, unidentifiedUntil = 0;
   const prune = () => {
     const at = now();
     for (const [id, until] of entries) if (until <= at) entries.delete(id);
     while (entries.size > PREVIEW_LIMIT) entries.delete(entries.keys().next().value);
   };
-  for (const item of (Array.isArray(load) ? load.slice(-PREVIEW_LIMIT) : [])) {
-    if (Array.isArray(item) && UUID.test(item[0] ?? '') && Number.isFinite(item[1]) && item[1] <= now() + PREVIEW_TTL_MS) {
-      entries.set(item[0].toLowerCase(), item[1]);
-    }
+  for (const item of (Array.isArray(load) ? load.slice(-(PREVIEW_LIMIT + 1)) : [])) {
+    if (!Array.isArray(item) || !Number.isFinite(item[1]) || item[1] > now() + PREVIEW_TTL_MS) continue;
+    if (item[0] === UNIDENTIFIED_PREVIEW) unidentifiedUntil = item[1];
+    else if (receiptKey(item[0])) entries.set(item[0].toLowerCase(), item[1]);
   }
   prune();
+
+  function add(key) {
+    if ((entries.get(key) ?? 0) > now()) return;
+    entries.delete(key);
+    entries.set(key, now() + PREVIEW_TTL_MS);
+    revision++;
+  }
+
+  async function persist() {
+    prune();
+    const savingRevision = revision;
+    if (savingRevision === savedRevision) return true;
+    const rows = [...entries];
+    if (unidentifiedUntil > now()) rows.push([UNIDENTIFIED_PREVIEW, unidentifiedUntil]);
+    try {
+      await save(rows);
+      savedRevision = Math.max(savedRevision, savingRevision);
+      return true;
+    } catch {
+      log('notification_preview', { error: 'save_failed' });
+      return false;
+    }
+  }
+
   return {
     has(id) { return (entries.get(id.toLowerCase()) ?? 0) > now(); },
-    async remember(ids) {
-      let changed = false;
+    isKnownTest(id) { return (entries.get(KNOWN_TEST + id.toLowerCase()) ?? 0) > now(); },
+    hasUnidentifiedPreview() { return unidentifiedUntil > now(); },
+    identify(id) {
+      if (typeof id === 'string' && UUID.test(id)) add(KNOWN_TEST + id.toLowerCase());
+      return persist();
+    },
+    recordPlayback(id) {
+      if (typeof id === 'string' && UUID.test(id)) add(id.toLowerCase());
+      else { unidentifiedUntil = now() + MAX_AGE_MS; revision++; }
+      return persist();
+    },
+    remember(ids) {
       for (const id of ids.slice(-PREVIEW_LIMIT)) {
-        if (!UUID.test(id)) continue;
-        const key = id.toLowerCase();
-        if ((entries.get(key) ?? 0) > now()) continue;
-        entries.delete(key);
-        entries.set(key, now() + PREVIEW_TTL_MS);
-        changed = true;
+        if (typeof id === 'string' && UUID.test(id)) add(id.toLowerCase());
       }
-      prune();
-      if (changed) revision++;
-      const savingRevision = revision;
-      if (savingRevision === savedRevision) return true;
-      try {
-        await save([...entries]);
-        savedRevision = Math.max(savedRevision, savingRevision);
-        return true;
-      } catch {
-        log('notification_preview', { error: 'save_failed' });
-        return false;
-      }
+      return persist();
     },
   };
 }
@@ -79,7 +101,8 @@ function bannersFor(rows) {
 
 export function createNotificationPull({
   api, pairing, awake, voiceBusy, sound, canSpeak, banner, cue, speak,
-  previewed = () => false, testReceipts = async () => [], authLost = () => {}, log = () => {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout,
+  previewed = () => false, knownTest = () => false, unidentifiedPreview = () => false,
+  testReceipts = async () => ({ known: true, covered: [] }), authLost = () => {}, log = () => {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout,
 }) {
   let binding = null;
   let request = null;
@@ -136,19 +159,23 @@ export function createNotificationPull({
     banner(bannersFor(fresh));
     // The server has already applied quiet hours and the per-kind preferences to these fields.
     const audible = fresh.filter((row) => row.audible === true && !(row.kind === 'info' && previewed(row.id)));
-    let receipts = [];
-    if (sound() && audible.length && audible.every((row) => row.kind === 'info')) {
+    let receipts = { known: true, covered: [] };
+    const testsOnly = audible.length > 0 && audible.every((row) => row.kind === 'info');
+    if (sound() && testsOnly) {
       // Cached Settings records the exact key just before POST. The reply and its receipt
       // IPC can arrive after the row is claimed, so inspect the initiating WebKit store now.
-      receipts = await testReceipts(audible.map(({ id }) => id)).catch(() => []);
+      receipts = await testReceipts(audible.map(({ id }) => id)).catch(() => ({ known: false, covered: [] }));
     }
     if (!activeDelivery()) return;
     if (sound() && now() - lastCueAt >= CUE_GAP_MS) {
       for (const row of audible) {
         const test = row.kind === 'info';
-        if (!(test && (receipts.includes(row.id) || previewed(row.id)))) {
-          pendingCue.set(row.id, { until: at + CUE_WAIT_MS, test });
-        }
+        // Missing evidence cannot distinguish a cached client's already-played test
+        // from another bare test. Keep its banner and favor one cue until the legacy
+        // preview expires. Ordinary rows and explicitly identified tests still ring.
+        const covered = previewed(row.id) || (receipts.known && receipts.covered.includes(row.id));
+        const ambiguous = testsOnly && unidentifiedPreview() && !knownTest(row.id);
+        if (!test || (!covered && !ambiguous)) pendingCue.set(row.id, { until: at + CUE_WAIT_MS, test });
       }
     }
     if (canSpeak()) {
