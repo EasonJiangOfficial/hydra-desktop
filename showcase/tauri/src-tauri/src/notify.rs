@@ -20,21 +20,20 @@ use serde_json::{json, Value};
 use std::{
     cell::RefCell,
     ptr::NonNull,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
-    time::{Duration, SystemTime},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Url};
 
-use crate::hydra::{self, HYDRA_ORIGIN};
+use crate::hydra::{self, notification_uuid, HYDRA_ORIGIN};
 
 const MAX_BATCH: usize = 20;
-const AUTH_WAIT: Duration = Duration::from_secs(60);
 static PAIRING_GENERATION: AtomicU64 = AtomicU64::new(0);
-static AUTH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     // UNUserNotificationCenter holds its delegate weakly.
     static DELEGATE: RefCell<Option<Retained<NotificationDelegate>>> = const { RefCell::new(None) };
+    static CONSENT: RefCell<PendingConsent> = const { RefCell::new(PendingConsent::new()) };
     static WAKE: RefCell<Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>> = const { RefCell::new(None) };
 }
 
@@ -133,6 +132,7 @@ pub fn install(app: &AppHandle) {
 
 pub fn clear() {
     PAIRING_GENERATION.fetch_add(1, Ordering::Relaxed);
+    CONSENT.with_borrow_mut(|pending| pending.banners.clear());
     if DELEGATE.with_borrow(Option::is_some) {
         let center = UNUserNotificationCenter::currentNotificationCenter();
         center.removeAllPendingNotificationRequests();
@@ -245,55 +245,92 @@ pub fn show(app: &AppHandle, msg: &Value) {
     }
 
     let generation = PAIRING_GENERATION.load(Ordering::Relaxed);
-    let submitted = SystemTime::now();
     let app = app.clone();
     read_permission(move |permission| {
         let main = app.clone();
         let banners = banners.clone();
         let _ = app.run_on_main_thread(move || {
-            if !batch_is_current(generation, submitted) {
+            if PAIRING_GENERATION.load(Ordering::Relaxed) != generation {
                 return;
             }
+            let now = wall_ms();
             match permission {
-                BannerPermission::Ready => deliver_banners(banners),
-                BannerPermission::Pending => {
-                    request_permission(main, banners, generation, submitted)
+                BannerPermission::Ready => {
+                    let mut deliver = CONSENT.with_borrow_mut(|pending| pending.take_valid(now));
+                    deliver.extend(banners.into_iter().filter(|banner| banner.expires_at > now));
+                    deliver_banners(deliver);
                 }
-                BannerPermission::Disabled => {}
+                BannerPermission::Pending => {
+                    if CONSENT.with_borrow_mut(|pending| pending.offer(banners, now)) {
+                        request_permission(main);
+                    }
+                }
+                BannerPermission::Disabled => {
+                    CONSENT.with_borrow_mut(|pending| pending.banners.clear())
+                }
             }
         });
     });
 }
 
-fn batch_is_current(generation: u64, submitted: SystemTime) -> bool {
-    PAIRING_GENERATION.load(Ordering::Relaxed) == generation
-        && submitted.elapsed().is_ok_and(|age| age <= AUTH_WAIT)
+fn wall_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(u64::MAX, |now| now.as_millis() as u64)
 }
 
-fn request_permission(
-    app: AppHandle,
+struct PendingConsent {
+    requested: bool,
     banners: Vec<Banner>,
-    generation: u64,
-    submitted: SystemTime,
-) {
-    // The consent UI is shared by the app. While the initial request is unanswered,
-    // later batches remain in the inbox without opening additional permission requests.
-    if AUTH_IN_FLIGHT.swap(true, Ordering::AcqRel) {
-        return;
+}
+
+impl PendingConsent {
+    const fn new() -> Self {
+        Self {
+            requested: false,
+            banners: Vec::new(),
+        }
     }
+
+    fn offer(&mut self, banners: Vec<Banner>, now: u64) -> bool {
+        self.banners.retain(|banner| banner.expires_at > now);
+        self.banners
+            .extend(banners.into_iter().filter(|banner| banner.expires_at > now));
+        if self.requested || self.banners.is_empty() {
+            return false;
+        }
+        self.requested = true;
+        true
+    }
+
+    fn take_valid(&mut self, now: u64) -> Vec<Banner> {
+        std::mem::take(&mut self.banners)
+            .into_iter()
+            .filter(|banner| banner.expires_at > now)
+            .collect()
+    }
+
+    fn complete(&mut self, allowed: bool, now: u64) -> Vec<Banner> {
+        self.requested = false;
+        if allowed {
+            self.take_valid(now)
+        } else {
+            self.banners.clear();
+            Vec::new()
+        }
+    }
+}
+
+fn request_permission(app: AppHandle) {
+    // Keep eligible batches behind the same consent request. Only its callback resets the latch.
     let callback = RcBlock::new(move |allowed: Bool, error: *mut NSError| {
-        AUTH_IN_FLIGHT.store(false, Ordering::Release);
         if !error.is_null() {
             eprintln!("native notifications: authorization request failed");
         }
-        if !allowed.as_bool() {
-            return;
-        }
-        let banners = banners.clone();
+        let granted = allowed.as_bool() && error.is_null();
         let _ = app.run_on_main_thread(move || {
-            if batch_is_current(generation, submitted) {
-                deliver_banners(banners);
-            }
+            let deliver = CONSENT.with_borrow_mut(|pending| pending.complete(granted, wall_ms()));
+            deliver_banners(deliver);
         });
     });
     UNUserNotificationCenter::currentNotificationCenter()
@@ -304,8 +341,15 @@ fn request_permission(
 }
 
 fn deliver_banners(banners: Vec<Banner>) {
+    if banners.is_empty() {
+        return;
+    }
     let center = UNUserNotificationCenter::currentNotificationCenter();
-    for banner in banners {
+    let now = wall_ms();
+    for banner in banners
+        .into_iter()
+        .flat_map(|banner| banner.after_wait(now))
+    {
         add_banner(&center, banner);
     }
 }
@@ -339,22 +383,28 @@ struct Banner {
     key: String,
     title: String,
     href: Option<String>,
+    expires_at: u64,
+    items: Vec<Banner>,
 }
 
 impl Banner {
     fn parse(value: &Value) -> Option<Self> {
-        let id = value.get("id")?.as_str().filter(|s| uuid(s))?;
-        if let Some(count) = value
-            .get("count")
-            .and_then(Value::as_u64)
-            .filter(|n| (4..=MAX_BATCH as u64).contains(n))
-        {
-            return Some(Self {
-                key: format!("summary:{id}"),
-                title: format!("{count} new notifications"),
-                href: None,
-            });
+        if let Some(items) = value.get("items").and_then(Value::as_array) {
+            if !(4..=MAX_BATCH).contains(&items.len()) {
+                return None;
+            }
+            let rows = items
+                .iter()
+                .map(Self::parse_row)
+                .collect::<Option<Vec<_>>>()?;
+            return Some(Self::summary(rows));
         }
+        Self::parse_row(value)
+    }
+
+    fn parse_row(value: &Value) -> Option<Self> {
+        let id = value.get("id")?.as_str().filter(|s| notification_uuid(s))?;
+        let expires_at = value.get("expiresAt")?.as_u64()?;
         let title: String = value
             .get("title")
             .and_then(Value::as_str)
@@ -370,24 +420,41 @@ impl Banner {
             } else {
                 title
             },
+            expires_at,
             href: value
                 .get("href")
                 .and_then(Value::as_str)
                 .filter(|href| internal(href))
                 .map(str::to_owned),
+            items: Vec::new(),
         })
     }
-}
 
-fn uuid(value: &str) -> bool {
-    value.len() == 36
-        && value.bytes().enumerate().all(|(i, b)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        })
+    fn summary(rows: Vec<Banner>) -> Self {
+        let id = rows[0].key.strip_prefix("row:").unwrap_or_default();
+        Self {
+            key: format!("summary:{id}"),
+            title: format!("{} new notifications", rows.len()),
+            expires_at: rows.iter().map(|row| row.expires_at).max().unwrap_or(0),
+            href: None,
+            items: rows,
+        }
+    }
+
+    fn after_wait(mut self, now: u64) -> Vec<Self> {
+        if self.expires_at <= now {
+            return Vec::new();
+        }
+        if self.items.is_empty() {
+            return vec![self];
+        }
+        self.items.retain(|row| row.expires_at > now);
+        if self.items.len() < 4 {
+            self.items
+        } else {
+            vec![Self::summary(self.items)]
+        }
+    }
 }
 
 fn internal(href: &str) -> bool {
@@ -403,7 +470,7 @@ fn internal(href: &str) -> bool {
 
 fn click_target(key: &str, href: Option<&str>) -> Option<Url> {
     let (kind, id) = key.split_once(':')?;
-    if !uuid(id) {
+    if !notification_uuid(id) {
         return None;
     }
     let origin = Url::parse(HYDRA_ORIGIN).ok()?;
@@ -516,15 +583,45 @@ mod tests {
     }
 
     #[test]
+    fn one_consent_request_holds_both_batches_and_expires_or_discards_correctly() {
+        let banner = |title: &str, until: u64| {
+            Banner::parse(&json!({ "id": ROW, "title": title, "expiresAt": until })).unwrap()
+        };
+        let mut consent = PendingConsent::new();
+        assert!(consent.offer(vec![banner("first", 20), banner("expired", 5)], 1));
+        assert!(!consent.offer(vec![banner("second", 40)], 3));
+        assert_eq!(
+            consent
+                .complete(true, 6)
+                .iter()
+                .map(|banner| banner.title.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert!(consent.complete(true, 7).is_empty());
+        assert!(consent.offer(vec![banner("denied", 50)], 8));
+        assert!(!consent.offer(vec![banner("also denied", 60)], 9));
+        assert!(consent.complete(false, 10).is_empty());
+        assert!(consent.complete(true, 11).is_empty());
+    }
+
+    #[test]
     fn only_title_and_inventory_count_enter_the_banner() {
-        let row = Banner::parse(&json!({ "id": ROW, "title": "Task\n due", "href": "/planning", "body": "private notes" })).unwrap();
+        let row = Banner::parse(&json!({ "id": ROW, "title": "Task\n due", "href": "/planning", "body": "private notes", "expiresAt": 38 })).unwrap();
         assert_eq!(row.title, "Task due");
         assert_eq!(row.href.as_deref(), Some("/planning"));
+        let first = json!({ "id": ROW, "title": "old", "expiresAt": 7 });
+        let remaining = json!({ "id": ROW, "title": "new", "expiresAt": 38 });
+        let summary =
+            Banner::parse(&json!({ "items": [first, remaining, remaining, remaining] })).unwrap();
+        assert_eq!(summary.title, "4 new notifications");
+        let partial = summary.after_wait(8);
         assert_eq!(
-            Banner::parse(&json!({ "id": ROW, "count": 4 }))
-                .unwrap()
-                .title,
-            "4 new notifications"
+            partial
+                .iter()
+                .map(|row| row.title.as_str())
+                .collect::<Vec<_>>(),
+            ["new", "new", "new"]
         );
     }
 }

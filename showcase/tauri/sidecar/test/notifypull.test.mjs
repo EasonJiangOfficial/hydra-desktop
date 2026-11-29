@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createNotificationPull, DESKTOP_NOTIFICATIONS, notificationTestPreview } from '../notifypull.mjs';
+import { createNotificationPreviewLedger, createNotificationPull, DESKTOP_NOTIFICATIONS, notificationTestPreview } from '../notifypull.mjs';
 
 const EPOCH = Date.parse('2026-11-27T12:00:00Z');
 const uuid = (n) => `03e8aebb-5a66-429e-9150-${String(n).padStart(12, '0')}`;
@@ -12,7 +12,7 @@ const row = (n, fields = {}) => ({
 const response = (notifications) => ({ ok: true, async json() { return { notifications }; } });
 async function settled() { for (let i = 0; i < 8; i++) await Promise.resolve(); }
 
-function harness(overrides = {}) {
+function harness(overrides = {}, options = {}) {
   let clock = EPOCH;
   const timer = new Map();
   const state = { binding: 'test-pair', awake: true, busy: false, sound: true, speak: true, ...overrides };
@@ -33,6 +33,7 @@ function harness(overrides = {}) {
     cue: () => cues.push(clock - EPOCH),
     speak: (event) => speech.push(event),
     log: (...event) => errors.push(event),
+    ...options,
     now: () => clock,
     setTimer: (fn, ms) => {
       const key = Symbol('timer');
@@ -61,7 +62,7 @@ test('shows one privacy-minimal banner per row through three, then one summary f
   h.replies.push(response([row(1), row(2), row(3)]), response([row(4), row(5), row(6), row(7)]));
   h.pull.start();
   await settled();
-  assert.deepEqual(h.banners, [[1, 2, 3].map((n) => ({ id: uuid(n), title: `Update ${n}`, href: '/activity' }))]);
+  assert.deepEqual(h.banners, [[1, 2, 3].map((n) => ({ id: uuid(n), title: `Update ${n}`, href: '/activity', expiresAt: EPOCH + 60 * 60_000 }))]);
   assert.deepEqual(h.cues, [0]);
   assert.equal(h.pulls[0].url, DESKTOP_NOTIFICATIONS);
   assert.equal(h.pulls[0].pairBinding, 'test-pair');
@@ -69,7 +70,11 @@ test('shows one privacy-minimal banner per row through three, then one summary f
   await h.advance(29_999);
   assert.equal(h.pulls.length, 1);
   await h.advance(1);
-  assert.deepEqual(h.banners.at(-1), [{ id: uuid(4), count: 4 }]);
+  const [summary] = h.banners.at(-1);
+  assert.equal(h.banners.at(-1).length, 1);
+  assert.equal(summary.id, uuid(4));
+  assert.equal(summary.count, 4);
+  assert.deepEqual(summary.items.map(({ id }) => id), [4, 5, 6, 7].map(uuid));
   assert.deepEqual(h.cues, [0, 30_000]);
 });
 
@@ -163,7 +168,7 @@ test('uses one explicit pull when the owner sends a test during Hydra sleep', as
   h.replies.push(response([row(1, { title: 'Test notification', kind: 'info', body: '', href: null })]));
   h.pull.testSent();
   await settled();
-  assert.deepEqual(h.banners, [[{ id: uuid(1), title: 'Test notification', href: null }]]);
+  assert.deepEqual(h.banners, [[{ id: uuid(1), title: 'Test notification', href: null, expiresAt: EPOCH + 60 * 60_000 }]]);
   assert.deepEqual(h.cues, [0]);
   await h.advance(60_000);
   assert.equal(h.pulls.length, 1);
@@ -246,4 +251,72 @@ test('a recent quiet arrival cannot renew an older cue deadline', async () => {
   h.state.busy = false;
   await h.advance(100);
   assert.deepEqual(h.cues, []);
+});
+
+test('an unpaired legacy preview stays covered across restart and later pairing; another test still rings', async () => {
+  let saved = [];
+  let clock = EPOCH;
+  const storage = () => createNotificationPreviewLedger({
+    load: saved, save: async (rows) => { saved = structuredClone(rows); }, now: () => clock,
+  });
+  const unpaired = storage();
+  assert.equal(notificationTestPreview(123, false, 100).volume, 100);
+  const covered = uuid(1);
+  assert.equal(await unpaired.remember([covered]), true);
+
+  clock += 30 * 60_000;
+  const restored = storage();
+  const h = harness({}, { previewed: (id) => restored.has(id) });
+  h.replies.push(response([row(1, { kind: 'info' })]));
+  h.pull.start();
+  await settled();
+  assert.equal(h.banners.length, 1, 'the first real banner still appears');
+  assert.deepEqual(h.cues, [], 'the locally previewed row never rings again');
+  h.replies.push(response([row(2, { kind: 'info' })]));
+  assert.equal(await h.pull.testSent(), 'ready');
+  assert.deepEqual(h.cues, [0], 'another device test with a different UUID rings');
+  clock += 2 * 60 * 60_000;
+  assert.equal(storage().has(covered), false, 'bounded receipts expire');
+});
+
+test('an unknown revoked bearer reports unpaired from the claim and stops polling', async () => {
+  const auth = [];
+  const h = harness({ awake: false }, { authLost: (status) => auth.push(status) });
+  h.pull.start();
+  h.replies.push({ ok: false, status: 401, json() { throw new Error('unexpected body'); } });
+  assert.equal(await h.pull.testSent(), 'unpaired');
+  assert.deepEqual(auth, [401]);
+  assert.deepEqual(h.cues, []);
+  assert.deepEqual(h.banners, []);
+  await h.advance(60_000);
+  assert.equal(h.pulls.length, 1);
+  assert.equal(await h.pull.testSent(), 'unpaired');
+  assert.equal(h.pulls.length, 1);
+});
+
+test('an accepted explicit test does not report readiness from an earlier in-flight GET', async () => {
+  const h = harness();
+  const earlier = Promise.withResolvers();
+  h.replies.push(earlier.promise, { ok: false, status: 503 });
+  h.pull.start();
+  const state = h.pull.testSent();
+  assert.equal(h.pulls.length, 1);
+  earlier.resolve(response([]));
+  assert.equal(await state, 'unavailable');
+  assert.equal(h.pulls.length, 2);
+});
+
+test('a failed preview receipt write keeps the in-memory fence and can be persisted again', async () => {
+  const recorded = uuid(3);
+  const writes = [];
+  const ledger = createNotificationPreviewLedger({
+    load: null, now: () => EPOCH, save: async (rows) => {
+      writes.push(rows);
+      if (writes.length === 1) throw new Error('temporary failure');
+    },
+  });
+  assert.equal(await ledger.remember([recorded]), false);
+  assert.equal(ledger.has(recorded), true);
+  assert.equal(await ledger.remember([recorded]), true);
+  assert.deepEqual(writes[1], writes[0]);
 });

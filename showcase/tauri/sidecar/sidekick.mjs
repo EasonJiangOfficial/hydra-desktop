@@ -7,7 +7,7 @@ import { attachedTurnContent } from './turn-attachments.mjs';
 // out: {type:'menu', items} {type:'ui', msg} {type:'overlays', ids}
 import { baseDir, CONFIG_PATH, DATA_DIR, OLDER_DATA, ROAMIES_DIR } from './datadir.mjs';
 import { noSystemMute, MUTE_NOTICE } from './nosystemmute.mjs';
-import { createNotificationPull, notificationTestPreview } from './notifypull.mjs';
+import { createNotificationPreviewLedger, createNotificationPull, notificationTestPreview } from './notifypull.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { loginChatGPTWithLocalCallback } from './chatgpt-login.mjs';
 import { ClaudeCodeAgent, claudeAiEnv, claudeCodeInstaller, closeSpare, connectorTool } from './claudecode.mjs';
@@ -541,6 +541,10 @@ const agentSettings = createSettingsWatch({ api: hydraHttp, log: (k, d) => logLi
 });
 const approveAll = () => agentSettings.current.approveAll === true;
 const autoYes = (opts) => approveAllSays(approveAll(), opts);
+const previewFile = path.join(DATA_DIR, 'notification-previews.json');
+const notificationPreviews = MAC ? createNotificationPreviewLedger({
+  load: readJson(previewFile), save: (saved) => writeJson(previewFile, saved, { verify: true }), log: logLine,
+}) : null;
 const notificationPull = MAC ? createNotificationPull({
   api: hydraHttp, pairing: notePairing, awake: () => !power.asleep,
   voiceBusy: () => voiceBusy || busy || queued > 0 || saidPending || heardTrack.playing
@@ -551,6 +555,7 @@ const notificationPull = MAC ? createNotificationPull({
   banner: (banners) => send({ type: 'notify', banners }),
   cue: () => send({ type: 'notify_cue', volume: volumeNow() }),
   speak: (lines) => sayAside(lines.map((line) => stripEmotes(line, true)).join(' ')),
+  previewed: (id) => notificationPreviews.has(id), authLost: (status) => pairingAuth(false, status),
   log: logLine,
 }) : null;
 const relay = createRelay({
@@ -4704,9 +4709,15 @@ async function onBridge(m) {
     else if (m.cmd === 'unpair') { await unpairHere(); answer(null); }
     else if (m.cmd === 'testNotificationSound' && MAC) {
       send(notificationTestPreview(id, !!notePairing(), config.sound ? volumeNow() : 0));
+    } else if (m.cmd === 'notificationPreview' && MAC) {
+      const saved = await notificationPreviews.remember(Array.isArray(m.previewIds) ? m.previewIds : []);
+      answer({ saved });
     } else if (m.cmd === 'notificationsChanged' && MAC) {
-      if (!notePairing()) return answer({ status: 'unpaired' });
-      notificationPull.testSent();
+      const previousPairing = notePairing();
+      await notificationPreviews.remember(Array.isArray(m.previewIds) ? m.previewIds : []);
+      if (!previousPairing || notePairing() !== previousPairing) return answer({ status: 'unpaired' });
+      const status = await notificationPull.testSent();
+      if (status !== 'ready') return answer({ status });
       send({ type: 'notification_delivery_status', id });
     }
   } catch (e) { answer({ ok: false, error: String(e?.message ?? e).slice(0, 200) }); }

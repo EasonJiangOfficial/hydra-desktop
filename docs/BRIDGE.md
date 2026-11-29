@@ -80,6 +80,7 @@ interface HydraDesktop {
   unpair(): Promise<void>; // forgets the device key here (the web revokes it on the server, after asking)
   refreshSettings?(): void; // version 3, added (W5): the agent settings changed (PATCH /api/agent/state); the Mac reads
                             // them again now instead of at its next 60 s read
+  rememberNotificationTestPreview?(id: string): Promise<{ saved: boolean }>;
   notificationDeliveryStatus?(): Promise<{ status: "ready" | "permission_pending" | "permission_denied" | "unpaired" | "unavailable" }>;
   testNotificationSound?(): Promise<{ status: 'played' | 'muted' | 'unavailable' }>;
   page?(pathname: string, windowUi?: 1): void; // AC7. Pass an empty string to clear the last pathname.
@@ -142,8 +143,11 @@ Mac, the focused window uses the bundled cue at the live Sound and volume settin
 `played` means the player completed successfully. `muted` means the local settings silence it. A Mac with paired native
 delivery defers the preview and returns the legacy `unavailable` status. On a successful test insert, both existing
 and newer Settings emit `hydra:notification-test-sent`; newer Macs recognize that event on the Settings page and
-request a native pull. The optional `notificationDeliveryStatus()` reports current pairing and banner eligibility,
-separately from test creation. It does not promise an OS banner or sound played.
+request a native pull. When a preview was played locally, newer Settings persist its exact UUID in the native
+receipt ledger before the POST. The Mac also imports the shipped WebKit preview keys for cached Settings clients.
+The receipt suppresses a repeated cue for that row if this Mac is paired later. Other rows remain eligible.
+The optional `notificationDeliveryStatus()` reports the authenticated pull and local permission independently
+from test creation. It does not promise an OS banner or sound played.
 
 On `/settings`, render the `button[data-hydra-desktop-settings]` only when `window.hydraDesktop.desktopSettings === true`.
 A trusted activation opens the bundled This Mac sheet attached to the main macOS window. Closing it returns focus to
