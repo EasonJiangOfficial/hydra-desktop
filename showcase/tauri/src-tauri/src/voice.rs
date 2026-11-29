@@ -305,7 +305,13 @@ pub(crate) fn set_esc(app: &AppHandle, label: &str, on: bool) {
 pub(crate) fn play_cmd(msg: &Value) -> Option<Value> {
     if msg.get("stop").and_then(Value::as_bool) == Some(true) { return Some(json!({ "cmd": "play_stop" })); }
     if let Some(on) = msg.get("paused").and_then(Value::as_bool) { return Some(json!({ "cmd": "play_pause", "on": on })); }
-    if let Some(v) = msg.get("volume").and_then(Value::as_f64) { return Some(json!({ "cmd": "play_volume", "v": v.clamp(0.0, 1.0) })); }
+    if let Some(v) = msg.get("volume").and_then(Value::as_f64) {
+        let mut out = json!({ "cmd": "play_volume", "v": v.clamp(0.0, 1.0) });
+        if let Some(cue) = msg.get("cueVolume").and_then(Value::as_f64) {
+            out["cueV"] = json!(cue.clamp(0.0, 1.0));
+        }
+        return Some(out);
+    }
     let id = msg.get("id").and_then(Value::as_str).filter(|i| (1..=64).contains(&i.len()))?;
     if let Some(mark) = msg.get("mark").and_then(Value::as_str).filter(|m| (1..=64).contains(&m.len())) {
         return Some(json!({ "cmd": "play_mark", "id": id, "mark": mark }));
@@ -433,6 +439,8 @@ mod tests {
         assert_eq!(play_cmd(&json!({ "kind": "speech", "stop": true })), Some(json!({ "cmd": "play_stop" })));
         assert_eq!(play_cmd(&json!({ "paused": true })), Some(json!({ "cmd": "play_pause", "on": true })));
         assert_eq!(play_cmd(&json!({ "volume": 3.0 })), Some(json!({ "cmd": "play_volume", "v": 1.0 })));
+        assert_eq!(play_cmd(&json!({ "volume": 0.0, "cueVolume": 0.37 })),
+            Some(json!({ "cmd": "play_volume", "v": 0.0, "cueV": 0.37 })));
         assert_eq!(play_cmd(&json!({ "kind": "speech", "id": "s1", "end": true })), None, "the end needs nothing");
         assert_eq!(play_cmd(&json!({ "kind": "speech", "id": "s1", "mark": "s1q1" })), Some(json!({ "cmd": "play_mark", "id": "s1", "mark": "s1q1" })), "an ask's mark");
         assert_eq!(play_cmd(&json!({ "kind": "speech", "id": "s1", "mark": "" })), None, "an empty mark is nothing");

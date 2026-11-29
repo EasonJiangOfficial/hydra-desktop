@@ -8,7 +8,11 @@ import Foundation
 enum Cue {
     static var soundOn = true
     static var dir: URL?
-    static var volume: () -> Float = { 1 }
+    static var volume: Float = 1
+    /// An older shell sent one common volume. Current shells send separate speech and cue levels.
+    static func levels(speech: Double, cue: Double?) -> (speech: Float, cue: Float) {
+        (Float(max(0, min(1, speech))), Float(max(0, min(1, cue ?? speech))))
+    }
     /// Hydra's own voice is playing (the progress lines): the pending loop ducks under it.
     static var speaking: () -> Bool = { false }
     private static var players: [String: AVAudioPlayer] = [:]
@@ -34,8 +38,8 @@ enum Cue {
 
     /// A one-shot chime (listen, wake).
     static func play(_ name: String) {
-        guard soundOn, volume() > 0, let p = player(name) else { return }
-        p.numberOfLoops = 0; p.volume = volume(); p.currentTime = 0; p.play()
+        guard soundOn, volume > 0, let p = player(name) else { return }
+        p.numberOfLoops = 0; p.volume = volume; p.currentTime = 0; p.play()
         until = uptime() + p.duration
     }
 
@@ -44,7 +48,7 @@ enum Cue {
     /// The loop's level: Hydra's volume, ducked to a quarter under its own voice (the progress lines).
     static func pendingLevel(volume: Float, speaking: Bool) -> Float { volume * (speaking ? 0.25 : 1) }
     /// The loop's next level while it plays, or nil when the one applied still holds: Hydra's voice starting or
-    /// stopping, and the owner's volume or mute (play_volume) changing meanwhile, all move it.
+    /// stopping, and the owner's cue volume (play_volume) changing meanwhile, all move it.
     static func pendingRetarget(applied: Float, volume: Float, speaking: Bool) -> Float? {
         let want = pendingLevel(volume: volume, speaking: speaking)
         return abs(want - applied) < 0.001 ? nil : want
@@ -69,12 +73,12 @@ enum Cue {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + pendingDelay) {
             guard pendingGen == gen, soundOn else { return }
-            var applied = pendingLevel(volume: volume(), speaking: speaking())
+            var applied = pendingLevel(volume: volume, speaking: speaking())
             p.numberOfLoops = -1; p.volume = 0
             if !p.isPlaying { p.currentTime = 0; p.play() }
             p.setVolume(applied, fadeDuration: pendingFadeIn)
             let t = Timer(timeInterval: 0.1, repeats: true) { _ in
-                guard pendingGen == gen, let next = pendingRetarget(applied: applied, volume: volume(), speaking: speaking()) else { return }
+                guard pendingGen == gen, let next = pendingRetarget(applied: applied, volume: volume, speaking: speaking()) else { return }
                 applied = next
                 p.setVolume(next, fadeDuration: pendingFadeOut)
             }
@@ -97,7 +101,12 @@ enum CueTest {
         check("pending follows the volume", Cue.pendingLevel(volume: 0.5, speaking: true) == 0.125 && Cue.pendingLevel(volume: 0, speaking: false) == 0)
         check("pending fades out in 150 ms", Cue.pendingFadeOut == 0.15 && Cue.pendingDelay == 0.6)
         check("pending holds its level while nothing changes", Cue.pendingRetarget(applied: 1, volume: 1, speaking: false) == nil)
-        check("a mute mid-loop silences the loop", Cue.pendingRetarget(applied: 1, volume: 0, speaking: false) == 0)
+        check("setting volume to zero silences the loop", Cue.pendingRetarget(applied: 1, volume: 0, speaking: false) == 0)
+        let muted = Cue.levels(speech: 0, cue: 0.37)
+        check("muting speech keeps one-shots and pending cues at their configured level",
+              muted.speech == 0 && muted.cue == 0.37 && Cue.pendingLevel(volume: muted.cue, speaking: false) == 0.37)
+        let common = Cue.levels(speech: 0.5, cue: nil)
+        check("older shells still set both levels", common.speech == 0.5 && common.cue == 0.5)
         check("a volume change mid-loop moves it", Cue.pendingRetarget(applied: 1, volume: 0.5, speaking: false) == 0.5)
         check("Hydra's voice still ducks it", Cue.pendingRetarget(applied: 1, volume: 1, speaking: true) == 0.25)
         check("ask take: waits for the voice to start", Voice.afterVoiceDue(started: false, quietFor: 0, waited: 1) == nil)

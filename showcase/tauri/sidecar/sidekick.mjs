@@ -119,7 +119,7 @@ const ui = (msg) => {
   if (msg.kind === 'volume' && voiceMuted) msg = { ...msg, speechV: 0 };
   trackReply(msg);
   if (msg.kind === 'agent' && msg.e?.type === 'tool' && answerSaid) { answerSaid = false; pendingNow(); } // words before a tool were narration
-  if (msg.kind === 'volume') nativeSpeech({ volume: msg.speechV ?? msg.v });
+  if (msg.kind === 'volume') send({ type: 'voice_play', msg: { volume: msg.speechV ?? msg.v, cueVolume: msg.v } });
   if (msg.kind === 'speech') {
     if (msg.stop) {
       send({ type: 'onboard', msg }); nativeSpeech(msg); send({ type: 'ui', msg });
@@ -176,7 +176,6 @@ function nativeNow() {
   if (on === nativeSent) return;
   nativeSent = on;
   send({ type: 'ui', msg: { kind: 'voice_native', on } });
-  if (on) nativeSpeech({ volume: voiceMuted ? 0 : volumeNow() / 100 });
 }
 // The reply being spoken (W5 contract 3): its sentences, how much has played, and whether it has all been said.
 const heardTrack = createSpokenTrack();
@@ -3398,6 +3397,7 @@ function onVoice(m) {
   else if (m.type === 'voice_state' && m.state === 'idle') { voicePairing = null; addOnTake = false; hush(false); askTake = null; for (const [id, w] of yesNoOpen) if (w.a.voiced && !w.took) askArm(id, w); if (emptyTake) { emptyTake = false; emptyTakeEnded(); } if (snap?.waitingVoice) snap.waitingVoice = false; if (cutTake) resumeCut(); } // the take ended (its words came first)
   else if (m.type === 'voice_ready') {
     micPick(); voiceHelperUp = true; voiceConfigSent = ''; voiceConfig();
+    ui({ kind: 'volume', v: volumeNow() / 100 });
     if (trayClapMeter || desktopClapMeter) send({ type: 'voice_clap_meter', on: true });
     for (const [id, w] of yesNoOpen) if (w.a.voiced && !w.took) askArm(id, w);
   }
