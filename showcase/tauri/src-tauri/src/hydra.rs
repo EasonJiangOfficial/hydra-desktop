@@ -41,6 +41,22 @@ pub enum Nav {
 /// Hydra's own origin: the only page the bridge answers and the agent's state is sent to.
 pub fn is_hydra(url: &Url) -> bool { url.origin().ascii_serialization() == HYDRA_ORIGIN }
 
+fn is_player_path(path: &str) -> bool {
+    let mut segments = path.split('/').filter(|segment| !segment.is_empty());
+    let mut first = segments.next();
+    if first.is_some_and(|s| s.eq_ignore_ascii_case("dev")) {
+        first = segments.next();
+    }
+    first.is_some_and(|s| s.eq_ignore_ascii_case("entertainment"))
+        && segments.next().is_some_and(|s| s.eq_ignore_ascii_case("play"))
+}
+
+fn is_hydra_player_url(url: &Url) -> bool {
+    let origin = url.origin().ascii_serialization();
+    (origin == HYDRA_ORIGIN || origin.strip_prefix("http:") == HYDRA_ORIGIN.strip_prefix("https:"))
+        && is_player_path(&percent_decode_str(url.path()).decode_utf8_lossy())
+}
+
 /// Plaid Link (cdn.plaid.com and the other *.plaid.com hosts), which Hydra embeds to connect bank accounts.
 fn is_plaid(url: &Url) -> bool {
     url.scheme() == "https" && url.port().is_none() && url.host_str().is_some_and(|h| h == "plaid.com" || h.ends_with(".plaid.com"))
@@ -176,7 +192,8 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
         // A link the owner clicked in Hydra that leaves Hydra: the default browser opens it (never in the window).
         "open" => {
             let link = param("u")?.parse::<Url>().ok()?;
-            ["https", "http", "mailto"].contains(&link.scheme()).then(|| BridgeAct::Open(link.to_string()))
+            (["https", "http", "mailto"].contains(&link.scheme()) && !is_hydra_player_url(&link))
+                .then(|| BridgeAct::Open(link.to_string()))
         }
         _ => None,
     }
@@ -367,11 +384,9 @@ pub fn open_main(app: &AppHandle) {
             Nav::External(_) | Nav::Block => false,
         })
         .on_new_window(|url, _| {
-            // target=_blank and window.open: Hydra's own pages stay in the window's browser; the rest go out.
-            match route(&url) {
-                Nav::External(link) => open_in_browser(&link),
-                Nav::Allow if url.scheme() == "https" => open_in_browser(url.as_str()),
-                _ => {}
+            // The player belongs in Hydra, including when an assistant link requests a popup.
+            if let Some(link) = popup_browser_target(&url) {
+                open_in_browser(&link);
             }
             tauri::webview::NewWindowResponse::Deny
         })
@@ -395,6 +410,15 @@ pub fn open_main(app: &AppHandle) {
     }
 }
 
+fn popup_browser_target(url: &Url) -> Option<String> {
+    if is_hydra_player_url(url) { return None; }
+    match route(url) {
+        Nav::External(link) => Some(link),
+        Nav::Allow if url.scheme() == "https" => Some(url.to_string()),
+        _ => None,
+    }
+}
+
 fn open_in_browser(link: &str) {
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg(link).spawn();
@@ -405,6 +429,7 @@ fn open_in_browser(link: &str) {
 /// Takes the window to a Hydra or sign-in page (a pasted email sign-in link). Anything else is ignored.
 pub fn navigate(app: &AppHandle, link: &str) {
     let Ok(url) = link.parse::<Url>() else { return };
+    if is_hydra_player_url(&url) { return; }
     if !is_hydra(&url) && url.origin().ascii_serialization() != AUTH_ORIGIN { return; }
     if let Some(w) = app.get_webview_window(MAIN_LABEL) {
         let _ = w.navigate(url);
@@ -433,9 +458,79 @@ fn is_internal_href(h: &str) -> bool {
     let path = path.to_ascii_lowercase();
     let segments = path.strip_prefix('/').unwrap_or(&path);
     let first = segments.split('/').next().unwrap_or("");
-    let player = |p: &str| p == "entertainment/play" || p.starts_with("entertainment/play/");
-    !["api", "auth", "login"].contains(&first)
-        && !player(segments) && !segments.strip_prefix("dev/").is_some_and(player)
+    !["api", "auth", "login"].contains(&first) && !is_player_path(&path)
+}
+
+#[cfg(any(target_os = "macos", test))]
+const MAX_MOVIE_ID: u64 = 999_999_999;
+#[cfg(any(target_os = "macos", test))]
+const AGENT_PLAY_PARAM: &str = "playByRequest";
+
+#[cfg(any(target_os = "macos", test))]
+fn movie_detail(url: &Url) -> Option<(u64, bool)> {
+    if !is_hydra(url) { return None; }
+    let (path, dev) = url.path().strip_prefix("/dev").map_or((url.path(), false), |path| (path, true));
+    let id = path.strip_prefix("/entertainment/movie/")?;
+    let id = id.strip_suffix('/').unwrap_or(id);
+    if id.starts_with('0') || !id.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    Some((id.parse::<u64>().ok().filter(|id| (1..=MAX_MOVIE_ID).contains(id))?, dev))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn movie_target(current: &Url, action: &Value, expected_path: Option<&str>) -> Result<Url, &'static str> {
+    let invalid = "unavailable";
+    let fields = action.as_object().ok_or(invalid)?;
+    let id = fields.get("id").and_then(Value::as_u64).filter(|id| (1..=MAX_MOVIE_ID).contains(id)).ok_or(invalid)?;
+    let current_only = match fields.get("current") {
+        Some(Value::Bool(true)) => true,
+        None => false,
+        _ => return Err(invalid),
+    };
+    if !is_hydra(current) || fields.len() != 2 + usize::from(current_only)
+        || fields.get("kind").and_then(Value::as_str) != Some("playMovie") { return Err(invalid); }
+    let dev = if current_only {
+        let (open_id, dev) = movie_detail(current).ok_or("page_changed")?;
+        if open_id != id || expected_path != Some(current.path()) { return Err("page_changed"); }
+        dev
+    } else {
+        current.path().starts_with("/dev/entertainment/")
+    };
+    let prefix = if dev { "/dev" } else { "" };
+    Url::parse(&format!("{HYDRA_ORIGIN}{prefix}/entertainment/play/movie/{id}?{AGENT_PLAY_PARAM}=1")).map_err(|_| invalid)
+}
+
+#[cfg(target_os = "macos")]
+pub fn movie_request(app: &AppHandle, kind: &str, msg: &Value) {
+    let Some(id) = msg.get("id").and_then(Value::as_u64).filter(|n| *n > 0) else { return };
+    let mut answer = json!({ "type": "movie_answer", "request": kind, "id": id });
+    let window = app.get_webview_window(MAIN_LABEL);
+    let current = window.as_ref().and_then(|window| window.url().ok());
+    if kind == "movie_page" {
+        if let Some(url) = current.as_ref().filter(|url| movie_detail(url).is_some()) {
+            answer["pathname"] = json!(url.path());
+        }
+    } else {
+        // Sidecar output is dispatched on the main thread, so the page check and navigation are one step.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+        let live = msg.get("deadlineMs").and_then(Value::as_u64).map(u128::from)
+            .is_some_and(|deadline| now < deadline && deadline <= now + 1500);
+        let status = match (window, current) {
+            (Some(window), Some(current)) if live => match movie_target(&current, &msg["action"], msg["expectedPath"].as_str()) {
+                Ok(target) => {
+                    if current == target || window.navigate(target).is_ok() {
+                        open_main(app);
+                        "requested"
+                    } else {
+                        "unavailable"
+                    }
+                }
+                Err(status) => status,
+            },
+            _ => "unavailable",
+        };
+        answer["status"] = json!(status);
+    }
+    crate::to_sidecar(app, &answer);
 }
 
 /// What may go to the page from the app: the orb's state and levels, attached or not (version 2); muted, paused, the
@@ -525,6 +620,86 @@ pub fn answer(app: &AppHandle, id: u32, result: Value) {
 mod tests {
     use super::*;
     fn r(s: &str) -> Nav { route(&s.parse().unwrap()) }
+
+    #[test]
+    fn a_player_link_never_leaves_hydra_through_generic_navigation() {
+        let token = "fixture";
+        for path in [
+            "/entertainment/play/movie/42",
+            "/dev/entertainment/play/tv/43?episode=1",
+            "/other/%2e%2e/entertainment/%70lay/movie/42",
+            "/dev//entertainment//play/movie/42",
+            "/%65ntertainment/play/movie/%FF",
+        ] {
+            let link = format!("{HYDRA_ORIGIN}{path}");
+            let url = Url::parse(&link).unwrap();
+            assert_eq!(popup_browser_target(&url), None, "{link}");
+            let mut bridge = Url::parse("hydra-desktop://open").unwrap();
+            bridge.query_pairs_mut().append_pair("t", token).append_pair("u", &link);
+            assert_eq!(bridge_action(&bridge, token, true), None, "{link}");
+            assert!(!is_internal_href(path), "{path}");
+        }
+        for link in [
+            format!("{HYDRA_ORIGIN}/entertainment/movie/42"),
+            "https://external.example/entertainment/play/movie/42".into(),
+            "mailto:person@example.test".into(),
+        ] {
+            let url = Url::parse(&link).unwrap();
+            assert_eq!(popup_browser_target(&url), Some(link.clone()), "{link}");
+            let mut bridge = Url::parse("hydra-desktop://open").unwrap();
+            bridge.query_pairs_mut().append_pair("t", token).append_pair("u", &link);
+            assert_eq!(bridge_action(&bridge, token, true), Some(BridgeAct::Open(link)));
+        }
+    }
+
+    #[test]
+    fn movie_intent_builds_only_a_trusted_hydra_destination() {
+        let official = |path| Url::parse(&format!("{HYDRA_ORIGIN}{path}")).unwrap();
+        let named = json!({ "kind": "playMovie", "id": 42 });
+        let contextual = json!({ "kind": "playMovie", "id": 42, "current": true });
+        let detail = official("/entertainment/movie/42");
+        assert_eq!(movie_detail(&detail), Some((42, false)));
+        assert_eq!(
+            movie_target(&official("/entertainment"), &named, None),
+            Ok(official("/entertainment/play/movie/42?playByRequest=1")),
+        );
+        assert_eq!(
+            movie_target(&detail, &contextual, Some(detail.path())),
+            Ok(official("/entertainment/play/movie/42?playByRequest=1")),
+        );
+        let dev = official("/dev/entertainment/movie/42/");
+        assert_eq!(movie_detail(&dev), Some((42, true)));
+        assert_eq!(
+            movie_target(&dev, &contextual, Some(dev.path())),
+            Ok(official("/dev/entertainment/play/movie/42?playByRequest=1")),
+        );
+        assert_eq!(movie_target(&dev, &contextual, Some(detail.path())), Err("page_changed"));
+        for path in [
+            "/entertainment", "/entertainment/movie/43", "/entertainment/movie/042",
+            "/entertainment/%6dovie/42", "/entertainment/movie/42/other", "/entertainment/play/movie/42",
+        ] {
+            assert_eq!(movie_target(&official(path), &contextual, Some(detail.path())), Err("page_changed"), "{path}");
+        }
+        for url in [
+            "https://outside.example/entertainment/movie/42",
+            "http://hydra-olive-one.vercel.app/entertainment/movie/42",
+            "https://hydra-olive-one.vercel.app.evil.example/entertainment/movie/42",
+        ] {
+            let url = Url::parse(url).unwrap();
+            assert_eq!(movie_detail(&url), None);
+            assert_eq!(movie_target(&url, &named, None), Err("unavailable"));
+        }
+        for action in [
+            json!({ "kind": "navigate", "href": "/entertainment/play/movie/42" }),
+            json!({ "kind": "playMovie", "id": 42, "href": "https://outside.example" }),
+            json!({ "kind": "playMovie", "id": 42, "current": false }),
+            json!({ "kind": "playMovie", "id": 1_000_000_000 }),
+            json!({ "kind": "playMovie", "id": 0 }),
+            json!({ "kind": "playMovie", "id": "42" }),
+        ] {
+            assert_eq!(movie_target(&detail, &action, None), Err("unavailable"), "{action}");
+        }
+    }
 
     #[test]
     fn the_window_only_goes_to_hydra_and_its_sign_in() {

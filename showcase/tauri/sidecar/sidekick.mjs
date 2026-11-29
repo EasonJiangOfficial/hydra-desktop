@@ -10,6 +10,7 @@ import { noSystemMute, MUTE_NOTICE } from './nosystemmute.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { ClaudeCodeAgent, claudeAiEnv, claudeCodeInstaller, closeSpare, connectorTool } from './claudecode.mjs';
 import { HYDRA_ORIGIN, createHydraTools, hydraApi, pairDevice, pairingBinding, setCapabilities, showTool } from './hydramcp.mjs';
+import { MOVIE_PROMPT, createMoviePlayerBridge, isHydraPlayerUrl, relayMoviePlayback } from './movieplayback.mjs';
 import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
 import { avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
 import { BLOCK, SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, approveAllSays, credentialArgs, deletesCall, isYes, moneyCall, redactArgs } from './safety.mjs';
@@ -136,6 +137,7 @@ const ob = (msg) => send({ type: 'onboard', msg: msg.kind?.startsWith('chat') ? 
 // ---------- the Hydra window's bridge (hydra.rs, docs/BRIDGE.md v3) ----------
 // The reply being written and spoken goes to the web app's orb card as it streams (reply), as do muted and paused.
 const pushWeb = (msg) => send({ type: 'hydra_push', msg });
+const moviePlayer = createMoviePlayerBridge((message) => send(message));
 let voiceMuted = false, voicePaused = false;
 let replySeq = 0, replyNow = null, replyAt = 0, replyTimer = null;
 function replyPush(final) {
@@ -506,7 +508,7 @@ let pairingLife = new AbortController(), pairingChanges = Promise.resolve(), cha
 let guideEpoch = randomUUID();
 const notePairing = () => hydraRevoked ? null : pairingBinding(hydraKey);
 const localRequestPair = new AsyncLocalStorage();
-const hydraHttp = hydraApi({ base: HYDRA_ORIGIN, getKey: async () => {
+const hydraHttp = hydraApi({ base: HYDRA_ORIGIN, moviePlayback: MAC, getKey: async () => {
   const request = localRequestPair.getStore();
   return request && (request.pairingSignal.aborted || !request.pairBinding || request.pairBinding !== notePairing()) ? null : hydraKey;
 } });
@@ -1250,7 +1252,7 @@ ${facts.length ? `What you know about ${userName}${total > facts.length ? ` (${f
 const litePrompt = () => liteSystem({ name: lookName(), body: LOOK_BODY[config.look] ?? LOOK_BODY.hydra, style: LOOK_STYLE[config.look], user: userName, version: VERSION, panel: PANEL, voice: VOICE_ON() });
 let agentStyle = null;
 const system = () => {
-  const base = config.lite ? litePrompt() : stablePrompt();
+  const base = config.lite ? litePrompt() : `${stablePrompt()}\n${MOVIE_PROMPT}`;
   return agentStyle ? `${base}\n\n${agentStyle}` : base;
 };
 const LIVE_OPEN = '<live-state>', LIVE_CLOSE = '</live-state>';
@@ -2157,6 +2159,11 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     runFrom = agent.getMessages().length;
     if (pairingChanged()) { voice?.abort(); return; }
     ctl.signal.throwIfAborted();
+    if (MAC && request && own && !config.lite && hydraTools.hasMoviePlayback === true) {
+      const signal = AbortSignal.any([ctl.signal, pairingSignal]);
+      request.moviePlayback = { signal, page: await moviePlayer.page(signal), requested: false };
+      signal.throwIfAborted();
+    }
     const run = agent.prompt(content);
     runTag = tagRun(agent.getMessages()[runFrom]); // found by its tag after the run (runStart): a hard trim moves it
     for await (const e of agentEvents(run)) {
@@ -2581,6 +2588,7 @@ async function signOut(provider) {
 }
 
 function openUrl(url) {
+  if (isHydraPlayerUrl(url)) return;
   if (process.platform === 'win32') return void winOpen(url);
   const [cmd, args] = process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
   execFile(cmd, args, () => {});
@@ -4133,6 +4141,19 @@ function localHydraTools() {
     ...hydraTools.tools({
       onConfirm: ({ summary }) => say(`That needs your yes in Hydra: ${summary}`, 'concerned'),
       onWait: (on) => { approvalOpen += on ? 1 : -1; if (approvalOpen < 0) approvalOpen = 0; pendingNow(); },
+      playback: MAC ? (ctx) => {
+        const turn = localRequestPair.getStore()?.moviePlayback;
+        if (!turn || !busy) return null;
+        const signal = ctx?.signal ? AbortSignal.any([turn.signal, ctx.signal]) : turn.signal;
+        return {
+          page: turn.page, signal,
+          async apply(action) {
+            if (turn.requested) throw new Error('This turn already requested the Hydra movie player.');
+            turn.requested = true;
+            return moviePlayer.play(action, signal, turn.page);
+          },
+        };
+      } : undefined,
     }),
     showTool({ onUi: (action) => { send({ type: 'main_show' }); pushWeb({ ui: { ...action, at: Date.now() } }); } }),
   ];
@@ -4239,20 +4260,21 @@ async function relayTurn(turn, h) {
   const inRelay = (fn) => relayAsk.run(asking, fn);
   // A turn the server tagged hard "money" (A3): every Mac tool that acts asks first, a money ask (moneyTools).
   const macTools = moneyTools(tools.filter((t) => may('mac', t.name)), { money: h.money ?? moneyTurn(turn), ask: asking.ask, reads: MAC_READS, no: (n) => `${userName} said no, so ${n} didn't run.` });
+  // RV: busy for the phone view the whole turn, and Stop from the phone aborts it (its signal); done in the finally.
+  const vt = viewGate.turn(h.signal), signal = vt.signal;
+  h = { ...h, signal };
+  try {
   const list = [
     ...macTools.map((t) => ({ ...t, execute: async (a, ctx) => {
       if (!MAC_READS.has(t.name) && !(await alive())) throw new Error(TURN_OVER);
       return inRelay(() => t.execute(a, ctx));
     } })),
-    ...hydraTools.tools({ onConfirm: (c) => emit({ type: 'confirm', ...c }), beforeRun: alive, routineCall }).filter((t) => may('hydra', t.name)),
+    ...hydraTools.tools({ onConfirm: (c) => emit({ type: 'confirm', ...c }), beforeRun: alive, routineCall,
+      playback: relayMoviePlayback(turn, h) }).filter((t) => may('hydra', t.name)),
     // A sub-turn's events never reach a window (the brain tells the owner), so it moves none.
     ...(isSubturn(turn) ? [] : [showTool({ onUi: (action) => emit({ type: 'ui', action }) })]),
   ];
   const words = (n) => n.replace(/^hydra_/, '').replace(/_/g, ' ');
-  // RV: busy for the phone view the whole turn, and Stop from the phone aborts it (its signal); done in the finally.
-  const vt = viewGate.turn(h.signal), signal = vt.signal;
-  h = { ...h, signal };
-  try {
   const content = hasFiles ? await attachedTurnContent(turn, said, {
     documents: !!cc, images: !!cc || seesImages(provider, runModel), signal,
   }) : said.text;
@@ -4424,6 +4446,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   // The web app's bridge (window.hydraDesktop.attach / detach), passed on by the shell from Hydra's own page only.
   else if (m.type === 'orb_set') setOrbMode(!!m.detached, m.from ?? 'web', m.drag);
   else if (m.type === 'local_chat_turn') onLocalChat(m);
+  else if (m.type === 'movie_answer') moviePlayer.answer(m);
   // Bridge v3: the web card's mute and pause, and the promise calls (setup, pair, Claude sign-in, unpair).
   else if (m.type === 'bridge_voice') {
     if (typeof m.muted === 'boolean') { voiceMuted = m.muted; ui({ kind: 'volume', v: volumeNow() / 100 }); pushWeb({ muted: voiceMuted }); }

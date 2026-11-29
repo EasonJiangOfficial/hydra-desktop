@@ -4,6 +4,7 @@ import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
+import { isHydraPlayerUrl } from './movieplayback.mjs';
 import { KEY_NAME, SECRET_FILE, WEB_SECRET_FILE, cardNumber, clearlyNotMoney, codeBox, credentialLabel, foldHard, hardMatch, inBrowser, moneyLabel, moneyStop, preciseTyped, showsAmount, typedCredential } from './hardlimits-core.mjs';
 // Rules work on forward-slash paths everywhere, so a Windows path (C:\Users\ken\.ssh) meets the same checks.
 const path = nodePath.posix;
@@ -12,6 +13,7 @@ const isAbs = (p) => p.startsWith('/') || /^[a-z]:\//i.test(p);
 
 export const SAFE = 'safe', ASK = 'ask', BLOCK = 'block';
 const verdict = (level, reason = '') => ({ level, reason });
+const HYDRA_PLAYER_BLOCK = 'Use Hydra Entertainment to play that movie.';
 
 // Secrets: keys, tokens, passwords, browser cookies and the keychain. Never read, never sent anywhere.
 const SECRET = [
@@ -690,6 +692,7 @@ export function checkOpen(target, home, { executable = false, app = null } = {})
   home = slash(home);
   const t = String(target ?? '').trim();
   if (!t) return verdict(BLOCK, 'Nothing to open.');
+  if (isHydraPlayerUrl(t)) return verdict(BLOCK, HYDRA_PLAYER_BLOCK);
   let inApp = null;
   if (app != null && String(app).trim()) {
     const a = String(app).trim();
@@ -822,6 +825,7 @@ export function checkLink(url) {
   if (u.protocol === 'mailto:') return verdict(SAFE);
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return verdict(BLOCK, 'Only web and email links open from a reply.');
   if (u.username || u.password) return verdict(BLOCK, 'Links with passwords in them are blocked.');
+  if (isHydraPlayerUrl(u)) return verdict(BLOCK, HYDRA_PLAYER_BLOCK);
   return verdict(SAFE);
 }
 

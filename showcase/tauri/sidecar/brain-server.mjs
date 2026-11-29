@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { attachedTurnContent } from './turn-attachments.mjs';
+import { MOVIE_PROMPT, relayMoviePlayback } from './movieplayback.mjs';
 // Hydra's server brain (owner: "instead of it relying on my mac why not host it on a vps"): a headless relay device on
 // a Linux server. It runs the same relay client as the Mac (relay.mjs: claimId, seq, live and routine slots, heartbeat,
 // relay approvals, 429/5xx retry, mac_failed for a re-claimed stopped turn) and the same Claude Code turn runner
@@ -50,6 +51,7 @@ const SURFACES = { web: 'on the web', phone: 'on the phone', routine: 'as a rout
 export const BRAIN_SYSTEM = [
   "You are Hydra, the owner's personal assistant. You run on Hydra's server, not on any computer of his.",
   "You can use Hydra's own tools (money, UGC, planning, routines), hydra_show to move his Hydra window, and his Gmail and Google Calendar through his connectors.",
+  MOVIE_PROMPT,
   'You cannot touch any computer yourself: no files, shell, screen, apps or web browsing here.',
   "For anything that needs the owner's Mac (its apps, files, folders, windows, screen or a screenshot), use ask_mac with one clear, complete instruction, then tell him what his Mac said. Give ask_mac hard \"money\" on every step that pays, buys, orders, subscribes, sends or transfers money or trades (it always waits for his yes), and hard \"credential\" on every step that types or reads a password, code, key, token, seed phrase or card number or opens a password manager or a secret file (Hydra refuses it: tell him to do it himself). Never use ask_mac for Hydra's data (money, UGC, planning, routines): Hydra's own tools do that. If ask_mac is not there (a routine) or says his Mac is offline, tell him plainly.",
   'Anything that sends, changes or deletes waits for his yes; tell him what you asked for.',
@@ -253,7 +255,8 @@ export function createBrainTurn({ hydraTools, api = null, executable, settings =
       return origin ? { callId: origin.callId } : {};
     };
     const tools = [
-      ...hydraTools.tools({ onConfirm: (c) => emit({ type: 'confirm', ...c }), beforeRun: alive, routineCall }).filter((t) => may('hydra', t.name)),
+      ...hydraTools.tools({ onConfirm: (c) => emit({ type: 'confirm', ...c }), beforeRun: alive, routineCall,
+        playback: relayMoviePlayback(turn, h) }).filter((t) => may('hydra', t.name)),
       showTool({ onUi: (action) => emit({ type: 'ui', action }) }),
       // The Mac only in a live turn the brain holds (a routine or a sub-turn can't make one: the route says not_live).
       ...(api && (turn.surface === 'web' || turn.surface === 'phone') && !turn.parentTurnId && turn.claimId
@@ -329,7 +332,7 @@ export async function main(argv, { env = process.env, out = (s) => console.log(s
     }
     fs.mkdirSync(p.work, { recursive: true, mode: 0o700 });
     // The key is read again for every request: pairing again while this runs takes effect at once, no restart.
-    const api = hydraApi({ base: brainBase(env), getKey: async () => readKey(p) ?? key, ...(fetchImpl ? { fetchImpl } : {}) });
+    const api = hydraApi({ base: brainBase(env), getKey: async () => readKey(p) ?? key, moviePlayback: true, ...(fetchImpl ? { fetchImpl } : {}) });
     const hydraTools = createHydraTools({ api, log: logLine });
     let toolsAt = 0;
     // Hydra's agent settings (model, effort), read again for every turn.

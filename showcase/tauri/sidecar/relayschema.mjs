@@ -38,8 +38,8 @@ const PATH_BASE = "https://hydra.invalid";
  * backslash, whitespace or control character (the URL parser drops tabs and newlines, so "/\t/evil.example"
  * would become "//evil.example"), and never an API, auth or login route, the Entertainment player
  * (/entertainment/play/..., and its /dev copy), or an empty path segment (Next collapses //, so it could
- * reach any of these), even after dot segments or percent-encoding. The player streams from an
- * unlicensed source and the agent never starts playback (owner ruling 2026-11-27).
+ * reach any of these), even after dot segments or percent-encoding. A direct movie request uses the
+ * typed playMovie action below and supplies no URL.
  * The one navigate rule: the web's isSafePath (src/components/agent/words.ts) runs this same schema.
  */
 export const internalHref = z
@@ -59,6 +59,7 @@ export const internalHref = z
 
 export const uiActionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("navigate"), href: internalHref }).strict(),
+  z.object({ kind: z.literal("playMovie"), id: z.number().int().min(1).max(999_999_999), current: z.literal(true).optional() }).strict(),
   z
     .object({ kind: z.literal("openPanel"), param: panelParamSchema, value: z.string().min(1).max(LIMITS.panelValue).regex(/^[\w-]+$/) })
     .strict(),
@@ -75,6 +76,8 @@ export const usageSchema = z.preprocess(
 
 /** Optional audit context set by the paired relay, outside the model's tool arguments. */
 export const ROUTINE_CALL_META = "hydra/routine-call";
+/** The originating Hydra window's current pathname, attached by the client outside the model's arguments. */
+export const MOVIE_PAGE_META = "hydra/movie-page";
 export const routineCallSchema = z.object({ turnId: z.uuid(), claimId: z.uuid(), callId: z.uuid() }).strict();
 
 /** The events a Mac may post: the SSE contract minus `thread` (the server owns threads). */
@@ -166,6 +169,7 @@ export const relayApprovalSchema = z.object({
  * with this declared and hard "none" (a missing verdict asks, like a missing deletion). signedIn (models): the services this Mac is signed in to and
  * runs turns on, like ["chatgpt"]; ChatGPT models are pickable only while a live Mac reports "chatgpt".
  * modelRoute 1: honors the claim's immutable model and effort and reports its actual route.
+ * moviePlayback 1: the client understands typed movie playback actions.
  * Unknown keys and unknown sign-in names are dropped; anything unreadable is {}.
  */
 export const CAPABILITIES_HEADER = "x-hydra-capabilities";
@@ -184,6 +188,7 @@ export const capabilitiesSchema = z.preprocess(
       hardTags: z.literal(1).optional().catch(undefined),
       attachments: z.literal(1).optional().catch(undefined),
       modelRoute: z.literal(1).optional().catch(undefined),
+      moviePlayback: z.literal(1).optional().catch(undefined),
       // Filtered entry by entry: an unknown name, a non-string or a long list beside "chatgpt" never drops it.
       signedIn: z
         .array(z.unknown())

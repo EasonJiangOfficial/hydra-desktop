@@ -16,6 +16,7 @@ import { oneShot } from '../brain.mjs';
 import { resolveEffort } from '../effort.mjs';
 import { createBrainTurn } from '../brain-server.mjs';
 import { createHydraTools, showTool } from '../hydramcp.mjs';
+import { createMoviePlayerBridge, relayMoviePlayback } from '../movieplayback.mjs';
 import { ClaudeCodeAgent, connectorTool } from '../claudecode.mjs';
 import { credentialTurn } from '../hardlimits-core.mjs';
 import { createLimits, firstFree, limitFrom, untilWords } from '../limits.mjs';
@@ -64,6 +65,7 @@ function sidekick(stubs) {
   real.startPower = () => startPower(scope);
   real.routeForTurn = new Function('scope', `with (scope) { ${source('function routeForTurn(')}; return routeForTurn; }`)(scope);
   real.prepareAgent = new Function('scope', `with (scope) { ${source('async function readyAgent(')}; return readyAgent; }`)(scope);
+  real.localHydraTools = new Function('scope', `with (scope) { ${source('function localHydraTools(')}; return localHydraTools; }`)(scope);
   real.prefetchAgent = new Function('scope', `with (scope) { ${source('async function waitForModel(')}; ${source('function warmUp(')}; return warmUp; }`)(scope);
   real.trayMenu = new Function('scope', `with (scope) { ${source('function menu(')}; return menu; }`)(scope);
   stubs.menuModel = real.menuModel;
@@ -135,6 +137,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
     ...voiceTurn, SpeechText, CueFilter, ReplyStream, EchoFilter, FinalText, agentEvents, stallWatch,
     openAIResponseSummary, responseFailureDiagnostic, responseFailureFields,
     brainFor, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
+    relayMoviePlayback,
     OPENAI_CHATGPT_KEY, NotLoggedInError, auth: { getCredentials: async (id) => { assert.equal(id, OPENAI_CHATGPT_KEY); }, resolveCredentials: async (id) => {
       assert.equal(id, OPENAI_CHATGPT_KEY);
       return { accessToken: 'synthetic-plan', accountId: 'synthetic-account' };
@@ -178,6 +181,43 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
   return { ...real, logs, ui, sent, spoken, runs, lifecycle, stopSignals, time, viewGate, st };
 }
 const request = 'What is on Thursday?';
+
+test('the normal Mac voice turn reads the Hydra page, executes contextual playback, and sends one shell request', async () => {
+  const page = '/entertainment/movie/42', action = { kind: 'playMovie', id: 42, current: true };
+  const calls = [], shell = [], results = [];
+  const f = fixture({ script: async function* ({ tools, signal, text }) {
+    if (!text.includes('Play it')) yield* reply('Ordinary answer.');
+    else {
+      const play = tools.find(({ name }) => name === 'hydra_ent_play_movie');
+      assert.ok(play, 'the actual local agent tool list includes playback');
+      const out = await play.execute({ current: true }, { signal });
+      results.push(out);
+      await assert.rejects(play.execute({ current: true }, { signal }), /already requested/);
+      yield* reply(out);
+    }
+  } });
+  const hydraTools = createHydraTools({ api: { req: async (_path, { body }) => {
+    calls.push(body);
+    const result = body.method === 'tools/list'
+      ? { tools: [{ name: 'ent_play_movie', annotations: { readOnlyHint: true } }] }
+      : { structuredContent: { ui: action } };
+    return Response.json({ jsonrpc: '2.0', id: body.id, result });
+  } } });
+  await hydraTools.refresh();
+  const moviePlayer = createMoviePlayerBridge((message) => {
+    shell.push(message);
+    moviePlayer.answer({ request: message.type, id: message.id, pathname: page, status: 'requested' });
+  });
+  Object.assign(f.st, { MAC: true, hydraKey: 'fixture', moviePlayer, hydraTools, showTool, localHydraTools: f.localHydraTools });
+  await f.enqueue('Play it', { byVoice: true });
+  assert.equal(f.runs.length, 1);
+  assert.match(results[0], /requested the movie player.*press Play/);
+  assert.deepEqual(calls.slice(1).map(({ params }) => params._meta['hydra/movie-page']), [page, page]);
+  assert.deepEqual(shell.map(({ type }) => type), ['movie_page', 'movie_play']);
+  assert.equal(shell[1].expectedPath, page);
+  await f.enqueue('Ordinary task.', { news: ['fixture-news'] });
+  assert.deepEqual(shell.map(({ type }) => type), ['movie_page', 'movie_play'], 'system requests cannot perform playback');
+});
 
 function localWakeFixture() {
   const f = fixture({ script: async function* () { yield* reply('Synthetic reply.'); } });

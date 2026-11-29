@@ -1939,6 +1939,8 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         }
         #[cfg(target_os = "macos")]
         Some("notification_sound_volume") => hydra::notification_sound::play_with_volume(app, &msg),
+        #[cfg(target_os = "macos")]
+        Some(kind @ ("movie_page" | "movie_play")) => hydra::movie_request(app, kind, &msg),
         Some("login_item") => login_item(app, msg.get("on").and_then(Value::as_bool)),
         Some("menu") => {
             if let Some(items) = msg.get("items").and_then(Value::as_array) {
