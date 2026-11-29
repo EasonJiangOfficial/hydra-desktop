@@ -253,15 +253,23 @@ const run = async (steps, { owner = () => null, on = true } = {}) => {
 // ---- 8 (low, principle 4). A retry that ends before its run (not ready): its words go to the thread with why.
 {
   const AsyncFunction = (async () => {}).constructor;
-  for (const [retrying, changed] of [[{ count: 1 }, false], [null, false], [{ count: 1 }, true]]) {
-    const thread = [], said = [];
-    const st = { waitForModel: async () => ({ message: 'Pick another model on the Model page.' }),
-      modelWait: null, turnSignal: new AbortController().signal, pairingSignal: new AbortController().signal,
-      guide: null, pairingChanged: () => changed, desk: { started() {} }, news: null, retrying, drawPair: 'fixture-pair', turnWords: 'open the page\n\n[added] also the volume',
+  const scenarios = [{ retrying: { count: 1 } }, {}, { retrying: { count: 1 }, changed: true }, { settingsUnavailable: true }];
+  for (const { retrying = null, changed = false, settingsUnavailable = false } of scenarios) {
+    const thread = [], said = [], modelChecks = [];
+    const turnSignal = new AbortController().signal, pairingSignal = new AbortController().signal;
+    const prepSignal = AbortSignal.any([turnSignal, pairingSignal]);
+    const pickModel = 'Pick another model on the Model page.';
+    const st = { waitForModel: async (signal, current) => {
+      modelChecks.push([signal, current()]);
+      return { message: pickModel };
+    }, modelWait: null, turnSignal, prepSignal, settingsUnavailable,
+      guide: null, pairingCurrent: () => !changed, pairingChanged: () => changed, desk: { started() {} }, news: null, retrying, drawPair: 'fixture-pair', turnWords: 'open the page\n\n[added] also the volume',
       toThread: (u, a, pair) => thread.push([u, a, pair]), say: (t) => { said.push(t); return 'said'; } };
     assert.equal(await piece('  const prep = modelWait = {};', '  busy = true; quiet = false; autoTurn = null;', [], st, AsyncFunction), changed ? undefined : 'said', 'the prompt ends there');
-    assert.deepEqual(said, changed ? [] : ['Pick another model on the Model page.'], 'only the current pairing hears why');
-    assert.deepEqual(thread, retrying && !changed ? [['open the page\n\n[added] also the volume', 'Pick another model on the Model page.', 'fixture-pair']] : [], 'only a current retry records its words, bound to its original pairing');
+    assert.deepEqual(modelChecks, settingsUnavailable ? [] : [[prepSignal, !changed]], 'model preparation requires available settings and receives the captured signal and pairing guard');
+    const message = settingsUnavailable ? 'Hydra could not check your selected model. Try again when this Mac can reach Hydra.' : pickModel;
+    assert.deepEqual(said, changed ? [] : [message], 'only the current pairing hears why');
+    assert.deepEqual(thread, retrying && !changed ? [['open the page\n\n[added] also the volume', pickModel, 'fixture-pair']] : [], 'only a current retry records its words, bound to its original pairing');
   }
 }
 
