@@ -12,7 +12,7 @@ import { loginChatGPTWithLocalCallback } from './chatgpt-login.mjs';
 import { ClaudeCodeAgent, claudeAiEnv, claudeCodeInstaller, closeSpare, connectorTool } from './claudecode.mjs';
 import { HYDRA_ORIGIN, createHydraTools, createWindowSequence, hydraApi, pairDevice, pairingBinding, relayLayoutUi, relayMcpHooks, setCapabilities, showTool, watchHydraTools } from './hydramcp.mjs';
 import { MOVIE_PROMPT, createMoviePlayerBridge, isHydraPlayerUrl, relayMoviePlayback } from './movieplayback.mjs';
-import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, requestContext, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
+import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, nativePhoneMacChoice, pinnedRelayModel, relaySession, requestContext, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
 import { fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, routineModelPick, routineSettingsUnavailable, routineUnavailable, runRoutineModel } from './routine-model.mjs';
 import { avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
 import { BLOCK, SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, approveAllSays, credentialArgs, deletesCall, isYes, moneyCall, redactArgs } from './safety.mjs';
@@ -4517,6 +4517,7 @@ async function relayTurn(turn, h) {
   // Busy for the whole turn, including a permitted model fallback. Stop from the phone aborts both attempts.
   const vt = viewGate.turn(h.signal), signal = vt.signal;
   h = { ...h, signal };
+  const chooseMac = turn.context?.phoneMacChoiceRequired === true && nativePhoneMacChoice({ api: hydraHttp, turn, signal, pairBinding: h.pairBinding ?? drawPair });
   const prepare = async (route) => {
     const runModel = route.model, provider = route.provider ?? sharedModelProvider(runModel) ?? 'anthropic';
     let cc = null;
@@ -4557,11 +4558,12 @@ async function relayTurn(turn, h) {
     };
     const inRelay = (fn) => relayAsk.run(asking, fn);
     // A turn the server tagged hard "money" (A3): every Mac tool that acts asks first, a money ask (moneyTools).
-    const macTools = moneyTools(tools.filter((t) => may('mac', t.name)), { money: h.money ?? moneyTurn(turn), ask: asking.ask, reads: MAC_READS, no: (n) => `${userName} said no, so ${n} didn't run.` }).map((tool) => guardPhoneMacTool(turn, tool));
+    const macTools = moneyTools(tools.filter((t) => may('mac', t.name)), { money: h.money ?? moneyTurn(turn), ask: asking.ask, reads: MAC_READS, no: (n) => `${userName} said no, so ${n} didn't run.` }).map((tool) => guardPhoneMacTool(turn, tool, chooseMac));
     const appUi = relayMcpHooks(turn, emit, h.pairBinding ?? drawPair);
     const list = [
       ...macTools.map((t) => ({ ...t, execute: async (a, ctx) => {
-        if (!MAC_READS.has(t.name) && !(await alive())) throw new Error(TURN_OVER);
+        const phoneAction = turn.surface === 'phone' && nativeToolNeedsMac(t.name);
+        if ((phoneAction || !MAC_READS.has(t.name)) && !(await alive())) throw new Error(TURN_OVER);
         return inRelay(() => t.execute(a, ctx));
       } })),
       ...hydraTools.tools({ ...appUi, onConfirm: (c) => emit({ type: 'confirm', ...c }), beforeRun: alive, routineCall,

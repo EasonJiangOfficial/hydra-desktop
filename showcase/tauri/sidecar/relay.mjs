@@ -242,6 +242,27 @@ export function connectorLevel(c) {
 export const SURFACE_WORDS = { web: 'on the web', phone: 'on the phone', routine: 'as a routine', desktop: 'on this Mac' };
 /** A sub-turn (0160, W5 contract 7): Hydra's server brain asks this Mac to act inside a web or phone turn. */
 export const isSubturn = (turn) => typeof turn?.parentTurnId === 'string' && turn.parentTurnId.length > 0;
+
+/** A live native phone tool waits on the one owner-choice receipt under its own current claim. */
+export function nativePhoneMacChoice({ api, turn, signal, pairBinding, sleep = delay }) {
+  let pending;
+  const path = '/api/agent/relay/phone-choice';
+  const identity = { turnId: turn.id, claimId: turn.claimId };
+  return () => pending ??= (async () => {
+    const body = await api.req(path, { method: 'POST', body: identity, signal, pairBinding }).then((response) => response.json());
+    if (!body?.selectionId) return { text: body?.message ?? 'The Mac task was not sent.' };
+    const url = `${path}?${new URLSearchParams({ ...identity, selectionId: body.selectionId })}`;
+    for (;;) {
+      signal?.throwIfAborted();
+      const r = await api.req(url, { signal, pairBinding });
+      const state = await r.json();
+      if (!r.ok) return { text: 'The Mac task ended before a selection could be confirmed.' };
+      if (state.status === 'local') return { local: true };
+      if (['done', 'expired', 'error'].includes(state.status)) return { text: state.text || 'The selected Mac did not finish.' };
+      await sleep(1000, signal);
+    }
+  })();
+}
 export function pinnedRelayModel(turn) {
   if (turn.modelRoute === undefined) return null;
   const picked = turn.surface !== 'routine' && (!isSubturn(turn) || turn.context?.ownerServerMacModel === 1) ? explicitModelRoute(turn.modelRoute) : null;

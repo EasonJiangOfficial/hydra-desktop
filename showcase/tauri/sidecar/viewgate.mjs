@@ -10,9 +10,14 @@ export const MAC_TOOLS = new Set(MAC_SCREEN_TOOLS);
 export const nativeToolNeedsMac = (name) => !PORTABLE_NATIVE_TOOLS.includes(name);
 
 /** Keep the native tool's intent visible to the phone, without running it on an ambiguous Mac. */
-export function guardPhoneMacTool(turn, tool) {
+export function guardPhoneMacTool(turn, tool, choose) {
   if (turn.surface !== 'phone' || turn.context?.phoneMacChoiceRequired !== true || !nativeToolNeedsMac(tool.name)) return tool;
-  return { ...tool, execute: async () => CHOOSE_MAC_MESSAGE };
+  return { ...tool, timeoutMs: Math.max(tool.timeoutMs ?? 0, 240_000), execute: async (...args) => {
+    if (!choose) return CHOOSE_MAC_MESSAGE;
+    const device = await choose();
+    args[1]?.signal?.throwIfAborted();
+    return device.local ? tool.execute(...args) : device.text;
+  } };
 }
 export const HANDBACK_LINE = (s) => `The owner took control for ${s} s and handed back. The screen may have changed. Look again before you go on.`;
 export const STILL_LINE = 'The owner is still in control. Stop here.';

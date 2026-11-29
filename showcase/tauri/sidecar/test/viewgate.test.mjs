@@ -20,6 +20,15 @@ const tool = (name, fn = async () => `${name} done`) => ({ name, description: ''
   assert.equal(ran, 0, 'a tool offered so Hydra can identify the intent never runs before a device is selected');
   const ordinary = tool('about_roamies');
   assert.equal(guardPhoneMacTool(ambiguous, ordinary), ordinary);
+  let allow;
+  const choice = new Promise((resolve) => { allow = resolve; });
+  const local = guardPhoneMacTool(ambiguous, tool('open', async () => ++ran), () => choice).execute();
+  assert.equal(ran, 0, 'opening waits for an exact owner choice');
+  allow({ local: true });
+  assert.equal(await local, 1);
+  const remote = await guardPhoneMacTool(ambiguous, tool('send_agent', async () => ++ran), async () => ({ text: 'Done on the selected Mac.' })).execute();
+  assert.equal(remote, 'Done on the selected Mac.');
+  assert.equal(ran, 1, 'another Mac’s result cannot run the original local tool');
 }
 
 // ---- T-D3-1 take over, hand back, 75 s ----

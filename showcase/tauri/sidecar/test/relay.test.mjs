@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { BAD_EVENT, cleanEvent, connectorGroup, createRelay, snakeUsage, toolFilter } from '../relay.mjs';
+import { BAD_EVENT, cleanEvent, connectorGroup, createRelay, nativePhoneMacChoice, snakeUsage, toolFilter } from '../relay.mjs';
 import { createHydraTools, hydraApi, needsApproval, pairDevice, showTool, toUiAction, waitApproval } from '../hydramcp.mjs';
 import { relayApprovalSchema, relayBatchSchema, slotSchema } from '../relayschema.mjs';
 
@@ -28,6 +28,21 @@ function event(what, ms = 60_000) {
 }
 const ctx = { path: '/money', search: '', scope: 'all' };
 const turn = (id, surface, extra = {}) => ({ id, claimId: randomUUID(), threadId: randomUUID(), input: { text: `turn ${id}` }, surface, context: ctx, ...extra });
+
+for (const final of [{ status: 'local' }, { status: 'done', text: 'Done on the selected Mac.' }]) {
+  const claimed = turn(randomUUID(), 'phone');
+  const selectionId = randomUUID();
+  const posts = [];
+  let polls = 0;
+  const choose = nativePhoneMacChoice({ turn: claimed, sleep: async () => {}, api: { async req(path, options) {
+    if (options.method === 'POST') { posts.push(options.body); return Response.json({ selectionId }, { status: 201 }); }
+    assert.equal(new URL(path, 'http://localhost').searchParams.get('selectionId'), selectionId);
+    return Response.json(++polls === 1 ? { status: 'queued' } : final);
+  } } });
+  const expected = final.status === 'local' ? { local: true } : { text: final.text };
+  assert.deepEqual(await Promise.all([choose(), choose()]), [expected, expected]);
+  assert.deepEqual(posts, [{ turnId: claimed.id, claimId: claimed.claimId }], 'all waiting tools share one choice receipt');
+}
 const T = { live: randomUUID(), routine: randomUUID(), bad: randomUUID(), stale: randomUUID() };
 const queues = {
   routine: [turn(T.routine, 'routine', { routineId: 'r1', allowedTools: ['hydra'] })],
