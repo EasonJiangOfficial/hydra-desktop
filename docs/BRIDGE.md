@@ -145,7 +145,9 @@ delivery defers the preview and returns the legacy `unavailable` status. On a su
 and newer Settings emit `hydra:notification-test-sent`; newer Macs recognize that event on the Settings page and
 request a native pull. When a preview was played locally, newer Settings persist its exact UUID in the native
 receipt ledger before the POST. The Mac also imports the shipped WebKit preview keys for cached Settings clients.
-The receipt suppresses a repeated cue for that row if this Mac is paired later. Other rows remain eligible.
+If the Mac claims a test while the cached client's POST is still in flight, native checks the exact key in the
+same-origin WebKit store before spending a cue. The receipt suppresses a repeated cue for that row if this Mac
+is paired later. Other rows remain eligible.
 The optional `notificationDeliveryStatus()` reports the authenticated pull and local permission independently
 from test creation. It does not promise an OS banner or sound played.
 

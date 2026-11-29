@@ -79,7 +79,7 @@ function bannersFor(rows) {
 
 export function createNotificationPull({
   api, pairing, awake, voiceBusy, sound, canSpeak, banner, cue, speak,
-  previewed = () => false, authLost = () => {}, log = () => {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout,
+  previewed = () => false, testReceipts = async () => [], authLost = () => {}, log = () => {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout,
 }) {
   let binding = null;
   let request = null;
@@ -128,17 +128,25 @@ export function createNotificationPull({
     }
   }
 
-  function show(rows) {
+  async function show(rows, activeDelivery) {
     const at = now();
     for (const [id, created] of seen) if (created < at - MAX_AGE_MS) seen.delete(id);
     const fresh = freshRows(rows, at, seen);
     if (!fresh.length) return;
     banner(bannersFor(fresh));
     // The server has already applied quiet hours and the per-kind preferences to these fields.
-    if (sound() && at - lastCueAt >= CUE_GAP_MS) {
-      for (const row of fresh) {
+    const audible = fresh.filter((row) => row.audible === true && !(row.kind === 'info' && previewed(row.id)));
+    let receipts = [];
+    if (sound() && audible.length && audible.every((row) => row.kind === 'info')) {
+      // Cached Settings records the exact key just before POST. The reply and its receipt
+      // IPC can arrive after the row is claimed, so inspect the initiating WebKit store now.
+      receipts = await testReceipts(audible.map(({ id }) => id)).catch(() => []);
+    }
+    if (!activeDelivery()) return;
+    if (sound() && now() - lastCueAt >= CUE_GAP_MS) {
+      for (const row of audible) {
         const test = row.kind === 'info';
-        if (row.audible === true && !(test && previewed(row.id))) {
+        if (!(test && (receipts.includes(row.id) || previewed(row.id)))) {
           pendingCue.set(row.id, { until: at + CUE_WAIT_MS, test });
         }
       }
@@ -187,9 +195,11 @@ export function createNotificationPull({
         }
         const { notifications } = await response.json();
         if (pairBinding !== pairing()) return 'unpaired';
-        if (signal.aborted || (!awake() && !force) || !Array.isArray(notifications)) return 'unavailable';
-        show(notifications);
-        return 'ready';
+        const current = () => !signal.aborted && pairBinding === pairing() && (awake() || force);
+        if (!current() || !Array.isArray(notifications)) return 'unavailable';
+        await show(notifications, current);
+        if (pairBinding !== pairing()) return 'unpaired';
+        return current() ? 'ready' : 'unavailable';
       } catch {
         if (!signal.aborted) log('notification_pull', { error: 'request_failed' });
         return pairBinding === pairing() ? 'unavailable' : 'unpaired';

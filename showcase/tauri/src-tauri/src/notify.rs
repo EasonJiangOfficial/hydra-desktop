@@ -23,7 +23,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
-use tauri::{AppHandle, Url};
+use tauri::{AppHandle, Manager, Url};
 
 use crate::hydra::{self, notification_uuid, HYDRA_ORIGIN};
 
@@ -199,6 +199,43 @@ fn permission_status(
     } else {
         "unpaired"
     }
+}
+
+pub fn test_receipts(app: &AppHandle, msg: &Value) {
+    let Some(id) = msg.get("id").and_then(Value::as_u64) else {
+        return;
+    };
+    let ids = msg
+        .get("ids")
+        .and_then(Value::as_array)
+        .filter(|ids| ids.len() <= MAX_BATCH)
+        .map(|ids| {
+            ids.iter()
+                .filter_map(Value::as_str)
+                .filter(|id| notification_uuid(id))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let window = app
+        .get_webview_window(hydra::MAIN_LABEL)
+        .filter(|window| window.url().is_ok_and(|url| hydra::is_hydra(&url)));
+    if let Some(window) = window.filter(|_| !ids.is_empty()) {
+        let script = format!(
+            "location.origin === {:?} && window.top === window ? (window.__hydraNotificationTestReceipts?.({}) ?? []) : []",
+            HYDRA_ORIGIN, json!(ids),
+        );
+        let app = app.clone();
+        if window.eval_with_callback(script, move |result| {
+            let covered: Vec<String> = serde_json::from_str(&result).unwrap_or_default();
+            let exact = ids.iter().filter(|id| covered.contains(id)).collect::<Vec<_>>();
+            crate::to_sidecar(&app, &json!({ "type": "notification_test_receipts_done", "id": id, "covered": exact }));
+        }).is_ok() { return; }
+    }
+    crate::to_sidecar(
+        app,
+        &json!({ "type": "notification_test_receipts_done", "id": id, "covered": [] }),
+    );
 }
 
 pub fn report_permission(app: &AppHandle, msg: &Value) {

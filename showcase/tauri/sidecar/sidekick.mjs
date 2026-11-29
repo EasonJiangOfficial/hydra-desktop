@@ -555,7 +555,14 @@ const notificationPull = MAC ? createNotificationPull({
   banner: (banners) => send({ type: 'notify', banners }),
   cue: () => send({ type: 'notify_cue', volume: volumeNow() }),
   speak: (lines) => sayAside(lines.map((line) => stripEmotes(line, true)).join(' ')),
-  previewed: (id) => notificationPreviews.has(id), authLost: (status) => pairingAuth(false, status),
+  previewed: (id) => notificationPreviews.has(id),
+  testReceipts: async (ids) => {
+    const reply = await shellCall({ type: 'notification_test_receipts', ids }, 2000);
+    const confirmed = Array.isArray(reply.covered) ? ids.filter((id) => reply.covered.includes(id)) : [];
+    if (confirmed.length) void notificationPreviews.remember(confirmed);
+    return confirmed;
+  },
+  authLost: (status) => pairingAuth(false, status),
   log: logLine,
 }) : null;
 const relay = createRelay({
@@ -4882,7 +4889,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   // Copy details: the last error someone saw, with the version and OS, scrubbed (never other text).
   else if (m.type === 'copy_problem') copyProblem(m.from).catch((e) => console.error('copy problem', e));
   // The shell's answers to what tools asked of it (Linux screenshots and copying).
-  else if (m.type === 'screenshot_done' || m.type === 'clipboard_done') shellAnswer(m);
+  else if (m.type === 'screenshot_done' || m.type === 'clipboard_done' || m.type === 'notification_test_receipts_done') shellAnswer(m);
   // A second launch with a flag (roamies --talk and friends, bound to keys on Wayland); --summon and --panel the shell does itself.
   else if (m.type === 'cli') onCli(String(m.action ?? '')).catch((e) => console.error('cli', e));
   else if (m.type === 'login_item_status') onLoginStatus(m);

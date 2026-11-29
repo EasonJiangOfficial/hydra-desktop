@@ -134,6 +134,9 @@ assert.ok(firsts.every((n) => n < 1e9), 'ids stay 9 digits');
   // The shipped Web writes this exact localStorage key before announcing an accepted POST.
   local['hydra:notify-test-cue:' + uuid] = String(Date.now() + 60_000);
   local['hydra:notify-test-cue:invalid'] = String(Date.now() + 60_000);
+  const otherId = '03e8aebb-5a66-429e-9150-000000000002';
+  local['hydra:notify-test-cue:' + otherId] = String(Date.now() - 1);
+  assert.deepEqual([...p.win.__hydraNotificationTestReceipts([uuid, otherId, 'invalid'])], [uuid]);
   p.win.dispatchEvent({ type: 'hydra:notification-test-sent' });
   const call = parse(p.navs[1][0]);
   assert.equal(call.cmd, 'notifications-changed');

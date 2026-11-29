@@ -320,3 +320,28 @@ test('a failed preview receipt write keeps the in-memory fence and can be persis
   assert.equal(await ledger.remember([recorded]), true);
   assert.deepEqual(writes[1], writes[0]);
 });
+
+test('a cached Web preview key suppresses its test cue even when the claim beats the POST reply', async () => {
+  const receipt = Promise.withResolvers();
+  const probed = [];
+  const id = uuid(1);
+  const h = harness({ binding: null }, { testReceipts: async (ids) => { probed.push(ids); return receipt.promise; } });
+  const preview = notificationTestPreview(120, false, 65);
+  assert.equal(preview.volume, 65);
+  h.state.binding = 'repaired-before-response';
+  h.replies.push(response([row(1, { kind: 'info' })]));
+  h.pull.start();
+  await settled();
+  assert.deepEqual(probed, [[id]]);
+  assert.equal(h.banners.length, 1);
+  assert.deepEqual(h.cues, []);
+  // The device ledger has not seen the old Web's post-success event. The WebKit store already has the key.
+  receipt.resolve([id]);
+  await settled();
+  assert.deepEqual(h.cues, []);
+
+  h.replies.push(response([row(2), row(3, { kind: 'info' })]));
+  assert.equal(await h.pull.testSent(), 'ready');
+  assert.deepEqual(probed, [[id]], 'the normal row does not wait on WebKit');
+  assert.deepEqual(h.cues, [0], 'the suppressed test did not use up the cooldown');
+});

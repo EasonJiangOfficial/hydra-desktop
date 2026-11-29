@@ -285,17 +285,24 @@ const BRIDGE_JS: &str = r#"(() => {
   let latestNotificationTest = null;
   const hasDesktopSettings = __HYDRA_DESKTOP_SETTINGS__;
   const notificationTestId = (id) => typeof id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
+  const testPreviewPrefix = 'hydra:notify-test-cue:'; // Exact shipped WebKit preview keys.
   const previewArg = (ids) => ids.length ? '&preview=' + encodeURIComponent(ids.join(',')) : '';
   function savedTestPreviews() {
-    const prefix = 'hydra:notify-test-cue:'; // Shipped Web preview keys. Exact UUIDs, scoped to this WebKit store.
     try {
-      return Object.keys(localStorage).filter((key) => key.startsWith(prefix))
-        .map((key) => [key.slice(prefix.length), Number(localStorage.getItem(key))])
+      return Object.keys(localStorage).filter((key) => key.startsWith(testPreviewPrefix))
+        .map((key) => [key.slice(testPreviewPrefix.length), Number(localStorage.getItem(key))])
         .filter(([id, expires]) => notificationTestId(id) && Number.isFinite(expires) && expires > Date.now())
         .sort((a, b) => a[1] - b[1]).slice(-64).map(([id]) => id);
     } catch { return []; }
   }
   if (hasDesktopSettings) {
+    Object.defineProperty(window, '__hydraNotificationTestReceipts', { value: (ids) => {
+      if (!Array.isArray(ids) || ids.length > 20) return [];
+      try {
+        const now = Date.now();
+        return ids.filter((id) => notificationTestId(id) && Number(localStorage.getItem(testPreviewPrefix + id)) > now);
+      } catch { return []; }
+    } });
     window.addEventListener?.('hydra:notification-test-sent', () => {
       latestNotificationTest = ask('notifications-changed', previewArg(savedTestPreviews()), 15000)
         .catch(() => ({ status: 'unavailable' }));
