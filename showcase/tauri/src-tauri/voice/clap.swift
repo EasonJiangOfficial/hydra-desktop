@@ -41,6 +41,7 @@ final class ClapDetector {
     private var frame: [Float] = []
     private(set) var now = 0.0 // seconds of sound seen
     private(set) var lastPair: (first: Double, second: Double)?
+    private(set) var lastPairUsesShortImpact = false
     private(set) var floorDb = -70.0
     private var recent: [Double] = [-120, -120, -120] // the last three frames' dB, newest last
     private var holdFloorUntil = 0.0 // the floor doesn't learn from a clap or its ring-out
@@ -79,7 +80,11 @@ final class ClapDetector {
     private var pending: Pending?
     private var lastTransient = -10.0, lastPeak = -120.0 // the last sharp sound: when, and how loud
     private var before: (gap: Double, peak: Double) = (99, -120) // what came before the first clap of a pair
-    private enum State { case idle, one(Double, Double), two(Double, Double, Double) } // .two: both claps' times, the louder's peak
+    private enum State {
+        case idle
+        case one(Double, Double, Bool) // time, peak, short impact
+        case two(Double, Double, Double, Bool) // both times, louder peak, either impact was short
+    }
     private var state = State.idle
     private var coolUntil = 0.0
     private var firstLine = "" // the first clap of a pair, for the double clap's line
@@ -127,6 +132,7 @@ final class ClapDetector {
     static let minWidthMs = 6.0
     // When both peaks are sent to SoundAnalysis, allow shorter and less bright proposals while Hydra is quiet.
     private static let proposalMinWidthMs = 3.0
+    private static let shortProposalMinWidthMs = 2.0
     private static let proposalBrightnessHz = 1500.0
     /// A palm clap on this mic (live log 2026-11-24): the thud pulls the centroid down to about 1 to 1.7 kHz, and the
     /// hiss still lasts this long. A key that clears the width floor is shorter. Only a sound this wide may be that dull.
@@ -334,7 +340,8 @@ final class ClapDetector {
     private func judge(_ p: Pending) -> Bool {
         let brightDecay = spectralProposals && p.brightPeak >= Self.floorDb ? p.brightPeak - p.brightTail : 0
         let decay = max(p.peak - p.tail, brightDecay), jump = p.rise
-        let minWidth = spectralProposals ? Self.proposalMinWidthMs : Self.minWidthMs
+        let allowsShortImpact = spectralProposals && !guarded && rate >= 32_000
+        let minWidth = allowsShortImpact ? Self.shortProposalMinWidthMs : (spectralProposals ? Self.proposalMinWidthMs : Self.minWidthMs)
         let baselineHz = spectralProposals ? Self.proposalBrightnessHz : Self.clapHz
         let n = Self.need(peak: p.peak, hz: p.hz, baselineHz: baselineHz)
         let width = Self.width(p.w, noise: p.noise, blockMs: Double(hop) / rate * 1000 / Double(Self.blocks))
@@ -355,7 +362,7 @@ final class ClapDetector {
             // tail is that voice. A syllable is the sound under it and doesn't fall back: talk never counts.
             // A beat (a snare on 2 and 4): a third sound like the pair's, bright and sharp, as far after the second as the
             // second was after the first, however it dies away. Not a double clap.
-            if case .two(let t1, let t2, let pk) = state, !calibrating, jump >= Self.jumpDb, p.hz >= Self.brightHz, abs(p.peak - pk) <= 6,
+            if case .two(let t1, let t2, let pk, _) = state, !calibrating, jump >= Self.jumpDb, p.hz >= Self.brightHz, abs(p.peak - pk) <= 6,
                abs((p.t - t2) - (t2 - t1)) <= 0.25 * (t2 - t1) {
                 state = .idle; lastTransient = p.t; lastPeak = p.peak
                 say("\(line): a third like them, in time (a beat): not a double clap"); return settle()
@@ -395,27 +402,32 @@ final class ClapDetector {
             say("\(line): not clear of Hydra's voice"); return settle()
         }
         defer { lastTransient = p.t; lastPeak = p.peak }
+        let shortImpact = allowsShortImpact && width < Self.proposalMinWidthMs
         let quiet = p.t - lastTransient
         switch state {
         case .idle:
             if quiet >= Self.quietBefore {
                 before = (quiet, lastPeak)
-                state = .one(p.t, p.peak); firstLine = String(format: "%.1f dB after %.1f s of quiet", p.peak, min(quiet, 99)); dropFromBed(p)
+                state = .one(p.t, p.peak, shortImpact); firstLine = String(format: "%.1f dB after %.1f s of quiet", p.peak, min(quiet, 99)); dropFromBed(p)
                 say("\(line): first clap", always: true)
             } else { say("\(line): not alone (another sharp sound \(String(format: "%.2f", quiet)) s before)") }
-        case .one(let t1, let peak1):
+        case .one(let t1, let peak1, let firstShortImpact):
             let gap = p.t - t1
             if gap < Self.flam { say("\(line): part of the last clap"); return settle() }
             // A beat (look-behind): a sound like them came before the first as far as the second came after it.
             if gap <= Self.maxGap, abs(before.gap - gap) <= 0.25 * gap, abs(before.peak - max(peak1, p.peak)) <= 6 {
                 state = .idle; say("\(line): in time with the sound \(String(format: "%.2f", before.gap)) s before the first (a beat): not a double clap"); return settle()
             }
-            if gap <= Self.maxGap, abs(p.peak - peak1) <= 12 {
-                state = .two(t1, p.t, max(peak1, p.peak)); firstLine += String(format: ", then %.1f dB %.2f s later", p.peak, gap); dropFromBed(p)
+            if gap <= Self.maxGap, abs(p.peak - peak1) <= 12, !(firstShortImpact && shortImpact) {
+                state = .two(t1, p.t, max(peak1, p.peak), firstShortImpact || shortImpact)
+                firstLine += String(format: ", then %.1f dB %.2f s later", p.peak, gap); dropFromBed(p)
                 say("\(line): second clap, \(String(format: "%.2f", gap)) s after the first", always: true)
-            } else if gap <= Self.maxGap { state = .idle; say("\(line): second clap too unlike the first") }
+            } else if gap <= Self.maxGap {
+                state = .idle
+                say("\(line): \(firstShortImpact && shortImpact ? "both impacts are short" : "second clap too unlike the first")")
+            }
             else {
-                state = quiet >= Self.quietBefore ? .one(p.t, p.peak) : .idle
+                state = quiet >= Self.quietBefore ? .one(p.t, p.peak, shortImpact) : .idle
                 if quiet >= Self.quietBefore { before = (quiet, lastPeak) }
                 if quiet >= Self.quietBefore { firstLine = String(format: "%.1f dB after %.1f s of quiet", p.peak, min(quiet, 99)); dropFromBed(p) }
                 say("\(line): first clap (the last was \(String(format: "%.2f", gap)) s ago)", always: true)
@@ -429,12 +441,13 @@ final class ClapDetector {
 
     private func settle() -> Bool {
         switch state {
-        case .idle, .one: if case .one(let t1, _) = state, now - t1 > Self.maxGap + 0.1, pending == nil { state = .idle }; return false
-        case .two(let t1, let t2, _):
+        case .idle, .one: if case .one(let t1, _, _) = state, now - t1 > Self.maxGap + 0.1, pending == nil { state = .idle }; return false
+        case .two(let t1, let t2, _, let usesShortImpact):
             guard pending == nil, now - t2 >= Self.quietAfter(gap: t2 - t1) else { return false }
             state = .idle
             coolUntil = now + 1
             lastPair = (t1, t2)
+            lastPairUsesShortImpact = usesShortImpact
             say("\(classifiesPairs ? "clap pair pending confirmation" : "double clap"): \(firstLine), nothing sharp for \(String(format: "%.2f", now - t2)) s after\(speaking ? ", both clear of Hydra's voice" : "")", always: true)
             return true
         }
@@ -538,12 +551,12 @@ final class ClapTap {
             audio?.append(ch + start, count: count)
             if det!.feed(ch + start, count: count), enabled, !inFlight, let pair = det!.lastPair,
                let first = audio?.window(center: pair.first), let second = audio?.window(center: pair.second) {
-                confirm(first, second, rate: rate)
+                confirm(first, second, rate: rate, usesShortImpact: det!.lastPairUsesShortImpact)
             }
         }
     }
 
-    private func confirm(_ first: [Float], _ second: [Float], rate: Double) {
+    private func confirm(_ first: [Float], _ second: [Float], rate: Double, usesShortImpact: Bool) {
         inFlight = true
         let generation = self.generation, speaking = self.speaking
         let expiry = now() + AppleClapClassifier.timeout
@@ -551,6 +564,7 @@ final class ClapTap {
         analysis.async { [weak self] in
             guard let self else { return }
             let result: Result<Double, Error> = Result {
+                if usesShortImpact, !ClapAttackSpectrum.matches(first, second, rate: rate) { return 0 }
                 let firstScore = try self.classify(first, rate, deadline)
                 guard (AppleClapClassifier.minimumConfidence ... 1).contains(firstScore) else { return 0 }
                 let secondScore = try self.classify(second, rate, deadline)
