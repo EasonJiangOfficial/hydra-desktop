@@ -8,6 +8,7 @@ import { attachedTurnContent } from './turn-attachments.mjs';
 import { baseDir, CONFIG_PATH, DATA_DIR, OLDER_DATA, ROAMIES_DIR } from './datadir.mjs';
 import { noSystemMute, MUTE_NOTICE } from './nosystemmute.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
+import { loginChatGPTWithLocalCallback } from './chatgpt-login.mjs';
 import { ClaudeCodeAgent, claudeAiEnv, claudeCodeInstaller, closeSpare, connectorTool } from './claudecode.mjs';
 import { HYDRA_ORIGIN, createHydraTools, createWindowSequence, hydraApi, pairDevice, pairingBinding, relayLayoutUi, relayMcpHooks, setCapabilities, showTool, watchHydraTools } from './hydramcp.mjs';
 import { MOVIE_PROMPT, createMoviePlayerBridge, isHydraPlayerUrl, relayMoviePlayback } from './movieplayback.mjs';
@@ -231,7 +232,10 @@ try { mkdirSync(WORKDIR, { recursive: true }); } catch (e) { console.error(`[wor
 const OAUTH = {
   anthropic: (cb, signal) => signInWithClaudeCode(auth, cb, { signal }),
   // The current sign-in's ID token skips OpenAI's account picker.
-  openai: async (cb, signal) => { const previous = await auth.getCredentials(OPENAI_CHATGPT_KEY).catch(() => null); return loginChatGPT(cb, { ...(previous ? { previous } : {}), signal }); },
+  openai: async (cb, signal) => {
+    const previous = await auth.getCredentials(OPENAI_CHATGPT_KEY).catch(() => null);
+    return loginChatGPTWithLocalCallback(loginChatGPT, cb, { ...(previous ? { previous } : {}), signal });
+  },
 };
 const PROVIDER_LABELS = { ...Object.fromEntries(AUTH_PROVIDERS.map((p) => [p.value, p.label])), local: 'Local models' };
 // What a sign-in is called (the product), where the provider's label is the company.
@@ -2648,6 +2652,7 @@ async function oauthLogin(provider, id = `l${++loginSeq}`) {
     const p = problem('sign-in', err, { who: SIGNIN_NAMES[provider] ?? PROVIDER_LABELS[provider] });
     if (onboarding) tell({ phase: 'error', error: p.text, ...linked(p) });
     else say(p.text, 'concerned');
+    if (err?.code === 'chatgpt_callback_unavailable') return { ok: false, error: p.text };
   } finally {
     if (live()) { loginRun = null; loggingIn = null; loginStatus = ''; menu(); }
   }
@@ -4641,8 +4646,9 @@ function signInChatGPTFromSettings() {
     try {
       await refreshAuth();
       if (!oauthOn.get('openai')) {
-        await oauthLogin('openai');
+        const result = await oauthLogin('openai');
         await refreshAuth();
+        if (!oauthOn.get('openai') && result?.ok === false) return result;
       }
       return oauthOn.get('openai') ? { ok: true } : failure;
     } catch {
