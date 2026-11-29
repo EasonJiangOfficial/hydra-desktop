@@ -55,7 +55,7 @@ test('provider failure only returns the fixed sign-in error', async () => {
 
 test('the safe callback guidance reaches the Models row and sharing still works on retry', async () => {
   let tries = 0;
-  const failure = { ok: false, error: 'Close other ChatGPT sign-ins, then try again.' };
+  const failure = { ok: false, error: 'Local ChatGPT sign-in listener failed. Try again.' };
   const { bridge, events } = bridgeFixture({ finish: async () => ++tries > 1, failure });
   await Promise.all([call(bridge, 7), call(bridge, 8)]);
   assert.equal(tries, 1);

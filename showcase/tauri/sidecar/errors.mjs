@@ -26,7 +26,7 @@ const AREAS = {
       ['E12', (e, s) => e?.name === 'ChatGPTPlanNotEnabledError' || /plan use isn't enabled|access_denied/i.test(s), () => 'Allow Use your ChatGPT plan, or use an API key.'],
       ['E13', /invalid_grant/i, (c) => `${c.who} sign-in didn't finish. Try again.`, true],
       ['E14', /invalid_client|different app registration|didn't finish registering/i, (c) => `${c.who} setup didn't finish. Try again.`, true],
-      ['E1B', (e) => e?.code === 'chatgpt_callback_unavailable', () => 'Close other ChatGPT sign-ins, then try again.'],
+      ['E1B', (e) => e?.code === 'chatgpt_callback_unavailable', () => 'Local ChatGPT sign-in listener failed. Try again.'],
       ['E15', /didn't come back from the browser|closed without a callback|No callback URL|Could not complete the sign-in|local sign-in listener/i, (c) => `${c.who} didn't come back from the browser. Try again.`],
       ['E16', /different ChatGPT account/i, () => 'That was a different ChatGPT account. Try again.'],
       ['E17', /ID token|signing keys|state mismatch|no authorization code|missing tokens/i, (c) => `${c.who}'s answer looked wrong. Try again.`, true],

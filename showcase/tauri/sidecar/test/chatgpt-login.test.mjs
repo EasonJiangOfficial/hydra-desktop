@@ -61,7 +61,7 @@ test('a refused bind does not hand the URL to the browser even if another HTTP s
       assert.equal(error.code, unavailable.code);
       const result = explain('sign-in', error, { who: 'ChatGPT' });
       assert.equal(result.code, 'E1B');
-      assert.equal(result.text, 'Close other ChatGPT sign-ins, then try again.');
+      assert.equal(result.text, 'Local ChatGPT sign-in listener failed. Try again.');
       return true;
     });
     assert.deepEqual(opened, []);
