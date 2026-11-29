@@ -19,6 +19,7 @@ pub const MAIN_LABEL: &str = "main";
 pub const HYDRA_ORIGIN: &str = "https://hydra-olive-one.vercel.app";
 pub const AUTH_ORIGIN: &str = "https://vtspmnippnixoqtomfxi.supabase.co";
 const BRIDGE_SCHEME: &str = "hydra-desktop";
+const NOTIFICATION_TEST_WINDOW_MS: u64 = 5000;
 
 /// What to do with a navigation the window is about to make.
 #[derive(Debug, PartialEq)]
@@ -81,7 +82,7 @@ pub fn bridge_token() -> &'static str {
 /// What a bridge call does: tell the sidecar something, open a link in the default browser, or (version 3, answered
 /// through the push channel with the call's id) report setup or ask macOS for a permission.
 #[derive(Debug, PartialEq)]
-pub enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound(u32) }
+pub enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64 } }
 
 /// A call's request id (the page's counter, 1 to 9 digits), or None.
 pub fn call_id(url: &Url) -> Option<u32> {
@@ -131,9 +132,14 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
         "unpair" => req("unpair", json!({})),
         "test-notification-sound"
             if url.path().is_empty() && url.fragment().is_none() && url.username().is_empty()
-                && url.password().is_none() && url.port().is_none() && url.query_pairs().count() == 2 =>
+                && url.password().is_none() && url.port().is_none() && url.query_pairs().count() == 3 =>
         {
-            id().filter(|n| *n > 0).map(BridgeAct::TestNotificationSound)
+            let id = id().filter(|n| *n > 0)?;
+            let deadline = param("deadline")?;
+            if !(1..=16).contains(&deadline.len()) || !deadline.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            Some(BridgeAct::TestNotificationSound { id, deadline_ms: deadline.parse().ok()? })
         }
         // W5 contract 1: the owner changed the agent settings in this window; the Mac reads them again now.
         "settings" => Some(BridgeAct::Sidecar(json!({ "type": "hydra_settings_changed" }))),
@@ -169,6 +175,7 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
 /// docs/BRIDGE.md. It also sends a click on a link that leaves Hydra to the default browser.
 pub fn bridge_js(token: &str) -> String {
     BRIDGE_JS.replace("__HYDRA_TOKEN__", token)
+        .replace("__HYDRA_NOTIFICATION_WINDOW_MS__", &NOTIFICATION_TEST_WINDOW_MS.to_string())
 }
 const BRIDGE_JS: &str = r#"(() => {
   if (location.origin !== 'https://hydra-olive-one.vercel.app' || window.hydraDesktop || window.top !== window) return;
@@ -187,15 +194,24 @@ const BRIDGE_JS: &str = r#"(() => {
   let sending = 0, gap = null;
   const next = () => { clearTimeout(gap); sending = 0; pump(); };
   const pump = () => {
-    if (sending || !queue.length) return;
-    const [url, id] = queue.shift();
-    sending = id;
-    location.href = url;
-    gap = setTimeout(next, 500);
+    if (sending) return;
+    while (queue.length) {
+      const [url, id, deadline] = queue.shift();
+      if (deadline && Date.now() >= deadline) {
+        const done = waiting.get(id);
+        waiting.delete(id);
+        done?.();
+        continue;
+      }
+      sending = id;
+      location.href = url;
+      gap = setTimeout(next, 500);
+      return;
+    }
   };
-  const call = (cmd, extra = '', id = ++n) => { queue.push(['hydra-desktop://' + cmd + '?t=' + T + '&id=' + id + extra, id]); pump(); };
+  const call = (cmd, extra = '', id = ++n, deadline = 0) => { queue.push(['hydra-desktop://' + cmd + '?t=' + T + '&id=' + id + extra, id, deadline]); pump(); };
   // A call with an answer: the app replies through __hydraDesktopPush({ res: { id, result } }).
-  const ask = (cmd, extra = '', ms = 180000) => new Promise((resolve, reject) => {
+  const ask = (cmd, extra = '', ms = 180000, deadline = 0) => new Promise((resolve, reject) => {
     const id = ++n;
     const t = setTimeout(() => {
       waiting.delete(id);
@@ -204,7 +220,7 @@ const BRIDGE_JS: &str = r#"(() => {
       reject(new Error('Hydra Desktop did not answer'));
     }, ms);
     waiting.set(id, (r) => { clearTimeout(t); resolve(r); });
-    call(cmd, extra, id);
+    call(cmd, extra, id, deadline);
   });
   Object.defineProperty(window, 'hydraDesktop', { value: Object.freeze({
     version: 3,
@@ -232,10 +248,13 @@ const BRIDGE_JS: &str = r#"(() => {
     unpair: () => ask('unpair').then(() => undefined),
     async testNotificationSound() {
       // The trusted click must still be dispatching (including keyboard activation of the button).
-      if (!notificationSoundClick?.eventPhase) return { status: 'unavailable' };
+      if (!notificationSoundClick?.event.eventPhase) return { status: 'unavailable' };
+      const { deadline } = notificationSoundClick;
       notificationSoundClick = null;
+      const remaining = Math.min(__HYDRA_NOTIFICATION_WINDOW_MS__, deadline - Date.now());
+      if (remaining <= 0) return { status: 'unavailable' };
       try {
-        const result = await ask('test-notification-sound', '', 5000);
+        const result = await ask('test-notification-sound', '&deadline=' + deadline, remaining, deadline);
         if (result?.status === 'played' || result?.status === 'muted') return { status: result.status };
       } catch {}
       return { status: 'unavailable' };
@@ -254,7 +273,9 @@ const BRIDGE_JS: &str = r#"(() => {
     || (u.protocol === 'https:' && !u.port && (u.hostname === 'plaid.com' || u.hostname.endsWith('.plaid.com')));
   document.addEventListener('click', (e) => {
     // Only a real click by the owner (a script's synthetic click can't open anything).
-    notificationSoundClick = e.isTrusted && e.button === 0 ? e : null;
+    notificationSoundClick = e.isTrusted && e.button === 0
+      ? { event: e, deadline: Date.now() + __HYDRA_NOTIFICATION_WINDOW_MS__ }
+      : null;
     if (!e.isTrusted || e.defaultPrevented || e.button !== 0) return;
     const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
     if (!a) return;
@@ -298,9 +319,9 @@ pub fn open_main(app: &AppHandle) {
                     Some(BridgeAct::Setup(id)) => crate::bridge_setup(&nav_app, id),
                     Some(BridgeAct::Permission(id, kind)) => crate::bridge_permission(&nav_app, id, kind),
                     #[cfg(target_os = "macos")]
-                    Some(BridgeAct::TestNotificationSound(id)) => notification_sound::request(&nav_app, id),
+                    Some(BridgeAct::TestNotificationSound { id, deadline_ms }) => notification_sound::request(&nav_app, id, deadline_ms),
                     #[cfg(not(target_os = "macos"))]
-                    Some(BridgeAct::TestNotificationSound(id)) => answer(&nav_app, id, json!({ "status": "unavailable" })),
+                    Some(BridgeAct::TestNotificationSound { id, .. }) => answer(&nav_app, id, json!({ "status": "unavailable" })),
                     None => {}
                 }
                 // Tell the page this call was caught, so its queue sends the next one (a navigation sent before the
@@ -558,19 +579,23 @@ mod tests {
     fn notification_sound_accepts_only_a_request_id_from_hydras_bridge() {
         let t = "0123456789abcdef0123456789abcdef";
         let u = |s: &str| s.parse::<Url>().unwrap();
-        let valid = u(&format!("hydra-desktop://test-notification-sound?t={t}&id=14"));
-        assert_eq!(bridge_action(&valid, t, true), Some(BridgeAct::TestNotificationSound(14)));
+        let valid = u(&format!("hydra-desktop://test-notification-sound?t={t}&id=14&deadline=1700000001000"));
+        assert_eq!(bridge_action(&valid, t, true), Some(BridgeAct::TestNotificationSound { id: 14, deadline_ms: 1700000001000 }));
         assert_eq!(bridge_action(&valid, t, false), None);
         assert_eq!(bridge_action(&valid, "guessed", true), None);
         for suffix in [
             "",
-            "&id=0",
-            "&id=-1",
-            "&id=1000000000",
-            "&id=14&id=15",
-            "&id=14&volume=1",
-            "&id=14&url=file%3A%2F%2F%2Fsecret.wav",
-            "&id=14#anything",
+            "&id=14",
+            "&id=14&deadline=-10",
+            "&id=14&deadline=18446744073709551616",
+            "&id=14&deadline=1700000001000&deadline=1700000011000",
+            "&id=0&deadline=1700000001000",
+            "&id=-1&deadline=1700000001000",
+            "&id=1000000000&deadline=1700000001000",
+            "&id=14&id=15&deadline=1700000001000",
+            "&id=14&volume=1&deadline=1700000001000",
+            "&id=14&url=file%3A%2F%2F%2Fsecret.wav&deadline=1700000001000",
+            "&id=14&deadline=1700000001000#anything",
         ] {
             let forged = u(&format!("hydra-desktop://test-notification-sound?t={t}{suffix}"));
             assert_eq!(bridge_action(&forged, t, true), None, "{suffix}");

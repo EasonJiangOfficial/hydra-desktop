@@ -101,7 +101,8 @@ digits and dashes (6 to 20); the device key it is traded for goes to the Keychai
 Call `testNotificationSound()` synchronously from the trusted click on Settings → Send a test. The focused Mac
 window plays the bundled notification bell using Hydra's local Sound and volume settings. `played` means the player
 completed successfully. `muted` means the local settings silence it. If the method is missing, or returns
-`unavailable`, the Mac could not play the bell through this bridge. The caller requests a silent test push to
+`unavailable`, the Mac could not play the bell through this bridge. The queue, local settings check, and playback
+share a five-second window from the click. The caller requests a silent test push to
 avoid a second chime and handles notification delivery separately.
 
 The embedded Chat composer may call `beginChatTurn()` when it sends a request and `endChatTurn(id)` when the stream

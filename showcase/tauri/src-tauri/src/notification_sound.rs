@@ -6,7 +6,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::Mutex,
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Manager};
 
@@ -20,7 +20,8 @@ static REQUEST: Mutex<Requests> = Mutex::new(Requests {
 
 struct Request {
     id: u32,
-    requested: Instant,
+    preferences_until: Instant,
+    deadline: Instant,
     playing: bool,
 }
 
@@ -37,7 +38,7 @@ enum Begin {
 }
 
 impl Requests {
-    fn begin(&mut self, id: u32, now: Instant) -> Begin {
+    fn begin(&mut self, id: u32, now: Instant, deadline: Instant) -> Begin {
         if self.active.as_ref().is_some_and(|r| r.id == id) || self.recent.contains(&id) {
             return Begin::Replay;
         }
@@ -48,29 +49,35 @@ impl Requests {
         if self
             .active
             .as_ref()
-            .is_some_and(|r| r.playing || now.duration_since(r.requested) < PREFERENCE_WAIT)
+            .is_some_and(|r| r.playing || now < r.preferences_until)
         {
             return Begin::Busy;
         }
         self.active = Some(Request {
             id,
-            requested: now,
+            preferences_until: deadline.min(now + PREFERENCE_WAIT),
+            deadline,
             playing: false,
         });
         Begin::Started
     }
 
-    fn claim(&mut self, id: u32, now: Instant) -> bool {
-        let Some(r) = self.active.as_mut().filter(|r| r.id == id && !r.playing) else {
-            return false;
-        };
-        if now.duration_since(r.requested) >= PREFERENCE_WAIT {
+    fn claim(&mut self, id: u32, now: Instant) -> Option<Instant> {
+        let r = self.active.as_mut().filter(|r| r.id == id && !r.playing)?;
+        if now >= r.preferences_until {
             self.active = None;
-            return false;
+            return None;
         }
         r.playing = true;
-        true
+        Some(r.deadline)
     }
+}
+
+fn click_deadline(now: Instant, wall: SystemTime, deadline_ms: u64) -> Option<Instant> {
+    let due = UNIX_EPOCH.checked_add(Duration::from_millis(deadline_ms))?;
+    let remaining = due.duration_since(wall).ok()?;
+    (!remaining.is_zero() && remaining <= Duration::from_millis(super::NOTIFICATION_TEST_WINDOW_MS))
+        .then(|| now + remaining)
 }
 
 fn is_focused(app: &AppHandle) -> bool {
@@ -79,12 +86,17 @@ fn is_focused(app: &AppHandle) -> bool {
     })
 }
 
-pub(super) fn request(app: &AppHandle, id: u32) {
+pub(super) fn request(app: &AppHandle, id: u32, deadline_ms: u64) {
     if !is_focused(app) {
         super::answer(app, id, json!({ "status": "unavailable" }));
         return;
     }
-    let start = REQUEST.lock().unwrap().begin(id, Instant::now());
+    let now = Instant::now();
+    let Some(deadline) = click_deadline(now, SystemTime::now(), deadline_ms) else {
+        super::answer(app, id, json!({ "status": "unavailable" }));
+        return;
+    };
+    let start = REQUEST.lock().unwrap().begin(id, now, deadline);
     match start {
         Begin::Started => crate::to_sidecar(
             app,
@@ -103,14 +115,14 @@ pub(crate) fn play_with_volume(app: &AppHandle, msg: &Value) {
     else {
         return;
     };
-    if !REQUEST.lock().unwrap().claim(id, Instant::now()) {
+    let Some(deadline) = REQUEST.lock().unwrap().claim(id, Instant::now()) else {
         return;
-    }
+    };
     let level = msg
         .get("volume")
         .and_then(Value::as_u64)
         .filter(|v| *v <= 100);
-    let Some(level) = level.filter(|_| is_focused(app)) else {
+    let Some(level) = level.filter(|_| is_focused(app) && Instant::now() < deadline) else {
         finish(app, id, "unavailable");
         return;
     };
@@ -126,7 +138,7 @@ pub(crate) fn play_with_volume(app: &AppHandle, msg: &Value) {
     let worker_app = app.clone();
     if thread::Builder::new()
         .spawn(move || {
-            let status = if play(&wav, level as f64 / 100.0) {
+            let status = if play(&wav, level as f64 / 100.0, deadline) {
                 "played"
             } else {
                 "unavailable"
@@ -144,7 +156,17 @@ fn finish(app: &AppHandle, id: u32, status: &str) {
     super::answer(app, id, json!({ "status": status }));
 }
 
-fn play(wav: &Path, volume: f64) -> bool {
+fn player_deadline(now: Instant, click_deadline: Instant) -> Option<Instant> {
+    let until = now + PLAYBACK_WAIT;
+    (until <= click_deadline).then_some(until)
+}
+
+fn play(wav: &Path, volume: f64, deadline: Instant) -> bool {
+    // Leave the player its full budget inside the click window. A delayed settings reply or worker
+    // cannot give the process a fresh playback window after the page's request is due to expire.
+    let Some(deadline) = player_deadline(Instant::now(), deadline) else {
+        return false;
+    };
     let child = Command::new("/usr/bin/afplay")
         .arg("-v")
         .arg(volume.to_string())
@@ -153,16 +175,19 @@ fn play(wav: &Path, volume: f64) -> bool {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
-    child.is_ok_and(|mut child| wait_for_playback(&mut child, PLAYBACK_WAIT))
+    child.is_ok_and(|mut child| wait_for_playback(&mut child, deadline))
 }
 
-fn wait_for_playback(child: &mut Child, timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
+fn wait_for_playback(child: &mut Child, deadline: Instant) -> bool {
     loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
-            _ => break,
+            Ok(None) => thread::sleep(remaining.min(Duration::from_millis(20))),
+            Err(_) => break,
         }
     }
     let _ = child.kill();
@@ -182,26 +207,67 @@ mod tests {
         };
         let now = Instant::now();
         let timed_out = now + PREFERENCE_WAIT;
-        assert_eq!(requests.begin(7, now), Begin::Started);
-        assert_eq!(requests.begin(7, now), Begin::Replay);
-        assert_eq!(requests.begin(8, now), Begin::Busy);
-        assert!(!requests.claim(8, now));
-        assert!(!requests.claim(7, timed_out));
-        assert_eq!(requests.begin(7, timed_out), Begin::Replay);
-        assert_eq!(requests.begin(9, timed_out), Begin::Started);
-        assert!(requests.claim(9, timed_out));
-        assert!(!requests.claim(9, timed_out));
-        assert_eq!(requests.begin(10, timed_out + PREFERENCE_WAIT), Begin::Busy);
+        let deadline = now + Duration::from_secs(5);
+        assert_eq!(requests.begin(7, now, deadline), Begin::Started);
+        assert_eq!(requests.begin(7, now, deadline), Begin::Replay);
+        assert_eq!(requests.begin(8, now, deadline), Begin::Busy);
+        assert_eq!(requests.claim(8, now), None);
+        assert_eq!(requests.claim(7, timed_out), None);
+        assert_eq!(requests.begin(7, timed_out, deadline), Begin::Replay);
+        assert_eq!(requests.begin(9, timed_out, deadline), Begin::Started);
+        assert_eq!(requests.claim(9, timed_out), Some(deadline));
+        assert_eq!(requests.claim(9, timed_out), None);
+        assert_eq!(
+            requests.begin(10, timed_out + PREFERENCE_WAIT, deadline),
+            Begin::Busy
+        );
+    }
+
+    #[test]
+    fn delayed_preferences_cannot_restart_the_browser_click_budget() {
+        let mut requests = Requests {
+            active: None,
+            recent: VecDeque::new(),
+        };
+        let now = Instant::now();
+        let wall_ms = 1700000001000;
+        let wall = UNIX_EPOCH + Duration::from_millis(wall_ms);
+        assert_eq!(click_deadline(now, wall, wall_ms + 5001), None);
+        assert_eq!(click_deadline(now, wall, wall_ms), None);
+        assert_eq!(click_deadline(now, wall, wall_ms - 1), None);
+        // IPC spent 2 s in the browser queue, so only 3 s remain.
+        let deadline = click_deadline(now, wall, wall_ms + 3000).unwrap();
+        assert_eq!(requests.begin(1, now, deadline), Begin::Started);
+        assert_eq!(player_deadline(now, deadline), Some(now + PLAYBACK_WAIT));
+        let delayed = now + Duration::from_millis(1500);
+        let claimed = requests.claim(1, delayed).unwrap();
+        assert_eq!(claimed, deadline);
+        assert_eq!(
+            player_deadline(delayed, claimed),
+            None,
+            "too late to start the player"
+        );
+
+        // A reply past the entire deadline is dropped, even if within the native settings timeout.
+        let mut requests = Requests {
+            active: None,
+            recent: VecDeque::new(),
+        };
+        let queued = now + Duration::from_secs(1);
+        assert_eq!(requests.begin(2, now, queued), Begin::Started);
+        assert_eq!(requests.claim(2, queued), None);
     }
 
     #[test]
     fn playback_reports_the_player_result_with_an_offline_sink() {
         // A zero-gain run exercises the real macOS player and the shipped WAV without making an audible sound.
         let wav = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../roamies/sounds/notify.wav");
-        assert!(play(&wav, 0.0));
-        assert!(!play(&wav.with_extension("missing"), 0.0));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        assert!(play(&wav, 0.0, deadline));
+        assert!(!play(&wav.with_extension("missing"), 0.0, deadline));
+        assert!(!play(&wav, 0.0, Instant::now()));
         let mut stuck = Command::new("/bin/sleep").arg("30").spawn().unwrap();
-        assert!(!wait_for_playback(&mut stuck, Duration::ZERO));
+        assert!(!wait_for_playback(&mut stuck, Instant::now()));
         assert!(
             !stuck.wait().unwrap().success(),
             "a timed-out player is stopped and reaped"
