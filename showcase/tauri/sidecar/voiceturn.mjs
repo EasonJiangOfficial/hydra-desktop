@@ -351,6 +351,20 @@ export function bindAskForTake(asks, takeAt) {
   return bound;
 }
 
+/** The helper receives a new opaque token each time the exposed native approval changes. */
+export function createVoiceApprovalScope({ token, send }) {
+  let current = null;
+  return {
+    update(binding) {
+      if (binding?.w === current?.binding.w && binding?.id === current?.binding.id) return;
+      current = binding ? { token: token(), binding } : null;
+      send(current?.token ?? null);
+    },
+    read(ack) { return ack && ack === current?.token ? current.binding : null; },
+    resend() { send(current?.token ?? null); },
+  };
+}
+
 /** A final voice answer can only apply to the same still-open approval, including across reused IDs. */
 export function askForTake(asks, { text, takeAt, binding = bindAskForTake(asks, takeAt) }) {
   if (!binding) return null;

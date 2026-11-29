@@ -1,5 +1,5 @@
 // Native speech and follow-up ownership for the authenticated Mac Chat bridge.
-export function createChatVoice({ speak, stopVoice, playbackId, canSpeak, canListen, openTake, cancelTake, makeScope, send, mark, now = Date.now }) {
+export function createChatVoice({ speak, stopVoice, playbackId, canSpeak, canListen, openTake, cancelTake, makeScope, send, mark, approvalChanged = () => {}, now = Date.now }) {
   let entry = null;
   const owners = new Map();
   const publish = (changes) => {
@@ -21,13 +21,15 @@ export function createChatVoice({ speak, stopVoice, playbackId, canSpeak, canLis
     begin(id) {
       if (entry?.id === id) return;
       if (entry) { closeTake(); cut(); }
-      entry = { id, view: { id }, voice: null, ended: false, stopped: false, scope: null, take: null, doneMark: null, approvals: [{ at: 0, scope: null }] };
+      entry = { id, view: { id }, voice: null, ended: false, stopped: false, scope: null, take: null, doneMark: null, approval: null, approvalAck: null, takeApprovalAck: null, tapApprovalAck: null };
+      approvalChanged(null);
       send(entry.view);
     },
     setApproval(id, scope) {
-      if (entry?.id !== id || entry.approvals.at(-1)?.scope === scope) return;
-      entry.approvals.push({ at: now(), scope });
-      if (entry.approvals.length > 32) entry.approvals.shift();
+      if (entry?.id !== id || entry.approval === scope) return;
+      entry.approval = scope;
+      entry.approvalAck = scope === null ? null : makeScope();
+      approvalChanged(entry.approvalAck);
     },
     end(id) {
       if (entry?.id !== id || entry.ended) return;
@@ -51,7 +53,8 @@ export function createChatVoice({ speak, stopVoice, playbackId, canSpeak, canLis
       closeTake();
       cut();
       if (!listen) return;
-      publish({ interrupted: true, interruptedAt: now(), approvalScope: entry.approvals.at(-1)?.scope ?? null });
+      entry.tapApprovalAck = entry.approvalAck;
+      publish({ interrupted: true, interruptedAt: now(), approvalScope: null });
       if (!canListen()) { publish({ unavailable: true }); return; }
       entry.scope = makeScope();
       if (!openTake(entry.scope)) { entry.scope = null; publish({ unavailable: true }); }
@@ -61,9 +64,11 @@ export function createChatVoice({ speak, stopVoice, playbackId, canSpeak, canLis
       closeTake();
       cut();
       entry = null;
+      approvalChanged(null);
       send(null);
     },
     dropCapture() { if (entry) closeTake(); },
+    resendApproval() { approvalChanged(entry?.approvalAck ?? null); },
     sayFailed() {
       if (entry?.voice && playbackId() === entry.voice.id && !entry.stopped) {
         cut();
@@ -92,27 +97,26 @@ export function createChatVoice({ speak, stopVoice, playbackId, canSpeak, canLis
       publish({ unavailable: true });
     },
     // undefined is ordinary native orb input. false is retired Chat input, which must be discarded.
-    claim({ via, playback, capture, take, capturedAt }) {
-      if (via === 'chat_speech') {
+    claim({ via, playback, capture, take, capturedAt, chatApproval }) {
+      const tap = via === 'chat_speech';
+      if (tap) {
         if (!capture || entry?.scope !== capture || !take || entry.take) return false;
       } else {
         if (via !== 'barge_name' || !owners.has(playback)) return undefined;
         if (!take || entry?.voice?.id !== playback || entry.stopped || entry.take || !canListen()) return false;
         cut();
-        const knownTime = Number.isSafeInteger(capturedAt) && capturedAt > 0 && capturedAt <= now();
-        // A newer web approval message can arrive before the helper's already-open take reaches the sidecar.
-        const approval = knownTime ? entry.approvals.findLast(({ at }) => at < capturedAt) : null;
-        publish({
-          interrupted: true, approvalScope: approval?.scope ?? null,
-          ...(knownTime ? { interruptedAt: capturedAt } : {}),
-        });
       }
       entry.take = take;
+      const eligible = chatApproval && chatApproval === entry.approvalAck && (!tap || chatApproval === entry.tapApprovalAck);
+      entry.takeApprovalAck = eligible ? chatApproval : null;
+      const startStamp = Number.isSafeInteger(capturedAt) && capturedAt > 0 && capturedAt <= now() ? { interruptedAt: capturedAt } : {};
+      publish({ interrupted: true, approvalScope: eligible ? entry.approval : null, ...startStamp });
       return true;
     },
     heard(take, text) {
       if (entry?.take !== take || !take || entry.view.heard) return;
-      publish({ heard: { take, text } });
+      const eligible = entry.takeApprovalAck && entry.takeApprovalAck === entry.approvalAck;
+      publish({ approvalScope: eligible ? entry.approval : null, heard: { take, text } });
     },
     finishTake(take) {
       if (entry?.take !== take || !take) return;

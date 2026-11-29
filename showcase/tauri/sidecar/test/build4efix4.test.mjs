@@ -100,7 +100,7 @@ const pcmOf = (secs, rate = 44100) => Buffer.alloc(Math.round(secs * rate) * 2).
 // the question's own audio still to come.
 {
   const c = fakeClock(), player = overlayPlayer(c), sent = [];
-  const st = { power: { asleep: false }, voiceInputEnabled: () => true, yesNoOpen: new Map(), turnVoice: null, voiceBusy: false, askTake: null, send: (m) => sent.push(m),
+  const st = { power: { asleep: false }, syncVoiceApproval() {}, voiceInputEnabled: () => true, yesNoOpen: new Map(), turnVoice: null, voiceBusy: false, askTake: null, send: (m) => sent.push(m),
     Date: { now: c.now }, setTimeout: (f, ms) => c.setTimer(f, ms), clearTimeout: (h) => h && c.clearTimer(h) };
   Object.assign(st, piece('function askPlayed(mark) {', 'function showAsk(', ['askPlayed', 'askArm', 'askTakeEnd'], st));
   player.onPlayed = (_id, mark) => st.askPlayed(mark);

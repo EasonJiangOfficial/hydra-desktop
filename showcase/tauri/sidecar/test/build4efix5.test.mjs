@@ -98,7 +98,7 @@ const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(setI
 }
 {
   const c = fakeClock(), player = overlayPlayer(c), sent = [], out = [];
-  const st = { power: { asleep: false }, yesNoOpen: new Map(), turnVoice: null, voiceBusy: false, askTake: null, send: (m) => sent.push(m),
+  const st = { power: { asleep: false }, syncVoiceApproval() {}, yesNoOpen: new Map(), turnVoice: null, voiceBusy: false, askTake: null, send: (m) => sent.push(m),
     voiceInputEnabled: () => true, Date: { now: c.now }, setTimeout: (f, ms) => c.setTimer(f, ms), clearTimeout: (h) => h && c.clearTimer(h) };
   Object.assign(st, piece('function askPlayed(mark) {', 'function showAsk(', ['askPlayed', 'askArm', 'askTakeEnd'], st));
   player.onPlayed = (_id, mark) => st.askPlayed(mark);

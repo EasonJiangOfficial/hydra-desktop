@@ -107,7 +107,7 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
   assert.match(cue, /static func audible\(via: String\) -> Bool \{ \["clap", "phrase", "keys", "orb"\]\.contains\(via\) \}/);
   assert.doesNotMatch(cue, /OutputMute|kAudioDevicePropertyMute/, 'a cue never touches the system mute');
   assert.match(swift, /listenNow\(wait: wait, via: via\)/, 'a clap take passes what started it');
-  assert.match(swift, /showListening\("handsfree", uptime\(\), via: "barge"\)/, 'a talk-over take passes barge');
+  assert.match(swift, /showListening\("handsfree", uptime\(\), via: "barge", approval: bargeApproval\)/, 'a talk-over take passes barge');
   assert.match(swift, /\["orb", "wake"\]\.contains\(\$0\) \? \$0 : nil \} \?\? "listen"/, "the sidecar's listen: orb, wake, else a silent auto-listen");
   assert.match(swift, /case "sound": [^\n]*Cue\.soundOn = on/, 'the sound switch gates the cues');
   assert.match(swift, /let levels = Cue\.levels\(speech: v, cue: msg\["cueV"\] as\? Double\)[\s\S]{0,180}voice\.out\.volume = levels\.speech\s+Cue\.volume = levels\.cue/, 'the helper applies independent speech and cue volumes');
@@ -180,8 +180,8 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
   assert.equal(state.pendingVoice, null, 'the turn end drops its pending voice');
   assert.deepEqual(events, [['helper', 'pending', false], ['overlay', 'pending', false]], 'off goes to the helper and overlay once each');
   assert.match(side, /voiceBusy = m\.state === 'listening' \|\| m\.state === 'processing';\s+if \(m\.state === 'listening'\) \{ emptyTake = true; takeAt = Date\.now\(\); \}\s+stir\(\); pendingNow\(\);/);
-  assert.match(side, /yesNoOpen\.set\(id, \{ a, to, voice \}\); pendingNow\(\);/);
-  assert.match(side, /yesNoOpen\.delete\(id\); pendingNow\(\);/);
+  assert.match(side, /yesNoOpen\.set\(id, \{ a, to, voice \}\); syncVoiceApproval\(\); pendingNow\(\);/);
+  assert.match(side, /yesNoOpen\.delete\(id\); syncVoiceApproval\(\); pendingNow\(\);/);
   assert.match(side, /if \(on !== pendingSent\) \{\n    pendingSent = on;\n    send\(\{ type: 'pending', on \}\);\n    ui\(\{ kind: 'pending', on \}\);\n  \}/);
   // The helper: 0.6 s in, 150 ms out, ducked under Hydra's voice, never while listening.
   assert.match(cue, /static let pendingDelay = 0\.6, pendingFadeIn = 0\.4, pendingFadeOut = 0\.15/);

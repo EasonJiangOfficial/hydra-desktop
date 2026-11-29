@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import * as powerModule from '../power.mjs';
-import { addOnTo, askForTake, bindAskForTake } from '../voiceturn.mjs';
+import { addOnTo, askForTake, bindAskForTake, createVoiceApprovalScope } from '../voiceturn.mjs';
 import { createChatVoice } from '../chatvoice.mjs';
 
 function fakeClock() {
@@ -83,7 +83,7 @@ const wakeRoutes = sidekick.match(/^  else if \(m\.type === 'agent_power'\)[\s\S
 const panelWake = sidekick.match(/^  else if \(id === 'power:wake'\) [^\n]*/m)[0];
 const cancelRoute = sidekick.match(/^  else if \(m\.type === 'listen_cancel'\)[\s\S]*?\} \/\/ Esc while the mic is on/m)[0];
 
-function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken = false } = {}) {
+function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken = false, mac = false } = {}) {
   const clock = fakeClock();
   const said = [], logged = [], sent = [], spoken = [], hushed = [], refreshed = [], speechActions = [], additions = [], requests = [];
   const noop = () => {};
@@ -92,9 +92,11 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     ...powerModule,
     createPower: (options) => powerModule.createPower({ ...options, ...clock }),
     Date: { now: clock.now }, setTimeout: clock.setTimer, clearTimeout: clock.clearTimer,
-    config, chatVoice: null, agentSettings: { current: {} }, servedNow: (field) => Object.hasOwn(state.agentSettings.current, field),
-    VOICE_OK: true, MAC: false, NEEDS_MODEL: false, viewGate: { owner: () => false, stop: noop },
-    voiceReady: () => true, phraseListening: () => false, phraseOn: () => false, wakePhraseNow: () => 'Hey Hydra',
+    config, chatVoice: null,
+    voiceApproval: createVoiceApprovalScope({ token: () => 'approval-' + sent.length, send: (token) => sent.push({ nativeApproval: token }) }),
+    agentSettings: { current: {} }, servedNow: (field) => Object.hasOwn(state.agentSettings.current, field),
+    VOICE_OK: true, MAC: mac, NEEDS_MODEL: false, viewGate: { owner: () => false, stop: noop },
+    voiceReady: () => true, speechLangId: () => 'auto', phraseListening: () => false, phraseOn: () => false, wakePhraseNow: () => 'Hey Hydra',
     clapTalkOn: () => false, bargeOn: () => false, clapSensitivity: () => 0.5, notchMode: () => 'off',
     busy, queued: 0, voiceBusy: false, voiceHelperUp: true, saidPending: false, emptyTake: false, addOnTake: false,
     voicePairing: null, voiceResetPending: null, voiceTakeEpoch: 0, notePairing: () => null, pairingLife: new AbortController(),
@@ -297,7 +299,7 @@ test('an embedded Chat take returns text only to that Chat and never answers a n
   r.state.chatVoice = createChatVoice({
     speak: () => ({ id: 'web-chat-playback', say() {} }), stopVoice: () => r.state.speech.stop(),
     playbackId: () => r.state.speech.playbackId, canSpeak: () => true, canListen: () => true,
-    send() {}, now: r.clock.now,
+    send() {}, now: r.clock.now, makeScope: () => 'expected-helper-ack',
   });
   const nativeApproval = { a: { voiced: true, heardAt: 1, open: true, question: 'Can I open Finder?',
     answer: () => assert.fail('embedded words must not reach the native approval') } };
@@ -307,7 +309,7 @@ test('an embedded Chat take returns text only to that Chat and never answers a n
   r.state.chatVoice.setApproval(88, 'web-approval');
   r.clock.advance(40);
   r.onVoice({ type: 'voice_take_started', take: 'chat-take', capturedAt: 80 });
-  r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'barge_name', take: 'chat-take', playback: 'web-chat-playback', capturedAt: 80 });
+  r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'barge_name', take: 'chat-take', playback: 'web-chat-playback', capturedAt: 80, chatApproval: 'expected-helper-ack' });
   r.onVoice({ type: 'voice', text: 'yes', take: 'chat-take' });
   r.onVoice({ type: 'voice', text: 'repeated', take: 'chat-take' });
   assert.deepEqual(r.state.chatVoice.snapshot(), {
@@ -321,7 +323,7 @@ test('an embedded Chat take returns text only to that Chat and never answers a n
 test('a native named or tap take cannot approve a successor, even with identical timestamps and id', () => {
   for (const via of ['barge_name', 'orb']) {
     for (const change of ['none-at-start', 'successor', 'no-change']) {
-      const r = sidecar({ busy: true, realSpoken: true });
+      const r = sidecar({ busy: true, realSpoken: true, mac: true });
       r.power.wake('phrase');
       r.power.talked();
       r.state.speech.playbackId = 'spoken';
@@ -332,8 +334,14 @@ test('a native named or tap take cannot approve a successor, even with identical
         to() {},
       });
       if (change !== 'none-at-start') r.state.yesNoOpen.set('id', approval('prior'));
-      r.onVoice({ type: 'voice_take_started', take: 'bound-take' });
-      if (change !== 'no-change') r.state.yesNoOpen.set('id', approval('successor'));
+      r.state.voiceApproval.update(bindAskForTake(r.state.yesNoOpen, r.clock.now()));
+      const nativeApproval = r.sent.findLast(({ nativeApproval }) => nativeApproval)?.nativeApproval;
+      if (change !== 'no-change') {
+        r.state.yesNoOpen.set('id', approval('successor'));
+        r.state.voiceApproval.update(bindAskForTake(r.state.yesNoOpen, r.clock.now()));
+      }
+      // Replayed delayed recognizer notification after the visible approval changed, even at the same time.
+      r.onVoice({ type: 'voice_take_started', take: 'bound-take', nativeApproval, capturedAt: 777 });
       r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via, take: 'bound-take', playback: 'spoken' });
       r.onVoice({ type: 'voice', text: 'yes', take: 'bound-take' });
       assert.deepEqual(answers, change === 'no-change' ? [['prior', 'yes']] : []);

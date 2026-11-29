@@ -163,8 +163,9 @@ With chatSpeechVersion 1, embedded Chat sends bounded reply text with its curren
 the audio using its selected voice. Ending the stream flushes speech. Replacing or stopping the managed reply retires
 its audio. A named interruption or a scoped tap cuts only that reply and returns any final words to its Chat stream
 through the sticky chatSpeech snapshot. The web app sends its visible approval scope before capture and rechecks
-that same scope when final words arrive. The snapshot keeps the latest state for the Chat ID. Only the native app
-plays managed Chat speech. Deafen prevents capture without muting
+it when final words arrive. The helper must have received that scope before the recognizer starts. A changed or
+unconfirmed scope returns no approval binding and still delivers the words. Only the native app plays managed Chat
+speech. Deafen prevents capture without muting
 speech. A take always requires the Mac's existing microphone and speech permissions.
 
 ## App window actions

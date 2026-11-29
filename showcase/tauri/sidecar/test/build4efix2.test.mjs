@@ -102,7 +102,7 @@ function piece(from, to, names, st) {
   const c = fakeClock();
   const sent = [];
   const V = { id: 's1', progress: () => 'q1' };
-  const st = { power: { asleep: false }, yesNoOpen: new Map(), turnVoice: V, voiceBusy: false, askTake: null, send: (m) => sent.push(m.type),
+  const st = { power: { asleep: false }, syncVoiceApproval() {}, yesNoOpen: new Map(), turnVoice: V, voiceBusy: false, askTake: null, send: (m) => sent.push(m.type),
     voiceEnabled: true, voiceInputEnabled: () => st.voiceEnabled,
     Date: { now: c.now }, setTimeout: (f, ms) => c.setTimer(f, ms), clearTimeout: (h) => h && c.clearTimer(h) };
   const { askPlayed, askArm, askTakeEnd, asksAsleep } = piece('function askPlayed(mark) {', 'function showAsk(', ['askPlayed', 'askArm', 'askTakeEnd', 'asksAsleep'], st);

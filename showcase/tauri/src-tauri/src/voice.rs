@@ -363,11 +363,11 @@ fn handle_voice(app: &AppHandle, msg: Value) {
         return;
     }
     match kind {
-        Some("take_started") => to_sidecar(app, &json!({ "type": "voice_take_started", "take": msg.get("take"), "capturedAt": msg.get("capturedAt"), "onboarding": onboarding })),
+        Some("take_started") => to_sidecar(app, &json!({ "type": "voice_take_started", "take": msg.get("take"), "capturedAt": msg.get("capturedAt"), "nativeApproval": msg.get("nativeApproval"), "onboarding": onboarding })),
         Some("state") => {
             // mode: what opened a take (hold, handsfree, wake): a phrase take while Hydra thinks adds to the turn.
             // ask: the take an ask opened (listen via ask), so only that one is closed when the ask ends.
-            to_sidecar(app, &json!({ "type": "voice_state", "state": msg.get("state"), "mode": msg.get("mode"), "via": msg.get("via"), "playback": msg.get("playback"), "capture": msg.get("capture"), "capturedAt": msg.get("capturedAt"), "ask": msg.get("ask"), "take": msg.get("take"), "wave": msg.get("wave"), "cancelled": msg.get("cancelled"), "onboarding": onboarding }));
+            to_sidecar(app, &json!({ "type": "voice_state", "state": msg.get("state"), "mode": msg.get("mode"), "ask": msg.get("ask"), "via": msg.get("via"), "playback": msg.get("playback"), "capture": msg.get("capture"), "capturedAt": msg.get("capturedAt"), "chatApproval": msg.get("chatApproval"), "take": msg.get("take"), "wave": msg.get("wave"), "cancelled": msg.get("cancelled"), "onboarding": onboarding }));
         }
         Some("chat_listen_unavailable") => to_sidecar(app, &json!({ "type": "voice_chat_listen_unavailable", "capture": msg.get("capture") })),
         // The orb's spectrum (W5 contract 5), straight to the Hydra window (at most 30 a second, from the helper).

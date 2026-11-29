@@ -56,7 +56,7 @@ import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
 import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain, stripNote, tourBeats, goalFrom, showcaseBeats } from './intro.mjs';
 import { createNoteSync } from './notesync.mjs';
-import { ASK_DEADLINE_MS, addOnTo, afterHeld, askForTake, bindAskForTake, createSpokenTrack, endNote, noteToolFailure, overReply, ownTurn, pcmSecs, pendingWanted, phaseOf, retryGate, retryText, runStart, startProgress, startupCue, tagRun, trackAsk, unansweredNote, wakeActions, whileBusy } from './voiceturn.mjs';
+import { ASK_DEADLINE_MS, addOnTo, afterHeld, askForTake, bindAskForTake, createSpokenTrack, createVoiceApprovalScope, endNote, noteToolFailure, overReply, ownTurn, pcmSecs, pendingWanted, phaseOf, retryGate, retryText, runStart, startProgress, startupCue, tagRun, trackAsk, unansweredNote, wakeActions, whileBusy } from './voiceturn.mjs';
 import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, keepListening, listenWait } from './speech.mjs';
 import { FILLERS, createSpeaker, voiceProblemText, voiceWhy } from './speaker.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
@@ -431,7 +431,7 @@ const power = createPower({
     pendingWake = asleep || why === 'talk' ? null : { why, wokeAt: Date.now(), sentAt: null };
     logLine('power', { asleep, why });
     // The cancelled take's idle can arrive after the next wake.
-    if (asleep) { asksAsleep(); speech.stop(); chatVoice?.reset(); send({ type: 'listen_cancel' }); emptyTake = false; interruptQuietly('sleep'); }
+    if (asleep) { asksAsleep(); speech.stop(); send({ type: 'listen_cancel' }); chatVoice?.reset(); emptyTake = false; interruptQuietly('sleep'); }
     voiceConfig();
     ui({ kind: 'power', asleep, sound: asleep && why === 'sleep_word' });
     menu();
@@ -590,6 +590,7 @@ chatVoice = createChatVoice({
   makeScope: randomUUID,
   send: (view) => pushWeb({ chatSpeech: view }),
   mark: (id, mark) => ui({ kind: 'speech', id, mark }),
+  approvalChanged: (token) => send({ type: 'voice_approval_scope', lane: 'chat', token }),
 });
 // The Gemini voice speaks with the AI's Gemini key unless it has one of its own: after that key is added, changed or
 // removed on the Model page, the voice follows.
@@ -2433,6 +2434,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     // An ask still open after its turn (an agent's, a memory ask) was said in that turn's voice, which has ended: no
     // spoken yes answers it now, and its expiry says nothing.
     for (const [, w] of yesNoOpen) if (w.voice && w.voice === voice) w.a.unvoice();
+    syncVoiceApproval();
     for (const [id, w] of yesNoOpen) if (w.voice && w.voice === voice) { w.took = true; askTakeEnd(id); } // and its take closes
     rvTurn?.done(); rvTurn = null; // RV
     busy = false; turnVoice = null; turnImage = null; addOnTake = false;
@@ -2512,6 +2514,13 @@ const panelAsk = (msg) => send({ type: 'panel', msg });
 // The yes/no asks showing now (oneYesNoAtATime: one at a time): progress lines wait for them, and in a voice turn a
 // clear spoken yes or no answers the one Hydra said aloud (onSpoken).
 const yesNoOpen = new Map();
+const voiceApproval = createVoiceApprovalScope({
+  token: randomUUID,
+  send: (token) => send({ type: 'voice_approval_scope', lane: 'native', token }),
+});
+function syncVoiceApproval() {
+  voiceApproval.update(bindAskForTake(yesNoOpen, Number.MAX_SAFE_INTEGER));
+}
 // The ask's own take (C3): it opens only once the question Hydra said has really played (principle 1: the player that
 // plays the voice, the Mac's voice helper or the overlay, reports the question's mark: voice_played), never on a guess
 // or in a gap before it, and closes the moment the ask is answered any way, ends, or Stop is pressed. A pause or the
@@ -2522,6 +2531,7 @@ function askPlayed(mark) {
   for (const [id, w] of yesNoOpen) {
     if (!mark || w.a.mark !== mark || !w.a.voiced || !w.a.open || w.a.heardAt !== null) continue;
     w.a.played(Date.now());
+    syncVoiceApproval();
     askArm(id, w);
   }
 }
@@ -2571,10 +2581,10 @@ function showAsk(opts, signal) {
     const a = trackAsk({ id, route, question: opts.prompt || opts.placeholder, approvalTarget, choices: !!opts.choices, voice, log: logLine, deadlineMs: onboarding && !opts.guideEpoch ? 0 : ASK_DEADLINE_MS,
       close: () => to({ kind: 'cancel_ask', id }),
       // Answered any way, ended or cancelled: the take opened for it closes (one that heard the answer has already ended).
-      resolve: (v, by) => { if (by === 'voice' && askTake?.id === id) askTake = null; askTakeEnd(id); pending.delete(id); yesNoOpen.delete(id); pendingNow(); power.busy(); resolve(v); } });
+      resolve: (v, by) => { if (by === 'voice' && askTake?.id === id) askTake = null; askTakeEnd(id); pending.delete(id); yesNoOpen.delete(id); syncVoiceApproval(); pendingNow(); power.busy(); resolve(v); } });
     pending.set(id, (text) => a.answer(text));
     // Said aloud: a short take opens once its question has played (askPlayed), so a bare "yes" is heard.
-    if (opts.choices) { yesNoOpen.set(id, { a, to, voice }); pendingNow(); }
+    if (opts.choices) { yesNoOpen.set(id, { a, to, voice }); syncVoiceApproval(); pendingNow(); }
     // Another route finished first (e.g. the OAuth callback server): close the input bubble.
     signal?.addEventListener('abort', () => { to({ kind: 'cancel_ask', id }); a.cancel(); }, { once: true });
   });
@@ -3415,11 +3425,10 @@ function onVoice(m) {
   const takeID = typeof m.take === 'string' ? m.take : null;
   if (m.type === 'voice_take_started' || (m.type === 'voice_state' && m.state === 'listening' && takeID === null)) {
     if (takeID !== null && voicePairing?.takeID === takeID) return;
-    const acceptedAt = Date.now();
-    const hasNativeStart = Number.isSafeInteger(m.capturedAt) && m.capturedAt > 0;
-    const capturedAt = hasNativeStart ? Math.min(m.capturedAt, acceptedAt) : acceptedAt;
+    const capturedAt = Date.now();
     voicePairing = { takeID, onboarding: !!m.onboarding, pairBinding: notePairing(), pairingSignal: pairingLife.signal, finalized: false,
-      voiceEpoch: voiceTakeEpoch, capturedAt, approval: bindAskForTake(yesNoOpen, hasNativeStart ? capturedAt - 1 : capturedAt) };
+      voiceEpoch: voiceTakeEpoch, capturedAt, nativeApproval: m.nativeApproval,
+      approval: MAC ? null : bindAskForTake(yesNoOpen, capturedAt) };
     if (m.type === 'voice_take_started') return;
   }
   const take = voicePairing;
@@ -3554,6 +3563,7 @@ function onVoice(m) {
   else if (m.type === 'voice_state' && m.state === 'idle') { voicePairing = null; addOnTake = false; hush(false); askTake = null; for (const [id, w] of yesNoOpen) if (w.a.voiced && !w.took) askArm(id, w); if (emptyTake) { emptyTake = false; emptyTakeEnded(); } if (snap?.waitingVoice) snap.waitingVoice = false; if (cutTake) resumeCut(); } // the take ended (its words came first)
   else if (m.type === 'voice_ready') {
     micPick(); voiceHelperUp = true; voiceConfigSent = ''; voiceConfig();
+    voiceApproval.resend(); chatVoice?.resendApproval();
     ui({ kind: 'volume', v: volumeNow() / 100 });
     if (trayClapMeter || desktopClapMeter) send({ type: 'voice_clap_meter', on: true });
     for (const [id, w] of yesNoOpen) if (w.a.voiced && !w.took) askArm(id, w);
@@ -3997,7 +4007,7 @@ async function areaSnap() {
 }
 let snapping = false;
 // Words said while ⌃⌥ was held, maybe with an area marked by drawing on the screen at the same time.
-async function onSpoken(text, area, { pairBinding = notePairing(), pairingSignal = pairingLife.signal, voiceEpoch = voiceTakeEpoch, capturedAt, approval = null } = {}) {
+async function onSpoken(text, area, { pairBinding = notePairing(), pairingSignal = pairingLife.signal, voiceEpoch = voiceTakeEpoch, capturedAt, nativeApproval, approval = null } = {}) {
   const current = () => voiceEpoch === voiceTakeEpoch && voiceInputEnabled();
   if (!current()) return discardVoiceArea(area);
   // The sleep word in a take: Hydra sleeps at once, and the words never reach the model. While a turn runs only its exact
@@ -4007,7 +4017,8 @@ async function onSpoken(text, area, { pairBinding = notePairing(), pairingSignal
   hush(false);
   // A yes/no Hydra said aloud: a clear yes or no answers it (C3); anything else is words for the turn.
   // Only from a take that started after the question was shown (askForTake).
-  const asked = askForTake(yesNoOpen, { text, takeAt: capturedAt, binding: approval });
+  const binding = MAC ? voiceApproval.read(nativeApproval) : approval;
+  const asked = askForTake(yesNoOpen, { text, takeAt: MAC ? Number.MAX_SAFE_INTEGER : capturedAt, binding });
   if (asked) { const { id, w, said } = asked; addOnTake = false; w.to({ kind: 'cancel_ask', id }); w.a.answer(said === 'yes' ? 'yes' : null, 'voice'); return; }
   if (addOnTake) { addOnTake = false; if (addOn(text, pairBinding)) return; }
   if (!area?.file) return enqueue(text, { interrupt: true, image: takeSnap(pairBinding), byVoice: true, pairBinding, pairingSignal });

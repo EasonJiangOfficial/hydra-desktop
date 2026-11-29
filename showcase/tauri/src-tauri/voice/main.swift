@@ -622,6 +622,12 @@ enum SleepWord {
     }
 }
 
+/// Tokens prove what the sidecar had exposed before this recognizer began consuming audio.
+private struct VoiceApprovalScopes {
+    var native: String?
+    var chat: String?
+}
+
 final class Voice {
     // wake: listening quietly for "Hey Roamies" (no pill, nothing muted); hearing it turns into a hands-free take.
     // barge: the owner may be talking over Hydra (C7): the recogniser listens quietly while Hydra goes on, and enough words
@@ -845,6 +851,7 @@ final class Voice {
     /// Use local recognition only when native output can supply its echo reference.
     private var gate = BargeGate()
     private var bargeReply: String?
+    private var bargeApproval = VoiceApprovalScopes()
     private var bargeRetryAt = 0.0
     private var bargeHadEchoRisk = false
 
@@ -858,6 +865,7 @@ final class Voice {
         if phase == .wake { stopWake() }
         guard authorized() else { return }
         bargeReply = out.replyID
+        bargeApproval = approvalScopes
         bargeHadEchoRisk = blocked
         _ = gate.onset(now: now)
         phase = .barge
@@ -923,10 +931,10 @@ final class Voice {
         phase = .handsFree
         chordAt = uptime()
         if named {
-            showListening("handsfree", uptime(), via: "barge_name", playback: interruptedReply)
+            showListening("handsfree", uptime(), via: "barge_name", playback: interruptedReply, approval: bargeApproval)
         } else {
             emit(["type": "trigger", "via": "barge"])
-            showListening("handsfree", uptime(), via: "barge")
+            showListening("handsfree", uptime(), via: "barge", approval: bargeApproval)
         }
     }
     private func endBarge(_ why: String) {
@@ -1258,17 +1266,30 @@ final class Voice {
     private var currentTake: String?
     private var currentTakeAt = 0
     private var currentChatCapture: String?
-    private func beginTake() {
+    private var approvalScopes = VoiceApprovalScopes()
+    private var currentApproval = VoiceApprovalScopes()
+    func setApprovalScope(lane: String, token: String?) {
+        switch lane {
+        case "native": approvalScopes.native = token
+        case "chat": approvalScopes.chat = token
+        default: break
+        }
+    }
+
+    private func beginTake(approval: VoiceApprovalScopes? = nil) {
         let id = UUID().uuidString
         currentTake = id
         currentTakeAt = Int(Date().timeIntervalSince1970 * 1000)
         currentChatCapture = nil
-        emit(["type": "take_started", "take": id, "capturedAt": currentTakeAt])
+        currentApproval = approval ?? approvalScopes
+        var state: [String: Any] = ["type": "take_started", "take": id, "capturedAt": currentTakeAt]
+        if let token = currentApproval.native { state["nativeApproval"] = token }
+        emit(state)
     }
     /// Whether a cancel closes the take open now: an ask's cancel (onlyAsk) only the take an ask opened.
     static func cancels(onlyAsk: Bool, askTake: Bool) -> Bool { !onlyAsk || askTake }
-    private func showListening(_ mode: String, _ now: Double, via: String, armed: Bool = false, playback: String? = nil, capture: String? = nil) {
-        if !armed || currentTake == nil { beginTake() }
+    private func showListening(_ mode: String, _ now: Double, via: String, armed: Bool = false, playback: String? = nil, capture: String? = nil, approval: VoiceApprovalScopes? = nil) {
+        if !armed || currentTake == nil { beginTake(approval: approval) }
         listenAt = now; heardAt = now; voiceAt = now
         takeBands = true
         if !dryRun && rec == nil {
@@ -1286,9 +1307,10 @@ final class Voice {
         let cursor = Self.cursorShows(via: via) && !wave.off
         if cursor { wave.show() } else { wave.hide() }
         // wave: the cursor shows the listening, so the app shows no listening bubble.
-        var state: [String: Any] = ["type": "state", "state": "listening", "mode": mode, "via": via, "wave": cursor, "ask": askTake, "take": currentTake ?? "", "capturedAt": currentTakeAt]
+        var state: [String: Any] = ["type": "state", "state": "listening", "mode": mode, "wave": cursor, "ask": askTake, "take": currentTake ?? "", "via": via, "capturedAt": currentTakeAt]
         if let playback { state["playback"] = playback }
         if let capture { currentChatCapture = capture; state["capture"] = capture }
+        if let token = currentApproval.chat { state["chatApproval"] = token }
         emit(state)
         if !best.isEmpty { emit(["type": "partial", "text": best, "take": currentTake ?? ""]) }
     }
@@ -1546,7 +1568,7 @@ final class Voice {
         askTake = false
         chordAt = now
         best = rest
-        showListening("wake", now, via: "phrase")
+        showListening("wake", now, via: "phrase", approval: VoiceApprovalScopes())
     }
 
     /// The recogniser's other readings while wake listening: one that has the sleep word or the phrase, ended (not a word
@@ -2163,6 +2185,11 @@ Thread.detachNewThread {
         guard let data = line.data(using: .utf8), let msg = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
         switch msg["cmd"] as? String {
         case "cancel": let onlyAsk = msg["only"] as? String == "ask"; DispatchQueue.main.async { voice.externalCancel(onlyAsk: onlyAsk) }
+        case "approval_scope":
+            if let lane = msg["lane"] as? String {
+                let token = (msg["token"] as? String).flatMap { UUID(uuidString: $0) != nil ? $0 : nil }
+                DispatchQueue.main.async { voice.setApprovalScope(lane: lane, token: token) }
+            }
         case "cancel_chat":
             let take = msg["take"] as? String, capture = msg["capture"] as? String
             DispatchQueue.main.async { voice.cancelChat(take: take, capture: capture) }

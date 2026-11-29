@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { createChatVoice } from '../chatvoice.mjs';
 
 function fixture() {
-  const snapshots = [], actions = [];
+  const snapshots = [], actions = [], approvals = [];
   let playback = null, next = 0, time = 10;
   const state = { speech: true, mic: true, captureAvailable: true };
   const chat = createChatVoice({
@@ -20,9 +20,10 @@ function fixture() {
     makeScope: () => 'scope-' + ++next,
     send: (view) => snapshots.push(view),
     now: () => time,
+    approvalChanged: (token) => approvals.push(token),
     mark: (id, mark) => actions.push(['mark', id, mark]),
   });
-  return { chat, state, actions, snapshots, at: (value) => { time = value; }, playExternal: () => { playback = 'orb'; chat.output({ stop: true }); } };
+  return { chat, state, actions, snapshots, approvals, at: (value) => { time = value; }, playExternal: () => { playback = 'orb'; chat.output({ stop: true }); } };
 }
 
 test('Chat activity alone neither speaks nor opens capture; end flushes but audio owns its scope until played', () => {
@@ -44,14 +45,14 @@ test('Chat activity alone neither speaks nor opens capture; end flushes but audi
 });
 
 test('native named interruption routes one take to its Chat id and never cuts unrelated orb playback', () => {
-  const { chat, actions, at, playExternal } = fixture();
+  const { chat, actions, at, approvals, playExternal } = fixture();
   chat.begin(11);
   chat.queue(11, 'Current.');
   chat.output({ id: 's1', pcm: 'AAA=' });
   chat.setApproval(11, 'previous-approval');
+  const received = approvals.at(-1);
   at(30);
-  chat.setApproval(11, 'successor');
-  assert.equal(chat.claim({ via: 'barge_name', playback: 's1', take: 'first-take', capturedAt: 25 }), true);
+  assert.equal(chat.claim({ via: 'barge_name', playback: 's1', take: 'first-take', capturedAt: 25, chatApproval: received }), true);
   assert.equal(chat.claim({ via: 'barge_name', playback: 's1', take: 'duplicate' }), false);
   chat.heard('first-take', 'open Finder');
   chat.heard('first-take', 'duplicate');
@@ -64,6 +65,40 @@ test('native named interruption routes one take to its Chat id and never cuts un
   assert.equal(chat.claim({ via: 'barge_name', playback: 's1', take: 'stale' }), false);
   assert.equal(chat.claim({ via: 'barge_name', playback: 'orb', take: 'orb-take' }), undefined);
   assert.deepEqual(actions.filter(([action]) => action === 'stop'), [['stop', 's1']]);
+});
+
+test('a delayed name cannot inherit a successor approval even when clocks move backwards', () => {
+  const { chat, approvals, at } = fixture();
+  chat.begin(50);
+  chat.queue(50, 'Existing speech.');
+  chat.setApproval(50, 'initial');
+  const heardUnder = approvals.at(-1);
+  at(20);
+  // Speech starts; the native recognizer freezes heardUnder before it gets any input.
+  at(2);
+  chat.setApproval(50, 'successor');
+  // Its delayed recognition result arrives after the replacement, with a later wall clock.
+  at(90);
+  chat.claim({ via: 'barge_name', playback: 's1', take: 'delayed', capturedAt: 88, chatApproval: heardUnder });
+  chat.heard('delayed', 'yes');
+  assert.equal(chat.snapshot().approvalScope, null);
+  assert.equal(chat.snapshot().heard.text, 'yes');
+});
+
+test('a change during a scoped capture clears the approval at final without dropping any words', () => {
+  const { chat, approvals, actions } = fixture();
+  chat.begin(60);
+  chat.setApproval(60, 'initial');
+  const heardUnder = approvals.at(-1);
+  chat.stop(60, true);
+  const [, capture] = actions.at(-1);
+  assert.equal(chat.claim({ via: 'chat_speech', capture, take: 'tap', chatApproval: heardUnder }), true);
+  assert.equal(chat.snapshot().approvalScope, 'initial');
+  chat.setApproval(60, null);
+  chat.setApproval(60, 'initial');
+  chat.heard('tap', 'yes');
+  assert.equal(chat.snapshot().approvalScope, null, 'an approval clearing and returning cannot reuse its original token');
+  assert.equal(chat.snapshot().heard.text, 'yes');
 });
 
 test('Deafen blocks a scoped tap, mute blocks new output, and replaced tap tokens are discarded', () => {
