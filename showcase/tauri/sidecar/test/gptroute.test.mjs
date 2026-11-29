@@ -22,7 +22,7 @@ import { credentialTurn } from '../hardlimits-core.mjs';
 import { createLimits, firstFree, limitFrom, untilWords } from '../limits.mjs';
 import { cleanEvent, connectorGroup, connectorLevel, createLocalSync, createRelay, INPUT_PREFIX, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from '../relay.mjs';
 import { relayBatchSchema } from '../relayschema.mjs';
-import { fetchRoutineXaiKey, routineFailureReason, routineModelPick, routineUnavailable, runRoutineModel } from '../routine-model.mjs';
+import { fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, routineModelPick, routineSettingsUnavailable, routineUnavailable, runRoutineModel } from '../routine-model.mjs';
 import { explain, openAIResponseSummary, responseFailureDiagnostic, responseFailureFields } from '../errors.mjs';
 import { createPower, heardSleepWord, SLEEP_AFTER_MS } from '../power.mjs';
 import { findModelMention } from '../route.mjs';
@@ -139,7 +139,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
     openAIResponseSummary, responseFailureDiagnostic, responseFailureFields,
     brainFor, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
     relayMoviePlayback, relayLayoutUi, pushWindowUi: noop,
-    fetchRoutineXaiKey, routineFailureReason, routineModelPick, routineUnavailable, runRoutineModel,
+    fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, routineModelPick, routineSettingsUnavailable, routineUnavailable, runRoutineModel,
     OPENAI_CHATGPT_KEY, NotLoggedInError, auth: { getCredentials: async (id) => { assert.equal(id, OPENAI_CHATGPT_KEY); }, resolveCredentials: async (id) => {
       assert.equal(id, OPENAI_CHATGPT_KEY);
       return { accessToken: 'synthetic-plan', accountId: 'synthetic-account' };
@@ -561,7 +561,7 @@ async function relayRun(f, { inputs = [], runTurn = f.relayTurn, turnFields = {}
   let offered = false, status = 'claimed', sourceSignal, onRelayDone;
   const ended = new Promise((resolve) => { onRelayDone = resolve; });
   const response = (body) => ({ ok: true, status: 200, json: async () => body });
-  const api = { req: async (url, opts) => {
+  const api = { pairBinding: async () => f.st.notePairing() ?? 'fixture-routine-pair', req: async (url, opts) => {
     if (url.startsWith('/api/agent/relay/next')) {
       assert.equal(opts.modelRoute, true);
       if (!offered) { offered = true; return response({ turn }); }
@@ -2105,6 +2105,8 @@ test('named Fable and negotiated Default run the actual Claude model and report 
   const Claude = fakeAgent(async function* () { yield* reply('Routine done.'); }, claudeRuns);
   const f = fixture({ Claude });
   f.st.agentSettings.current = { model: 'claude-sonnet-5-5', effortRoutine: 'max' };
+  f.st.notePairing = () => 'routine-test-pair';
+  f.st.agentSettings.readRoutineForTurn = async () => f.st.agentSettings.current;
   for (const [turnFields, picked, effort] of [
     [namedRoutine('claude-fable-5-2', 'xhigh'), 'claude-fable-5-2', 'xhigh'],
     [{ surface: 'routine', routineModels: 1 }, 'claude-sonnet-5-5', 'max'],
@@ -2190,14 +2192,20 @@ test('named routine contract on the Linux brain preserves Claude selection and b
     yield { type: 'stream_event', event: { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: {} } };
     yield { type: 'result', subtype: 'success', is_error: false, result: 'ok' };
   })(), { interrupt: async () => {}, close: () => {} });
-  const runTurn = createBrainTurn({ hydraTools: f.st.hydraTools, cwd: os.tmpdir(), query,
+  const api = { req: async (path, { pairBinding }) => {
+    assert.equal(path, '/api/agent/state?settingsOnly=1');
+    assert.equal(pairBinding, 'fixture-routine-pair');
+    return Response.json(readyRoutineSettings('grok-4.7', 'medium'), { headers: { 'X-Hydra-Settings-Only': '1' } });
+  } };
+  const runTurn = createBrainTurn({ api, hydraTools: f.st.hydraTools, cwd: os.tmpdir(), query,
     settings: () => ({ model: 'grok-4.7', effortRoutine: 'medium' }), env: { ANTHROPIC_API_KEY: 'synthetic-key' } });
   for (const [turnFields, model, effort] of [
     [namedRoutine('claude-fable-5-2', 'xhigh'), 'claude-fable-5-2', 'xhigh'],
     [{ surface: 'routine', routineModels: 1 }, 'claude-opus-5-5', 'medium'],
   ]) {
     const { events } = await relayRun(f, { turnFields, runTurn });
-    assert.deepEqual(eventsOf(events, 'model'), [{ type: 'model', model, effort, billing: 'plan' }]);
+    const fallback = model === 'claude-opus-5-5' ? { fallback: 'server_claude_only', requestedModel: 'grok-4.7' } : {};
+    assert.deepEqual(eventsOf(events, 'model'), [{ type: 'model', model, effort, billing: 'plan', ...fallback }]);
     assert.deepEqual(runs.at(-1), [model, effort, undefined]);
   }
   const { events } = await relayRun(f, { turnFields: namedRoutine('gpt-6.2-sol', 'xhigh', 'claude'), runTurn });
@@ -2248,4 +2256,132 @@ test('a routine model missing from this runtime follows the accepted fallback po
     { type: 'model', model: 'claude-opus-5-5', effort: 'max', billing: 'plan', fallback: 'not_connected' },
   ]);
   assert.equal(events.at(-1).type, 'done');
+});
+
+const readyRoutineSettings = (model, effortRoutine) => ({
+  settings: { model, effortRoutine },
+});
+
+test('negotiated Mac Default uses the scoped settings snapshot on its first turn or fails before a provider', async () => {
+  for (const online of [true, false]) {
+    const unexpectedClaude = [];
+    const Claude = fakeAgent(async function* () { yield* reply('Unselected default.'); }, unexpectedClaude);
+    const f = fixture({ Claude, script: async function* () { yield* reply('Routine done.'); } });
+    f.st.notePairing = () => 'routine-test-pair';
+    f.st.agentSettings.current = { model: 'claude-opus-5-5', effortRoutine: 'medium' };
+    f.st.agentSettings.settingsOnly = false;
+    let reads = 0;
+    f.st.agentSettings.readRoutineForTurn = async ({ pairBinding }) => {
+      reads++;
+      assert.equal(pairBinding, 'routine-test-pair');
+      return online ? readyRoutineSettings('gpt-6.2-sol', 'high').settings : null;
+    };
+    const { events } = await relayRun(f, { turnFields: { surface: 'routine', routineModels: 1 } });
+    assert.equal(reads, 1);
+    assert.deepEqual(eventsOf(events, 'model'), online
+      ? [{ type: 'model', model: 'gpt-6.2-sol', effort: 'high', billing: 'plan' }] : []);
+    assert.equal(f.runs.length, online ? 1 : 0);
+    assert.equal(unexpectedClaude.length, 0);
+    assert.equal(events.at(-1).code, online ? undefined : 'agent_settings_unavailable');
+  }
+});
+
+test('negotiated Linux Default refuses a failed initial settings read and legacy keeps its existing route', async () => {
+  let providerAttempts = 0, reads = 0;
+  const f = fixture({});
+  const api = { req: async () => { reads++; return Response.json({}, { status: 503 }); } };
+  const query = () => Object.assign((async function* () {
+    providerAttempts++;
+    yield { type: 'result', subtype: 'success', is_error: false, result: 'ok' };
+  })(), { interrupt: async () => {}, close: () => {} });
+  const runTurn = createBrainTurn({ api, hydraTools: f.st.hydraTools, cwd: os.tmpdir(), query,
+    settings: () => ({ model: 'claude-opus-5-5', effortRoutine: 'medium' }) });
+  const failed = await relayRun(f, { runTurn, turnFields: { surface: 'routine', routineModels: 1 } });
+  assert.equal(reads, 1);
+  assert.equal(providerAttempts, 0);
+  assert.equal(failed.events.at(-1).code, 'agent_settings_unavailable');
+  assert.deepEqual(eventsOf(failed.events, 'model'), []);
+  const legacy = await relayRun(f, { runTurn, turnFields: { surface: 'routine' } });
+  assert.equal(reads, 1);
+  assert.equal(providerAttempts, 1);
+  assert.deepEqual(eventsOf(legacy.events, 'model'), []);
+});
+
+test('negotiated Mac Default fallback receipt names the trusted original model', async () => {
+  const f = fixture({ chatgpt: false, Claude: fakeAgent(async function* () { yield* reply('Done.'); }, []) });
+  f.st.notePairing = () => 'routine-test-pair';
+  f.st.agentSettings.current = readyRoutineSettings('gpt-6.2-sol', 'high').settings;
+  f.st.agentSettings.readRoutineForTurn = async () => f.st.agentSettings.current;
+  const { events } = await relayRun(f, { turnFields: { surface: 'routine', routineModels: 1 } });
+  assert.deepEqual(eventsOf(events, 'model'), [{
+    type: 'model', model: 'claude-opus-5-5', effort: 'high', billing: 'plan',
+    fallback: 'not_connected', requestedModel: 'gpt-6.2-sol',
+  }]);
+});
+
+test('native current layout targets are read at tool time and stay off historical prompts', async () => {
+  let f, oldRequest, oldEdit, actualPage = '/content/brand';
+  const packets = [], calls = [];
+  const hydraTools = createHydraTools({ api: { req: async (_, { body, pairBinding }) => {
+    if (body.method === 'tools/list') return Response.json({ id: body.id, result: { tools: [
+      { name: 'edit_layout' }, { name: 'get_app_map', annotations: { readOnlyHint: true } },
+    ] } });
+    calls.push([body.params.arguments.page, pairBinding]);
+    return Response.json({ id: body.id, result: { content: [{ type: 'text', text: 'Layout response fixture' }] } });
+  } } });
+  await hydraTools.refresh();
+  const moviePlayer = createMoviePlayerBridge(({ id, type }) => {
+    packets.push(type);
+    moviePlayer.answer({ request: type, id, pathname: actualPage });
+  });
+  f = fixture({ script: async function* ({ tools }) {
+    oldRequest = f.st.localRequestPair.getStore();
+    oldEdit = tools.find((tool) => tool.name === 'hydra_edit_layout');
+    actualPage = '/planning';
+    for (const name of ['hydra_get_app_map', 'hydra_edit_layout']) {
+      await tools.find((tool) => tool.name === name).execute({ page: 'current' }, {});
+    }
+    yield* reply('Done.');
+  } });
+  Object.assign(f.st, {
+    MAC: true, hydraKey: 'fixture', notePairing: () => 'layout-pair', moviePlayer, hydraTools, showTool,
+    localHydraTools: f.localHydraTools,
+  });
+  await f.enqueue('Arrange this page.', { byVoice: true });
+  assert.deepEqual(calls, [['/planning', 'layout-pair'], ['/planning', 'layout-pair']]);
+  assert.deepEqual(packets, ['movie_page', 'movie_page'], 'each requested current page is read at the point of use');
+  f.st.notePairing = () => 'second-pair';
+  actualPage = '/notes';
+  await assert.rejects(f.st.localRequestPair.run(oldRequest, () => oldEdit.execute({ page: 'current' }, {})), /Open the Hydra page/);
+  assert.equal(calls.length, 2);
+  assert.equal(packets.length, 2);
+  assert.doesNotMatch(side, /Hydra window pathname|hydraPath/);
+});
+
+test('a pending native pathname is discarded if the paired request retires', async () => {
+  const reading = Promise.withResolvers();
+  let layoutCalls = 0, f;
+  const hydraTools = createHydraTools({ api: { req: async (_, { body }) => {
+    if (body.method === 'tools/list') return Response.json({ id: body.id, result: { tools: [{ name: 'edit_layout' }] } });
+    layoutCalls++;
+    return Response.json({ id: body.id, result: {} });
+  } } });
+  await hydraTools.refresh();
+  const moviePlayer = createMoviePlayerBridge(reading.resolve);
+  f = fixture({ script: async function* ({ tools }) {
+    const edit = tools.find((tool) => tool.name === 'hydra_edit_layout');
+    // Install the rejection assertion before cancelling, so the pending promise has an observer.
+    const checked = assert.rejects(edit.execute({ page: 'current' }), /fixture retired/);
+    const { id, type } = await reading.promise;
+    f.st.pairingLife.abort(new Error('fixture retired'));
+    moviePlayer.answer({ id, request: type, pathname: '/content/brand' });
+    await checked;
+    yield* reply('No change.');
+  } });
+  Object.assign(f.st, {
+    MAC: true, hydraKey: 'fixture', notePairing: () => 'layout-pair', moviePlayer, hydraTools, showTool,
+    localHydraTools: f.localHydraTools,
+  });
+  await f.enqueue('Arrange this page.', { byVoice: true });
+  assert.equal(layoutCalls, 0);
 });

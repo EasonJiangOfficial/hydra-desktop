@@ -12,7 +12,7 @@ import { ClaudeCodeAgent, claudeAiEnv, claudeCodeInstaller, closeSpare, connecto
 import { HYDRA_ORIGIN, createHydraTools, hydraApi, pairDevice, pairingBinding, relayLayoutUi, setCapabilities, showTool, watchHydraTools } from './hydramcp.mjs';
 import { MOVIE_PROMPT, createMoviePlayerBridge, isHydraPlayerUrl, relayMoviePlayback } from './movieplayback.mjs';
 import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
-import { fetchRoutineXaiKey, routineFailureReason, routineModelPick, routineUnavailable, runRoutineModel } from './routine-model.mjs';
+import { fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, routineModelPick, routineSettingsUnavailable, routineUnavailable, runRoutineModel } from './routine-model.mjs';
 import { avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
 import { BLOCK, SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, approveAllSays, credentialArgs, deletesCall, isYes, moneyCall, redactArgs } from './safety.mjs';
 import { credentialTurn } from './hardlimits-core.mjs';
@@ -1248,10 +1248,8 @@ const livePrompt = (context = '') => {
   const facts = pickFacts(context, 40), total = liveFacts().length;
   lastFactIds = facts.map((f) => f.id);
   const open = commitmentsText(), done = doneTodayText(), working = agents.liveText(), scheduled = jobsText(fmtWhen), learned = skillIndex(), linked = mcp.liveText();
-  const page = localRequestPair.getStore()?.hydraPath;
-  const hydraWindow = page ? `- Hydra window pathname: ${JSON.stringify(page)}. For a layout request about this page, use its canonical path from get_app_map.\n` : '';
   const turn = `Live state (current as of this moment):
-${frontNow ? `${frontNow}\n` : ''}${hydraWindow}${lookLine(session?.looks, config.look ?? 'hydra', nameOfLook, userName)}${inkLine()}${focusLine()}${crewLine()}${linked ? `- Connections (connection_tools shows a server's tools, use_connection calls one):\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it)`}.
+${frontNow ? `${frontNow}\n` : ''}${lookLine(session?.looks, config.look ?? 'hydra', nameOfLook, userName)}${inkLine()}${focusLine()}${crewLine()}${linked ? `- Connections (connection_tools shows a server's tools, use_connection calls one):\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it)`}.
 ${VOICE_OK ? `- Voice: ${!config.voice ? 'off' : voiceReady() ? `on; ${HOTKEYS_OK ? `${userName} holds ${talkWords()} to talk` : `${userName} presses the key they bound to ${BIND.talk} to start talking and again to send (a pause sends too)`}${config.autoListen ? `. Auto-listen is on: after you finish a question or a statement, the mic stays open for ${listenSecs()} seconds so they can answer or add a thought without the wake phrase. If they talk over you, that keeps the take` : ''}${!WAKE_OK ? '. There is no wake word on this computer: to talk they use the talk keys' : ''}${phraseOn() ? `. Wake word is on: ${userName} can also say "${wakePhraseNow()}" to start talking hands-free, and what they say right after it is the request (a request that still starts with "${wakePhraseNow()}" is them waking you, not calling you by another name: never correct it)${config.wakeName ? ` (they chose "${config.wakeName}" as the wake word; your own name is unchanged)` : ''}` : ''}` : `on, but the speech model isn't downloaded yet (${voiceModel.status === 'downloading' ? 'downloading now' : `the Listening page in ${PANEL}`})`}.` : ''}
 - Shortcuts: ${HOTKEYS_OK ? `${keys().write ? `type a question to you: a quick tap of ${writeWords()} (press both and let go), which opens a text field beside the cursor (Enter sends, Shift+Enter adds a line, Esc or another tap closes it)` : `the tap that opens a text field to type a question is turned off (the Ask button in ${PANEL} still opens it; the Shortcuts page there turns the tap back on)`}; show or hide you ${keyWords(keys().summon)}` : `on this Wayland desktop no app can have global shortcuts, so ${userName} binds keys to these commands in their desktop's keyboard settings: ${BIND.summon} (show or hide you), ${BIND.ask} (ask you), ${BIND.list} (the list), ${BIND.talk} (talk) and ${BIND.panel} (the panel)`}${SNAP_OK ? `; ask about an area ${keyWords(keys().snap)}` : ''}${CIRCLE_OK ? "; while holding the talk keys, moving the cursor round something circles it (no clicking; it snaps shut with a click when the circle closes, and loose lines don't count) and you'll see what they circled" : ''}${HOTKEYS_OK ? `; show the list ${keyWords(keys().list)}` : ''}.${HANDS_OK ? '' : ' Asking about an area, reading app windows, finding things on screen by their words and working other apps need the Hydra app, which isn\'t running here; draw there with x, y from a screenshot.'}`;
   const memory = `${open ? `Open commitments:\n${open}` : 'No open commitments.'}${done ? `\nDone today (ticked off on the list or by you; still shown struck through until midnight):\n${done}` : ''}
@@ -2169,12 +2167,13 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     runFrom = agent.getMessages().length;
     if (pairingChanged()) { voice?.abort(); return; }
     ctl.signal.throwIfAborted();
-    if (MAC && request && own && !config.lite && (hydraTools.hasMoviePlayback === true || hydraTools.hasLayout === true)) {
-      const signal = AbortSignal.any([ctl.signal, pairingSignal]);
-      const { path, movie } = await moviePlayer.context(signal);
-      request.hydraPath = path;
-      if (hydraTools.hasMoviePlayback) request.moviePlayback = { signal, page: movie, requested: false };
-      signal.throwIfAborted();
+    if (MAC && request && own && !config.lite) {
+      if (drawPair && hydraTools.hasLayout) request.layoutLife = new AbortController();
+      if (hydraTools.hasMoviePlayback) {
+        const signal = AbortSignal.any([ctl.signal, pairingSignal]);
+        request.moviePlayback = { signal, page: await moviePlayer.page(signal), requested: false };
+        signal.throwIfAborted();
+      }
     }
     const run = agent.prompt(content);
     runTag = tagRun(agent.getMessages()[runFrom]); // found by its tag after the run (runStart): a hard trim moves it
@@ -2343,6 +2342,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       ui({ kind: 'agent', e: { type: 'error', message: msg, speech: sid } });
     }
   } finally {
+    request?.layoutLife?.abort();
     if (drawTurn != null) noteSync.turnEnded(drawTurn);
     doneWriting();
     watch?.stop();
@@ -4229,6 +4229,16 @@ function localHydraTools() {
     ...hydraTools.tools({
       onConfirm: ({ summary }) => say(`That needs your yes in Hydra: ${summary}`, 'concerned'),
       onWait: (on) => { approvalOpen += on ? 1 : -1; if (approvalOpen < 0) approvalOpen = 0; pendingNow(); },
+      localLayout: MAC ? async (ctx) => {
+        const request = localRequestPair.getStore();
+        const pairBinding = notePairing();
+        if (!busy || !request?.layoutLife || request.layoutLife.signal.aborted || request.pairingSignal.aborted
+            || !pairBinding || request.pairBinding !== pairBinding || viewGate.owner()) return null;
+        const signal = AbortSignal.any([request.layoutLife.signal, request.pairingSignal, ...(ctx?.signal ? [ctx.signal] : [])]);
+        const { path } = await moviePlayer.context(signal);
+        if (!path || signal.aborted || notePairing() !== pairBinding || viewGate.owner()) return null;
+        return { path, pairBinding, signal };
+      } : undefined,
       playback: MAC ? (ctx) => {
         const turn = localRequestPair.getStore()?.moviePlayback;
         if (!turn || !busy) return null;
@@ -4309,15 +4319,22 @@ async function relayTurn(turn, h) {
   await refreshAuth({ cached: true });
   // Hydra's model and effort (agent_settings): effort_routine for a routine, effort_live for the rest.
   const picked = pinnedRelayModel(turn);
-  const sharedDefault = turn.surface !== 'routine' || (turn.routineModels === 1 && turn.model === undefined);
-  const settingsRoute = !picked && sharedDefault && drawPair && agentSettings.settingsOnly;
+  const settingsRoute = !picked && turn.surface !== 'routine' && drawPair && agentSettings.settingsOnly;
   if (settingsRoute && !await agentSettings.refreshForTurn(h.signal)) {
     h.signal?.throwIfAborted();
     throw Object.assign(new Error('Hydra could not check your selected model. Try again.'), { code: 'agent_settings_unavailable' });
   }
   h.signal?.throwIfAborted();
+  let routineSettings;
+  if (negotiatedDefaultRoutine(turn)) {
+    if (drawPair && drawPair === h.pairBinding) {
+      routineSettings = await agentSettings.readRoutineForTurn({ signal: h.signal, pairBinding: drawPair });
+    }
+    h.signal?.throwIfAborted();
+    if (!routineSettings || drawPair !== notePairing()) throw routineSettingsUnavailable();
+  }
   const chatgpt = !!oauthOn.get('openai');
-  const routine = turn.surface === 'routine' && routineModelPick(turn, agentSettings.current, { chatgpt });
+  const routine = turn.surface === 'routine' && routineModelPick(turn, routineSettings, { chatgpt });
   const defaultPick = brainFor(agentSettings.current, turn.surface);
   const selected = picked ? { ...picked, thinking: picked.effort }
     : { ...gptRoute({ model: defaultPick.model, chatgpt }), thinking: defaultPick.thinking };
@@ -4337,7 +4354,7 @@ async function relayTurn(turn, h) {
       credentials = await chatgptCredentials();
     } else if (provider === 'xai') {
       if (routine) {
-        if (!drawPair || !(await alive())) throw new Error(TURN_OVER);
+        if (!drawPair || drawPair !== h.pairBinding || !(await alive())) throw new Error(TURN_OVER);
         credentials = { accessToken: await fetchRoutineXaiKey(hydraHttp, { signal, pairBinding: drawPair }) };
       } else if (canRun('xai', runModel)) credentials = await credsFor('xai', runModel).catch(() => null);
       if (!credentials?.accessToken) throw Object.assign(new Error('Grok is not connected in Hydra Desktop. Connect Grok on this Mac to use it here.'), { code: 'mac_model_unavailable' });

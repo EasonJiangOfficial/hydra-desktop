@@ -124,6 +124,21 @@ export function cleanAvatar(raw) {
   if (!voiceId) return null;
   return { name: a.name.trim().slice(0, 40), voiceId, curse: a.curse === true, slang: a.slang === true, styleNotes: typeof a.styleNotes === 'string' ? a.styleNotes : '' };
 }
+/** Only the paired server's complete, fresh settings view can select a negotiated Default routine. */
+export async function readRoutineSettings(api, { signal, pairBinding } = {}) {
+  if (!api || !pairBinding || signal?.aborted) return null;
+  try {
+    const result = await api.req('/api/agent/state?settingsOnly=1', { signal, pairBinding, timeout: 3000, redirect: 'error' });
+    if (!result.ok || result.headers?.get('x-hydra-settings-only') !== '1') return null;
+    const raw = await result.json();
+    if (signal?.aborted) return null;
+    const { model, effortRoutine } = raw?.settings ?? {};
+    return sharedModelProvider(model) && sharedEfforts(model).includes(effortRoutine) ? { model, effortRoutine } : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The model and thinking level for one turn: a routine thinks at effort_routine, everything else at effort_live. */
 export const brainFor = (settings, surface) => ({ model: settings.model, thinking: surface === 'routine' ? settings.effortRoutine : settings.effortLive });
 
@@ -242,6 +257,13 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
     if (deadline.aborted) return false;
     return settingsOnly ? refresh({ fresh: true, timeout: 3_000, signal: deadline }) : modelServed;
   }
+  async function readRoutineForTurn({ signal, pairBinding }) {
+    if (saving) return null;
+    const at = generation, edit = edits;
+    const scope = signal ? AbortSignal.any([life.signal, signal]) : life.signal;
+    const result = await readRoutineSettings(api, { signal: scope, pairBinding });
+    return at === generation && edit === edits && !saving && !scope.aborted ? result : null;
+  }
   return {
     get current() { return current; },
     get avatar() { return avatar; },
@@ -252,6 +274,7 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
     get served() { return served; },
     refresh,
     refreshForTurn,
+    readRoutineForTurn,
     patch,
     start() { running = true; return refresh(); },
     stop({ reset = false } = {}) {

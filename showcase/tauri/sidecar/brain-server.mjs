@@ -29,13 +29,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ClaudeCodeAgent, NOT_CLAUDE_AI, claudeAiEnv, connectorTool } from './claudecode.mjs';
 import { z } from 'zod';
-import { routineModelPick, runRoutineModel } from './routine-model.mjs';
+import { negotiatedDefaultRoutine, routineModelPick, routineSettingsUnavailable, runRoutineModel } from './routine-model.mjs';
 import { HYDRA_ORIGIN, createHydraTools, delay, hydraApi, pairDevice, relayLayoutUi, showTool } from './hydramcp.mjs';
 import { askSummary, authStale, connectorGroup, connectorLevel, createRelay, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
 import { LIMITS, subturnResultSchema } from './relayschema.mjs';
 import { SAFE, credentialArgs, deletesCall, moneyCall } from './safety.mjs';
 import { credentialTurn } from './hardlimits-core.mjs';
-import { SETTINGS_DEFAULTS, brainFor, createSettingsWatch, gptRoute } from './agentsettings.mjs';
+import { SETTINGS_DEFAULTS, brainFor, createSettingsWatch, gptRoute, readRoutineSettings } from './agentsettings.mjs';
 import { FinalText } from './reply.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -256,7 +256,11 @@ export function createBrainTurn({ hydraTools, api = null, executable, settings =
       return origin ? { callId: origin.callId } : {};
     };
     const namedRoutine = turn.surface === 'routine' && turn.model !== undefined;
-    const shared = pinned || namedRoutine ? SETTINGS_DEFAULTS : await Promise.resolve().then(settings).catch(() => SETTINGS_DEFAULTS);
+    const defaultRoutine = negotiatedDefaultRoutine(turn);
+    const shared = defaultRoutine ? await readRoutineSettings(api, { signal, pairBinding: h.pairBinding })
+      : pinned || namedRoutine ? SETTINGS_DEFAULTS : await Promise.resolve().then(settings).catch(() => SETTINGS_DEFAULTS);
+    signal?.throwIfAborted();
+    if (!shared) throw routineSettingsUnavailable();
     const routine = !pinned && turn.surface === 'routine' && routineModelPick(turn, shared, { server: true });
     const picked = pinned ? { model: pinned.model, thinking: pinned.effort } : brainFor(shared, turn.surface);
     const selected = { ...gptRoute({ model: picked.model, server: true }), thinking: picked.thinking };

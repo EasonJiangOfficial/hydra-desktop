@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { CAPABILITIES_HEADER, capabilitiesSchema, relayEventSchema } from '../relayschema.mjs';
 import { hydraApi, setCapabilities } from '../hydramcp.mjs';
+import { createSettingsWatch, readRoutineSettings } from '../agentsettings.mjs';
 import { BILLING_MODES, EFFORTS, FALLBACKS } from '../models';
 import { fetchRoutineXaiKey, routineModelPick } from '../routine-model.mjs';
 
@@ -52,4 +53,42 @@ test('relay schema and its imported vocabulary match the pinned web sources', as
     assert.deepEqual(values, JSON.parse(match[1]));
   }
   assert.deepEqual(await readFile(new URL('../relayschema.mjs', import.meta.url)), await readFile(schemaPath));
+});
+
+
+test('routine settings require an exact scoped response with both selected values', async () => {
+  const good = { model: 'gpt-6.2-sol', effortRoutine: 'high' };
+  const scoped = { 'X-Hydra-Settings-Only': '1' };
+  const reqs = [];
+  for (const [body, options, expected] of [
+    [{ settings: good }, { status: 503, headers: scoped }, null],
+    [{ settings: good }, {}, null],
+    [{ settings: { model: good.model } }, { headers: scoped }, null],
+    [{ settings: { ...good, effortRoutine: 'max' } }, { headers: scoped }, null],
+    [{ settings: good }, { headers: scoped }, good],
+  ]) {
+    const api = { req: async (path, request) => { reqs.push([path, request]); return Response.json(body, options); } };
+    assert.deepEqual(await readRoutineSettings(api, { pairBinding: 'fixture-actual-claim-device' }), expected);
+  }
+  for (const [path, options] of reqs) {
+    assert.equal(path, '/api/agent/state?settingsOnly=1');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.pairBinding, 'fixture-actual-claim-device');
+  }
+  assert.equal(await readRoutineSettings({ req: () => assert.fail('unbound settings request') }, {}), null);
+});
+
+test('a routine settings response from a retired pairing cannot seed the new pairing', async () => {
+  const pending = Promise.withResolvers();
+  let observedSignal;
+  const watch = createSettingsWatch({ api: { req: async (_, { signal }) => {
+    observedSignal = signal;
+    return pending.promise;
+  } } });
+  const read = watch.readRoutineForTurn({ pairBinding: 'old-routine-device' });
+  watch.stop({ reset: true });
+  assert.equal(observedSignal.aborted, true);
+  pending.resolve(Response.json({ settings: { model: 'gpt-6.2-sol', effortRoutine: 'high' } }, { headers: { 'X-Hydra-Settings-Only': '1' } }));
+  assert.equal(await read, null);
+  assert.equal(watch.modelServed, false);
 });

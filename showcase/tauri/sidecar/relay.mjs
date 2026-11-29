@@ -399,7 +399,11 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
     while (!signal.aborted) {
       const t0 = Date.now();
       try {
-        const r = await api.req(`/api/agent/relay/next?wait=${waitSecs}&slot=${slot}`, { signal, timeout: (waitSecs + 15) * 1000, relayFiles: true, modelRoute });
+        const pairBinding = slot === 'routine' ? await api.pairBinding?.() : undefined;
+        const r = await api.req(`/api/agent/relay/next?wait=${waitSecs}&slot=${slot}`, {
+          signal, timeout: (waitSecs + 15) * 1000, relayFiles: true, modelRoute,
+          ...(pairBinding !== undefined && { pairBinding }),
+        });
         if (signal.aborted) break;
         if (r.status === 204) {
           fails = 0; onAuth(true);
@@ -415,7 +419,7 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
         const j = await r.json().catch(() => null);
         if (signal.aborted) break;
         fails = 0; onAuth(true);
-        if (j?.turn?.id) await serve(j.turn, signal, slot);
+        if (j?.turn?.id) await serve(j.turn, signal, slot, pairBinding);
       } catch (e) {
         if (signal.aborted) break;
         if (e?.code === 'unpaired') { log('relay', { stopped: 'unpaired', slot }); break; }
@@ -426,7 +430,9 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
     }
   }
 
-  async function serve(turn, outer, slot) {
+  async function serve(turn, outer, slot, binding) {
+    // Bind the negotiated receipt and settings read to the same device that acquired the claim.
+    const pairBinding = turn.surface === 'routine' && (turn.routineModels === 1 || turn.model !== undefined) ? binding : undefined;
     const turnCtrl = new AbortController();
     const stopTurn = () => turnCtrl.abort();
     outer.addEventListener('abort', stopTurn, { once: true });
@@ -480,6 +486,7 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
     const sub = isSubturn(turn);
     const send = (events) => api.req('/api/agent/relay/events', {
       method: 'POST', body: { turnId: turn.id, ...(claimId ? { claimId } : {}), ...(events.length ? { seq: sent + 1 } : {}), events, ...(sub ? {} : { inputsSeen: seen }) }, timeout: 20_000,
+      ...(pairBinding !== undefined && { pairBinding }),
     });
     const stop = (why, status) => {
       if (lost) return;
@@ -493,7 +500,11 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
     const post = async (events) => {
       for (let i = 0; !lost; i++) {
         let r = null;
-        try { r = await send(events); } catch { /* offline: below */ }
+        try { r = await send(events); }
+        catch (e) {
+          if (e?.code === 'pair_changed') { stop('stale_claim', 409); return false; }
+          // Offline: retry below.
+        }
         if (r?.ok) {
           sent += events.length;
           const answer = await r.json().catch(() => null);
@@ -637,7 +648,7 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
     const inputs = (fn) => { onInput = fn; while (waiting.length && !closed && deliver(waiting[0])) waiting.shift(); };
     try {
       // deadline: when Hydra ends a live turn (its 280 s cap), so a tool that waits (ask_mac) can answer before it.
-      await runTurn(turn, { emit, signal: turnCtrl.signal, approve, alive, onInput: inputs, ownerAdditions: () => additions.join('\n'), done, recordRoutineModel, deadline: isLive ? t0 + liveCapMs : null, money: moneyTurn(turn) });
+      await runTurn(turn, { emit, signal: turnCtrl.signal, approve, alive, onInput: inputs, ownerAdditions: () => additions.join('\n'), done, recordRoutineModel, pairBinding, deadline: isLive ? t0 + liveCapMs : null, money: moneyTurn(turn) });
       if (!closed && !lost) {
         // A runner that ended without done(): its words, if Hydra held the end, have nobody to answer them. Say so.
         if ((await done()).length) emit(ADDITIONS_UNANSWERED);

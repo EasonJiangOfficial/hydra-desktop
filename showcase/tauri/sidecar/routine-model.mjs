@@ -16,22 +16,29 @@ const routeFor = (model, provider, effort, note) => ({
   ...(note ? { note } : {}),
 });
 
+export const negotiatedDefaultRoutine = (turn) => turn.surface === 'routine' && turn.routineModels === 1 && turn.model === undefined;
+
+export function routineSettingsUnavailable() {
+  return error('agent_settings_unavailable', 'Hydra could not check the model settings for this routine. Try again.');
+}
+
 export function routineModelPick(turn, settings, { chatgpt = false, server = false } = {}) {
   if (turn.surface !== 'routine' || (turn.model === undefined && turn.routineModels !== 1)) return null;
   if (turn.model === undefined) {
     const { model, thinking } = brainFor(settings, 'routine');
     const route = server && sharedModelProvider(model) === 'xai'
-      ? { model: OPUS, provider: 'anthropic', note: 'Grok runs on your Mac, so this answer is from Claude.' }
+      ? { model: OPUS, provider: 'anthropic', fallback: 'server_claude_only', note: 'Grok runs on your Mac, so this answer is from Claude.' }
       : gptRoute({ model, chatgpt, server });
     const provider = route.provider ?? sharedModelProvider(route.model);
-    return { route: routeFor(route.model, provider, thinking, route.note), policy: 'stop', named: false };
+    const selection = { route: routeFor(route.model, provider, thinking, route.note), policy: 'stop' };
+    return route.fallback ? { ...selection, requestedModel: model, initialFallback: route.fallback } : selection;
   }
   if (turn.parentTurnId || typeof turn.model !== 'string' || !turn.model.trim() || turn.model.length > 100
       || !EFFORTS.includes(turn.effort) || !['stop', 'claude'].includes(turn.ifUnavailable)) {
     throw error('model_not_configured', 'Hydra could not use this routine’s selected model or effort.');
   }
   const provider = providers.find((provider) => getModelsForProvider(provider).some(({ id }) => id === turn.model));
-  return { route: routeFor(turn.model, provider, turn.effort), policy: turn.ifUnavailable, named: true };
+  return { route: routeFor(turn.model, provider, turn.effort), policy: turn.ifUnavailable };
 }
 
 function routineInactive() {
@@ -92,7 +99,8 @@ export async function runRoutineModel(pick, h, { prepare, run, server = false })
     }
     const connection = await prepare(route);
     const receipt = { type: 'model', model: route.model, effort: route.thinking,
-      billing: route.provider === 'xai' ? 'api' : 'plan', ...(reason && { fallback: reason }) };
+      billing: route.provider === 'xai' ? 'api' : 'plan', ...(reason && { fallback: reason }),
+      ...(pick.requestedModel && { requestedModel: pick.requestedModel }) };
     signal?.throwIfAborted();
     if (!(await recordRoutineModel?.(receipt))) throw routineInactive();
     signal?.throwIfAborted();
@@ -118,7 +126,7 @@ export async function runRoutineModel(pick, h, { prepare, run, server = false })
     throw failure;
   };
   try {
-    return await tryRoute(pick.route);
+    return await tryRoute(pick.route, pick.initialFallback);
   } catch (failure) {
     signal?.throwIfAborted();
     const reason = routineFailureReason(failure);

@@ -96,8 +96,8 @@ export const relayEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ui"), action: uiActionSchema }).strict(),
   z.object({ type: z.literal("confirm"), id: z.uuid(), summary: z.string().min(1).max(LIMITS.confirmSummary), danger: z.boolean(), callId: z.uuid().optional() }).strict(),
   z.object({ type: z.literal("done"), usage: usageSchema }).strict(),
-  // Who answered this turn (models.ts): once per turn, from whichever runtime ran it. fallback: why it is not the model
-  // the owner picked (not connected, the provider failed before any tool or text, or the server runs Claude only).
+  // Who answered this turn (models.ts). Named routines may follow the original report with an authorized fallback.
+  // A negotiated Default fallback carries the requested Brain model captured by its worker before the run.
   z
     .object({
       type: z.literal("model"),
@@ -105,6 +105,7 @@ export const relayEventSchema = z.discriminatedUnion("type", [
       effort: z.enum(EFFORTS),
       billing: z.enum(BILLING_MODES).optional(),
       fallback: z.enum(FALLBACKS).optional(),
+      requestedModel: z.string().min(1).max(100).optional(),
     })
     .strict(),
   z.object({ type: z.literal("error"), message: z.string().min(1).max(LIMITS.errorMessage), code: z.string().max(LIMITS.errorCode).optional() }).strict(),
