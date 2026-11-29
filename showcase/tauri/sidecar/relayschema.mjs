@@ -60,8 +60,8 @@ export const internalHref = z
 
 export const uiActionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("navigate"), href: internalHref, soft: z.literal(true).optional() }).strict(),
-  z.object({ kind: z.literal("refresh") }).strict(),
   z.object({ kind: z.literal("playMovie"), id: z.number().int().min(1).max(999_999_999), current: z.literal(true).optional() }).strict(),
+  z.object({ kind: z.literal("refresh") }).strict(),
   z
     .object({ kind: z.literal("openPanel"), param: panelParamSchema, value: z.string().min(1).max(LIMITS.panelValue).regex(/^[\w-]+$/) })
     .strict(),
@@ -220,7 +220,6 @@ export const capabilitiesSchema = z.preprocess(
       modelRoute: z.literal(1).optional().catch(undefined),
       moviePlayback: z.literal(1).optional().catch(undefined),
       routineModels: z.literal(1).optional().catch(undefined),
-      // ui 1: reads app window actions from an MCP tool result.
       ui: z.literal(1).optional().catch(undefined),
       // Filtered entry by entry: an unknown name, a non-string or a long list beside "chatgpt" never drops it.
       signedIn: z
