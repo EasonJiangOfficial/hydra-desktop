@@ -96,10 +96,11 @@ export function voiceProblemText(what, name) {
 }
 
 // beatStore: { read(name), write(name, data) }, where beats made here are kept between runs (none: made again each run).
-export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, FishVoiceImpl = FishVoice, account = fishAccount, providers = {}, beatPhrases = BEATS, bundled = bundledBeats(), beatStore = null, fillers = null, LocalVoiceImpl = StudioVoice, localStatus = studioStatus, prewarmMs = PREWARM_MS,
+export function createSpeaker({ onSpokenText = () => {}, emit, onProblem = () => {}, log = () => {}, FishVoiceImpl = FishVoice, account = fishAccount, providers = {}, beatPhrases = BEATS, bundled = bundledBeats(), beatStore = null, fillers = null, LocalVoiceImpl = StudioVoice, localStatus = studioStatus, prewarmMs = PREWARM_MS,
   keepWarmMs = KEEP_WARM_MS, keepWarmIdleMs = KEEP_WARM_IDLE_MS, studioQuietMs = STUDIO_QUIET_MS, now = () => Date.now(), setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (h) => clearTimeout(h) }) {
   const all = { ...PROVIDERS, fish: { ...PROVIDERS.fish, Voice: FishVoiceImpl, account }, ...providers };
   let P = all.fish; // the service in use
+  let playbackId = null;
   let key = null, voice = P.defaultVoice, pref = P.pick ?? P.models[0], model = pref, seq = 0, current = null, checking = null;
   // The pick and the cheaper ones after it (models run from priciest to free).
   const chain = () => P.models.slice(Math.max(0, P.models.indexOf(pref)));
@@ -169,10 +170,12 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   }
 
   function stopAll() {
+    playbackId = null;
     if (current) { current.abort(); current = null; }
     emit({ kind: 'speech', stop: true });
   }
   const replyEmitter = (id, guideEpoch) => (msg) => emit({ kind: 'speech', id, ...msg, ...(guideEpoch ? { guideEpoch } : {}) });
+  const echoText = (id, guideEpoch, text) => onSpokenText(id, text, guideEpoch);
 
   // VoiceStudio: on while picked (it needs no key); local is its last check ({ ok, reason, message, engine, voices, … }).
   let localOn = false, localVoice = null, local = null, studioMode = 'short';
@@ -227,6 +230,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     stopAll();
     lastReq = now(); keepWarm();
     const id = `s${++seq}`, said = [], kinds = [], t0 = Date.now();
+    playbackId = id;
     const publish = replyEmitter(id, guideEpoch);
     let heard = false, done = false, v = null, filled = false, asks = 0;
     const finish = (whole = false) => {
@@ -238,7 +242,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     };
     const me = {
       id,
-      say(s) { if (done) return; said.push(s); if (String(s).replace(/\[[^\]]*\]/g, '').trim()) kinds.push(false); v.say(s); },
+      say(s) { if (done) return; said.push(s); if (String(s).replace(/\[[^\]]*\]/g, '').trim()) kinds.push(false); echoText(id, guideEpoch, s); v.say(s); },
       // A filler (fillers given: Hydra's server voice), once, before anything of the answer.
       beat() {
         if (done || filled || said.length || heard || !fillers?.length) return false;
@@ -246,6 +250,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
         lastFiller = pickFiller(lastFiller, fillers);
         kinds.push(true);
         log('speech_beat', { id, ms: Date.now() - t0, filler: true });
+        echoText(id, guideEpoch, lastFiller);
         v.say(lastFiller);
         return true;
       },
@@ -256,6 +261,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
         if (done || !String(line ?? '').trim()) return false;
         kinds.push(true);
         log('speech_beat', { id, ms: Date.now() - t0, [kind]: true });
+        echoText(id, guideEpoch, line);
         if (kind !== 'ask') { v.say(line); return true; }
         const m = `${id}q${++asks}`;
         v.say(line, () => { if (!done) publish({ mark: m }); });
@@ -327,12 +333,14 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
     if (!key) return null;
     stopAll();
     const id = `s${++seq}`, said = [];
+    playbackId = id;
     const publish = replyEmitter(id, guideEpoch);
     let ended = false, heard = false, done = false, beat = false, t0 = Date.now(), asks = 0;
     // The face follows the voice: a sentence whose feeling differs from the last one's (speech.mjs cueFeel) is marked
     // with where it starts, in characters spoken so far (cues left out); the overlay times it by the audio played.
     let spoken = 0, feel = null;
     const mark = (s) => {
+      echoText(id, guideEpoch, s);
       const f = cueFeel(s);
       if (f !== feel) { feel = f; publish({ feel: f, at: spoken }); }
       spoken += s.replace(/\[[^\]]*\]\s*/g, '').length + 1;
@@ -365,6 +373,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
         const phrase = pickBeat(), shippedBeat = shipped()?.get(phrase), chunks = beats.get(phrase);
         if (!shippedBeat && !chunks) { me.say(phrase); return true; }
         log('speech_beat', { id, ms: Date.now() - t0 });
+        echoText(id, guideEpoch, phrase);
         spoken += phrase.length + 1; // played ahead of the reply, so the feelings after it start later
         if (shippedBeat) out(seg(), shippedBeat.rate, shippedBeat.pcm);
         else for (const pcm of chunks) out(seg(), P.play ?? P.rate, pcm);
@@ -442,6 +451,7 @@ export function createSpeaker({ emit, onProblem = () => {}, log = () => {}, Fish
   }
 
   return {
+    get playbackId() { return playbackId; },
     setKey(k) { if (localOn) return; if ((k || null) !== key) { beats = new Map(); dropPrewarm(); if (!k) stopAll(); } key = k || null; if (key) check(); },
     // The user's pick. Beats are remade in it; with no credit it stays on the free tier until there is some.
     setModel(m) {

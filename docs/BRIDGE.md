@@ -211,8 +211,11 @@ commit before rerunning the check.
   answers it. After 60 s with no answer Hydra says "I didn't hear a yes, so I skipped opening it." and the tool gets a
   no. A turn that ends without an answer says why in one short line, on screen always and aloud in a spoken turn.
 - Hydra's voice on the Mac is Fish through `/api/voice/tts` (device key), played by the voice helper in the same
-  voice-processing engine as the mic (the echo canceller's reference), and Hydra never mutes the Mac. With Interrupt by
-  talking on, that engine's echo cancellation turns other apps down while Hydra talks and while the owner answers.
+  voice-processing engine as the mic (the echo canceller's reference). While Hydra's native voice speaks, saying
+  “Hydra” stops the rest of the reply and opens a take. You can continue in the same sentence or wait a moment before
+  speaking. Other words interrupt only when Interrupt by talking is on. macOS echo cancellation may briefly lower
+  other apps' audio while Hydra speaks and while you answer. Tap the orb to interrupt when the Mac cannot use local
+  recognition with echo cancellation, or when the current reply contains the wake name. Hydra never mutes the Mac.
 - `reply.text` is only the final answer (words before a tool are left out), without emote tags like `[wave]`.
 
 `wake` is additive: `state` keeps its four values, so a page that reads only `state` works as before. A page that

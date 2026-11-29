@@ -81,7 +81,7 @@ const cancelRoute = sidekick.match(/^  else if \(m\.type === 'listen_cancel'\)[\
 
 function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0 } = {}) {
   const clock = fakeClock();
-  const said = [], logged = [], sent = [], spoken = [], hushed = [], refreshed = [];
+  const said = [], logged = [], sent = [], spoken = [], hushed = [], refreshed = [], speechActions = [];
   const noop = () => {};
   const config = { voice: true };
   const state = {
@@ -112,7 +112,9 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0 } = {}) {
     onSpoken: (words) => { power.talked(); spoken.push(words); },
     asksAsleep: noop, interruptQuietly: noop, nativeNow: noop, ui: noop, menu: noop, pushWeb: noop, refreshHydraTools: noop,
     stir: () => refreshed.push(['stir', state.voiceBusy]), pendingNow: () => refreshed.push(['pendingNow', state.voiceBusy]),
-    speech: { stop: noop }, warmUp: noop, hush: (on) => hushed.push(on), whereNow: noop, micPick: noop, askArm: noop,
+    namedInterruptedVoices: new WeakSet(), turnVoice: {}, saidCap: null, pendingVoice: {},
+    turnProgress: { stop: () => speechActions.push('progress') }, noteInterrupted: () => speechActions.push('note'),
+    speech: { playbackId: null, stop() { this.playbackId = null; speechActions.push('stop'); } }, warmUp: noop, hush: (on) => hushed.push(on), whereNow: noop, micPick: noop, askArm: noop,
     problem: () => ({ text: 'Recognition failed' }),
   };
   const routeSource = `function route(m) { if (false) {}\n${wakeRoutes}\n${cancelRoute}\n}`;
@@ -138,7 +140,8 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0 } = {}) {
   };
   power.sleep();
   sent.length = 0;
-  return { clock, power, route, menuAction, voiceConfig, setDeafened, setMuted, onVoice, voiceState, silentCancel, finishEmpty, finishWords, said, logged, sent, spoken, state, hushed, refreshed };
+  speechActions.length = 0;
+  return { clock, power, route, menuAction, voiceConfig, setDeafened, setMuted, onVoice, voiceState, silentCancel, finishEmpty, finishWords, said, logged, sent, spoken, state, hushed, refreshed, speechActions };
 }
 
 test('voice configuration follows the account sleep word and keeps the Mac fallback', () => {
@@ -200,6 +203,71 @@ test('Mute keeps voice input; Stop sleeps until a new phrase; Deafen retires the
   r.state.config.voice = false;
   r.setDeafened(false);
   assert.equal(r.sent.findLast(({ type }) => type === 'voice_config').enabled, false, 'undeafen preserves Voice Off');
+});
+
+test('a current named interruption retires speech and autoplay, leaving work and approvals open', () => {
+  for (const busy of [false, true]) {
+    const r = sidecar({ busy });
+    r.power.wake('phrase');
+    r.power.talked();
+    Object.assign(r.state, { autoTurn: 9, saidPending: true });
+    r.state.speech.playbackId = 'active-reply';
+    const approval = { a: { voiced: false } };
+    r.state.yesNoOpen.set('pending-approval', approval);
+    const listening = { type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'barge_name', take: 'new-take', playback: 'active-reply' };
+    r.onVoice(listening);
+    assert.deepEqual(r.speechActions, [], 'an unbound listening event cannot cut a reply');
+    r.onVoice({ type: 'voice_take_started', take: 'new-take' });
+    r.onVoice(listening);
+    r.onVoice(listening);
+    assert.deepEqual(r.speechActions, ['progress', 'note', 'stop']);
+    assert.equal(r.state.addOnTake, busy);
+    assert.equal(r.state.autoTurn, null);
+    assert.equal(r.state.saidPending, false);
+    assert.equal(r.state.namedInterruptedVoices.has(r.state.turnVoice), true);
+    assert.equal(r.state.yesNoOpen.get('pending-approval'), approval);
+    assert.equal(r.state.busy, busy);
+
+    r.onVoice({ type: 'voice_state', state: 'idle', cancelled: true, take: 'new-take' });
+    assert.equal(r.state.voiceBusy, false);
+    assert.equal(r.state.cutTake, false);
+    assert.deepEqual(r.speechActions, ['progress', 'note', 'stop'], 'an empty take never resumes old output');
+    assert.deepEqual(r.spoken, []);
+    assert.equal(r.state.yesNoOpen.get('pending-approval'), approval);
+
+    r.onVoice({ type: 'voice_take_started', take: 'new-take' });
+    r.menuAction('stop');
+    const stops = r.speechActions.filter((event) => event === 'stop').length;
+    r.onVoice(listening);
+    assert.equal(r.state.voiceBusy, false);
+    assert.equal(r.speechActions.filter((event) => event === 'stop').length, stops, 'Stop invalidates the queued named event');
+  }
+});
+
+test('a named take from the old playback cannot cut a newly starting reply', () => {
+  const r = sidecar({ busy: true });
+  r.power.wake('phrase');
+  r.power.talked();
+  r.state.speech.playbackId = 'second-reply';
+  r.onVoice({ type: 'voice_take_started', take: 'named-take' });
+  r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'barge_name', take: 'named-take', playback: 'first-reply' });
+  assert.deepEqual(r.speechActions, []);
+  assert.equal(r.state.voiceBusy, true);
+  r.onVoice({ type: 'voice', text: 'open Finder', take: 'named-take' });
+  r.onVoice({ type: 'voice', text: 'duplicate', take: 'named-take' });
+  r.onVoice({ type: 'voice_state', state: 'idle', take: 'named-take' });
+  assert.deepEqual(r.spoken, ['open Finder']);
+  assert.equal(r.state.speech.playbackId, 'second-reply');
+});
+
+test('a late named event from the retired helper cannot cut or reopen listening under Deafen', () => {
+  const r = sidecar();
+  r.power.wake('phrase');
+  r.onVoice({ type: 'voice_take_started', take: 'old-take' });
+  r.setDeafened(true);
+  r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'barge_name', take: 'old-take' });
+  assert.equal(r.state.voiceBusy, false);
+  assert.deepEqual(r.speechActions, []);
 });
 
 test('idle releases the take and unhushes before arming a waiting voiced ask', () => {

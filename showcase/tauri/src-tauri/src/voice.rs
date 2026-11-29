@@ -313,6 +313,9 @@ pub(crate) fn play_cmd(msg: &Value) -> Option<Value> {
         return Some(out);
     }
     let id = msg.get("id").and_then(Value::as_str).filter(|i| (1..=64).contains(&i.len()))?;
+    if let Some(text) = msg.get("spokenText").and_then(Value::as_str).filter(|t| !t.is_empty() && t.len() <= 50_000) {
+        return Some(json!({ "cmd": "play_text", "id": id, "text": text }));
+    }
     if let Some(mark) = msg.get("mark").and_then(Value::as_str).filter(|m| (1..=64).contains(&m.len())) {
         return Some(json!({ "cmd": "play_mark", "id": id, "mark": mark }));
     }
@@ -366,7 +369,7 @@ fn handle_voice(app: &AppHandle, msg: Value) {
         Some("state") => {
             // mode: what opened a take (hold, handsfree, wake): a phrase take while Hydra thinks adds to the turn.
             // ask: the take an ask opened (listen via ask), so only that one is closed when the ask ends.
-            to_sidecar(app, &json!({ "type": "voice_state", "state": msg.get("state"), "mode": msg.get("mode"), "ask": msg.get("ask"), "take": msg.get("take"), "wave": msg.get("wave"), "cancelled": msg.get("cancelled"), "onboarding": onboarding }));
+            to_sidecar(app, &json!({ "type": "voice_state", "state": msg.get("state"), "mode": msg.get("mode"), "via": msg.get("via"), "playback": msg.get("playback"), "ask": msg.get("ask"), "take": msg.get("take"), "wave": msg.get("wave"), "cancelled": msg.get("cancelled"), "onboarding": onboarding }));
         }
         // The orb's spectrum (W5 contract 5), straight to the Hydra window (at most 30 a second, from the helper).
         Some("bands") => { if let Some(p) = bands_push(&msg) { hydra::push(app, &p); } }

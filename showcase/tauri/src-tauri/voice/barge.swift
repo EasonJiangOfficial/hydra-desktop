@@ -66,72 +66,57 @@ final class SpeechOnset {
     }
 }
 
-/// While Hydra speaks, what may stop it (build 4 C7; owner: "the agent speaks and is interupted by my laptop fans or
-/// sounds not by my speach"). Energy alone never does: a talk onset (SpeechOnset) only opens a check, in which the
-/// recogniser listens on this Mac while Hydra goes on; the check becomes a take (that stops Hydra) once it has heard
-/// enough: any real word. A wake phrase is not required, and a double clap is not the gate. A fan, a key, a click,
-/// a thump or a cough makes no words (a filler such as "uh" is not a word). A clean double clap can still open a
-/// take, but speech does not wait for one.
-/// Second verify pass: the sleep word said over Hydra puts it to sleep (.sleep), and the bare name ("Hydra") waits
-/// `named` s for it before it is a take; a check open as Hydra stops speaking stays open its whole window (the owner's
-/// words over the last moment of a reply are a take, not lost).
+/// The local recogniser can hear a named interruption over playback. The optional broader barge mode can
+/// accept other words too. A click, cough or filler never qualifies as either.
 struct BargeGate {
-    enum Act: Equatable { case none, check, take, drop, sleep }
+    enum Act: Equatable { case none, check, take, named, drop, sleep }
     static let window = 3.0, named = 0.35
     static let fillers: Set<String> = ["um", "uh", "uhh", "umm", "hmm", "hm", "mm", "mmm", "mhm", "ah", "oh", "er", "erm", "huh", "eh"]
     static let stopWords: Set<String> = ["stop", "wait", "pause", "cancel", "enough", "quiet", "hold", "shush", "nevermind"]
     private(set) var since: Double?
-    private var nameAt: Double? // only the wake name heard so far: a take once nothing follows it for `named` s
+    private var pending: (at: Double, act: Act)?
     var checking: Bool { since != nil }
-    /// The words that count: any with a letter that isn't a filler.
     static func realWords(_ text: String) -> [String] {
         Spoken.words(text).map(\.word).filter { w in w.contains(where: \.isLetter) && !fillers.contains(w) }
     }
-    /// Enough to stop Hydra: any real word. The wake phrase is not a gate. Fillers are not words.
-    static func enough(_ text: String) -> Bool {
-        realWords(text).count >= 1
-    }
-    /// A talk onset: opens a check (the recogniser starts listening), unless one is open.
-    mutating func onset(now: Double) -> Act { guard since == nil else { return .none }; since = now; nameAt = nil; return .check }
-    /// What the recogniser has heard so far in the check. strict: the sleep word as wake listening hears it then.
-    mutating func heard(_ text: String, now: Double, strict: Bool = false) -> Act {
+    static func enough(_ text: String) -> Bool { realWords(text).count >= 1 }
+
+    mutating func onset(now: Double) -> Act { guard since == nil else { return .none }; since = now; pending = nil; return .check }
+
+    mutating func heard(_ text: String, now: Double, strict: Bool = false, generic: Bool = true, nameEcho: Bool = false, confirmed: Bool = false) -> Act {
         guard since != nil else { return .none }
-        if SleepWord.heard(in: text, strict: strict) { end(); return .sleep }
-        guard Self.enough(text) else { nameAt = nil; return .none }
-        // Only the name ("Hydra"): the sleep word may come next ("Hydra, sleep"), so it waits a moment (tick).
-        if Self.realWords(text).count < 2, WakeWord.match(text)?.isEmpty == true { if nameAt == nil { nameAt = now }; return .none }
+        let name = WakeWord.interruption(text)
+        // Rejected named echo never falls through to the optional any-word trigger.
+        if name != nil && nameEcho { pending = nil; return .none }
+        if (generic || name != nil) && SleepWord.heard(in: text, strict: strict) { end(); return .sleep }
+        if let name {
+            // An unpunctuated final word can still grow ("Hydra" → "hydraulic"). The same recogniser keeps its audio.
+            if !confirmed, name.rest.isEmpty, WakeWord.endsOpen(text) { return wait(.named, now: now) }
+            end()
+            return .named
+        }
+        guard generic, Self.enough(text) else { pending = nil; return .none }
+        if !confirmed, WakeWord.endsOpen(text), WakeWord.match(text)?.isEmpty == true || WakeWord.interruptionGreeting(text) {
+            return wait(.take, now: now)
+        }
         end()
         return .take
     }
-    /// Each frame: the name with nothing after it for `named` s is a take; a check that heard too little in `window` s
-    /// ends. Hydra stopping meanwhile doesn't end it: words said over its last moment still count.
-    mutating func tick(now: Double) -> Act {
-        if let n = nameAt, now - n >= Self.named { end(); return .take }
+
+    private mutating func wait(_ act: Act, now: Double) -> Act {
+        if pending?.act != act { pending = (now, act) }
+        return .none
+    }
+
+    mutating func tick(now: Double, nameEcho: Bool = false) -> Act {
+        if nameEcho, pending?.act == .named { pending = nil }
+        if let pending, now - pending.at >= Self.named { end(); return pending.act }
         guard let t = since, now - t >= Self.window else { return .none }
         end()
         return .drop
     }
-    mutating func end() { since = nil; nameAt = nil }
-    /// The reply is still going and nobody has spoken yet: keep the check open so a later word is still heard.
-    mutating func rearm(now: Double) { since = now; nameAt = nil }
-}
-
-/// The talk detector as a consumer of the one mic tap while Hydra speaks: a fresh one (it learns the bed again) each
-/// time it's added (reset).
-final class BargeTap {
-    private let lock = NSLock()
-    private var det: SpeechOnset?
-    var onTalk: () -> Void = {}
-    func reset() { lock.lock(); det = nil; lock.unlock() }
-    /// One buffer from the mic (audio thread).
-    func feed(_ buffer: AVAudioPCMBuffer) {
-        guard let ch = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
-        lock.lock()
-        if det == nil || det!.rate != buffer.format.sampleRate { det = SpeechOnset(rate: buffer.format.sampleRate) }
-        let fired = det!.feed(ch, count: Int(buffer.frameLength))
-        lock.unlock()
-        if fired { let f = onTalk; DispatchQueue.main.async { f() } }
-    }
+    mutating func end() { since = nil; pending = nil }
+    mutating func rearm(now: Double) { since = now; pending = nil }
 }
 
 extension BargeGate {
@@ -147,8 +132,9 @@ extension BargeGate {
         return { chunk, now, heard in
             if echo, talk.feed(chunk) { _ = gate.onset(now: now) }
             let h = gate.heard(heard, now: now)
-            if h == .take || h == .sleep { return true }
-            if gate.tick(now: now) == .take { return true }
+            if h == .take || h == .named || h == .sleep { return true }
+            let timed = gate.tick(now: now)
+            if timed == .take || timed == .named { return true }
             return clap.feed(chunk)
         }
     }
@@ -280,7 +266,37 @@ enum TriggerTest {
         }
         var bare = BargeGate()
         _ = bare.onset(now: 0)
-        check("the name alone over Hydra waits a moment for the sleep word, then is a take", bare.heard("Hydra", now: 0.5) == .none && bare.tick(now: 0.7) == .none && bare.tick(now: 0.86) == .take)
+        check("bare Hydra with a definite word boundary interrupts as soon as recognized", bare.heard("Hydra.", now: 0.5, generic: false) == .named)
+        check("a recognized name fires only once", bare.heard("Hydra, open Finder", now: 0.6, generic: false) == .none)
+        _ = bare.onset(now: 0)
+        check("a final on-device result does not need punctuation", bare.heard("Hydra", now: 0.5, generic: false, confirmed: true) == .named)
+        check("keep the follow-up attached to the name", WakeWord.interruption("Hydra, open Finder")?.rest == "open Finder")
+        check("keep the follow-up after a greeting", WakeWord.interruption("Uh, hey Hydra — open Finder.")?.rest == "open Finder.")
+        check("the bare name leaves an empty take waiting", WakeWord.interruption("Hydra.")?.rest == "")
+        check("Hydra still works with another idle wake phrase", WakeWord.setPhrase("Okay Computer") && WakeWord.interruption("Hydra")?.prefix == 1 && WakeWord.match("Hydra") == nil)
+        _ = WakeWord.setPhrase("Hey Hydra")
+        for text in ["Hmm.", "the", "Hydraulic", "Hydra’s plans", "It is Hydra.", "No thanks"] {
+            var checkGate = BargeGate()
+            _ = checkGate.onset(now: 0)
+            check("named-only hearing ignores " + text, checkGate.heard(text, now: 0.5, generic: false) == .none && checkGate.tick(now: 1) == .none)
+        }
+        var partialName = BargeGate()
+        _ = partialName.onset(now: 0)
+        check("a bare unpunctuated result settles promptly", partialName.heard("Hydra", now: 1, generic: false) == .none && partialName.tick(now: 1.36) == .named)
+        _ = partialName.onset(now: 0)
+        _ = partialName.heard("Hydra", now: 1, generic: false)
+        _ = partialName.heard("Hydraulic power", now: 1.2, generic: false)
+        check("a partial word that becomes hydraulic cannot interrupt", partialName.tick(now: 1.36) == .none)
+        _ = partialName.heard("Hydra", now: 1.5, generic: false)
+        partialName.end()
+        check("stop drops a pending name", partialName.tick(now: 2.5) == .none)
+        var playbackEcho = BargeGate()
+        _ = playbackEcho.onset(now: 0)
+        check("the player's name is suppressed even with generic barge enabled",
+              WakeWord.mentionsInterruptName("This is Hydra’s reply.") &&
+              playbackEcho.heard("Hydra.", now: 1, nameEcho: true) == .none)
+        _ = playbackEcho.heard("Hydra", now: 1.2, generic: false)
+        check("a new playback reference can invalidate a tentative name", playbackEcho.tick(now: 1.6, nameEcho: true) == .none)
         for (t, want) in [("wait", true), ("Stop.", true), ("hold on", true), ("Hey Hydra", true), ("I think", true), ("the", true), ("no", true), ("", false), ("Mm.", false)] {
             check("\"\(t)\" is \(want ? "" : "not ")enough to stop Hydra", BargeGate.enough(t) == want)
         }

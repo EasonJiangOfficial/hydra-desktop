@@ -39,6 +39,36 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
   v.onEnd();
   assert.deepEqual(out.at(-1), { kind: 'speech', id: r.id, end: true, chars: 3 }, 'a whole reply says how much it said');
 }
+{ // The native helper receives the echo text before audio, including a question and later segments.
+  const events = [];
+  const sp = createSpeaker({
+    emit: (event) => { if (event.pcm) events.push(['audio', event.id]); },
+    onSpokenText: (id, text) => events.push(['text', id, text]),
+    FishVoiceImpl: FakeVoice, account: async () => ({ ok: true, credit: 5 }), beatPhrases: [], bundled: () => null,
+  });
+  sp.setKey('k');
+  await tick();
+  const reply = sp.start();
+  assert.equal(sp.playbackId, reply.id);
+  reply.say('This is Hydra.');
+  const current = made.at(-1);
+  current.onAudio(new Uint8Array([1, 0]));
+  reply.progress('Can I open this?', 'ask');
+  reply.say('The next sentence.');
+  const later = made.at(-1);
+  assert.deepEqual(events, [
+    ['text', reply.id, 'This is Hydra.'], ['audio', reply.id],
+    ['text', reply.id, 'Can I open this?'], ['text', reply.id, 'The next sentence.'],
+  ]);
+  sp.stop();
+  assert.equal(sp.playbackId, null);
+  current.onAudio(new Uint8Array([2, 0]));
+  current.onEnd();
+  later.onAudio(new Uint8Array([2, 0]));
+  later.onEnd();
+  reply.say('Discarded line.');
+  assert.equal(events.length, 4, 'late segments cannot publish text or audio after stopping');
+}
 { // An ended guide turn can still have live synthesis. Its callbacks retain the original pairing and stop retires it.
   const { sp, out } = setup();
   sp.setKey('k'); await tick();

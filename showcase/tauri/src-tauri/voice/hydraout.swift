@@ -1,10 +1,9 @@
 // Hydra's own voice on this Mac (W5 voice contract sections 5 and 6).
 // - It plays here, through the same voice-processing audio engine as the barge-in mic (barge.swift), so echo
 //   cancellation has Hydra's voice as its reference and takes it out of what the mic hears. When that mic isn't
-//   running (barge-in off, no permission, asleep), an output-only engine plays it.
-// - Voice processing always turns other apps' audio down on macOS: there is no off, and .min (Ducking) is the least
-//   (audit 2026-11-26, 02 A4). So it runs only with "Interrupt by talking" on, which is off by default and says so
-//   (Voice.bargeDefault). Hydra never mutes the system output (nomute.swift).
+//   running (unsupported route, no permission, asleep), an output-only engine plays it.
+// - Voice processing can lower other apps' audio on macOS. For a named or generic interruption it uses .min
+//   (Ducking). Hydra never mutes the system output (nomute.swift).
 // - The orb's spectrum: 24 bands of 0...1 (Spectrum), Hydra's voice while it speaks and the mic while a take listens,
 //   sent at most 30 times a second (BandPacer).
 import Accelerate
@@ -66,7 +65,7 @@ struct BandPacer {
 }
 
 /// Voice processing ducks other audio the least the SDK allows (it can't be off on macOS); Hydra's own voice is in that
-/// engine (W5 contract 6). Only with interrupting on (off by default).
+/// engine (W5 contract 6).
 enum Ducking {
     @available(macOS 14, *)
     static var configuration: AVAudioVoiceProcessingOtherAudioDuckingConfiguration { .init(enableAdvancedDucking: false, duckingLevel: .min) }
@@ -126,6 +125,10 @@ final class HydraOut {
     private var host: AVAudioEngine?
     private var own: AVAudioEngine?
     private var current: String?
+    private var cutID: String?
+    var replyID: String? { current }
+    var audibleReference: Bool { busy && !onOwnEngine && !paused && volume > 0 }
+    func accepts(_ id: String) -> Bool { id != cutID }
     private var generation = 0
     private(set) var pending = 0
     private(set) var paused = false
@@ -172,6 +175,7 @@ final class HydraOut {
 
     /// One chunk of a reply (id): a new id drops the last reply's audio first.
     func play(id: String, pcm: Data, rate: Double) {
+        guard accepts(id) else { return }
         if id != current { stop(); current = id }
         if player == nil && !startOwn() { onFail("no output"); return }
         guard let p = player else { return }
@@ -200,6 +204,11 @@ final class HydraOut {
     func mark(id: String, mark: String) {
         guard id == current else { return }
         if let m = marks.add(mark) { onPlayed(id, m) }
+    }
+
+    func cutCurrent() {
+        if let current { cutID = current }
+        stop()
     }
 
     func stop() {
@@ -297,13 +306,21 @@ enum OutTest {
             check("voice processing doesn't use advanced ducking", c.enableAdvancedDucking.boolValue == false, &bad)
             check("voice processing ducks other audio the least it can", c.duckingLevel == .min, &bad)
         } else { print("ok ducking: before macOS 14 voice processing isn't used") }
-        // It ducks all the same, so it never starts unless interrupting is on, and that is off by default (02 A4).
+        // Without a named or generic interruption route the output uses no voice processing.
         check("interrupting by talking is off by default", Voice.bargeDefault == false, &bad)
-        check("interrupting off: a reply never opens the mic with voice processing",
+        check("without an interrupt route, a reply does not open the mic with voice processing",
               Voice.echoAtPlay(macOS14: true, busy: false, bargeWanted: false, bargeBroken: false, asleep: false, phase: "idle", test: false,
                                echoNow: false, micAllowed: true, echoFails: 0, echoAllowed: true) != nil, &bad)
-        check("interrupting off: the mic never wants voice processing while Hydra speaks",
+        check("without an interrupt route, an output-only reply does not change the mic",
               !Voice.echoWanted(barge: false, speaking: true, spokeAgo: 0, take: false, echoNow: false, ownEngineBusy: false), &bad)
+        check("native speech can open the echo reference with permission",
+              Voice.echoAtPlay(macOS14: true, busy: false, bargeWanted: true, bargeBroken: false, asleep: false, phase: "idle", test: false,
+                               echoNow: false, micAllowed: true, echoFails: 0, echoAllowed: true) == nil, &bad)
+        check("denied permission and sleeping both leave playback output-only",
+              [false, true].allSatisfy { asleep in
+                  Voice.echoAtPlay(macOS14: true, busy: false, bargeWanted: true, bargeBroken: false, asleep: asleep, phase: "idle", test: false,
+                                   echoNow: false, micAllowed: asleep, echoFails: 0, echoAllowed: true) != nil
+              }, &bad)
         return bad == 0 ? 0 : 1
     }
 }

@@ -548,6 +548,9 @@ const speech = createSpeaker({
   LocalVoiceImpl: HydraVoice, localStatus: systemStatus, keepWarmMs: 24 * 3600_000, fillers: FILLERS,
   beatStore: { read: (name) => readJson(path.join(BEAT_DIR, `${name}.json`)), write: (name, data) => writeJson(path.join(BEAT_DIR, `${name}.json`), data) },
   emit: (m) => ui(m),
+  onSpokenText: (id, text, guideEpoch) => {
+    if (!guideEpoch) nativeSpeech({ id, spokenText: text });
+  },
   log: (kind, data) => logLine(kind, data),
   // Once in a while, not on every reply: the text is there either way.
   onProblem: (what) => {
@@ -1050,6 +1053,8 @@ const userName = (() => {
 // ---------- tools ----------
 // The open request's voice, if replies are spoken: draw's beat lines are said on it, in order with the reply.
 let turnVoice = null;
+// A named interruption retires a turn's voice, without changing its model, tools or approvals.
+const namedInterruptedVoices = new WeakSet();
 // Every drawing goes to the owner's Notes page (notesync.mjs): queued in Data/notesync until Hydra has it. The overlay
 // marks its cards saved (ink_saved; note null: it will be once the Mac is online and paired).
 const noteSync = createNoteSync({
@@ -2100,7 +2105,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   }
   busy = true; quiet = false; autoTurn = null; rvTurn?.done(); rvTurn = viewGate.turn(); // RV
   contextChanged();
-  saidPending = true; clearTimeout(saidCap); stir();
+  saidPending = !retrying?.quietVoice; clearTimeout(saidCap); stir();
   holdWake(true);
   if (own) activity.asked(text);
   menu();
@@ -2113,7 +2118,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   let hatching = agentish;
   const hatchOff = () => { if (hatching) { hatching = false; ui({ kind: 'agents', e: { type: 'hatch_off' } }); } };
   // Voice: the socket opens now, while the model thinks; sentences are spoken as soon as each is ready.
-  const voice = VOICE_ON() && !news ? startSpeech(!!intro) : (speech.stop(), null);
+  const voice = VOICE_ON() && !news && !retrying?.quietVoice ? startSpeech(!!intro) : (speech.stop(), null);
+  const voiceInterrupted = () => retrying?.quietVoice === true || !!voice && namedInterruptedVoices.has(voice);
   turnVoice = voice;
   if (voice) heardTrack.start(voice.id);
   const spoken = voice && new SpeechText((t) => { heardTrack.line(t); voice.say(t); if (!answerSaid) { answerSaid = true; pendingNow(); } }, speech.localOpts?.());
@@ -2344,12 +2350,13 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     // An interrupt keeps the take too. "After every reply" is not required.
     // A reminder nudge, with "Listen after reminders" on: the same hands-free listen, for "snooze 10 minutes".
     const follow = !stalled && !controller.signal.aborted && autoListenOn() && keepListening({ reply: byVoice || interruptedAfter ? lastReply : '', interrupt: !!interruptedAfter });
-    const listen = follow || (listenAfter && snoozeListenOn() && !stalled && !controller.signal.aborted) ? { turn, speech: voice?.id ?? null } : null;
+    const listen = !voiceInterrupted() && (follow || (listenAfter && snoozeListenOn() && !stalled && !controller.signal.aborted))
+      ? { turn, speech: voice?.id ?? null } : null;
     autoTurn = listen ? turn : null;
     rated = !stalled && !controller.signal.aborted && !!turnWords && learn.ok + learn.bad > 0;
     const rate = rated && learningOn();
     if (ending.line && cutOff) { endLine = ending.line; logLine('turn_note', { turn, how }); }
-    ui({ kind: 'agent', e: ending.line && cutOff ? { type: 'error', message: ending.line, speech: (ending.spoken && sayAside(ending.line)) || (voice?.id ?? null) } : { type: 'done', speech: voice?.id ?? null, ...(listen ? { listen } : {}), ...(rate ? { rate } : {}) } });
+    ui({ kind: 'agent', e: ending.line && cutOff ? { type: 'error', message: ending.line, speech: (ending.spoken && !voiceInterrupted() && sayAside(ending.line)) || (voice?.id ?? null) } : { type: 'done', speech: voice?.id ?? null, ...(listen ? { listen } : {}), ...(rate ? { rate } : {}) } });
     logUsage({ ...use, ms: Date.now() - use.t });
     learnAfter = !config.lite && shouldLearn({ on: config.learnSkills !== false, okTools: learn.ok, errors: learn.bad, aborted: stalled || controller.signal.aborted, system: !turnWords, saved: learn.saved });
     logLine('request_done', { turn, ms: Date.now() - use.t, calls: use.calls, tools: use.tools, in: use.in, cacheRead: use.cacheRead, cacheWrite: use.cacheWrite, out: use.out });
@@ -2375,7 +2382,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         // request, what was added into it, any steps) are left out of the saved conversation (syncSession below).
         const msgs = agent?.getMessages?.() ?? [];
         const again = retryText({ messages: msgs, from: runStart(msgs, runTag, runFrom), text, unanswered: agent?.unanswered?.() ?? [] });
-        retryNext = { text: again, image, note, byVoice, listenAfter, news, info: { text: again, from: modelName(config.model), untilText: untilWords(lim.until), kind: lim.kind, count: retryCount + 1, fix, turnId: localMcpTurn?.receipt.turnId, windowSequence: localMcpTurn?.windowSequence } };
+        retryNext = { text: again, image, note, byVoice, listenAfter, news, info: { text: again, from: modelName(config.model), untilText: untilWords(lim.until), kind: lim.kind, count: retryCount + 1, quietVoice: voiceInterrupted(), fix, turnId: localMcpTurn?.receipt.turnId, windowSequence: localMcpTurn?.windowSequence } };
       }
     }
     // stopped: this ending isn't a finished task (a retry follows), so no 'done' chime. Every other end says why, on
@@ -2391,7 +2398,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       if (how === 'error') console.error('prompt failed', responseFailureDiagnostic(err) ?? err);
       logLine('turn_note', { turn: requestNo, how });
       let sid = voice?.id ?? null;
-      if (ending.spoken && !controller.signal.aborted) voice.say(msg); else if (ending.spoken) sid = sayAside(msg) || sid;
+      if (ending.spoken && !controller.signal.aborted) voice.say(msg); else if (ending.spoken && !voiceInterrupted()) sid = sayAside(msg) || sid;
       if (!controller.signal.aborted) voice?.end();
       ui({ kind: 'agent', e: { type: 'error', message: msg, speech: sid } });
     }
@@ -2410,7 +2417,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     rvTurn?.done(); rvTurn = null; // RV
     busy = false; turnVoice = null; turnImage = null; addOnTake = false;
     pendingVoice = null; pendingNow(); // the pending sound fades out with the turn
-    stir(); saidCap = setTimeout(() => { saidPending = false; stir(); }, 90_000);
+    stir(); if (!voiceInterrupted()) saidCap = setTimeout(() => { saidPending = false; stir(); }, 90_000);
     // A tool cut off by Stop never reports back: end its tag too, or the Sidekick kept showing it ("looking at
     // CapCut") on every later request, with their own tags queued behind it.
     for (const id of activity.stopped()) ui({ kind: 'agent', e: { type: 'tool_end', id, isError: true } });
@@ -3389,6 +3396,9 @@ function onVoice(m) {
     if (m.type === 'voice_take_started') return;
   }
   const take = voicePairing;
+  const namedListen = m.type === 'voice_state' && m.state === 'listening' && m.via === 'barge_name';
+  if (namedListen && (!take || takeID === null || take.namedInterrupted || power.asleep ||
+    take.pairingSignal.aborted || take.pairBinding !== notePairing() || take.voiceEpoch !== voiceTakeEpoch)) return;
   if (takeID !== null && takeID !== take?.takeID) {
     if (m.type === 'voice') discardVoiceArea(m.area);
     return;
@@ -3445,7 +3455,27 @@ function onVoice(m) {
   // Any take while Hydra works (the phrase, a clap, the talk keys, barge-in; C1): its words join the turn under way, never
   // a cancel. Hydra's voice holds while the owner talks and goes on after; a take that hears nothing leaves the turn as
   // it was. With nothing running, a take talks over the last reply: that stops its voice, and the next turn knows.
-  if (m.type === 'voice_state' && m.state === 'listening' && whileBusy({ busy }) === 'add_on') {
+  if (namedListen) {
+    take.namedInterrupted = true;
+    addOnTake = whileBusy({ busy }) === 'add_on';
+    takeVia = null;
+    cutTake = false;
+    // The helper already cut its local playback. If a newer turn started meanwhile, leave its voice alone.
+    if (typeof m.playback === 'string' && m.playback === speech.playbackId) {
+      autoTurn = null;
+      if (turnVoice) namedInterruptedVoices.add(turnVoice);
+      turnProgress?.stop();
+      pendingVoice = null;
+      noteInterrupted();
+      speech.stop();
+      saidPending = false;
+      clearTimeout(saidCap);
+      stir();
+      pendingNow();
+    }
+    logLine('trigger', { via: 'barge_name' });
+  }
+  else if (m.type === 'voice_state' && m.state === 'listening' && whileBusy({ busy }) === 'add_on') {
     addOnTake = true;
     const via = takeVia && Date.now() - takeVia.at < 3000 ? takeVia.via : '';
     // A double clap interrupts the speech even while a turn is open. A talk-over check still only holds it.
