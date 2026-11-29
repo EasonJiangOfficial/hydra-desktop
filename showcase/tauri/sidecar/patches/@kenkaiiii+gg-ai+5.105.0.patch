@@ -15,7 +15,7 @@ diff --git a/node_modules/@kenkaiiii/gg-ai/dist/index.js b/node_modules/@kenkaii
          ...requestId != null ? { requestId } : {},
          ...code === "server_error" ? { statusCode: 500 } : {}
        });
-+      throw ctx.responseFailure?.(failure, nested ?? event, code) ?? failure;
++      throw ctx.responseFailure?.(failure, nested ?? event, code, event) ?? failure;
      }
      if (type === "response.failed") {
        const nested = event.error ?? event.response?.error;
@@ -27,7 +27,7 @@ diff --git a/node_modules/@kenkaiiii/gg-ai/dist/index.js b/node_modules/@kenkaii
 +      const failure = (nested ? ctx.errorChunk?.(nested, requestId) : null) ?? new ProviderError(ctx.provider, message, {
          ...requestId != null ? { requestId } : {}
        });
-+      throw ctx.responseFailure?.(failure, nested) ?? failure;
++      throw ctx.responseFailure?.(failure, nested, void 0, event) ?? failure;
      }
      if (type === "response.output_text.delta") {
        const delta = event.delta;
@@ -59,39 +59,67 @@ diff --git a/node_modules/@kenkaiiii/gg-ai/dist/index.js b/node_modules/@kenkaii
        }
      }
    } else {
-@@ -3792,6 +3786,41 @@
+@@ -3792,6 +3786,69 @@
  }
  function isChatGPTPlanRoute(options) {
    return Boolean(options.accountId);
 +}
 +// Keep HTTP status and the allowlisted streaming reason distinct. Neither error messages nor
 +// request IDs belong in the retry metadata surfaced by the agent.
-+function openAIResponseFailure(error, details, source, status, retryAfterMs, fallbackCode) {
++function openAIResponseFailure(error, details, source, status, retryAfterMs, fallbackCode, event) {
 +  const codes = [details?.code, details?.type, fallbackCode];
 +  let reason = null;
 +  const terminalCode = codes.find((code) => ["insufficient_quota", "billing_hard_limit_reached", "usage_limit_reached", "subscription_sharing_usage_limit_exceeded", "subscription_sharing_usage_unavailable", "subscription_sharing_user_not_eligible", "subscription_sharing_invalid_user", "invalid_api_key", "authentication_error", "invalid_request_error", "model_not_found", "context_length_exceeded", "incomplete_tool_call"].includes(code));
++  const capacity = codes.includes("server_is_overloaded") && (source === "stream" || status === 503);
++  const throttlingCode = codes.find((code) => ["slow_down", "rate_limit_exceeded", "rate_limit_error", "too_many_requests"].includes(code));
++  const throttling = throttlingCode && (source === "stream" || status === 429 || status === 503);
++  const safeCode = terminalCode ?? (capacity ? "server_is_overloaded" : throttling && throttlingCode === "slow_down" ? "slow_down" : void 0);
 +  if (terminalCode) {
 +    // A quota, billing, auth, model or request error needs an explicit user action.
++  } else if (capacity) {
++    // For an SSE capacity error, only advice attached to the error authorizes a retry.
++    if (source === "stream") retryAfterMs = openAIInferenceRetryAfterMs(event);
++    if (retryAfterMs !== void 0) reason = "overloaded";
++  } else if (throttling) {
++    if (source === "stream") retryAfterMs = openAIInferenceRetryAfterMs(event);
++    if (throttlingCode === "slow_down" || throttlingCode === "rate_limit_exceeded") {
++      retryAfterMs ??= openAIThrottleMessageMs(details?.message ?? event?.message);
++    }
++    reason = "rate_limit";
 +  } else if (source === "http") {
 +    if (status === 429) reason = "rate_limit";
 +    else if (status === 529) reason = "overloaded";
 +    else if ([500, 502, 503, 504, 507, 520, 521, 522, 523, 524].includes(status)) reason = "provider_error";
 +  } else if (codes.some((code) => ["engine_overloaded", "overloaded_error", "server_overloaded"].includes(code))) {
 +    reason = "overloaded";
-+  } else if (codes.some((code) => ["rate_limit_exceeded", "rate_limit_error", "too_many_requests"].includes(code))) {
-+    reason = "rate_limit";
 +  } else if (codes.some((code) => ["server_error", "internal_server_error", "service_unavailable", "response_eof"].includes(code))) {
 +    reason = "provider_error";
 +  }
-+  const category = terminalCode ?? reason;
++  const category = safeCode ?? reason;
 +  const safe = new ProviderError("openai", `OpenAI Responses ${source} ${status}${category ? ` (${category})` : ""}`, {
 +    statusCode: error.statusCode
 +  });
 +  safe.openAIResponsesFailure = { source, status, reason,
-+    ...(terminalCode ? { code: terminalCode } : {}),
++    ...(safeCode ? { code: safeCode } : {}),
 +    ...(retryAfterMs === void 0 ? {} : { retryAfterMs })
 +  };
 +  return safe;
++}
++function openAIInferenceRetryAfterMs(event) {
++  if (event?.type === "error") return openAIErrorRetryAfterMs(event.error?.headers) ?? openAIErrorRetryAfterMs(event.headers);
++  // response.failed describes the failed inference under response.error.
++  return openAIErrorRetryAfterMs(event?.response?.error?.headers);
++}
++function openAIErrorRetryAfterMs(headers) {
++  if (!headers || typeof headers !== "object") return void 0;
++  const advice = Object.entries(headers).find(([name]) => name.toLowerCase() === "retry-after")?.[1];
++  if (typeof advice === "string") return openAIRetryAfterMs(advice.trim());
++  if (Number.isFinite(advice) && advice >= 0) return Math.min(advice * 1e3, 3e4);
++}
++function openAIThrottleMessageMs(message) {
++  if (typeof message !== "string" || message.length > 4096) return void 0;
++  const advice = /^(?:(?:Rate limit exceeded[.!]|Rate limit reached for [^\r\n]{1,768}?[.!])[ \t]+)?(?:Please )?try again in[ \t]+(\d+(?:\.\d+)?)[ \t]*(ms|seconds?|s)(?=[.!](?:[ \t\r\n]|$)|$)/i.exec(message.trim());
++  if (advice) return Math.min(Number(advice[1]) * (advice[2].toLowerCase() === "ms" ? 1 : 1e3), 3e4);
 +}
 +function openAIRetryAfterMs(header) {
 +  if (!header) return void 0;
@@ -101,7 +129,7 @@ diff --git a/node_modules/@kenkaiiii/gg-ai/dist/index.js b/node_modules/@kenkaii
  }
  function toResponsesToolChoice(choice, tools) {
    const resolved = choice ?? "auto";
-@@ -3888,12 +3917,13 @@
+@@ -3888,12 +3945,13 @@
      body: json,
      signal: options.signal
    });
@@ -116,7 +144,7 @@ diff --git a/node_modules/@kenkaiiii/gg-ai/dist/index.js b/node_modules/@kenkaii
        (msg) => msg.role === "assistant" && Array.isArray(msg.content) && msg.content.some((part) => part.type === "raw" && isEncryptedReasoning(part.data))
      )) {
        providerDiag("openai_responses_retry_without_encrypted_reasoning", {
-@@ -3917,17 +3947,18 @@
+@@ -3917,17 +3975,18 @@
          message,
          options.model
        );
@@ -137,17 +165,17 @@ diff --git a/node_modules/@kenkaiiii/gg-ai/dist/index.js b/node_modules/@kenkaii
    }
    if (!response.body) {
      throw new ProviderError("openai", "No response body from OpenAI");
-@@ -3937,7 +3968,8 @@
+@@ -3937,7 +3996,8 @@
      label: "OpenAI",
      diagPrefix: "openai_responses",
      thinking: !!options.thinking,
 -    errorChunk: (errorObj, requestId) => plan ? chatGPTPlanError(errorObj, void 0, requestId, void 0, options.model) : null
 +    errorChunk: (errorObj, requestId) => plan ? chatGPTPlanError(errorObj, void 0, requestId, void 0, options.model) : null,
-+    responseFailure: (error, details, code) => openAIResponseFailure(error, details, "stream", response.status, retryAfterMs, code)
++    responseFailure: (error, details, code, event) => openAIResponseFailure(error, details, "stream", response.status, retryAfterMs, code, event)
    });
  }
  async function* parseSSE(body) {
-@@ -5355,7 +5387,7 @@
+@@ -5355,7 +5415,7 @@
  });
  providerRegistry.register("openai", {
    stream: (options) => {
@@ -156,7 +184,7 @@ diff --git a/node_modules/@kenkaiiii/gg-ai/dist/index.js b/node_modules/@kenkaii
        return streamOpenAIResponses(options);
      }
      return streamOpenAI(options);
-@@ -5517,6 +5549,9 @@
+@@ -5517,6 +5577,9 @@
      }
    )
  });
@@ -166,7 +194,7 @@ diff --git a/node_modules/@kenkaiiii/gg-ai/dist/index.js b/node_modules/@kenkaii
  function isOpenAIHost(baseUrl) {
    if (!baseUrl) return true;
    try {
-@@ -6315,6 +6350,7 @@
+@@ -6315,6 +6378,7 @@
    formatErrorForDisplay,
    hasLoneSurrogate,
    isHardBillingMessage,
@@ -199,7 +227,7 @@ diff --git a/node_modules/@kenkaiiii/gg-ai/dist/index.cjs b/node_modules/@kenkai
          ...requestId != null ? { requestId } : {},
          ...code === "server_error" ? { statusCode: 500 } : {}
        });
-+      throw ctx.responseFailure?.(failure, nested ?? event, code) ?? failure;
++      throw ctx.responseFailure?.(failure, nested ?? event, code, event) ?? failure;
      }
      if (type === "response.failed") {
        const nested = event.error ?? event.response?.error;
@@ -211,7 +239,7 @@ diff --git a/node_modules/@kenkaiiii/gg-ai/dist/index.cjs b/node_modules/@kenkai
 +      const failure = (nested ? ctx.errorChunk?.(nested, requestId) : null) ?? new ProviderError(ctx.provider, message, {
          ...requestId != null ? { requestId } : {}
        });
-+      throw ctx.responseFailure?.(failure, nested) ?? failure;
++      throw ctx.responseFailure?.(failure, nested, void 0, event) ?? failure;
      }
      if (type === "response.output_text.delta") {
        const delta = event.delta;
@@ -243,39 +271,67 @@ diff --git a/node_modules/@kenkaiiii/gg-ai/dist/index.cjs b/node_modules/@kenkai
        }
      }
    } else {
-@@ -3882,6 +3877,41 @@
+@@ -3882,6 +3877,69 @@
  }
  function isChatGPTPlanRoute(options) {
    return Boolean(options.accountId);
 +}
 +// Keep HTTP status and the allowlisted streaming reason distinct. Neither error messages nor
 +// request IDs belong in the retry metadata surfaced by the agent.
-+function openAIResponseFailure(error, details, source, status, retryAfterMs, fallbackCode) {
++function openAIResponseFailure(error, details, source, status, retryAfterMs, fallbackCode, event) {
 +  const codes = [details?.code, details?.type, fallbackCode];
 +  let reason = null;
 +  const terminalCode = codes.find((code) => ["insufficient_quota", "billing_hard_limit_reached", "usage_limit_reached", "subscription_sharing_usage_limit_exceeded", "subscription_sharing_usage_unavailable", "subscription_sharing_user_not_eligible", "subscription_sharing_invalid_user", "invalid_api_key", "authentication_error", "invalid_request_error", "model_not_found", "context_length_exceeded", "incomplete_tool_call"].includes(code));
++  const capacity = codes.includes("server_is_overloaded") && (source === "stream" || status === 503);
++  const throttlingCode = codes.find((code) => ["slow_down", "rate_limit_exceeded", "rate_limit_error", "too_many_requests"].includes(code));
++  const throttling = throttlingCode && (source === "stream" || status === 429 || status === 503);
++  const safeCode = terminalCode ?? (capacity ? "server_is_overloaded" : throttling && throttlingCode === "slow_down" ? "slow_down" : void 0);
 +  if (terminalCode) {
 +    // A quota, billing, auth, model or request error needs an explicit user action.
++  } else if (capacity) {
++    // For an SSE capacity error, only advice attached to the error authorizes a retry.
++    if (source === "stream") retryAfterMs = openAIInferenceRetryAfterMs(event);
++    if (retryAfterMs !== void 0) reason = "overloaded";
++  } else if (throttling) {
++    if (source === "stream") retryAfterMs = openAIInferenceRetryAfterMs(event);
++    if (throttlingCode === "slow_down" || throttlingCode === "rate_limit_exceeded") {
++      retryAfterMs ??= openAIThrottleMessageMs(details?.message ?? event?.message);
++    }
++    reason = "rate_limit";
 +  } else if (source === "http") {
 +    if (status === 429) reason = "rate_limit";
 +    else if (status === 529) reason = "overloaded";
 +    else if ([500, 502, 503, 504, 507, 520, 521, 522, 523, 524].includes(status)) reason = "provider_error";
 +  } else if (codes.some((code) => ["engine_overloaded", "overloaded_error", "server_overloaded"].includes(code))) {
 +    reason = "overloaded";
-+  } else if (codes.some((code) => ["rate_limit_exceeded", "rate_limit_error", "too_many_requests"].includes(code))) {
-+    reason = "rate_limit";
 +  } else if (codes.some((code) => ["server_error", "internal_server_error", "service_unavailable", "response_eof"].includes(code))) {
 +    reason = "provider_error";
 +  }
-+  const category = terminalCode ?? reason;
++  const category = safeCode ?? reason;
 +  const safe = new ProviderError("openai", `OpenAI Responses ${source} ${status}${category ? ` (${category})` : ""}`, {
 +    statusCode: error.statusCode
 +  });
 +  safe.openAIResponsesFailure = { source, status, reason,
-+    ...(terminalCode ? { code: terminalCode } : {}),
++    ...(safeCode ? { code: safeCode } : {}),
 +    ...(retryAfterMs === void 0 ? {} : { retryAfterMs })
 +  };
 +  return safe;
++}
++function openAIInferenceRetryAfterMs(event) {
++  if (event?.type === "error") return openAIErrorRetryAfterMs(event.error?.headers) ?? openAIErrorRetryAfterMs(event.headers);
++  // response.failed describes the failed inference under response.error.
++  return openAIErrorRetryAfterMs(event?.response?.error?.headers);
++}
++function openAIErrorRetryAfterMs(headers) {
++  if (!headers || typeof headers !== "object") return void 0;
++  const advice = Object.entries(headers).find(([name]) => name.toLowerCase() === "retry-after")?.[1];
++  if (typeof advice === "string") return openAIRetryAfterMs(advice.trim());
++  if (Number.isFinite(advice) && advice >= 0) return Math.min(advice * 1e3, 3e4);
++}
++function openAIThrottleMessageMs(message) {
++  if (typeof message !== "string" || message.length > 4096) return void 0;
++  const advice = /^(?:(?:Rate limit exceeded[.!]|Rate limit reached for [^\r\n]{1,768}?[.!])[ \t]+)?(?:Please )?try again in[ \t]+(\d+(?:\.\d+)?)[ \t]*(ms|seconds?|s)(?=[.!](?:[ \t\r\n]|$)|$)/i.exec(message.trim());
++  if (advice) return Math.min(Number(advice[1]) * (advice[2].toLowerCase() === "ms" ? 1 : 1e3), 3e4);
 +}
 +function openAIRetryAfterMs(header) {
 +  if (!header) return void 0;
@@ -285,7 +341,7 @@ diff --git a/node_modules/@kenkaiiii/gg-ai/dist/index.cjs b/node_modules/@kenkai
  }
  function toResponsesToolChoice(choice, tools) {
    const resolved = choice ?? "auto";
-@@ -3978,12 +4008,13 @@
+@@ -3978,12 +4036,13 @@
      body: json,
      signal: options.signal
    });
@@ -300,7 +356,7 @@ diff --git a/node_modules/@kenkaiiii/gg-ai/dist/index.cjs b/node_modules/@kenkai
        (msg) => msg.role === "assistant" && Array.isArray(msg.content) && msg.content.some((part) => part.type === "raw" && isEncryptedReasoning(part.data))
      )) {
        providerDiag("openai_responses_retry_without_encrypted_reasoning", {
-@@ -4007,17 +4038,18 @@
+@@ -4007,17 +4066,18 @@
          message,
          options.model
        );
@@ -321,17 +377,17 @@ diff --git a/node_modules/@kenkaiiii/gg-ai/dist/index.cjs b/node_modules/@kenkai
    }
    if (!response.body) {
      throw new ProviderError("openai", "No response body from OpenAI");
-@@ -4027,7 +4059,8 @@
+@@ -4027,7 +4087,8 @@
      label: "OpenAI",
      diagPrefix: "openai_responses",
      thinking: !!options.thinking,
 -    errorChunk: (errorObj, requestId) => plan ? chatGPTPlanError(errorObj, void 0, requestId, void 0, options.model) : null
 +    errorChunk: (errorObj, requestId) => plan ? chatGPTPlanError(errorObj, void 0, requestId, void 0, options.model) : null,
-+    responseFailure: (error, details, code) => openAIResponseFailure(error, details, "stream", response.status, retryAfterMs, code)
++    responseFailure: (error, details, code, event) => openAIResponseFailure(error, details, "stream", response.status, retryAfterMs, code, event)
    });
  }
  async function* parseSSE(body) {
-@@ -5445,7 +5478,7 @@
+@@ -5445,7 +5506,7 @@
  });
  providerRegistry.register("openai", {
    stream: (options) => {
@@ -340,7 +396,7 @@ diff --git a/node_modules/@kenkaiiii/gg-ai/dist/index.cjs b/node_modules/@kenkai
        return streamOpenAIResponses(options);
      }
      return streamOpenAI(options);
-@@ -5607,6 +5640,9 @@
+@@ -5607,6 +5668,9 @@
      }
    )
  });

@@ -16,8 +16,8 @@ const jsonFailure = (status, message, code, retryAfter) => (reply) => {
   reply.end(JSON.stringify({ error: { message, code, request_id: 'synthetic-private-id' } }));
 };
 
-const sse = (events) => (reply) => {
-  reply.writeHead(200, { 'content-type': 'text/event-stream' });
+const sse = (events, headers = {}) => (reply) => {
+  reply.writeHead(200, { 'content-type': 'text/event-stream', ...headers });
   reply.end(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''));
 };
 
@@ -256,6 +256,131 @@ for (const [type, code, reason] of [
     assert.equal(requests.length, 1);
   }));
 }
+
+const upstreamError = (type, error) => type === 'error' ? { type, error } : { type, response: { error } };
+
+for (const type of ['error', 'response.failed']) {
+  test(`ChatGPT plan ${type} retries advised capacity and recovers`, () => withResponses([sse([
+    upstreamError(type, { type: 'service_unavailable_error', code: 'server_is_overloaded', headers: { 'Retry-After': '0' }, message: 'Synthetic private capacity detail' }),
+  ]), succeeded], async ({ baseUrl, requests }) => {
+    const { attempts, done, visible } = run(baseUrl, { cancelOnRetry: false });
+    await done;
+    assert.deepEqual(visible, ['Synthetic reply.']);
+    assert.equal(requests.length, 2);
+    assert.deepEqual(attempts.map(({ reason, responseFailure }) => ({ reason, responseFailure })), [
+      { reason: 'overloaded', responseFailure: { source: 'stream', status: 200, retryAfterMs: 0 } },
+    ]);
+  }));
+
+  test(`ChatGPT plan ${type} surfaces unadvised capacity without replay or private details`, () => withResponses([sse([
+    upstreamError(type, { type: 'service_unavailable_error', code: 'server_is_overloaded', headers: { 'Retry-After': 'malformed' }, message: 'Synthetic private capacity detail', request_id: 'synthetic-private-id' }),
+  ], { 'retry-after': '1' }), succeeded], async ({ baseUrl, requests }) => {
+    const { attempts, done } = run(baseUrl);
+    await assert.rejects(done, (error) => {
+      const display = explain('reply', error, { who: 'OpenAI' });
+      assert.equal(display.code, 'E27');
+      assert.deepEqual(responseFailureFields(error.openAIResponsesFailure), { source: 'stream', status: 200, code: 'server_is_overloaded' });
+      assert.doesNotMatch(`${error.stack} ${display.raw}`, /Synthetic private capacity detail|synthetic-private-id/);
+      return true;
+    });
+    assert.deepEqual(attempts, []);
+    assert.equal(requests.length, 1);
+  }));
+}
+
+test('ChatGPT plan slow_down is a rate limit and Stop prevents re-dispatch', () => withResponses([sse([
+  upstreamError('response.failed', { code: 'slow_down', headers: { 'Retry-After': '7' }, message: 'Synthetic private rate limit detail' }),
+]), succeeded], async ({ baseUrl, requests }) => {
+  const { attempts, done } = run(baseUrl);
+  await done;
+  assert.equal(requests.length, 1);
+  assert.deepEqual(attempts.map(({ reason, delayMs, responseFailure }) => ({ reason, delayMs, responseFailure })), [
+    { reason: 'rate_limit', delayMs: 7_000, responseFailure: { source: 'stream', status: 200, retryAfterMs: 7_000 } },
+  ]);
+}));
+
+test('ChatGPT plan capacity uses event advice when the inner header is invalid', () => withResponses([sse([{
+  ...upstreamError('error', { code: 'server_is_overloaded', headers: { 'Retry-After': 'invalid' }, message: 'Synthetic private capacity detail' }),
+  headers: { 'rEtRy-AfTeR': 7 },
+}], { 'retry-after': '40' }), succeeded], async ({ baseUrl, requests }) => {
+  const { attempts, done } = run(baseUrl);
+  await done;
+  assert.equal(requests.length, 1);
+  assert.deepEqual(attempts.map(({ reason, delayMs }) => [reason, delayMs]), [['overloaded', 7_000]]);
+}));
+
+test('ChatGPT plan response.failed ignores event-level and HTTP capacity advice', () => withResponses([sse([{
+  ...upstreamError('response.failed', { code: 'server_is_overloaded', headers: { 'Retry-After': 'invalid' }, message: 'Synthetic private capacity detail' }),
+  headers: { 'Retry-After': '7' },
+}], { 'retry-after': '8' }), succeeded], async ({ baseUrl, requests }) => {
+  const { attempts, done } = run(baseUrl);
+  await assert.rejects(done, (error) => {
+    assert.deepEqual(responseFailureFields(error.openAIResponsesFailure), { source: 'stream', status: 200, code: 'server_is_overloaded' });
+    return true;
+  });
+  assert.deepEqual(attempts, []);
+  assert.equal(requests.length, 1);
+}));
+
+const detailedThrottle = (seconds) => `Rate limit reached for gpt-6.2-sol in organization synthetic-fixture on tokens per min (TPM): Limit 30000, Used 22999, Requested 12528. Please try again in ${seconds}s.\nVisit https://platform.openai.com/account/rate-limits to learn more.`;
+
+test('ChatGPT plan rate_limit_exceeded honors the precise clause in a full provider message', () => withResponses([sse([
+  upstreamError('response.failed', { code: 'rate_limit_exceeded', message: detailedThrottle('11.054') }),
+]), succeeded], async ({ baseUrl, requests }) => {
+  const { attempts, done } = run(baseUrl);
+  await done;
+  assert.equal(requests.length, 1);
+  assert.deepEqual(attempts.map(({ reason, delayMs, responseFailure }) => [reason, delayMs, responseFailure.retryAfterMs]), [['rate_limit', 11_054, 11_054]]);
+  assert.doesNotMatch(JSON.stringify(attempts), /synthetic-fixture|Requested 12528/);
+}));
+
+test('ChatGPT plan rate_limit_exceeded never retries before over-budget advice in a full message', () => withResponses([sse([
+  upstreamError('response.failed', { code: 'rate_limit_exceeded', message: detailedThrottle('45.000') }),
+]), succeeded], async ({ baseUrl, requests }) => {
+  const { attempts, done } = run(baseUrl);
+  await assert.rejects(done, (error) => {
+    assert.equal(responseFailureFields(error.openAIResponsesFailure).retryAfterMs, 30_000);
+    assert.doesNotMatch(error.stack, /synthetic-fixture|Requested 12528/);
+    return true;
+  });
+  assert.deepEqual(attempts, []);
+  assert.equal(requests.length, 1);
+}));
+
+test('ChatGPT plan slow_down respects bounded precise advice and suppresses provider text', () => withResponses([sse([
+  upstreamError('response.failed', { code: 'slow_down', message: 'Please try again in 45.000s.' }),
+]), succeeded], async ({ baseUrl, requests }) => {
+  const { attempts, done } = run(baseUrl);
+  await assert.rejects(done, (error) => {
+    const { code, text, raw } = explain('reply', error, { who: 'OpenAI' });
+    assert.equal(code, 'E27');
+    assert.equal(text, 'OpenAI is having trouble right now. Try again soon.');
+    assert.deepEqual(responseFailureFields(error.openAIResponsesFailure), { source: 'stream', status: 200, code: 'slow_down', retryAfterMs: 30_000 });
+    assert.doesNotMatch(`${error.stack} ${raw}`, /Please try again in 45\.000s/);
+    return true;
+  });
+  assert.deepEqual(attempts, []);
+  assert.equal(requests.length, 1);
+}));
+
+test('ChatGPT plan slow_down trusts the inner numeric header before event, transport and message advice', () => withResponses([sse([{
+  ...upstreamError('error', { code: 'slow_down', headers: { 'Retry-After': 7 }, message: 'Please try again in 45.000s.' }),
+  headers: { 'Retry-After': '8' },
+}], { 'retry-after': '9' }), succeeded], async ({ baseUrl, requests }) => {
+  const { attempts, done } = run(baseUrl);
+  await done;
+  assert.equal(requests.length, 1);
+  assert.deepEqual(attempts.map(({ reason, delayMs }) => [reason, delayMs]), [['rate_limit', 7_000]]);
+}));
+
+test('ChatGPT plan slow_down ignores unrelated words around retry advice', () => withResponses([sse([
+  upstreamError('error', { code: 'slow_down', message: 'Synthetic private text. Please try again in 45.000s.' }),
+])], async ({ baseUrl, requests }) => {
+  const { attempts, done } = run(baseUrl);
+  await done;
+  assert.equal(requests.length, 1);
+  assert.deepEqual(attempts.map(({ reason, delayMs }) => [reason, delayMs]), [['rate_limit', 2_000]]);
+}));
 
 test('Responses leaves a tool that completed before an overload alone', () => {
   const item = { id: 'fc_fixture', type: 'function_call', call_id: 'call_fixture', name: 'apply_fixture', arguments: '{}' };
