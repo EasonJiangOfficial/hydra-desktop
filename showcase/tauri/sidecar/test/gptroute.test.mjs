@@ -1450,6 +1450,7 @@ test('a terminal SDK error closes the relay without a success event', async () =
   assert.match(events.at(-1).message, /Fixture model error/);
   assert.equal(toolsOf(events).at(-1)?.[1], 'done', 'the retry indicator closes on an error');
   assert.equal(f.runs[0].finished, true);
+  assert.equal(f.lifecycle.filter(([event]) => event === 'turnEnded').length, 1, 'the relay note is retired once on error');
 });
 
 test('a terminal SDK error ends spoken progress and reports the failure', async () => {
