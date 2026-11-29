@@ -50,13 +50,13 @@ const AREAS = {
       ['E2E', /(?:free_tier|FreeTier)\S*(?:per_?day|PerDay)|(?:per_?day|PerDay)\S*(?:free_tier|FreeTier)/i, (c) => `${c.who}'s free daily limit is used up. Pick another model.`, false, 'model'],
       ['E2F', /^(?![^]*insufficient_quota)[^]*check your plan and billing details/i, (c) => `${c.who}'s per-minute limit is hit. Try again in a minute.`],
       ['E23', /insufficient_quota|credit balance|billing|payment required|\b402\b/i, () => 'This account is out of credit. Top up or switch model.', false, 'model'],
-      ['E24', /usage.?limit|quota|rate.?limit|\b429\b|too many requests/i, () => "I've hit this model's usage limit. Pick another model.", false, 'model'],
+      ['E24', (err, summary) => !temporaryResponseLimit(err) && /usage.?limit|quota|rate.?limit|\b429\b|too many requests/i.test(summary), () => "I've hit this model's usage limit. Pick another model.", false, 'model'],
       ['E25', /context.{0,20}(?:length|window)|prompt is too long|too many tokens|maximum context|exceeds the available context/i, () => 'This chat got too long. Start a new one.'],
       ['E26', /model_not_found|model.{0,40}(?:not found|does not exist|not available|not supported)/i, () => "That model isn't available. Pick another one.", false, 'model'],
       // A model on this computer (Ollama, LM Studio) that didn't load or ran out of memory (#107). Before E28: Ollama's
       // "timed out waiting for llama runner to start" isn't the internet.
       ['E2A', /failed to load model|error loading model|model (?:is )?unloaded|no models? (?:are )?loaded|llama runner|requires more system memory|out of (?:video |device )?memory|insufficient memory/i, () => "The model didn't load. Check its app or pick a smaller one.", false, 'model'],
-      ['E27', /overloaded|\b5(?:0[0234]|29)\b|service unavailable|bad gateway|internal server error/i, (c) => `${c.who} is having trouble right now. Try again soon.`],
+      ['E27', (err, summary) => temporaryResponseLimit(err) || /overloaded|\b5(?:0[0234]|29)\b|service unavailable|bad gateway|internal server error/i.test(summary), (c) => `${c.who} is having trouble right now. Try again soon.`],
       ['E28', NET, (c) => `Can't reach ${c.who}. Check your internet.`],
       // The provider's own filter cut the answer off (Anthropic: "Output blocked by content filtering policy").
       ['E29', /content.?filter|content (?:management )?policy|blocked by .{0,30}(?:filter|policy)/i, (c) => `${c.who}'s filter stopped that answer. Ask another way.`],
@@ -153,6 +153,8 @@ export function openAIResponseSummary(err) {
   const reason = RESPONSE_CODES.get(failure.code) ?? RESPONSE_WIRE_CODES.get(failure.code) ?? RESPONSE_REASONS.get(failure.reason);
   return { ...(status === undefined ? {} : { status }), ...(reason ? { reason } : {}), ...(retryAfterMs === undefined ? {} : { retryAfter: retryAfterMs / 1000 }) };
 }
+
+function temporaryResponseLimit(err) { return openAIResponseSummary(err)?.reason === 'rate_limit'; }
 
 /** The error detail permitted in console and side-call logs. This never serializes the SDK error. */
 export function responseFailureDiagnostic(err) {

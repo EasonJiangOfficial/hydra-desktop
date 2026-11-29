@@ -299,6 +299,51 @@ test('ChatGPT plan slow_down is a rate limit and Stop prevents re-dispatch', () 
   ]);
 }));
 
+test('ChatGPT plan capacity uses event advice when the inner header is invalid', () => withResponses([sse([{
+  ...upstreamError('response.failed', { code: 'server_is_overloaded', headers: { 'Retry-After': 'invalid' }, message: 'Synthetic private capacity detail' }),
+  headers: { 'rEtRy-AfTeR': 7 },
+}], { 'retry-after': '40' }), succeeded], async ({ baseUrl, requests }) => {
+  const { attempts, done } = run(baseUrl);
+  await done;
+  assert.equal(requests.length, 1);
+  assert.deepEqual(attempts.map(({ reason, delayMs }) => [reason, delayMs]), [['overloaded', 7_000]]);
+}));
+
+test('ChatGPT plan slow_down respects bounded precise advice and suppresses provider text', () => withResponses([sse([
+  upstreamError('response.failed', { code: 'slow_down', message: 'Please try again in 45.000s.' }),
+]), succeeded], async ({ baseUrl, requests }) => {
+  const { attempts, done } = run(baseUrl);
+  await assert.rejects(done, (error) => {
+    const { code, text, raw } = explain('reply', error, { who: 'OpenAI' });
+    assert.equal(code, 'E27');
+    assert.equal(text, 'OpenAI is having trouble right now. Try again soon.');
+    assert.deepEqual(responseFailureFields(error.openAIResponsesFailure), { source: 'stream', status: 200, code: 'slow_down', retryAfterMs: 30_000 });
+    assert.doesNotMatch(`${error.stack} ${raw}`, /Please try again in 45\.000s/);
+    return true;
+  });
+  assert.deepEqual(attempts, []);
+  assert.equal(requests.length, 1);
+}));
+
+test('ChatGPT plan slow_down trusts the inner numeric header before event, transport and message advice', () => withResponses([sse([{
+  ...upstreamError('error', { code: 'slow_down', headers: { 'Retry-After': 7 }, message: 'Please try again in 45.000s.' }),
+  headers: { 'Retry-After': '8' },
+}], { 'retry-after': '9' }), succeeded], async ({ baseUrl, requests }) => {
+  const { attempts, done } = run(baseUrl);
+  await done;
+  assert.equal(requests.length, 1);
+  assert.deepEqual(attempts.map(({ reason, delayMs }) => [reason, delayMs]), [['rate_limit', 7_000]]);
+}));
+
+test('ChatGPT plan slow_down ignores unrelated words around retry advice', () => withResponses([sse([
+  upstreamError('error', { code: 'slow_down', message: 'Synthetic private text. Please try again in 45.000s.' }),
+])], async ({ baseUrl, requests }) => {
+  const { attempts, done } = run(baseUrl);
+  await done;
+  assert.equal(requests.length, 1);
+  assert.deepEqual(attempts.map(({ reason, delayMs }) => [reason, delayMs]), [['rate_limit', 2_000]]);
+}));
+
 test('Responses leaves a tool that completed before an overload alone', () => {
   const item = { id: 'fc_fixture', type: 'function_call', call_id: 'call_fixture', name: 'apply_fixture', arguments: '{}' };
   const first = sse([{ type: 'response.output_item.added', output_index: 0, item }, { type: 'response.output_item.done', output_index: 0, item }, completed([item])]);
