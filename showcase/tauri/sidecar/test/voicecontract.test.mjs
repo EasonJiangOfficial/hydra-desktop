@@ -31,7 +31,9 @@ const res = (status, body) => ({ status, ok: status >= 200 && status < 300, head
   const start = host.indexOf('  function onVoice(m) {');
   const source = host.slice(start, host.indexOf('\n  }\n', start) + 4);
   let closed = 0;
-  const clear = new Function('heard', 'getAgent', 'notchOn', 'N', 'responding', 'ask', 'setTimeout', `
+  const orbVoice = [];
+  const Roamie = { hydra: { voiceEvent: (event) => orbVoice.push(event) } };
+  const clear = new Function('heard', 'getAgent', 'notchOn', 'N', 'responding', 'ask', 'setTimeout', 'Roamie', `
     let hearing2 = true, hearing = true, heardText = true, waveTurn = false, listen = null;
     ${source}
     onVoice({ type: 'state', state: 'idle', cancelled: true, pairingReset: true });
@@ -39,12 +41,13 @@ const res = (status, body) => ({ status, ok: status >= 200 && status < 300, head
   `);
   const oldHeard = { close: () => { closed += 1; } };
   const delay = () => assert.fail('pairing reset must not linger');
-  assert.equal(clear(oldHeard, () => ({}), () => false, null, false, null, delay), null);
+  assert.equal(clear(oldHeard, () => ({}), () => false, null, false, null, delay, Roamie), null);
   const notch = { heard: 'Old transcript', close: 0 };
   const activeNotch = () => ({ heard: (text) => { notch.heard = text; }, close: () => { notch.close += 1; } });
-  assert.equal(clear(oldHeard, () => ({}), () => true, activeNotch, false, { choices: ['Allow'] }, delay), null);
+  assert.equal(clear(oldHeard, () => ({}), () => true, activeNotch, false, { choices: ['Allow'] }, delay, Roamie), null);
   assert.equal(closed, 2);
   assert.deepEqual(notch, { heard: '', close: 0 });
+  assert.deepEqual(orbVoice, Array(2).fill({ type: 'state', state: 'idle', cancelled: true, pairingReset: true }));
 }
 
 // ---- 1. Shared settings.
@@ -70,8 +73,11 @@ const res = (status, body) => ({ status, ok: status >= 200 && status < 300, head
   const w = createSettingsWatch({ api, onChange: (n, b) => changes.push([b.model, n.model]), setTimer: (f, ms) => { timers.push({ f, ms }); return timers.length; }, clearTimer: () => {} });
   assert.equal(w.current.model, 'claude-opus-5-5', 'the default until Hydra answers');
   await w.start();
-  assert.deepEqual(asked[0], ['/api/agent/state', 'GET']);
+  assert.deepEqual(asked[0], ['/api/agent/state?settingsOnly=1', 'GET']);
   assert.equal(w.current.model, 'claude-sonnet-5-5');
+  await w.refreshForTurn();
+  await w.refreshForTurn();
+  assert.equal(asked.length, 1, 'an old web server never serves the full state per turn');
   assert.deepEqual(changes, [['claude-opus-5-5', 'claude-sonnet-5-5']]);
   assert.equal(timers.at(-1).ms, 60_000, 'read again every 60 s');
   await w.refresh();
@@ -86,6 +92,20 @@ const res = (status, body) => ({ status, ok: status >= 200 && status < 300, head
   timers.at(-1).f();
   await until(() => w.current.model === 'claude-haiku-5-5');
   assert.equal(asked.length, n + 1, 'the 60 s timer reads them');
+  w.stop();
+}
+
+{
+  const pending = [];
+  const w = createSettingsWatch({ api: { req: () => new Promise((resolve) => pending.push(resolve)) }, setTimer: () => 1, clearTimer: () => {} });
+  const oldRead = w.start();
+  const turnRead = w.refresh({ fresh: true });
+  assert.equal(pending.length, 2, 'a newly submitted turn does not reuse the old poll');
+  pending.pop()(res(200, { settings: { model: 'claude-haiku-5-5', effortLive: 'max' } }));
+  assert.equal(await turnRead, true);
+  pending.shift()(res(200, { settings: { model: 'gpt-6.2-sol', effortLive: 'high' } }));
+  await oldRead;
+  assert.deepEqual([w.current.model, w.current.effortLive], ['claude-haiku-5-5', 'max']);
   w.stop();
 }
 
@@ -367,11 +387,11 @@ const done = { type: 'result', subtype: 'success', is_error: false, result: 'ok'
     assert.doesNotMatch(src, /'claude-(?:opus|sonnet|haiku)-5-5'/, `${name} hard-codes no model (agentsettings.mjs holds the contract's default)`);
   }
   assert.match(side, /const FAST = \{ openai: 'gpt-6-luna', gemini: 'gemini-3\.8-flash' \};/, 'no stale Haiku default for Claude');
-  assert.match(side, /const pick = hydraModelPick\(\{ provider: config\.provider, model: config\.model, want: agentSettings\.current\.model, routed, canRun, chatgpt: !!oauthOn\.get\('openai'\) \}\);/, 'the local agent runs Hydra\'s model (hydraModelPick: behavior in voiceturn.test.mjs)');
-  assert.match(side, /const setting = hydra \? agentSettings\.current\.effortLive : config\.efforts\?\.\[slot\]/, 'and its live effort');
-  assert.match(side, /const \{ model, thinking \} = brainFor\(agentSettings\.current, turn\.surface\);/, 'relay turns too');
+  assert.match(side, /const selected = sharedVoiceModel\(/, 'local turns can use the shared model');
+  assert.match(side, /const setting = hydra \? config\.sharedEffort \?\? agentSettings\.current\.effortLive : config\.efforts\?\.\[slot\]/, 'and its live effort');
+  assert.match(side, /pinnedRelayModel\(turn\);/, 'relay turns use the selected model when the server pins it');
   assert.match(side, /agentSettings\.start\(\);/, 'read when paired');
-  assert.match(side, /m\.type === 'hydra_settings_changed'\) agentSettings\.refresh\(\);/, 'and on a change push from the window');
+  assert.match(side, /m\.type === 'hydra_settings_changed'\) agentSettings\.refresh\(\{ fresh: agentSettings\.settingsOnly \}\);/, 'and on a change push from the window');
   assert.match(side, /wake: phraseOn\(\), wakeName: config\.wakeName \|\| '', wakePhrase: wakePhraseNow\(\),/, 'the wake phrase reaches the helper; it listens asleep too');
   assert.match(side, /const wakePhraseNow = \(\) => \(servedNow\('wakePhrase'\) && wakePhraseFor\(agentSettings\)\) \|\| config\.wakePhrase \|\| `Hey \$\{wakeName\(config\)\}`;/, 'Hydra\'s phrase only when a read sent one (R10-14), else the Mac\'s own');
   // Build 4 E4: no wake greets any more; a phrase wake still keeps its own take (wakeActions: behavior in build4e4.test.mjs).

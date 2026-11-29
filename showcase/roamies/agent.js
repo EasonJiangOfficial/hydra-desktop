@@ -169,6 +169,7 @@
     // ptr: the real cursor whenever it's on this screen (even when it hasn't moved for a while), else null.
     const presence = { auto: false, idle: 1.5, summonIdle: 4.5, lastActive: 0, summoned: false, working: false, cursor: null, ptr: null, n: 0 };
     let SAFE = R.safe;
+    const resize = (env) => { W = env.w; H = env.h; SAFE = env.safe ?? R.safe; };
     // The visible screen: overlay minus menu bar / Dock / taskbar.
     const bounds = () => ({ l: SAFE.left, t: SAFE.top, r: W - SAFE.right, b: H - SAFE.bottom });
 
@@ -211,11 +212,14 @@
     // in from the visible edges (clear of the Dock). Dragging it moves it; the spot is kept per screen size.
     const DOCKED = !!R.hydra;
     const dockKey = () => `hydra.orb.${Math.round(W)}x${Math.round(H)}`;
-    const dockSpot = () => {
+    const fitDock = (x, y) => {
       const S = bounds(), r = m.radius ?? k.R;
-      const fit = ([x, y]) => [clamp(x, S.l + r + 4, S.r - r - 4), clamp(y, S.t + r + 4, S.b - r - 4)];
-      try { const v = JSON.parse(localStorage.getItem(dockKey()) ?? 'null'); if (Array.isArray(v) && v.length === 2 && v.every(Number.isFinite)) return fit(v); } catch {}
-      return fit([S.r - 24 - k.R, S.b - 24 - k.R]);
+      return [clamp(x, S.l + r + 4, S.r - r - 4), clamp(y, S.t + r + 4, S.b - r - 4)];
+    };
+    const dockSpot = () => {
+      const S = bounds();
+      try { const v = JSON.parse(localStorage.getItem(dockKey()) ?? 'null'); if (Array.isArray(v) && v.length === 2 && v.every(Number.isFinite)) return fitDock(...v); } catch {}
+      return fitDock(S.r - 24 - k.R, S.b - 24 - k.R);
     };
     const saveDock = (x, y) => { try { localStorage.setItem(dockKey(), JSON.stringify([Math.round(x), Math.round(y)])); } catch {} };
     // Pop up right beside the cursor, like a buddy at your elbow: to its right and a little below the tip
@@ -1019,12 +1023,21 @@
       // Make (x, y) home and move there now, e.g. to restore where the user last left it.
       // Hydra: to its docked spot on this screen (the saved one, else the bottom-right corner).
       dock: () => { if (!DOCKED) return; const d = dockSpot(); api.place(d[0], d[1]); station.dockWH = `${W}x${H}`; },
+      // A Hydra orb has no throw: the release point becomes its saved dock.
+      drop: (x, y) => {
+        const [px, py] = fitDock(x, y);
+        m.dragging = m.flung = station.held = false;
+        api.place(px, py);
+        station.dockWH = `${W}x${H}`;
+        saveDock(px, py);
+        R.droppedAt = performance.now();
+      },
       // Dragged out of the Hydra window (host.js orb drag): it rides the cursor while held (the mover follows the pointer
       // while dragging); let go, the drop spot is home (saved as its dock, as after a drag by hand).
       carry: (on, x, y) => {
-        if (on && Number.isFinite(x) && Number.isFinite(y)) { m.x = x; m.y = y; }
-        m.dragging = !!on; m.flung = false; m.grabX = 0; m.grabY = 0; m.vx = m.vy = 0;
-        if (!on) { m.mode = 'rest'; m.rest = 1; R.droppedAt = performance.now(); }
+        if (!on) { api.drop(m.x, m.y); return; }
+        if (Number.isFinite(x) && Number.isFinite(y)) { m.x = x; m.y = y; }
+        m.dragging = true; m.flung = false; m.grabX = 0; m.grabY = 0; m.vx = m.vy = 0;
       },
       place: (x, y) => {
         setStation(x, y); m.x = x; m.y = y; m.vx = m.vy = 0; m.mode = 'rest'; m.rest = 1;
@@ -1229,8 +1242,9 @@
     }
     const self = {
       ...plugin,
+      resize,
       update: (dt, env) => {
-        now += dt; W = env.w; H = env.h; SAFE = env.safe ?? R.safe;
+        now += dt; resize(env);
         pen.reduced = !!env.reduced;
         if (pen.held) {
           presence.lastActive = now;
@@ -1278,9 +1292,8 @@
           if (held && !station.held) station.from = [m.x, m.y];
           // Dropped somewhere new: that's home now, and the cursor gets a moment to move off.
           // A plain click (press without moving it) isn't a move.
-          if (station.held && !held && station.from && Math.hypot(m.x - station.from[0], m.y - station.from[1]) > k.R * 0.5) {
+          if (!DOCKED && station.held && !held && station.from && Math.hypot(m.x - station.from[0], m.y - station.from[1]) > k.R * 0.5) {
             setStation(m.x, m.y); station.quietUntil = now + 2.5; station.moving = false;
-            if (DOCKED) saveDock(m.x, m.y);
           }
           station.held = held;
           // A fullscreen game pinned the cursor (host.js): leave the spot beside it or under it, clear of where it's pinned.

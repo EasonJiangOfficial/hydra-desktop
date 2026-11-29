@@ -1,0 +1,157 @@
+// Exercise the production desktop pointer handlers with a single overlay orb and a canvas event target.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+const core = readFileSync(new URL('../../../roamies/core.js', import.meta.url), 'utf8');
+const noop = () => {};
+
+function fixture() {
+  const overlay = new EventTarget(), canvasEvents = new EventTarget();
+  const held = [], calls = [], presses = [];
+  const canvas = {
+    style: {}, getContext: () => ({}), setPointerCapture: (id) => held.push(id),
+    addEventListener: canvasEvents.addEventListener.bind(canvasEvents),
+  };
+  const window = {};
+  vm.runInNewContext(core, {
+    window, document: { addEventListener: noop },
+    performance, URLSearchParams, location: { search: '' },
+    matchMedia: () => ({ matches: false }), addEventListener: overlay.addEventListener.bind(overlay),
+    innerWidth: 1440, innerHeight: 900, devicePixelRatio: 2, requestAnimationFrame: noop,
+  });
+  const R = window.Roamie;
+  R.hydra = { press: (...origin) => presses.push(origin) };
+  R.orbTap = () => calls.push('tap');
+  const mover = { x: 500, y: 600, radius: 30, speed: 0 };
+  R.register({
+    id: 'sidekick',
+    create: () => ({
+      mover, agent: {
+        drop: (x, y) => calls.push(['drop', x, y]),
+        place: (x, y) => calls.push(['place', x, y]),
+      },
+    }),
+  });
+  R.bootDesktop(canvas);
+  const fire = (type, x, y, { button = 0, pointerId = 1 } = {}) => {
+    const event = new Event(type);
+    Object.defineProperties(event, {
+      target: { value: canvas }, clientX: { value: x }, clientY: { value: y },
+      pointerId: { value: pointerId }, button: { value: button },
+    });
+    (type === 'pointerdown' ? overlay : canvasEvents).dispatchEvent(event);
+  };
+  return { R, fire, calls, mover, held, presses };
+}
+
+{
+  const { R, fire, calls, mover, held, presses } = fixture();
+  fire('pointerdown', 504, 595);
+  assert.deepEqual(presses, [[4, -5, 24]], 'only the accepted orb press records its local origin');
+  fire('pointermove', 900, 150);
+  assert.deepEqual(presses.at(-1), [null], 'a drag clears the possible tap wake origin');
+  mover.speed = 2300;
+  assert.equal(R.ptr(900, 150), true, 'the shell keeps the overlay clickable outside the old hitbox');
+  fire('pointerup', 900, 150, { pointerId: 2 });
+  assert.equal(R.ptr(900, 150), true, 'another pointer cannot release the drag');
+  fire('pointerup', 900, 150);
+  fire('lostpointercapture', 900, 150);
+  assert.deepEqual(held, [1]);
+  assert.deepEqual(calls, [['drop', 896, 155]], 'a fast drag drops at release with the original grab offset');
+  assert.equal(!!mover.flung, false, 'the orb does not fly away');
+  assert.equal(R.ptr(900, 150), false, 'click-through resumes after releasing the pointer');
+}
+
+{
+  const { fire, calls } = fixture();
+  fire('pointerdown', 500, 600);
+  fire('pointermove', 492, 600);
+  fire('pointerup', 492, 600);
+  assert.deepEqual(calls, [['drop', 492, 600]], 'the 6 px gesture threshold also controls docking');
+}
+
+{
+  const { fire, calls } = fixture();
+  fire('pointerdown', 500, 600);
+  fire('pointermove', 400, 600);
+  fire('pointermove', 500, 600);
+  fire('pointerup', 500, 600);
+  assert.deepEqual(calls, [['drop', 500, 600]], 'a drag that returns to its start never becomes a voice tap');
+  fire('pointerdown', 500, 600);
+  fire('pointermove', 503, 602);
+  fire('pointerup', 503, 602);
+  assert.deepEqual(calls, [['drop', 500, 600], 'tap']);
+}
+
+for (const type of ['pointercancel', 'lostpointercapture']) {
+  const { fire, calls, presses } = fixture();
+  fire('pointerdown', 500, 600);
+  fire('pointermove', 400, 600);
+  fire(type, 400, 600);
+  fire('pointerup', 400, 600);
+  assert.deepEqual(calls, [['place', 500, 600]], 'cancel restores its position without a new dock or voice tap');
+  assert.deepEqual(presses.at(-1), [null]);
+}
+
+{
+  const { R, fire, calls, held, presses } = fixture();
+  fire('pointerdown', 500, 600, { button: 2 });
+  fire('pointerup', 500, 600);
+  R.orbAttached = true;
+  fire('pointerdown', 500, 600);
+  fire('pointerup', 500, 600);
+  R.orbAttached = false;
+  R.orbDrag = true;
+  fire('pointerdown', 500, 600);
+  fire('pointerup', 500, 600);
+  assert.deepEqual(held, [], 'the right-click, attached orb and existing sidebar drag do not take the pointer');
+  assert.deepEqual(calls, []);
+  assert.deepEqual(presses, []);
+}
+
+{
+  const { R, fire, calls } = fixture();
+  fire('pointerdown', 500, 600);
+  fire('pointermove', 400, 600);
+  R.orbAttached = true;
+  fire('pointerup', 400, 600);
+  assert.deepEqual(calls, [['place', 500, 600]], 'a simultaneous attach cancels a floating drop');
+}
+
+{
+  const window = {}, overlay = new EventTarget();
+  const ctx = { createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }) };
+  const canvas = { style: {}, getContext: () => ctx, addEventListener: noop };
+  const docks = new Map([['hydra.orb.800x600', '[444,222]']]);
+  const sandbox = vm.createContext({
+    window, document: { addEventListener: noop, createElement: () => canvas },
+    localStorage: { getItem: (key) => docks.get(key), setItem: (key, value) => docks.set(key, value) },
+    performance, URLSearchParams, location: { search: '' },
+    matchMedia: () => ({ matches: false }), addEventListener: overlay.addEventListener.bind(overlay),
+    innerWidth: 1100, innerHeight: 720, devicePixelRatio: 2,
+    requestAnimationFrame: noop, // no frame before either drop
+  });
+  vm.runInContext(core, sandbox);
+  const R = sandbox.Roamie = window.Roamie;
+  R.hydra = { createView: () => null };
+  for (const name of ['glass', 'agent', '10-dither', '12-sidekick']) {
+    vm.runInContext(readFileSync(new URL(`../../../roamies/${name}.js`, import.meta.url), 'utf8'), sandbox);
+  }
+  R.bootDesktop(canvas);
+  const { agent } = R.tiles[0].creature;
+  R.setSafe({ right: 54, bottom: 42 });
+  agent.drop(950, 650);
+  assert.equal(docks.get('hydra.orb.1100x720'), '[950,644]', 'first drop uses the current viewport and safe bounds before paint');
+  assert.equal(docks.get('hydra.orb.800x600'), '[444,222]', 'the previous display dock is untouched');
+
+  sandbox.innerWidth = 1020;
+  sandbox.innerHeight = 700;
+  R.setSafe({ right: 56, bottom: 38 });
+  overlay.dispatchEvent(new Event('resize'));
+  agent.drop(980, 680);
+  assert.equal(docks.get('hydra.orb.1020x700'), '[930,628]', 'resize updates the drop geometry before paint');
+  assert.equal(docks.get('hydra.orb.1100x720'), '[950,644]');
+}
+
+console.log('floating orb drag tests: passed');

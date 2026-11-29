@@ -47,12 +47,15 @@
       // Size: 'default', 'small' (half the body) or 'cursor' (a pixel arrow pointer). Text keeps its size either way.
       let form = (typeof location !== 'undefined' && new URLSearchParams(location.search).get('form')) || 'default', lastEnv = null;
       let userForm = form;
-      // Hydra Desktop has one look: 'hydra' (roamies/hydra.js, an open sphere of ink dots). The goo blob ('classic')
+      // Hydra Desktop has one look: 'hydra' (the shared web orb via roamies/hydra.js). The goo blob ('classic')
       // is only drawn when hydra.js isn't loaded. Moves and everything else are shared.
       const drawn = () => Roamie.hydra;
       const pickLook = () => (Roamie.hydra ? 'hydra' : 'classic');
       let look = pickLook(typeof location !== 'undefined' ? new URLSearchParams(location.search).get('look') : null);
-      const jst = { spin: 0, dt: 0.016 };
+      const jst = { dt: 0.016 };
+      const overlay = Roamie.hydra?.createView(true, o.id === 'sidekick');
+      const orbPointer = { x: 0, y: 0 };
+      let orbX = 0, orbY = 0, orbVisible = false;
       // Each hand springs to its pose in the body's own space (o: its offset from the body), so it moves with the body
       // however fast that goes, and only eases between poses. x, y: where that puts it now.
       const hands = [-1, 1].map((s) => ({ s, x: m.x, y: m.y, o: { x: 0, y: 0, vx: 0, vy: 0 } }));
@@ -108,25 +111,26 @@
         if ((jbuf.get(key) ?? -1) < l) jbuf.set(key, l);
       };
       const jflush = () => { for (const [key, l] of jbuf) put(key % 8192, Math.floor(key / 8192), l); jbuf.clear(); };
-      // The Hydra orb's dots this frame (x, y, r in cells, shade 0 ink..1 pale), and how far it reaches [x, y, r] in px.
-      const vdots = [];
-      let vreach = null;
+      // The cursor form keeps the original dotted reticle and ink palette.
+      const cursorDots = [];
+      const cursorDot = (x, y, radius, shade) => cursorDots.push(x, y, radius, shade);
       const SHADES = ['#1D1D1F', '#424245', '#6E6E73', '#A1A1A6', '#C7C7CC'];
       const drawOrb = (ctx) => {
-        if (!vdots.length || look !== 'hydra') return;
+        if (look !== 'hydra' || !orbVisible && !cursorDots.length) return;
         ctx.save();
-        ctx.globalAlpha = 1 - (jst.attachK ?? 0); // fading into the Hydra window (attached)
-        // No disc behind it (owner, 2026-11-22). Each dot gets a thin white rim instead, like the Mac cursor: lost on a
-        // light page, it keeps the ink dots readable on a dark wallpaper. Rims first, so none covers a dot.
-        const order = [];
-        for (let i = 0; i < vdots.length; i += 4) order.push(i);
-        order.sort((a, b) => vdots[b + 3] - vdots[a + 3]); // far dots first, so the near (ink) ones sit on top
-        const at = (i, grow) => { ctx.beginPath(); ctx.arc(vdots[i] * P + P / 2, vdots[i + 1] * P + P / 2, Math.max(0.7, vdots[i + 2] * P) + grow, 0, Math.PI * 2); };
-        ctx.fillStyle = 'rgba(255,255,255,0.9)';
-        for (const i of order) { at(i, 1); ctx.fill(); }
-        for (const i of order) {
-          ctx.fillStyle = SHADES[Math.min(SHADES.length - 1, Math.round(vdots[i + 3] * (SHADES.length - 1)))];
-          at(i, 0); ctx.fill();
+        ctx.globalAlpha *= 1 - (jst.attachK ?? 0);
+        if (orbVisible) overlay.paint(ctx, orbX, orbY);
+        else {
+          const order = [];
+          for (let i = 0; i < cursorDots.length; i += 4) order.push(i);
+          order.sort((a, b) => cursorDots[b + 3] - cursorDots[a + 3]);
+          const at = (i, grow) => { ctx.beginPath(); ctx.arc(cursorDots[i] * P + P / 2, cursorDots[i + 1] * P + P / 2, Math.max(0.7, cursorDots[i + 2] * P) + grow, 0, Math.PI * 2); };
+          ctx.fillStyle = 'rgba(255,255,255,0.9)';
+          for (const i of order) { at(i, 1); ctx.fill(); }
+          for (const i of order) {
+            ctx.fillStyle = SHADES[Math.min(SHADES.length - 1, Math.round(cursorDots[i + 3] * (SHADES.length - 1)))];
+            at(i, 0); ctx.fill();
+          }
         }
         ctx.restore();
       };
@@ -506,29 +510,23 @@
         if (!J) return;
         // Attached to the Hydra window (the default): the orb is drawn there, not on the desktop. It fades out here.
         jst.attachK = env.reduced || jst.attachK == null ? (Roamie.orbAttached ? 1 : 0) : clamp(jst.attachK + ((Roamie.orbAttached ? 1 : 0) - jst.attachK > 0 ? 1 : -1) * Math.min(Math.abs((Roamie.orbAttached ? 1 : 0) - jst.attachK), (jst.dt ?? 0.016) / 0.25), 0, 1);
-        if (jst.attachK >= 1) { vdots.length = 0; vreach = null; return; }
-        const A = act?.name;
-        Object.assign(jst, {
-          t, mode: pose?.mode ?? null, heard: pose?.heard, voice: window.Roamie.voiceOut?.playing() ? window.Roamie.voiceOut.level() : null, act: A ?? null, actA: act?.a ?? 0,
-          open: face.open, look: [face.lookX, face.lookY], speed: m.speed, vx: m.vx, sq: sq.x,
-          wide: face.wide, dizzy: face.dizzy, happy: face.happy, sleepy: Math.max(env.sleepy ?? 0, face.sleepy ?? 0),
-          mouth: pose?.mouth ?? (act && { wave: null, hype: 'shout', remind: 'o', upset: 'frown', motivate: 'grin' }[A]),
-          brow: pose ? pose.brow : A === 'upset' ? 'angry' : A === 'motivate' ? 'determined' : A === 'remind' ? 'raised' : null,
-          rest: pose?.rest ?? null, feel: pose?.feel ?? null, // the voice's feeling
-        });
-        // The orb: round dots drawn on the page's canvas in draw() (vdots), with nothing behind them. The cells
-        // it covers are marked, so the patch shown (and wiped next frame) holds all of it.
-        vdots.length = 0;
-        const dot = (x, y, r, shade) => vdots.push(x, y, r, shade);
-        // Asleep: it greys out and shrinks to 60% where it is, over 0.4 s (at once under reduced motion); waking reverses it.
-        const sleepTo = Roamie.asleep ? 1 : 0;
-        jst.sleepK = env.reduced || jst.sleepK == null ? sleepTo : jst.sleepK + clamp(sleepTo - jst.sleepK, -(jst.dt ?? 0.016) / 0.4, (jst.dt ?? 0.016) / 0.4);
-        const ease = jst.sleepK * jst.sleepK * (3 - 2 * jst.sleepK);
-        Object.assign(jst, { asleep: !!Roamie.asleep, sleepE: ease, dt: jst.dt });
-        vreach = form === 'cursor' ? null : [bx, by, R * 1.42];
-        if (form === 'cursor') J.cursor({ dot, L, th }, bx / P, by / P, bx / P - AX, by / P - AY, jst);
-        else J.body({ dot, L, th }, bx / P, by / P, (R / P) * (1 - 0.4 * ease), jst);
-        const ext = vreach ? vreach[2] / P + 1 : 6;
+        orbVisible = false;
+        cursorDots.length = 0;
+        if (jst.attachK >= 1) return;
+        const voice = Roamie.voiceOut?.playing() ? Roamie.voiceOut.level() : null;
+        Object.assign(jst, { t, mode: pose?.mode ?? null, heard: pose?.heard, voice, asleep: !!Roamie.asleep, reduced: env.reduced });
+        if (form === 'cursor') J.cursor({ dot: cursorDot, L, th }, bx / P, by / P, bx / P - AX, by / P - AY, jst);
+        else {
+          if (!overlay) return;
+          orbX = bx;
+          orbY = by;
+          orbVisible = true;
+          orbPointer.x = (env.mouse.x - bx) / R;
+          orbPointer.y = (env.mouse.y - by) / R;
+          jst.pointer = env.mouse.inside && !m.dragging && Math.hypot(orbPointer.x, orbPointer.y) <= 1.2 ? orbPointer : null;
+          overlay.step(jst, R, env.dpr);
+        }
+        const ext = form === 'cursor' ? 6 : R * 1.42 / P + 1;
         const gx0 = Math.floor(bx / P - ext), gx1 = Math.ceil(bx / P + ext), gy0 = Math.floor(by / P - ext), gy1 = Math.ceil(by / P + ext);
         if (gx0 < dx0) dx0 = Math.max(0, gx0); if (gx1 > dx1) dx1 = Math.min(gw - 1, gx1);
         if (gy0 < dy0) dy0 = Math.max(0, gy0); if (gy1 > dy1) dy1 = Math.min(gh - 1, gy1);
@@ -613,10 +611,11 @@
         ghost: () => !!plug?.ghost?.(),
         morph,
         get look() { return look; },
-        setLook(l) { look = pickLook(l); jst.spin = 0; jst.tail = null; },
+        setLook(l) { look = pickLook(l); },
         refit() { if (lastEnv) this.resize(lastEnv); },
         resize(env) {
           lastEnv = env;
+          EW = env.w; EH = env.h;
           const S = Roamie.unit(env);
           const base = (S / 110) * (o.pixel ?? 1);
           P = K > 1 ? K * Math.max(1, Math.round(base / K)) : Math.max(o.pixel < 1 ? 2 : 3, Math.round(base));
@@ -626,6 +625,8 @@
           if (bloom) { bloom.width = Math.ceil(gw / 4); bloom.height = Math.ceil(gh / 4); }
           // Hydra's orb: the size setting is its outer edge (48 px by default), on every screen.
           R = form === 'cursor' ? 26 : look === 'hydra' ? (Roamie.orbPx ?? 48) / 2 : clamp(S * 0.15, 28, 140) * (form === 'small' ? 0.5 : 1); m.radius = R * (o.ears || o.antenna ? 1.35 : 1.25);
+          // Shell drag messages can arrive before the next frame.
+          plug?.resize?.(env);
         },
         boop() { sq.kick(11); S('boop'); if (ant) ant.forEach((p, i) => { p.vx += rand(-1, 1) * 260 * i; }); if (!forced) startAct('hype'); },
         grab() { S('grab'); },

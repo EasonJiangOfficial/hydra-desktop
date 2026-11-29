@@ -298,10 +298,11 @@ function fakeClock() {
 // ---- 20. Only the owner's own turns get the pending sound and progress lines; news waits while Hydra sleeps.
 {
   assert.equal(ownTurn({ text: 'open Safari' }), true);
-  assert.equal(ownTurn({ text: '(System, not Ken: these commitments are due now.)' }), false, 'a reminder');
+  assert.equal(ownTurn({ submitted: false }), false, 'a reminder');
   assert.equal(ownTurn({ text: 'x', news: ['a1'] }), false, 'news');
   assert.equal(ownTurn({ text: 'x', intro: true }), false, 'the intro chat');
-  assert.match(side, /const own = ownTurn\(\{ text, news, intro: !!intro \}\);\n  const progress = turnProgress = startProgress\(\{ voice: own && voice,/);
+  assert.match(side, /const own = ownTurn\(\{ submitted: request\?\.submitted, news, intro: !!intro \}\);/);
+  assert.match(side, /const progress = turnProgress = startProgress\(\{ voice: own && voice,/);
   assert.match(side, /pendingVoice = own \? voice : null;/);
   const quiet = { quietMs: 5000 };
   assert.equal(canNudge(quiet), true);

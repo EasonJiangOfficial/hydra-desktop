@@ -78,6 +78,7 @@ assert.equal(hybridOn(undefined), false);
   const defaults = { anthropic: 'claude-sonnet-5-5', openai: 'gpt-6.1-sol', gemini: 'gemini-3.8-flash' };
   const pick = (t) => findModelMention(t, cands, defaults)?.spec ?? null;
   assert.equal(pick('hand this off to Opus please'), 'anthropic:claude-opus-5-5');
+  assert.equal(pick('(Quick question) Use Claude for this.'), 'anthropic:claude-sonnet-5-5');
   assert.equal(pick('use haiku for this one'), 'anthropic:claude-haiku-5-5');
   assert.equal(pick('ask Luna to plan my week'), 'openai:gpt-6-luna');
   assert.equal(pick('can you do the taxes summary with gemini'), 'gemini:gemini-3.8-flash', 'a platform alone: its default');
@@ -86,7 +87,7 @@ assert.equal(hybridOn(undefined), false);
   assert.equal(pick('give this to gemini 3.1 pro preview'), 'gemini:gemini-3.1-pro-preview', 'a full name wins');
   assert.equal(pick('hand it over to Claude Opus 5.5 and keep it short'), 'anthropic:claude-opus-5-5');
   // Not a hand-over, or not the model
-  for (const t of ['what is Opus?', 'is haiku better than sonnet', 'write a haiku about spring', 'use the Gemini API in my script', 'use claude code to fix it', 'tell me about luna', '(Reminder: use opus)', '']) {
+  for (const t of ['what is Opus?', 'is haiku better than sonnet', 'write a haiku about spring', 'use the Gemini API in my script', 'use claude code to fix it', 'tell me about luna', '']) {
     assert.equal(pick(t), null, t);
   }
   // A model they can't run is never picked

@@ -117,10 +117,10 @@ function index(cands) {
 }
 
 /** The model they asked for in this request, or null: { provider, model, spec, name }. A word must follow a hand-over
- *  verb ("use", "ask", "hand it to"…) closely, and not be the product ("the Gemini API"). */
+ *  verb ("use", "ask", "hand it to"…) closely, and not be the product ("the Gemini API"). The caller passes owner input. */
 export function findModelMention(text, candidates, defaults = {}) {
   const t = String(text ?? '');
-  if (!t || t.startsWith('(') || !candidates?.length) return null;
+  if (!t || !candidates?.length) return null;
   const { byWord, words } = index(candidates);
   if (!words.size) return null;
   const re = new RegExp(`\\b(${[...words].map(esc).join('|')})\\b`, 'gi');

@@ -15,16 +15,24 @@ const js = rs.slice(rs.indexOf('const BRIDGE_JS: &str = r#"') + 'const BRIDGE_JS
 const TOKEN = '0123456789abcdef0123456789abcdef';
 assert.ok(js.startsWith('(() => {') && js.includes('__HYDRA_TOKEN__'));
 
-function page() {
+function page({ origin = 'https://hydra-olive-one.vercel.app', framed = false } = {}) {
   const navs = [];
-  const location = { origin: 'https://hydra-olive-one.vercel.app', set href(v) { navs.push([v, Date.now()]); }, get href() { return 'https://hydra-olive-one.vercel.app/'; } };
+  const location = { origin, set href(v) { navs.push([v, Date.now()]); }, get href() { return origin + '/'; } };
   // No document.createElement: a frame transport would throw here.
-  const document = { addEventListener() {} };
+  const events = new Map();
+  const document = { addEventListener(type, fn) { events.set(type, fn); } };
   const win = { location, document, setTimeout, clearTimeout, CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } }, dispatchEvent() {} };
-  win.window = win; win.top = win;
+  win.window = win; win.top = framed ? {} : win;
   vm.createContext(win);
   vm.runInContext(js.replace('__HYDRA_TOKEN__', TOKEN), win);
-  return { win, navs, bridge: win.hydraDesktop };
+  return {
+    win, navs, bridge: win.hydraDesktop,
+    click(fn, isTrusted = true) {
+      const event = { isTrusted, eventPhase: 1, button: 0 };
+      events.get('click')(event);
+      try { return fn(); } finally { event.eventPhase = 0; }
+    },
+  };
 }
 const parse = (u) => { const url = new URL(u); return { cmd: url.host, t: url.searchParams.get('t'), id: url.searchParams.get('id'), q: url.searchParams }; };
 
@@ -88,4 +96,28 @@ const firsts = [Number(calls[0].id)];
 for (let i = 0; i < 3; i++) { const p = page(); p.bridge.wake(); firsts.push(Number(parse(p.navs[0][0]).id)); }
 assert.ok(new Set(firsts).size > 1, `random starting ids: ${firsts}`);
 assert.ok(firsts.every((n) => n < 1e9), 'ids stay 9 digits');
+
+// Send a test is optional on older shells and can run only once inside a trusted click.
+{
+  assert.equal(page({ framed: true }).bridge, undefined);
+  assert.equal(page({ origin: 'https://example.com' }).bridge, undefined);
+  const p = page();
+  assert.equal(typeof p.bridge.testNotificationSound, 'function', 'the Mac exposes the notification test');
+  assert.equal((await p.bridge.testNotificationSound()).status, 'unavailable');
+  assert.equal((await p.click(() => p.bridge.testNotificationSound(), false)).status, 'unavailable');
+  assert.equal((await p.click(async () => { await Promise.resolve(); return p.bridge.testNotificationSound(); })).status, 'unavailable');
+  assert.equal(p.navs.length, 0, 'no navigation outside a trusted click');
+  for (const status of ['played', 'muted', 'unavailable']) {
+    const [result, repeat] = p.click(() => [p.bridge.testNotificationSound('file:///bad.wav'), p.bridge.testNotificationSound()]);
+    assert.equal((await repeat).status, 'unavailable');
+    const call = parse(p.navs.at(-1)[0]);
+    assert.equal(call.cmd, 'test-notification-sound');
+    assert.deepEqual([...call.q.keys()], ['t', 'id'], 'the page cannot pick a sound, command or level');
+    p.win.__hydraDesktopPush({ ack: Number(call.id) });
+    p.win.__hydraDesktopPush({ res: { id: Number(call.id), result: { status } } });
+    assert.equal((await result).status, status);
+    assert.equal(p.bridge.snapshot().status, undefined);
+  }
+  assert.equal(p.navs.length, 3);
+}
 console.log('bridgequeue: ok');

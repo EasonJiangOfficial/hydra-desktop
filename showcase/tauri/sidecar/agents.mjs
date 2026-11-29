@@ -381,7 +381,8 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
 
   function spawn(a, startMsg) {
     const child = fork(runner, [], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], serialization: 'advanced', env: { ...process.env, ROAMIES_AGENT: a.id } });
-    const p = { child, beat: now(), event: now(), end: null, stopping: null, kill: null };
+    const model = { ...a.model, chatgptPlan: startMsg.model.chatgptPlan === true };
+    const p = { child, model, beat: now(), event: now(), end: null, stopping: null, kill: null };
     procs.set(a.id, p);
     for (const s of [child.stdout, child.stderr]) s?.on('data', (d) => process.stderr.write(`[agent ${a.id}] ${d}`));
     child.on('message', (m) => onMessage(a, p, m));
@@ -413,7 +414,7 @@ export function createAgents({ fork, ui, config, root, userName = 'The user', ru
       tell('ask', a); saveState(a);
     } else if (m.t === 'ask_cancel') { if (a.ask?.id === m.id) resume(a); }
     else if (m.t === 'creds') {
-      Promise.resolve().then(() => config.creds(a.model)).then((c) => ({ apiKey: c?.accessToken ?? c?.apiKey, accountId: c?.accountId }), (e) => ({ error: String(e?.message ?? e) }))
+      Promise.resolve().then(() => config.creds(p.model)).then((c) => ({ apiKey: c?.accessToken ?? c?.apiKey, accountId: c?.accountId }), (e) => ({ error: String(e?.message ?? e) }))
         .then((value) => { if (p.child.connected) p.child.send({ t: 'reply', id: m.id, value }); });
     } else if (m.t === 'ui' && m.msg?.kind === 'hands') ui({ kind: 'hands', on: !!m.msg.on, id: `agent:${a.id}` });
     else if (m.t === 'finish') a.result = m.result;

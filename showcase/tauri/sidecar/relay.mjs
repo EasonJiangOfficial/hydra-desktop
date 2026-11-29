@@ -33,6 +33,7 @@
 import { DANGER, delay, waitApproval } from './hydramcp.mjs';
 import { agentEvents } from './agentstream.mjs';
 import { retryGate } from './voiceturn.mjs';
+import { explicitModelRoute } from './agentsettings.mjs';
 // The server's shapes and limits (src/lib/agent/relay-schema.ts, copied verbatim).
 import { z } from 'zod';
 import fs from 'node:fs';
@@ -222,6 +223,12 @@ export function connectorLevel(c) {
 export const SURFACE_WORDS = { web: 'on the web', phone: 'on the phone', routine: 'as a routine', desktop: 'on this Mac' };
 /** A sub-turn (0160, W5 contract 7): Hydra's server brain asks this Mac to act inside a web or phone turn. */
 export const isSubturn = (turn) => typeof turn?.parentTurnId === 'string' && turn.parentTurnId.length > 0;
+export function pinnedRelayModel(turn) {
+  if (turn.modelRoute === undefined) return null;
+  const picked = turn.surface !== 'routine' && !isSubturn(turn) ? explicitModelRoute(turn.modelRoute) : null;
+  if (!picked) throw Object.assign(new Error('Hydra could not use the selected model or effort. Select the model again and retry.'), { code: 'mac_model_route_invalid' });
+  return picked;
+}
 export function turnPrompt(turn, words = SURFACE_WORDS) {
   const said = String(turn?.input?.text ?? turn?.input?.audioTranscript ?? '').trim().slice(0, 20_000);
   const at = turn?.context ?? {};
@@ -361,7 +368,7 @@ function readFailed(file) {
   } catch { return []; }
 }
 
-export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitSecs = 25, heartbeatMs = 20_000, flushMs = 150, backoff = BACKOFF, retry = RETRY, minPollMs = 1000, slots = SLOTS, onAuth = () => {}, waitFor = (id, signal) => waitApproval(api, id, { signal }), liveCapMs = 280_000, capWindowMs = 40_000, capBeatMs = 5000, inputBeatMs = 5000, failedMs = FAILED_MS, now = Date.now, stateFile = null }) {
+export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitSecs = 25, heartbeatMs = 20_000, flushMs = 150, backoff = BACKOFF, retry = RETRY, minPollMs = 1000, slots = SLOTS, onAuth = () => {}, waitFor = (id, signal) => waitApproval(api, id, { signal }), liveCapMs = 280_000, capWindowMs = 40_000, capBeatMs = 5000, inputBeatMs = 5000, failedMs = FAILED_MS, now = Date.now, stateFile = null, modelRoute = false }) {
   let ctrl = null, loopP = null;
   const current = new Map(); // slot -> turn id
   // turn id -> when this Mac stopped it (unreachable or a bad event); kept in stateFile across restarts.
@@ -385,7 +392,7 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
     while (!signal.aborted) {
       const t0 = Date.now();
       try {
-        const r = await api.req(`/api/agent/relay/next?wait=${waitSecs}&slot=${slot}`, { signal, timeout: (waitSecs + 15) * 1000, relayFiles: true });
+        const r = await api.req(`/api/agent/relay/next?wait=${waitSecs}&slot=${slot}`, { signal, timeout: (waitSecs + 15) * 1000, relayFiles: true, modelRoute });
         if (signal.aborted) break;
         if (r.status === 204) {
           fails = 0; onAuth(true);
@@ -621,7 +628,7 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
     } catch (e) {
       if (!closed) {
         const files = !!turn.input?.attachmentIds?.length;
-        const safe = e?.code === 'attachment_unavailable' || e?.code === 'attachment_model_unsupported' || e?.code === 'mac_signed_out';
+        const safe = ['attachment_unavailable', 'attachment_model_unsupported', 'mac_signed_out', 'mac_model_route_invalid', 'mac_model_unavailable', 'mac_chatgpt_limit', 'mac_chatgpt_auth_unavailable'].includes(e?.code);
         if (files && !safe) emit({ type: 'error', code: 'attachment_model_failed', message: turnCtrl.signal.aborted ? 'Stopped.' : "Hydra couldn't finish this file message." });
         else emit({ type: 'error', message: String(e?.message ?? e).slice(0, 500) || 'The Mac could not finish.', ...(e?.code ? { code: String(e.code) } : {}) });
       }

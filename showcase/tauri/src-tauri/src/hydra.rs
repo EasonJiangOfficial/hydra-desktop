@@ -11,6 +11,10 @@ use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 #[path = "playback.rs"]
 mod playback;
 
+#[cfg(target_os = "macos")]
+#[path = "notification_sound.rs"]
+pub(crate) mod notification_sound;
+
 pub const MAIN_LABEL: &str = "main";
 pub const HYDRA_ORIGIN: &str = "https://hydra-olive-one.vercel.app";
 pub const AUTH_ORIGIN: &str = "https://vtspmnippnixoqtomfxi.supabase.co";
@@ -77,7 +81,7 @@ pub fn bridge_token() -> &'static str {
 /// What a bridge call does: tell the sidecar something, open a link in the default browser, or (version 3, answered
 /// through the push channel with the call's id) report setup or ask macOS for a permission.
 #[derive(Debug, PartialEq)]
-pub enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String) }
+pub enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound(u32) }
 
 /// A call's request id (the page's counter, 1 to 9 digits), or None.
 pub fn call_id(url: &Url) -> Option<u32> {
@@ -125,6 +129,12 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
         }
         "claude" => req("signInClaude", json!({})),
         "unpair" => req("unpair", json!({})),
+        "test-notification-sound"
+            if url.path().is_empty() && url.fragment().is_none() && url.username().is_empty()
+                && url.password().is_none() && url.port().is_none() && url.query_pairs().count() == 2 =>
+        {
+            id().filter(|n| *n > 0).map(BridgeAct::TestNotificationSound)
+        }
         // W5 contract 1: the owner changed the agent settings in this window; the Mac reads them again now.
         "settings" => Some(BridgeAct::Sidecar(json!({ "type": "hydra_settings_changed" }))),
         "wake" => Some(BridgeAct::Sidecar(json!({ "type": "agent_power", "on": true, "from": "web" }))),
@@ -164,6 +174,7 @@ const BRIDGE_JS: &str = r#"(() => {
   if (location.origin !== 'https://hydra-olive-one.vercel.app' || window.hydraDesktop || window.top !== window) return;
   const T = '__HYDRA_TOKEN__';
   let snap = { state: 'Asleep', wake: 'off', micLevel: 0, outputLevel: 0, detached: false, muted: false, paused: false, reply: null, heard: null, ui: null };
+  let notificationSoundClick = null;
   const subs = new Set(), waiting = new Map();
   // Request ids start at a random point on each page load, so an answer meant for the page before a reload never
   // resolves a call on this one (they stay 9 digits, as the app checks).
@@ -186,7 +197,12 @@ const BRIDGE_JS: &str = r#"(() => {
   // A call with an answer: the app replies through __hydraDesktopPush({ res: { id, result } }).
   const ask = (cmd, extra = '', ms = 180000) => new Promise((resolve, reject) => {
     const id = ++n;
-    const t = setTimeout(() => { waiting.delete(id); reject(new Error('Hydra Desktop did not answer')); }, ms);
+    const t = setTimeout(() => {
+      waiting.delete(id);
+      const queued = queue.findIndex(([, queuedId]) => queuedId === id);
+      if (queued !== -1) queue.splice(queued, 1);
+      reject(new Error('Hydra Desktop did not answer'));
+    }, ms);
     waiting.set(id, (r) => { clearTimeout(t); resolve(r); });
     call(cmd, extra, id);
   });
@@ -214,6 +230,16 @@ const BRIDGE_JS: &str = r#"(() => {
     signInClaude: () => ask('claude', '', 600000),
     requestPermission: (kind) => ask('perm', '&kind=' + encodeURIComponent(String(kind)), 150000),
     unpair: () => ask('unpair').then(() => undefined),
+    async testNotificationSound() {
+      // The trusted click must still be dispatching (including keyboard activation of the button).
+      if (!notificationSoundClick?.eventPhase) return { status: 'unavailable' };
+      notificationSoundClick = null;
+      try {
+        const result = await ask('test-notification-sound', '', 5000);
+        if (result?.status === 'played' || result?.status === 'muted') return { status: result.status };
+      } catch {}
+      return { status: 'unavailable' };
+    },
     refreshSettings: () => call('settings'),
   }) });
   Object.defineProperty(window, '__hydraDesktopPush', { value: (m) => {
@@ -228,6 +254,7 @@ const BRIDGE_JS: &str = r#"(() => {
     || (u.protocol === 'https:' && !u.port && (u.hostname === 'plaid.com' || u.hostname.endsWith('.plaid.com')));
   document.addEventListener('click', (e) => {
     // Only a real click by the owner (a script's synthetic click can't open anything).
+    notificationSoundClick = e.isTrusted && e.button === 0 ? e : null;
     if (!e.isTrusted || e.defaultPrevented || e.button !== 0) return;
     const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
     if (!a) return;
@@ -270,6 +297,10 @@ pub fn open_main(app: &AppHandle) {
                     Some(BridgeAct::Open(link)) => open_in_browser(&link),
                     Some(BridgeAct::Setup(id)) => crate::bridge_setup(&nav_app, id),
                     Some(BridgeAct::Permission(id, kind)) => crate::bridge_permission(&nav_app, id, kind),
+                    #[cfg(target_os = "macos")]
+                    Some(BridgeAct::TestNotificationSound(id)) => notification_sound::request(&nav_app, id),
+                    #[cfg(not(target_os = "macos"))]
+                    Some(BridgeAct::TestNotificationSound(id)) => answer(&nav_app, id, json!({ "status": "unavailable" })),
                     None => {}
                 }
                 // Tell the page this call was caught, so its queue sends the next one (a navigation sent before the
@@ -520,6 +551,29 @@ mod tests {
                 let malformed: Url = format!("hydra-desktop://{cmd}?t={t}&{key}={v}{ack}").parse().unwrap();
                 assert_eq!(bridge_action(&malformed, t, true), None);
             }
+        }
+    }
+
+    #[test]
+    fn notification_sound_accepts_only_a_request_id_from_hydras_bridge() {
+        let t = "0123456789abcdef0123456789abcdef";
+        let u = |s: &str| s.parse::<Url>().unwrap();
+        let valid = u(&format!("hydra-desktop://test-notification-sound?t={t}&id=14"));
+        assert_eq!(bridge_action(&valid, t, true), Some(BridgeAct::TestNotificationSound(14)));
+        assert_eq!(bridge_action(&valid, t, false), None);
+        assert_eq!(bridge_action(&valid, "guessed", true), None);
+        for suffix in [
+            "",
+            "&id=0",
+            "&id=-1",
+            "&id=1000000000",
+            "&id=14&id=15",
+            "&id=14&volume=1",
+            "&id=14&url=file%3A%2F%2F%2Fsecret.wav",
+            "&id=14#anything",
+        ] {
+            let forged = u(&format!("hydra-desktop://test-notification-sound?t={t}{suffix}"));
+            assert_eq!(bridge_action(&forged, t, true), None, "{suffix}");
         }
     }
 

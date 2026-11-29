@@ -181,6 +181,7 @@ export const capabilitiesSchema = z.preprocess(
       approveAllDeletionTags: z.literal(1).optional().catch(undefined),
       hardTags: z.literal(1).optional().catch(undefined),
       attachments: z.literal(1).optional().catch(undefined),
+      modelRoute: z.literal(1).optional().catch(undefined),
       // Filtered entry by entry: an unknown name, a non-string or a long list beside "chatgpt" never drops it.
       signedIn: z
         .array(z.unknown())
