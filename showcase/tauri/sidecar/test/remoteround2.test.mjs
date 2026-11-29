@@ -105,6 +105,34 @@ const contract = (peer) => { for (const m of peer.sent) assert.ok(macMessageSche
   r.view.stop();
 }
 
+// Each shield gets its own expiry even if the desktop stays still afterwards.
+{
+  const finder = { id: 1, app: 'Finder', title: 'Public folder', front: true, layer: 0, bounds: [50, 50, 850, 600] };
+  const first = { id: 2, app: 'Notification Center', bounds: [655, 55, 210, 210] };
+  const second = { id: 3, app: 'Notification Center', bounds: [655, 280, 210, 210] };
+  const r = rig({ windows: [finder, first, second] });
+  await r.live();
+  const h = r.helper;
+  const checkShields = (rects, reason) => {
+    assert.deepEqual(h.last('shields').rects, rects, `native: ${reason}`);
+    assert.deepEqual(r.peer.of('shield').at(-1).rects, rects, `phone: ${reason}`);
+  };
+  h.emit({ ev: 'windows', gen: 2, list: [finder, second] });
+  await r.clock.advance(100);
+  h.emit({ ev: 'windows', gen: 3, list: [finder] });
+  await r.clock.advance(399);
+  checkShields([first.bounds, second.bounds], 'both shields still linger at 499 ms');
+  await r.clock.advance(1);
+  checkShields([second.bounds], 'only the first shield expires at 500 ms');
+  await r.clock.advance(99);
+  checkShields([second.bounds], 'the second shield still lingers at 599 ms');
+  await r.clock.advance(1);
+  checkShields([], 'the last shield expires at 600 ms on a quiet Finder desktop');
+  await r.clock.advance(60_000);
+  checkShields([], 'the quiet desktop stays clear through normal heartbeats');
+  r.view.stop();
+}
+
 // ---- a drag's button always comes up: agent busy, or locked, mid-drag ----
 for (const why of ['agent', 'locked']) {
   const r = rig();
@@ -123,10 +151,17 @@ assert.deepEqual(checkInput({ t: 'up', n: 1, x: 0.5, y: 0.5 }, { display: { w: 1
 {
   const r = rig();
   await r.live();
-  const first = r.peer;
+  const first = r.peer, firstHelper = r.helper;
+  firstHelper.emit({ ev: 'windows', gen: 1, list: [VAULT] });
+  firstHelper.emit({ ev: 'windows', gen: 2, list: [] });
+  const sent = first.of('shield').length, installed = firstHelper.count('shields');
   await r.live({ ...SESSION, id: '7c5f0a52-6a3b-4b5e-9f2e-1d1d1d1d1d1d' }, false);
   assert.deepEqual(first.of('bye'), [{ t: 'bye', reason: 'replaced' }], 'the old viewer gets bye replaced');
   assert.equal(first.closed, true);
+  await r.clock.advance(600);
+  assert.equal(first.of('shield').length, sent, 'a replaced phone receives no timer update');
+  assert.equal(firstHelper.count('shields'), installed, 'a replaced capture receives no timer update');
+  assert.deepEqual(r.helper.last('shields').rects, [], 'the new capture has its own shield history');
   contract(first);
   r.view.stop();
 }

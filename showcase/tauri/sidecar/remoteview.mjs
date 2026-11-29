@@ -528,7 +528,7 @@ export function createRemoteView({
   /** The hidden windows: to the helper (display points, plus the capture exclusions) and the phone (frame pixels).
    *  A shield stays LINGER_MS after its window is gone or moved. */
   function shields(me, list) {
-    const d = disp(me), now = clock.now();
+    const d = disp(me), now = monotonic();
     const sh = shieldsFor(list, { home, display: d, secretSeen: me.secretSeen, focus: me.focus });
     if (sh.secret) me.secretSeen = true;
     const key = (r) => r.join(',');
@@ -539,10 +539,21 @@ export function createRemoteView({
     me.linger = me.linger.filter((l) => l.until > now && !fresh.has(key(l.r)));
     me.shieldsCur = rects; me.exclude = sh.exclude; me.ids = sh.ids; me.frontSecret = sh.frontSecret;
     sendShields(me);
-    if (me.linger.length) {
-      clock.clearTimeout(me.lingerTimer);
-      me.lingerTimer = later(me, () => { if (me.ended) return; const t = clock.now(); me.linger = me.linger.filter((l) => l.until > t); sendShields(me); }, Math.min(...me.linger.map((l) => l.until)) - now);
-    }
+    scheduleLinger(me);
+  }
+  function scheduleLinger(me) {
+    clock.clearTimeout(me.lingerTimer);
+    me.lingerTimer = null;
+    if (!me.linger.length) return;
+    const next = Math.min(...me.linger.map((l) => l.until));
+    me.lingerTimer = clock.setTimeout(() => {
+      if (me.ended) return;
+      const now = monotonic();
+      const count = me.linger.length;
+      me.linger = me.linger.filter((l) => l.until > now);
+      if (me.linger.length !== count) sendShields(me);
+      scheduleLinger(me);
+    }, Math.max(1, next - monotonic()));
   }
   function sendShields(me) {
     const d = disp(me);
@@ -814,6 +825,9 @@ export function createRemoteView({
     me.ended = true;
     me.cancel.abort();
     clock.clearTimeout(me.leaseTimer);
+    clock.clearTimeout(me.lingerTimer);
+    me.lingerTimer = null;
+    me.linger = [];
     for (const t of me.timers) clock.clearTimeout(t);
     for (const t of me.intervals ?? []) clock.clearInterval(t);
     for (const w of me.hits.values()) w(null);
