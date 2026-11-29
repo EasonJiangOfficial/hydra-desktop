@@ -648,6 +648,16 @@ fn window_path(url: &Url) -> Option<&str> {
     (is_hydra(url) && is_internal_href(url.path())).then(|| url.path())
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn settings_layout_tab(url: &Url) -> Option<String> {
+    if !is_settings_page(url) { return None; }
+    let selected = url.query_pairs().find(|(key, _)| key == "tab").map(|(_, value)| value);
+    Some(match selected {
+        Some(tab) if matches!(tab.as_ref(), "businesses" | "general" | "notifications" | "agent" | "entertainment" | "fitness" | "connections") => tab.into_owned(),
+        _ => "businesses".to_owned(),
+    })
+}
+
 #[cfg(target_os = "macos")]
 pub fn movie_request(app: &AppHandle, kind: &str, msg: &Value) {
     let Some(id) = msg.get("id").and_then(Value::as_u64).filter(|n| *n > 0) else { return };
@@ -655,8 +665,9 @@ pub fn movie_request(app: &AppHandle, kind: &str, msg: &Value) {
     let window = app.get_webview_window(MAIN_LABEL);
     let current = window.as_ref().and_then(|window| window.url().ok());
     if kind == "movie_page" {
-        if let Some(path) = current.as_ref().and_then(window_path) {
-            answer["pathname"] = json!(path);
+        if let Some(current) = current.as_ref() {
+            if let Some(path) = window_path(current) { answer["pathname"] = json!(path); }
+            if let Some(tab) = settings_layout_tab(current) { answer["layoutTab"] = json!(tab); }
         }
     } else {
         // Sidecar output is dispatched on the main thread, so the page check and navigation are one step.
@@ -1184,6 +1195,23 @@ mod tests {
         assert_eq!(window_path(&parse(&format!("{HYDRA_ORIGIN}/login"))), None);
         assert_eq!(window_path(&parse(&format!("{HYDRA_ORIGIN}/entertainment/play/movie/42"))), None);
         assert_eq!(window_path(&parse("https://outside.example/content/brand")), None);
+    }
+
+    #[test]
+    fn current_window_settings_context_only_reports_a_known_tab_from_the_main_origin() {
+        let parse = |url: &str| url.parse::<Url>().unwrap();
+        let official = |url: &str| parse(&format!("{HYDRA_ORIGIN}{url}"));
+        for tab in ["businesses", "general", "notifications", "agent", "entertainment", "fitness", "connections"] {
+            let path = format!("/settings/?token=private&tab={tab}&tab=unexpected#private");
+            let current = official(&path);
+            assert_eq!(window_path(&current), Some("/settings/"));
+            assert_eq!(settings_layout_tab(&current).as_deref(), Some(tab));
+        }
+        for path in ["/settings", "/settings?tab=private", "/settings?tab=private&tab=fitness", "/settings?token=private"] {
+            assert_eq!(settings_layout_tab(&official(path)).as_deref(), Some("businesses"));
+        }
+        assert_eq!(settings_layout_tab(&official("/planning?tab=general")), None);
+        assert_eq!(settings_layout_tab(&parse("https://outside.example/settings?tab=general")), None);
     }
 
     #[test]

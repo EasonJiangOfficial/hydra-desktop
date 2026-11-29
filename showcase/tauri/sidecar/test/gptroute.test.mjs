@@ -2469,7 +2469,7 @@ test('negotiated Mac Default fallback receipt names the trusted original model',
 });
 
 test('native current layout targets are read at tool time and stay off historical prompts', async () => {
-  let f, oldRequest, oldEdit, actualPage = '/content/brand';
+  let f, oldRequest, oldEdit, actualPage = '/content/brand', settingsTab;
   const packets = [], calls = [];
   const hydraTools = createHydraTools({ api: { req: async (_, { body, pairBinding }) => {
     if (body.method === 'tools/list') return Response.json({ id: body.id, result: { tools: [
@@ -2481,12 +2481,13 @@ test('native current layout targets are read at tool time and stay off historica
   await hydraTools.refresh();
   const moviePlayer = createMoviePlayerBridge(({ id, type }) => {
     packets.push(type);
-    moviePlayer.answer({ request: type, id, pathname: actualPage });
+    moviePlayer.answer({ request: type, id, pathname: actualPage, layoutTab: settingsTab });
   });
   f = fixture({ script: async function* ({ tools }) {
     oldRequest = f.st.localRequestPair.getStore();
     oldEdit = tools.find((tool) => tool.name === 'hydra_edit_layout');
-    actualPage = '/planning';
+    actualPage = '/settings';
+    settingsTab = 'general';
     for (const name of ['hydra_get_app_map', 'hydra_edit_layout']) {
       await tools.find((tool) => tool.name === name).execute({ page: 'current' }, {});
     }
@@ -2497,7 +2498,7 @@ test('native current layout targets are read at tool time and stay off historica
     localHydraTools: f.localHydraTools,
   });
   await f.enqueue('Arrange this page.', { byVoice: true });
-  assert.deepEqual(calls, [['/planning', 'layout-pair'], ['/planning', 'layout-pair']]);
+  assert.deepEqual(calls, [['/settings?tab=general', 'layout-pair'], ['/settings?tab=general', 'layout-pair']]);
   assert.deepEqual(packets, ['movie_page', 'movie_page'], 'each requested current page is read at the point of use');
   f.st.notePairing = () => 'second-pair';
   actualPage = '/notes';
