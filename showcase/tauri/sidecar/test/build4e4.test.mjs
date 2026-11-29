@@ -27,10 +27,10 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
   // The real power.onChange, run on stubs, for each wake source and the sleeps.
   const block = side.match(/\n  onChange: \(\{ asleep, why \}\) => \{\n([\s\S]*?)\n  \},\n\}\);/)[1];
   assert.doesNotMatch(block, /speakLine|at your service|listen_after/, 'no greeting, no wait for one');
-  const run = (asleep, why) => {
+  const run = (asleep, why, enabled = true) => {
     const sent = [], uis = [], web = [], said = [];
     vm.runInNewContext(block, {
-      asleep, why, wakeActions, Date, logLine() {}, voiceConfig() {}, menu() {}, interruptQuietly() {}, asksAsleep() {}, speech: { stop() {} },
+      asleep, why, wakeActions, Date, voiceInputEnabled: () => enabled, logLine() {}, voiceConfig() {}, menu() {}, interruptQuietly() {}, asksAsleep() {}, speech: { stop() {} },
       send: (m) => sent.push(m), ui: (m) => uis.push(m), pushWeb: (m) => web.push(m), speakLine: (t) => said.push(t),
     });
     return JSON.parse(JSON.stringify({ sent, uis, web, said })); // out of the vm's realm
@@ -41,6 +41,11 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
     assert.deepEqual(r.sent.filter((m) => m.type === 'listen'), [{ type: 'listen', via: 'wake', wait: 8 }], `${why}: a take opens at once`);
     assert.deepEqual(r.sent.filter((m) => m.type === 'cue'), [{ type: 'cue', name: 'wake' }], `${why}: one wake chime`);
     assert.equal(r.sent.findIndex((m) => m.type === 'cue') < r.sent.findIndex((m) => m.type === 'listen'), true, 'the chime first, so the take keeps it audible');
+  }
+  for (const why of ['clap', 'web', 'orb', 'panel', 'phrase']) {
+    const deafened = run(false, why, false);
+    assert.deepEqual(deafened.sent.filter((m) => m.type === 'listen' || m.type === 'cue'), [], 'deafen prevents wake input and its cue');
+    assert.deepEqual(deafened.web, [], 'deafen prevents a wake burst');
   }
   const ph = run(false, 'phrase');
   assert.deepEqual(ph.sent.filter((m) => m.type === 'listen' || m.type === 'cue'), [], 'the phrase: its take is already open');
@@ -67,10 +72,14 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
   assert.ok(at(/m\.type === 'auto_listen' && m\.turn === 'wake'/) < at(/else if \(m\.type === 'auto_listen'\) \{/), "the 'wake' branch comes first");
   assert.equal([...side.matchAll(/m\.type === 'auto_listen' && m\.turn === 'wake'/g)].length, 1, 'one wake branch');
   assert.ok(at(/m\.type === 'voice_trigger'/) < at(/m\.type\?\.startsWith\('voice'\)\) onVoice\(m\)/), "voice_trigger before the voice* catch-all");
-  const tap = side.match(/\n  else if \(m\.type === 'orb_listen'\) \{\n([\s\S]*?)\n  \}\n/)[1];
-  const run = (m, asleep, voiceBusy) => {
+  const tap = side.match(/\n  else if \(m\.type === 'orb_listen' &&[^\n]+\n  else if \(m\.type === 'orb_listen'\) \{[\s\S]*?\n  \}\n/)?.[0];
+  assert.ok(tap, 'the orb route includes its input guard');
+  const run = (m, asleep, voiceBusy, enabled = true) => {
     const sent = [], woke = [];
-    vm.runInNewContext(tap, { m, voiceBusy, logLine() {}, send: (x) => sent.push(x), power: { asleep, wake: (f) => woke.push(f) } });
+    vm.runInNewContext('(() => { if (false) {}' + tap + ' })()', {
+      m: { type: 'orb_listen', ...m }, voiceBusy, voiceInputEnabled: () => enabled, prepareOrbTap: () => true,
+      logLine() {}, send: (x) => sent.push(x), power: { asleep, wake: (f) => woke.push(f) },
+    });
     return JSON.parse(JSON.stringify({ sent, woke }));
   };
   assert.deepEqual(run({ from: 'web' }, false, false).sent, [{ type: 'listen', via: 'orb' }], 'awake: a take, with the listen chime');
@@ -78,6 +87,9 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
   assert.deepEqual(run({ from: 'web' }, true, false), { sent: [], woke: ['web'] }, 'asleep: it wakes (and so listens)');
   assert.deepEqual(run({ from: 'orb' }, true, false).woke, ['orb']);
   assert.deepEqual(run({ from: 'evil' }, true, false).woke, ['web'], 'only web or orb');
+  for (const asleep of [true, false]) {
+    assert.deepEqual(run({ from: 'web' }, asleep, false, false), { sent: [], woke: [] }, 'deafen blocks an orb tap');
+  }
   // The desktop orb: a click (under 6 px) asleep wakes, awake listens; a drag is a drag.
   assert.match(host, /Roamie\.orbTap = \(\) => \{\n    send\(Roamie\.asleep \? \{ type: 'agent_power', on: true, from: 'orb' \} : \{ type: 'orb_listen', from: 'orb' \}\);/);
 }
@@ -93,7 +105,7 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
   assert.match(swift, /showListening\("handsfree", uptime\(\), via: "barge"\)/, 'a talk-over take passes barge');
   assert.match(swift, /\["orb", "wake"\]\.contains\(\$0\) \? \$0 : nil \} \?\? "listen"/, "the sidecar's listen: orb, wake, else a silent auto-listen");
   assert.match(swift, /case "sound": [^\n]*Cue\.soundOn = on/, 'the sound switch gates the cues');
-  assert.match(swift, /Cue\.volume = \{ voice\.out\.volume \}/, "and Hydra's volume");
+  assert.match(swift, /let levels = Cue\.levels\(speech: v, cue: msg\["cueV"\] as\? Double\)[\s\S]{0,180}voice\.out\.volume = levels\.speech\s+Cue\.volume = levels\.cue/, 'the helper applies independent speech and cue volumes');
   assert.match(mainRs, /Some\("listen"\) => to_voice\(app, &json!\(\{ "cmd": "listen", "wait": [^\n]*"via": msg\.get\("via"\)/);
   assert.match(mainRs, /Some\("cue"\) => to_voice/); assert.match(mainRs, /Some\("pending"\) => to_voice/);
   assert.match(voiceRs, /cmd\.arg\("--sounds"\)\.arg\(dir\.join\("sounds"\)\)/);
@@ -155,7 +167,7 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
   const state = {
     busy: true, turnVoice: voice, turnImage: null, addOnTake: false,
     pendingVoice: voice, pendingSent: true, answerSaid: false,
-    yesNoOpen: new Map(), foldWait: null, voiceBusy: false, pendingWanted,
+    yesNoOpen: new Map(), foldWait: null, voiceBusy: false, pendingWanted, power: { asleep: false },
     send: ({ type, on }) => events.push(['helper', type, on]),
     ui: ({ kind, on }) => events.push(['overlay', kind, on]),
   };

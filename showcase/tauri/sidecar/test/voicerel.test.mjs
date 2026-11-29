@@ -77,7 +77,7 @@ const res = (status, body) => ({ status, ok: status >= 200 && status < 300, head
 
   // Settings once per change (the log had "wake name: Hydra" and "wake phrase set" 127 times in an evening).
   assert.match(side, /const key = JSON\.stringify\(msg\);\n  if \(key !== voiceConfigSent\) \{ voiceConfigSent = key; send\(msg\); \}/, 'the same settings aren\'t sent again');
-  assert.match(side, /m\.type === 'voice_ready'\) \{ micPick\(\); voiceHelperUp = true; voiceConfigSent = ''; voiceConfig\(\); \}/, 'a helper that starts again hears them all');
+  assert.match(side, /m\.type === 'voice_ready'\) \{\s+micPick\(\); voiceHelperUp = true; voiceConfigSent = ''; voiceConfig\(\);/, 'a helper that starts again hears them all');
   assert.match(helper, /let was = WakeWord\.signature; let ok = WakeWord\.setPhrase\(p\); if !ok \{ log\("wake phrase refused"\) \} else if WakeWord\.signature != was \{ log\("wake phrase set"\) \}/, 'and the helper logs only a change');
 
   // Paired: Hydra's values, else the Mac's.
@@ -106,7 +106,7 @@ const res = (status, body) => ({ status, ok: status >= 200 && status < 300, head
   assert.match(panel, /render\(null, true\);\n    if \(held\) askSheet\(held\);/, 'and shows it again on open');
 
   // "Clap twice" and the clap level, panel -> sidecar -> shell -> helper and back.
-  assert.match(side, /else if \(id === 'clapcal' && MAC\) \{ clapCalibrating = true; send\(\{ type: 'voice_clap_calibrate' \}\);/);
+  assert.match(side, /else if \(id === 'clapcal' && MAC && voiceInputEnabled\(\)\) \{ clapCalibrating = true; send\(\{ type: 'voice_clap_calibrate' \}\);/);
   assert.match(shell, /Some\("voice_clap_calibrate"\) => to_voice\(app, &json!\(\{ "cmd": "clap_calibrate" \}\)\),/);
   assert.match(shell, /Some\("voice_clap_meter"\) => to_voice\(app, &json!\(\{ "cmd": "clap_meter", "on":/);
   assert.match(shell, /"cal": msg\.get\("clapCal"\)\.cloned\(\)\.unwrap_or\(Value::Null\)/);
