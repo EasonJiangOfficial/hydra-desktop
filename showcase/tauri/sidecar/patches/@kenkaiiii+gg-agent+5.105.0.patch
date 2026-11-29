@@ -1,0 +1,452 @@
+diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.js b/node_modules/@kenkaiiii/gg-agent/dist/index.js
+--- a/node_modules/@kenkaiiii/gg-agent/dist/index.js
++++ b/node_modules/@kenkaiiii/gg-agent/dist/index.js
+@@ -10,6 +10,7 @@
+   ResponseStalledError,
+   environmentSecrets,
+   isHardBillingMessage,
++  usesOpenAIResponses,
+   redactValue,
+   sliceHead,
+   sliceTail
+@@ -692,6 +693,26 @@
+     low: ratio < CACHE_HEALTH_LOW_RATIO
+   };
+ }
++// The credential request may be waiting on IPC or OAuth. Return promptly on Stop or expiry.
++async function waitForResponsesCredentials(resolve, signal) {
++  signal.throwIfAborted();
++  let onAbort;
++  const aborted = new Promise((_, reject) => {
++    onAbort = () => reject(signal.reason);
++    signal.addEventListener("abort", onAbort, { once: true });
++  });
++  try {
++    return await Promise.race([resolve(signal), aborted]);
++  } finally {
++    signal.removeEventListener("abort", onAbort);
++  }
++}
++function responsesTransportFailure(network) {
++  const failure = new Error(network ? "OpenAI Responses transport failed" : "OpenAI Responses stream interrupted");
++  failure.name = "ProviderError";
++  failure.openAIResponsesFailure = { source: "transport", reason: network ? "provider_error" : null, code: network ? "network_failure" : "stream_interrupted" };
++  return failure;
++}
+ async function* agentLoop(messages, options) {
+   const maxTurns = options.maxTurns ?? DEFAULT_MAX_TURNS;
+   let effectiveMaxTurns = maxTurns;
+@@ -710,6 +731,10 @@
+   let toolPairingRepaired = false;
+   let thinkingBlocksStripped = false;
+   let overloadRetries = 0;
++  let responsesRetryFailure = null;
++  let responsesRetryUntil = 0;
++  let responsesRetries = 0;
++  let ranTools = false;
+   let emptyResponseRetries = 0;
+   let stallRetries = 0;
+   let splitToolCallHintAdded = false;
+@@ -831,6 +856,19 @@
+       repairToolPairingAdjacent(messages);
+       let response;
+       const streamController = new AbortController();
++      let responsesAttempt = usesOpenAIResponses(options.provider, options.accountId, options.baseUrl);
++      let responsesRetryExpired = false;
++      let responsesOutputStarted = false;
++      let responsesRetryTimer = responsesRetryFailure && setTimeout(() => {
++        responsesRetryExpired = true;
++        streamController.abort();
++      }, Math.max(0, responsesRetryUntil - performance.now()));
++      const markResponsesProgress = () => {
++        responsesOutputStarted = true;
++        // The retry budget ends at healthy progress. Streaming then uses its normal timeouts.
++        if (responsesRetryTimer) clearTimeout(responsesRetryTimer);
++        responsesRetryTimer = null;
++      };
+       let idleTimer = null;
+       let hardTimer = null;
+       let idleTimedOut = false;
+@@ -882,6 +920,7 @@
+         streamController.abort();
+       }, hardTimeoutMs);
+       try {
++        if (responsesRetryFailure && performance.now() >= responsesRetryUntil) throw responsesRetryFailure;
+         diag("stream_call", { nonStreaming: useNonStreamingFallback });
+         providerCalls++;
+         if (useNonStreamingFallback) nonStreamingCalls++;
+@@ -901,16 +940,25 @@
+         let liveAccountId = options.accountId;
+         if (options.resolveCredentials) {
+           try {
+-            const fresh = await options.resolveCredentials();
++            const fresh = responsesAttempt
++              ? await waitForResponsesCredentials((signal) => options.resolveCredentials(signal), streamController.signal)
++              : await options.resolveCredentials();
+             liveApiKey = fresh.apiKey;
+             liveAccountId = fresh.accountId;
+           } catch (credErr) {
+-            diag("credential_refresh_failed", {
+-              error: (credErr instanceof Error ? credErr.message : String(credErr)).slice(0, 200)
+-            });
++            if (responsesAttempt) {
++              streamController.signal.throwIfAborted();
++              diag("credential_refresh_failed", { provider: "openai" });
++            } else {
++              diag("credential_refresh_failed", {
++                error: (credErr instanceof Error ? credErr.message : String(credErr)).slice(0, 200)
++              });
++            }
+           }
+         }
+-        const hedgeAfterMs = baseFirstEventTimeoutMs === STREAM_FIRST_EVENT_TIMEOUT_MS && !useNonStreamingFallback ? firstEventHedgeDelayMs({
++        responsesAttempt = usesOpenAIResponses(options.provider, liveAccountId, options.baseUrl);
++        if (responsesAttempt) streamController.signal.throwIfAborted();
++        const hedgeAfterMs = !responsesRetryFailure && baseFirstEventTimeoutMs === STREAM_FIRST_EVENT_TIMEOUT_MS && !useNonStreamingFallback ? firstEventHedgeDelayMs({
+           priorUsage: latestProviderUsage,
+           msSincePriorResponse: Date.now() - latestProviderUsageAt,
+           newPromptTokens: Math.ceil(
+@@ -1052,11 +1100,17 @@
+               streamController.abort();
+               break;
+             }
++            if (responsesAttempt && event.text) markResponsesProgress();
+             yield { type: "text_delta", text: event.text };
+           } else if (event.type === "thinking_delta") {
+             attemptThinkingChars += event.text.length;
++            if (responsesAttempt && event.text) markResponsesProgress();
+             yield { type: "thinking_delta", text: event.text };
++          } else if (event.type === "toolcall_done" && responsesAttempt) {
++            markResponsesProgress();
+           } else if (event.type === "server_toolcall") {
++            if (responsesAttempt) markResponsesProgress();
++            ranTools = true;
+             yield {
+               type: "server_tool_call",
+               id: event.id,
+@@ -1064,6 +1118,7 @@
+               input: event.input
+             };
+           } else if (event.type === "server_toolresult") {
++            if (responsesAttempt) markResponsesProgress();
+             yield {
+               type: "server_tool_result",
+               toolUseId: event.toolUseId,
+@@ -1092,6 +1147,7 @@
+               });
+               streamController.abort();
+             }
++            if (responsesAttempt) markResponsesProgress();
+             yield {
+               type: "toolcall_delta",
+               chars: chunkChars
+@@ -1101,6 +1157,7 @@
+           resetIdleTimer();
+         }
+         if (streamRuleHit && streamRuleMonitor) {
++          if (responsesAttempt && (responsesOutputStarted || ranTools)) throw responsesTransportFailure(false);
+           const attempt = streamRuleMonitor.recordTrigger(streamRuleHit.rules);
+           const ruleNames = streamRuleHit.rules.map((rule) => rule.name);
+           const priorPrompt = latestProviderUsage ? latestProviderUsage.inputTokens + (latestProviderUsage.cacheRead ?? 0) + (latestProviderUsage.cacheWrite ?? 0) : 0;
+@@ -1156,10 +1213,16 @@
+         });
+         response = await result.response;
+         if (firstProviderEventAt === void 0) firstProviderEventAt = Date.now();
+-      } catch (err) {
++      } catch (caught) {
++        const noReplay = responsesOutputStarted || ranTools;
++        const responsesNetworkFailure = responsesAttempt && !options.signal?.aborted &&
++          (idleTimedOut || caught?.source === "network" || isTransportFailure(caught) || isMalformedStream(caught));
++        const err = !caught?.openAIResponsesFailure && responsesAttempt && !options.signal?.aborted && (noReplay || responsesNetworkFailure || responsesRetryExpired)
++          ? responsesTransportFailure(responsesNetworkFailure || responsesRetryExpired) : caught;
++        const responsesFailure = err?.openAIResponsesFailure;
+         const errMsg = err instanceof Error ? err.message : String(err);
+         diag("stream_error", {
+-          error: errMsg.slice(0, 200),
++          ...(responsesFailure ? { responseFailure: { ...responsesFailure } } : { error: errMsg.slice(0, 200) }),
+           events: streamEventCount,
+           totalMs: Date.now() - streamCallStart,
+           idleTimedOut,
+@@ -1168,6 +1231,30 @@
+           provider: options.provider,
+           model: options.model
+         });
++        // OpenAI Responses never enters the legacy text-based repair or retry paths.
++        if (responsesFailure) {
++          options.signal?.throwIfAborted();
++          const { source, reason, status, retryAfterMs } = responsesFailure;
++          // The original output is already with the caller. Neither it nor a tool may be replayed.
++          if (noReplay) responsesFailure.noReplay = true;
++          const now = performance.now();
++          responsesRetryUntil ||= now + OVERLOAD_MAX_DELAY_MS;
++          const delayMs = Math.max(OVERLOAD_BASE_DELAY_MS * 2 ** responsesRetries, retryAfterMs ?? 0);
++          if (reason && !noReplay && !responsesRetryExpired && now + delayMs < responsesRetryUntil) {
++            responsesRetryFailure = err;
++            const retry = {
++              type: "retry", reason, attempt: ++responsesRetries, maxAttempts: 3, delayMs,
++              responseFailure: { source, ...(status === void 0 ? {} : { status }), ...(retryAfterMs === void 0 ? {} : { retryAfterMs }) }
++            };
++            diag("retry", retry);
++            yield retry;
++            await abortableSleep(delayMs, options.signal);
++            turn--;
++            continue;
++          }
++          yield { type: "error", error: err };
++          throw err;
++        }
+         if (isUsageLimitError(err)) {
+           diag("usage_limit_reached", {
+             provider: options.provider,
+@@ -1492,8 +1579,12 @@
+         }
+         if (idleTimer) clearTimeout(idleTimer);
+         if (hardTimer) clearTimeout(hardTimer);
++        if (responsesRetryTimer) clearTimeout(responsesRetryTimer);
+         options.signal?.removeEventListener("abort", forwardAbort);
+       }
++      responsesRetryFailure = null;
++      responsesRetryUntil = 0;
++      responsesRetries = 0;
+       overloadRetries = 0;
+       stallRetries = 0;
+       splitToolCallHintAdded = false;
+@@ -1505,7 +1596,7 @@
+         (p) => p.type === "text" || p.type === "tool_call" || p.type === "server_tool_call"
+       );
+       if (!hasActionableContent) {
+-        if (emptyResponseRetries < MAX_EMPTY_RESPONSE_RETRIES) {
++        if (!(responsesAttempt && (responsesOutputStarted || ranTools)) && emptyResponseRetries < MAX_EMPTY_RESPONSE_RETRIES) {
+           emptyResponseRetries++;
+           diag("retry", {
+             reason: "empty_response",
+@@ -1706,6 +1797,7 @@
+         (toolCall) => toolMap.get(toolCall.name)?.executionMode === "sequential"
+       );
+       let executionResult;
++      ranTools ||= toolCalls.length > 0;
+       try {
+         executionResult = hasSequentialToolCall ? yield* executeToolCallsMixed(toolCalls, toolResults, executionOptions) : yield* executeToolCallsParallel(toolCalls, toolResults, executionOptions);
+       } finally {
+diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.cjs b/node_modules/@kenkaiiii/gg-agent/dist/index.cjs
+--- a/node_modules/@kenkaiiii/gg-agent/dist/index.cjs
++++ b/node_modules/@kenkaiiii/gg-agent/dist/index.cjs
+@@ -731,6 +731,26 @@
+     low: ratio < CACHE_HEALTH_LOW_RATIO
+   };
+ }
++// The credential request may be waiting on IPC or OAuth. Return promptly on Stop or expiry.
++async function waitForResponsesCredentials(resolve, signal) {
++  signal.throwIfAborted();
++  let onAbort;
++  const aborted = new Promise((_, reject) => {
++    onAbort = () => reject(signal.reason);
++    signal.addEventListener("abort", onAbort, { once: true });
++  });
++  try {
++    return await Promise.race([resolve(signal), aborted]);
++  } finally {
++    signal.removeEventListener("abort", onAbort);
++  }
++}
++function responsesTransportFailure(network) {
++  const failure = new Error(network ? "OpenAI Responses transport failed" : "OpenAI Responses stream interrupted");
++  failure.name = "ProviderError";
++  failure.openAIResponsesFailure = { source: "transport", reason: network ? "provider_error" : null, code: network ? "network_failure" : "stream_interrupted" };
++  return failure;
++}
+ async function* agentLoop(messages, options) {
+   const maxTurns = options.maxTurns ?? DEFAULT_MAX_TURNS;
+   let effectiveMaxTurns = maxTurns;
+@@ -749,6 +769,10 @@
+   let toolPairingRepaired = false;
+   let thinkingBlocksStripped = false;
+   let overloadRetries = 0;
++  let responsesRetryFailure = null;
++  let responsesRetryUntil = 0;
++  let responsesRetries = 0;
++  let ranTools = false;
+   let emptyResponseRetries = 0;
+   let stallRetries = 0;
+   let splitToolCallHintAdded = false;
+@@ -870,6 +894,19 @@
+       repairToolPairingAdjacent(messages);
+       let response;
+       const streamController = new AbortController();
++      let responsesAttempt = (0, import_gg_ai2.usesOpenAIResponses)(options.provider, options.accountId, options.baseUrl);
++      let responsesRetryExpired = false;
++      let responsesOutputStarted = false;
++      let responsesRetryTimer = responsesRetryFailure && setTimeout(() => {
++        responsesRetryExpired = true;
++        streamController.abort();
++      }, Math.max(0, responsesRetryUntil - performance.now()));
++      const markResponsesProgress = () => {
++        responsesOutputStarted = true;
++        // The retry budget ends at healthy progress. Streaming then uses its normal timeouts.
++        if (responsesRetryTimer) clearTimeout(responsesRetryTimer);
++        responsesRetryTimer = null;
++      };
+       let idleTimer = null;
+       let hardTimer = null;
+       let idleTimedOut = false;
+@@ -921,6 +958,7 @@
+         streamController.abort();
+       }, hardTimeoutMs);
+       try {
++        if (responsesRetryFailure && performance.now() >= responsesRetryUntil) throw responsesRetryFailure;
+         diag("stream_call", { nonStreaming: useNonStreamingFallback });
+         providerCalls++;
+         if (useNonStreamingFallback) nonStreamingCalls++;
+@@ -940,16 +978,25 @@
+         let liveAccountId = options.accountId;
+         if (options.resolveCredentials) {
+           try {
+-            const fresh = await options.resolveCredentials();
++            const fresh = responsesAttempt
++              ? await waitForResponsesCredentials((signal) => options.resolveCredentials(signal), streamController.signal)
++              : await options.resolveCredentials();
+             liveApiKey = fresh.apiKey;
+             liveAccountId = fresh.accountId;
+           } catch (credErr) {
+-            diag("credential_refresh_failed", {
+-              error: (credErr instanceof Error ? credErr.message : String(credErr)).slice(0, 200)
+-            });
++            if (responsesAttempt) {
++              streamController.signal.throwIfAborted();
++              diag("credential_refresh_failed", { provider: "openai" });
++            } else {
++              diag("credential_refresh_failed", {
++                error: (credErr instanceof Error ? credErr.message : String(credErr)).slice(0, 200)
++              });
++            }
+           }
+         }
+-        const hedgeAfterMs = baseFirstEventTimeoutMs === STREAM_FIRST_EVENT_TIMEOUT_MS && !useNonStreamingFallback ? firstEventHedgeDelayMs({
++        responsesAttempt = (0, import_gg_ai2.usesOpenAIResponses)(options.provider, liveAccountId, options.baseUrl);
++        if (responsesAttempt) streamController.signal.throwIfAborted();
++        const hedgeAfterMs = !responsesRetryFailure && baseFirstEventTimeoutMs === STREAM_FIRST_EVENT_TIMEOUT_MS && !useNonStreamingFallback ? firstEventHedgeDelayMs({
+           priorUsage: latestProviderUsage,
+           msSincePriorResponse: Date.now() - latestProviderUsageAt,
+           newPromptTokens: Math.ceil(
+@@ -1091,11 +1138,17 @@
+               streamController.abort();
+               break;
+             }
++            if (responsesAttempt && event.text) markResponsesProgress();
+             yield { type: "text_delta", text: event.text };
+           } else if (event.type === "thinking_delta") {
+             attemptThinkingChars += event.text.length;
++            if (responsesAttempt && event.text) markResponsesProgress();
+             yield { type: "thinking_delta", text: event.text };
++          } else if (event.type === "toolcall_done" && responsesAttempt) {
++            markResponsesProgress();
+           } else if (event.type === "server_toolcall") {
++            if (responsesAttempt) markResponsesProgress();
++            ranTools = true;
+             yield {
+               type: "server_tool_call",
+               id: event.id,
+@@ -1103,6 +1156,7 @@
+               input: event.input
+             };
+           } else if (event.type === "server_toolresult") {
++            if (responsesAttempt) markResponsesProgress();
+             yield {
+               type: "server_tool_result",
+               toolUseId: event.toolUseId,
+@@ -1131,6 +1185,7 @@
+               });
+               streamController.abort();
+             }
++            if (responsesAttempt) markResponsesProgress();
+             yield {
+               type: "toolcall_delta",
+               chars: chunkChars
+@@ -1140,6 +1195,7 @@
+           resetIdleTimer();
+         }
+         if (streamRuleHit && streamRuleMonitor) {
++          if (responsesAttempt && (responsesOutputStarted || ranTools)) throw responsesTransportFailure(false);
+           const attempt = streamRuleMonitor.recordTrigger(streamRuleHit.rules);
+           const ruleNames = streamRuleHit.rules.map((rule) => rule.name);
+           const priorPrompt = latestProviderUsage ? latestProviderUsage.inputTokens + (latestProviderUsage.cacheRead ?? 0) + (latestProviderUsage.cacheWrite ?? 0) : 0;
+@@ -1195,10 +1251,16 @@
+         });
+         response = await result.response;
+         if (firstProviderEventAt === void 0) firstProviderEventAt = Date.now();
+-      } catch (err) {
++      } catch (caught) {
++        const noReplay = responsesOutputStarted || ranTools;
++        const responsesNetworkFailure = responsesAttempt && !options.signal?.aborted &&
++          (idleTimedOut || caught?.source === "network" || isTransportFailure(caught) || isMalformedStream(caught));
++        const err = !caught?.openAIResponsesFailure && responsesAttempt && !options.signal?.aborted && (noReplay || responsesNetworkFailure || responsesRetryExpired)
++          ? responsesTransportFailure(responsesNetworkFailure || responsesRetryExpired) : caught;
++        const responsesFailure = err?.openAIResponsesFailure;
+         const errMsg = err instanceof Error ? err.message : String(err);
+         diag("stream_error", {
+-          error: errMsg.slice(0, 200),
++          ...(responsesFailure ? { responseFailure: { ...responsesFailure } } : { error: errMsg.slice(0, 200) }),
+           events: streamEventCount,
+           totalMs: Date.now() - streamCallStart,
+           idleTimedOut,
+@@ -1207,6 +1269,30 @@
+           provider: options.provider,
+           model: options.model
+         });
++        // OpenAI Responses never enters the legacy text-based repair or retry paths.
++        if (responsesFailure) {
++          options.signal?.throwIfAborted();
++          const { source, reason, status, retryAfterMs } = responsesFailure;
++          // The original output is already with the caller. Neither it nor a tool may be replayed.
++          if (noReplay) responsesFailure.noReplay = true;
++          const now = performance.now();
++          responsesRetryUntil ||= now + OVERLOAD_MAX_DELAY_MS;
++          const delayMs = Math.max(OVERLOAD_BASE_DELAY_MS * 2 ** responsesRetries, retryAfterMs ?? 0);
++          if (reason && !noReplay && !responsesRetryExpired && now + delayMs < responsesRetryUntil) {
++            responsesRetryFailure = err;
++            const retry = {
++              type: "retry", reason, attempt: ++responsesRetries, maxAttempts: 3, delayMs,
++              responseFailure: { source, ...(status === void 0 ? {} : { status }), ...(retryAfterMs === void 0 ? {} : { retryAfterMs }) }
++            };
++            diag("retry", retry);
++            yield retry;
++            await abortableSleep(delayMs, options.signal);
++            turn--;
++            continue;
++          }
++          yield { type: "error", error: err };
++          throw err;
++        }
+         if (isUsageLimitError(err)) {
+           diag("usage_limit_reached", {
+             provider: options.provider,
+@@ -1531,8 +1617,12 @@
+         }
+         if (idleTimer) clearTimeout(idleTimer);
+         if (hardTimer) clearTimeout(hardTimer);
++        if (responsesRetryTimer) clearTimeout(responsesRetryTimer);
+         options.signal?.removeEventListener("abort", forwardAbort);
+       }
++      responsesRetryFailure = null;
++      responsesRetryUntil = 0;
++      responsesRetries = 0;
+       overloadRetries = 0;
+       stallRetries = 0;
+       splitToolCallHintAdded = false;
+@@ -1544,7 +1634,7 @@
+         (p) => p.type === "text" || p.type === "tool_call" || p.type === "server_tool_call"
+       );
+       if (!hasActionableContent) {
+-        if (emptyResponseRetries < MAX_EMPTY_RESPONSE_RETRIES) {
++        if (!(responsesAttempt && (responsesOutputStarted || ranTools)) && emptyResponseRetries < MAX_EMPTY_RESPONSE_RETRIES) {
+           emptyResponseRetries++;
+           diag("retry", {
+             reason: "empty_response",
+@@ -1745,6 +1835,7 @@
+         (toolCall) => toolMap.get(toolCall.name)?.executionMode === "sequential"
+       );
+       let executionResult;
++      ranTools ||= toolCalls.length > 0;
+       try {
+         executionResult = hasSequentialToolCall ? yield* executeToolCallsMixed(toolCalls, toolResults, executionOptions) : yield* executeToolCallsParallel(toolCalls, toolResults, executionOptions);
+       } finally {

@@ -23,6 +23,33 @@ assert.equal(sideThinking('huggingface', 'deepseek-ai/DeepSeek-V4.1-Flash', 'low
   await assert.rejects(oneShot({ provider: 'anthropic', model: 'claude-haiku-5-5', system: 's', text: 't', run: async () => { throw new Error('down'); } }), /down/, 'no second try on the same model');
 }
 
+// A side call shares the Responses retry budget. Only a known unavailable summary model tries the original.
+{
+  const current = 'gpt-6.2-astra';
+  const summary = summaryModelFor('openai', current);
+  assert.notEqual(summary, current);
+  const options = { provider: 'openai', model: current, system: 's', text: 't', chatgptPlan: true };
+  const fake = (status, code) => Object.assign(new Error('Synthetic private Responses body'), {
+    openAIResponsesFailure: { source: 'http', status, code },
+  });
+  const tried = [];
+  const overload = fake(529);
+  await assert.rejects(oneShot({ ...options, run: async ({ model }) => { tried.push(model); throw overload; } }), (error) => error === overload);
+  assert.deepEqual(tried, [summary]);
+
+  const stderr = [], oldError = console.error;
+  console.error = (line) => stderr.push(line);
+  try {
+    const r = await oneShot({ ...options, run: async ({ model }) => {
+      if (model === summary) throw fake(404, 'model_not_found');
+      return '{"facts":[]}';
+    } });
+    assert.equal(r.model, current);
+    assert.match(stderr.join(''), /OpenAI Responses http 404 \(model_not_found\)/);
+    assert.doesNotMatch(stderr.join(''), /Synthetic private Responses body/);
+  } finally { console.error = oldError; }
+}
+
 // The reply: JSON (fenced or not), facts redacted and checked, replaces only for ids that exist.
 {
   const reply = '```json\n{"summary": "Ken asked to tidy the Downloads folder and it was done.", "facts": [' +

@@ -21,7 +21,7 @@ import { credentialTurn } from '../hardlimits-core.mjs';
 import { createLimits, firstFree, limitFrom, untilWords } from '../limits.mjs';
 import { cleanEvent, connectorGroup, connectorLevel, createLocalSync, createRelay, INPUT_PREFIX, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from '../relay.mjs';
 import { relayBatchSchema } from '../relayschema.mjs';
-import { explain } from '../errors.mjs';
+import { explain, openAIResponseSummary, responseFailureDiagnostic, responseFailureFields } from '../errors.mjs';
 import { createPower, heardSleepWord, SLEEP_AFTER_MS } from '../power.mjs';
 import { findModelMention } from '../route.mjs';
 import { EchoFilter, FinalText, ReplyStream } from '../reply.mjs';
@@ -132,6 +132,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
   let speechId = 0;
   const st = {
     ...voiceTurn, SpeechText, CueFilter, ReplyStream, EchoFilter, FinalText, agentEvents, stallWatch,
+    openAIResponseSummary, responseFailureDiagnostic, responseFailureFields,
     brainFor, gptRoute, hydraModelPick, legacyNativeDefault, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
     OPENAI_CHATGPT_KEY, NotLoggedInError, auth: { getCredentials: async (id) => { assert.equal(id, OPENAI_CHATGPT_KEY); }, resolveCredentials: async (id) => {
       assert.equal(id, OPENAI_CHATGPT_KEY);
@@ -656,6 +657,33 @@ test('the real ChatGPT Responses transport retries an overload on the same plan 
     assert.equal(textOf(events, 'delta'), 'Synthetic answer.');
     assert.equal(events.at(-1).type, 'done');
   } finally { globalThis.fetch = savedFetch; fs.rmSync(temp, { recursive: true, force: true }); }
+});
+
+test('the Desktop bridge forwards a safe standard error for a terminal Responses failure', async () => {
+  const f = fixture({ script: async function* () {
+    yield { type: 'error', error: Object.assign(new Error('Private field or ID at input[529]'), {
+      openAIResponsesFailure: { source: 'http', status: 400, reason: null, requestId: 'synthetic-provider-id' },
+    }) };
+  } });
+  const { events } = await relayRun(f);
+  assert.deepEqual(eventsOf(events, 'error'), [{ type: 'error', code: 'E20', message: 'Something went wrong (E20). Ask me again.' }]);
+  assert.deepEqual(logsOf(f, 'relay_model_error'), [{ kind: 'relay_model_error', source: 'http', status: 400 }]);
+});
+
+test('the native prompt logs only safe structured diagnostics for a Responses failure', async () => {
+  const stderr = [];
+  const f = fixture({ script: async function* () {
+    yield { type: 'error', error: Object.assign(new Error('Synthetic user payload in input[529]'), {
+      openAIResponsesFailure: { source: 'http', status: 400, requestId: 'synthetic-provider-id' },
+    }) };
+  } });
+  f.st.console = { error: (...args) => stderr.push(args) };
+  f.st.problem = explain;
+  f.st.aloud = (problem) => problem.text;
+  await f.prompt('Synthetic probe');
+  assert.deepEqual(stderr, [['prompt failed', 'OpenAI Responses http 400']]);
+  assert.match(eventsOf(f.ui, 'error').at(-1).message, /\(E20\)/);
+  assert.doesNotMatch(JSON.stringify(f.ui), /Synthetic user payload|synthetic-provider-id/);
 });
 
 test('the Linux brain honors a pinned Claude model and refuses a pinned ChatGPT route', async () => {

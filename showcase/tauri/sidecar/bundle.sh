@@ -3,6 +3,8 @@
 # Optional voice deps stay external (never loaded).
 set -euo pipefail
 cd "$(dirname "$0")"
+# Release builds can reuse installed modules. Apply the same pinned SDK corrections as npm ci before bundling.
+node patch-sdk.mjs
 # esbuild: $ESBUILD, then PATH, then the one `npm ci` installs here (a devDependency).
 ES="${ESBUILD:-}"
 if [ -z "$ES" ]; then

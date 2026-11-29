@@ -14,6 +14,7 @@ import { createTools } from './tools.mjs';
 import { hardAsk } from './safety.mjs';
 import { leanTools } from './lean.mjs';
 import { agentSystem, checkFinish, toolsFor } from './agents.mjs';
+import { explain, responseFailureDiagnostic } from './errors.mjs';
 
 // stdout isn't the app's protocol here, but the sidecar only reads stderr from this process.
 console.log = console.info = (...a) => console.error(...a);
@@ -24,11 +25,14 @@ let seq = 0;
 const waiting = new Map();
 // A question for the sidecar (a yes, credentials); null when the call is cut off.
 function request(msg, signal) {
+  if (signal?.aborted) return Promise.resolve(null);
   return new Promise((resolve) => {
     const id = ++seq;
-    waiting.set(id, resolve);
+    const finish = (value) => { signal?.removeEventListener('abort', onAbort); resolve(value); };
+    const onAbort = () => { if (waiting.delete(id)) { send({ t: 'ask_cancel', id }); finish(null); } };
+    waiting.set(id, finish);
+    signal?.addEventListener('abort', onAbort, { once: true });
     send({ ...msg, id });
-    signal?.addEventListener('abort', () => { if (waiting.delete(id)) { send({ t: 'ask_cancel', id }); resolve(null); } }, { once: true });
   });
 }
 
@@ -42,8 +46,14 @@ function steer(text) {
 }
 
 process.on('message', (m) => {
-  if (m?.t === 'start' && !started) { started = true; run(m).catch((e) => end(false, String(e?.message ?? e).slice(0, 300))); }
-  else if (m?.t === 'reply') { const r = waiting.get(m.id); waiting.delete(m.id); r?.(m.value ?? null); }
+  if (m?.t === 'start' && !started) {
+    started = true;
+    run(m).catch((e) => {
+      const diagnostic = responseFailureDiagnostic(e);
+      if (diagnostic) console.error('Background model failed:', diagnostic);
+      end(false, diagnostic ? explain('reply', e, { who: 'OpenAI' }).text : String(e?.message ?? e).slice(0, 300));
+    });
+  } else if (m?.t === 'reply') { const r = waiting.get(m.id); waiting.delete(m.id); r?.(m.value ?? null); }
   else if (m?.t === 'steer' && typeof m.text === 'string') steer(m.text.slice(0, 4000));
   else if (m?.t === 'allow') allow = !!m.on;
 });
@@ -117,8 +127,8 @@ async function run({ agent: a, model: md, content }) {
   if (Fake) agent = new Fake({ ...common, provider: md.provider });
   else if (route === 'claude-code') agent = new ClaudeCodeAgent({ ...common, executable: md.cc.executable, env: md.cc.env, cwd: a.dir });
   else {
-    const resolveCredentials = async () => {
-      const c = await request({ t: 'creds' });
+    const resolveCredentials = async (signal) => {
+      const c = await request({ t: 'creds' }, signal);
       if (!c?.apiKey || (md.chatgptPlan && !c.accountId)) throw new Error(c?.error || 'No sign-in for this model.');
       return { apiKey: c.apiKey, ...(c.accountId !== undefined ? { accountId: c.accountId } : {}) };
     };

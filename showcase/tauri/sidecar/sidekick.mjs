@@ -71,7 +71,7 @@ import { canCircle, canSnap, cleanMics, talkChords, hasHands, hasHotkeys, hasVoi
 import { openAuth, accountKeys, fallbackModel, keyCards, keyKinds, seesImages, signInCards } from './providers.mjs';
 import { OLLAMA, connectLocal, contextNote, downNote, forgetLocal, isSmallModel, newServer, noModelsNote, serverFor, serverList, syncLocal as syncServers, withWindow } from './local.mjs';
 import { activityLogs, buildReport, redact, reportDir, reportName, reveal, run, scrubConfig, tail } from './diagnostics.mjs';
-import { detailsText, explain } from './errors.mjs';
+import { detailsText, explain, openAIResponseSummary, responseFailureDiagnostic, responseFailureFields } from './errors.mjs';
 import { aboutHydra } from './about.mjs';
 import { whatsNewOnStart } from './whatsnew.mjs';
 import { createMcp, createMcpTools } from './mcp.mjs';
@@ -1588,7 +1588,7 @@ function maybeCompact() {
       if (!busy) applyPendingFold();
     } catch (e) {
       foldFails++; failedAt = chat;
-      logLine('compact_failed', { session: s.id, ms: Date.now() - t0, fails: foldFails, error: String(e?.message ?? e).slice(0, 300) });
+      logLine('compact_failed', { session: s.id, ms: Date.now() - t0, fails: foldFails, error: responseFailureDiagnostic(e) ?? String(e?.message ?? e).slice(0, 300) });
     }
   })().finally(() => { compacting = null; });
 }
@@ -1637,7 +1637,7 @@ async function memoryPass(s, why, signal) {
     return learned;
   } catch (e) {
     if (signal?.aborted) return [];
-    logLine('memory_failed', { why, session: s.id, ms: Date.now() - t0, error: String(e?.message ?? e).slice(0, 300) });
+    logLine('memory_failed', { why, session: s.id, ms: Date.now() - t0, error: responseFailureDiagnostic(e) ?? String(e?.message ?? e).slice(0, 300) });
     return [];
   }
 }
@@ -1681,7 +1681,7 @@ async function skillPass(p, why) {
     activity.learned(s.name, !s.created); panel();
     logLine('skill_learn', { why, model, ms: Date.now() - t0, saved: s.slug, updated: !s.created });
   } catch (e) {
-    logLine('skill_learn_failed', { why, ms: Date.now() - t0, error: String(e?.message ?? e).slice(0, 300) });
+    logLine('skill_learn_failed', { why, ms: Date.now() - t0, error: responseFailureDiagnostic(e) ?? String(e?.message ?? e).slice(0, 300) });
   }
 }
 
@@ -1735,7 +1735,7 @@ async function lessonPass(r, correction) {
     if (out.fact || skill) panel();
     logLine('lesson', { model, ms: Date.now() - t0, fact: !!out.fact, replaced: !!out.fact?.replaces, skill });
   } catch (e) {
-    logLine('lesson_failed', { ms: Date.now() - t0, error: String(e?.message ?? e).slice(0, 300) });
+    logLine('lesson_failed', { ms: Date.now() - t0, error: responseFailureDiagnostic(e) ?? String(e?.message ?? e).slice(0, 300) });
   }
 }
 
@@ -1766,7 +1766,8 @@ let lastProblem = null;
 function problem(area, err, ctx = {}) {
   const p = explain(area, err, ctx);
   lastProblem = { area, code: p.code, text: p.text, raw: p.raw, at: Date.now() };
-  logLine('problem', { code: p.code, area, known: p.known, raw: redact(p.raw).slice(0, 2000) });
+  const failure = responseFailureFields(err?.openAIResponsesFailure);
+  logLine('problem', { code: p.code, area, known: p.known, ...(failure.source ? failure : { raw: redact(p.raw).slice(0, 2000) }) });
   panel();
   return p;
 }
@@ -1798,7 +1799,11 @@ async function pruneLogs() {
   }
 }
 const consoleError = console.error.bind(console);
-console.error = (...a) => { consoleError(...a); if (!String(a[0]).startsWith('[')) logLine('error', a.map((x) => (x instanceof Error ? x.stack : String(x))).join(' ').slice(0, 2000)); };
+console.error = (...args) => {
+  const safe = args.map((arg) => responseFailureDiagnostic(arg) ?? arg);
+  consoleError(...safe);
+  if (!String(safe[0]).startsWith('[')) logLine('error', safe.map((x) => (x instanceof Error ? x.stack : String(x))).join(' ').slice(0, 2000));
+};
 // Node exits on an unhandled rejection by default; one stray promise shouldn't take the agent down.
 process.on('unhandledRejection', (e) => console.error('unhandled rejection:', e));
 process.on('uncaughtException', (e, origin) => {
@@ -2117,7 +2122,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     runTag = tagRun(agent.getMessages()[runFrom]); // found by its tag after the run (runStart): a hard trim moves it
     for await (const e of agentEvents(run)) {
       if (e.type === 'retry') {
-        logLine('model_retry', { turn, reason: e.reason, attempt: e.attempt, max: e.maxAttempts, delayMs: e.delayMs });
+        logLine('model_retry', { turn, reason: e.reason, attempt: e.attempt, max: e.maxAttempts, delayMs: e.delayMs, ...responseFailureFields(e.responseFailure) });
         if (ctl.signal.aborted) continue;
         watch.event(e);
         const action = retries.on(e);
@@ -2245,7 +2250,9 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     if (controller.signal.aborted) voice?.abort(); else spoken?.flush();
     // A usage limit: note when it resets, and carry the request on with the next model that's free. The next model
     // opens its reply by saying so (the handoff note), so they're told in its own voice.
-    const lim = sharedTurn || controller.signal.aborted || stalled || config.provider === 'local' || !(config.hybrid || config.backups) ? null : limitFrom(err);
+    const responsesFailure = err?.openAIResponsesFailure;
+    const lim = sharedTurn || responsesFailure?.noReplay || responsesFailure?.reason || controller.signal.aborted || stalled || config.provider === 'local' || !(config.hybrid || config.backups)
+      ? null : limitFrom(openAIResponseSummary(err) ?? err);
     if (lim) {
       // A model that's gone from the account is skipped on its own; anything else takes its whole platform out for a while.
       limits.mark(lim.kind === 'missing' ? `${config.provider}:${config.model}` : config.provider, lim.until, lim.kind);
@@ -2270,7 +2277,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       const ending = endNote({ how, message, voice: !!voice });
       const msg = `${ending.line}${unansweredNote(agent?.unanswered?.())}`;
       endLine = msg;
-      if (how === 'error') console.error('prompt failed', err);
+      if (how === 'error') console.error('prompt failed', responseFailureDiagnostic(err) ?? err);
       logLine('turn_note', { turn: requestNo, how });
       let sid = voice?.id ?? null;
       if (ending.spoken && !controller.signal.aborted) voice.say(msg); else if (ending.spoken) sid = sayAside(msg) || sid;

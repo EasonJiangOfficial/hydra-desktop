@@ -6,6 +6,7 @@ import { REDACTION_MARKER, environmentSecrets, redactText } from '@kenkaiiii/gg-
 import { getLowestThinkingLevel, getModel, getSummaryModel } from '@kenkaiiii/gg-core';
 import { ClaudeCodeAgent } from './claudecode.mjs';
 import { agentEvents } from './agentstream.mjs';
+import { responseFailureDiagnostic } from './errors.mjs';
 
 const TIMEOUT_MS = 120_000;
 const TIER = { low: 0, medium: 1, high: 2 };
@@ -60,8 +61,11 @@ export async function oneShot(o) {
   try {
     return { text: await (o.run ?? once)({ ...o, model: first, signal }), model: first };
   } catch (e) {
-    if (first === o.model || signal.aborted || (o.chatgptPlan && /^mac_(?:chatgpt_|signed_out$)/.test(e?.code ?? ''))) throw e;
-    console.error(`[brain] ${first} failed (${String(e?.message ?? e).slice(0, 120)}); retrying on ${o.model}`);
+    const diagnostic = responseFailureDiagnostic(e);
+    // The Responses dispatcher already spent its retry window. A known unavailable summary model can still use the original model.
+    if (first === o.model || signal.aborted || (diagnostic && e.openAIResponsesFailure.code !== 'model_not_found') ||
+        (o.chatgptPlan && /^mac_(?:chatgpt_|signed_out$)/.test(e?.code ?? ''))) throw e;
+    console.error(`[brain] ${first} failed (${diagnostic ?? String(e?.message ?? e).slice(0, 120)}); retrying on ${o.model}`);
     return { text: await (o.run ?? once)({ ...o, signal }), model: o.model };
   }
 }
