@@ -398,7 +398,10 @@ function fakeClock() {
   // Wiring: every local ask goes through trackAsk; a spoken yes or no reaches the ask Hydra said, not the turn.
   assert.match(side, /const a = trackAsk\(\{ id, route, question: opts\.prompt \|\| opts\.placeholder, approvalTarget, choices: !!opts\.choices, voice, log: logLine,/);
   assert.match(side, /const voice = opts\.choices && !onboarding && busy && turnVoice && !voiceMuted \? turnVoice : null;/, 'said only in a voice turn');
-  assert.match(side, /const asked = askForTake\(yesNoOpen, \{ text, takeAt \}\);\n  if \(asked\) \{[^\n]*w\.a\.answer\(said === 'yes' \? 'yes' : null, 'voice'\); return; \}\n  if \(addOnTake\)/, 'a yes or no answers the ask before the add-on');
+  const spoken = side.match(/^async function onSpoken\([\s\S]*?^\}/m)?.[0];
+  assert.ok(spoken, 'the sidecar has a spoken take handler');
+  assert.match(spoken, /const binding = MAC \? voiceApproval\.read\(nativeApproval\) : approval;\n  const asked = askForTake\(yesNoOpen, \{ text, takeAt: MAC \? Number\.MAX_SAFE_INTEGER : capturedAt, binding \}\);/, 'a spoken answer uses the approval bound when the take started');
+  assert.match(spoken, /if \(MAC && !asked && couldAnswerApproval && isStandaloneApprovalAnswer\(text\)\) \{\n    addOnTake = false;\n    return discardVoiceArea\(area\);\n  \}[\s\S]*?if \(asked\) \{[^\n]*w\.a\.answer\(said === 'yes' \? 'yes' : null, 'voice'\); return; \}\n  if \(addOnTake\)/, 'drop stale standalone answers and resolve the bound yes or no before the add-on');
   assert.match(side, /waiting: \(\) => yesNoOpen\.size > 0/, 'no progress line over an ask');
   assert.match(panel, /if \(askNow\) \{ askHeld = askNow\.m; closeAsk\(askNow\.id, false\); \}/, 'the panel losing focus never answers no');
 }
