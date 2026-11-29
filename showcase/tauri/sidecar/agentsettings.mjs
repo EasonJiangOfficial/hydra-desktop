@@ -12,6 +12,7 @@ export const MODELS = Object.keys(MODEL_PROVIDERS);
 export const sharedModelProvider = (model) => typeof model === 'string' && Object.hasOwn(MODEL_PROVIDERS, model) ? MODEL_PROVIDERS[model] : null;
 const CLAUDE_FALLBACK = 'claude-opus-5-5';
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+export const sharedEfforts = (model) => sharedModelProvider(model) === 'anthropic' ? EFFORTS : EFFORTS.slice(0, -1);
 /** The clap sensitivity as the server keeps it, and as the voice helper takes it (0 only loud claps ... 1 soft ones). */
 export const CLAP_LEVELS = Object.freeze({ low: 0.2, medium: 0.5, high: 0.8 });
 export const SETTINGS_DEFAULTS = Object.freeze({ wakePhrase: 'Hey Hydra', sleepWord: null, clapSensitivity: null, model: 'claude-opus-5-5', effortLive: 'low', effortRoutine: 'medium', approveAll: false });
@@ -41,7 +42,7 @@ export function cleanSettings(raw, before = SETTINGS_DEFAULTS) {
   };
   return {
     wakePhrase: cleanWakePhrase(pick(s, 'wakePhrase', 'wake_phrase')) ?? before.wakePhrase,
-    sleepWord: typeof sleep === 'string' ? sleep.trim().replace(/\s+/g, ' ').slice(0, 40) : before.sleepWord,
+    sleepWord: typeof sleep === 'string' && sleep.trim() ? sleep.trim().replace(/\s+/g, ' ').slice(0, 60) : before.sleepWord,
     clapSensitivity: Object.hasOwn(CLAP_LEVELS, clap) ? clap : before.clapSensitivity ?? null,
     model: pickedModel,
     effortLive: effort(live, before.effortLive),
@@ -72,14 +73,12 @@ export function hydraModelPick({ provider, model, want, routed = false, canRun, 
   return provider === 'anthropic' && model === want ? { same: true } : { provider: 'anthropic', model: want };
 }
 /** Which default belongs to shared settings, including configurations saved before this was recorded. */
-export const legacyNativeDefault = ({ provider, model }) => !!(provider && model) &&
-  !(provider === 'anthropic' && sharedModelProvider(model) === 'anthropic') &&
-  !(provider === 'openai' && sharedModelProvider(model) === 'openai');
+export const legacyNativeDefault = ({ provider, model }) => !!(provider && model) && sharedModelProvider(model) !== provider;
 
 export function sharedVoiceModel({ provider, model, modelMode, lastSharedModel }, settings) {
   const changed = !!lastSharedModel && lastSharedModel !== settings.model;
-  const legacyShared = !modelMode && !legacyNativeDefault({ provider, model });
-  const shared = changed || modelMode === 'shared' || legacyShared;
+  const portable = !legacyNativeDefault({ provider, model });
+  const shared = changed || modelMode === 'shared' || portable;
   return shared ? { provider: sharedModelProvider(settings.model), model: settings.model } : null;
 }
 /**
@@ -134,45 +133,71 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
   // known: a read answered since start (paired), so the wake phrase is Hydra's own, not the default (R10-14).
   let current = { ...SETTINGS_DEFAULTS }, served = new Set(), timer = null, running = false, inflight = null, known = false, avatar = null;
   let generation = 0, sequence = 0, accepted = 0, edits = 0, modelServed = false, sawModel = false, settingsOnly = false;
+  let saving = null, life = new AbortController();
   const arm = () => { if (!running) return; if (timer) clearTimer(timer); timer = setTimer(() => { timer = null; refresh(); }, everyMs); timer?.unref?.(); };
   async function read({ signal, timeout = 20_000 } = {}) {
     const at = generation, seq = ++sequence, edit = edits;
+    signal = signal ? AbortSignal.any([signal, life.signal]) : life.signal;
     try {
       const r = await api.req('/api/agent/state?settingsOnly=1', { timeout, signal });
       if (!r.ok) { log('agent_settings', { status: r.status }); return false; }
       const body = await r.json();
       if (at !== generation || signal?.aborted) return false;
-      if (seq > accepted && edit === edits) {
+      if (seq > accepted && edit === edits && !saving) {
         accepted = seq;
         settingsOnly = r.headers?.get('x-hydra-settings-only') === '1';
         take(body);
       }
-      return modelServed;
+      return !saving && edit === edits && !!sharedModelProvider(settingsOf(body).model);
     } catch (e) { if (!signal?.aborted && e?.code !== 'unpaired') log('agent_settings', { error: String(e?.message ?? e).slice(0, 120) }); }
     return false;
   }
   function take(body) {
+    if (!body || typeof body !== 'object') return;
     const next = cleanSettings(body, current);
-    const nextAvatar = cleanAvatar(body);
+    const nextAvatar = Object.hasOwn(body, 'activeAvatar') ? cleanAvatar(body) : avatar;
     const changed = Object.keys(next).filter((k) => next[k] !== current[k]);
     const avatarChanged = JSON.stringify(nextAvatar) !== JSON.stringify(avatar);
     const before = current;
     current = next;
     avatar = nextAvatar;
-    served = servedFields(body);
-    modelServed = !!sharedModelProvider(settingsOf(body).model);
-    if (modelServed && !sawModel) { sawModel = true; onInitialModel(next.model); }
+    const beforeServed = served.size;
+    served = new Set([...served, ...servedFields(body)]);
+    modelServed ||= !!sharedModelProvider(settingsOf(body).model);
     known = true;
-    if (changed.length || avatarChanged) { log('agent_settings', { changed: avatarChanged ? [...changed, 'avatar'] : changed }); onChange(next, before); }
+    if (modelServed && !sawModel) { sawModel = true; onInitialModel(next.model); }
+    if (changed.length || avatarChanged) log('agent_settings', { changed: avatarChanged ? [...changed, 'avatar'] : changed });
+    if (changed.length || avatarChanged || beforeServed !== served.size) onChange(next, before);
   }
   /** Saves a change made on the Mac (any subset of the contract's fields). { ok, status } */
-  async function patch(fields) {
-    const at = generation;
+  function patch(fields, { forModel } = {}) {
+    const signal = life.signal;
+    const before = saving;
+    edits += 1;
+    async function sendPatch() {
+      if (signal.aborted) return { ok: false, status: 0 };
+      return write(fields, signal, forModel);
+    }
+    // A batch stalled offline must not become a delayed write after another device reconnects.
+    const task = (before ? before.then((result) => result.ok ? sendPatch() : result) : sendPatch()).finally(() => {
+      if (saving !== task) return;
+      saving = null;
+    });
+    saving = task;
+    return task;
+  }
+
+  async function write(fields, signal, forModel) {
     try {
-      const r = await api.req('/api/agent/state', { method: 'PATCH', body: fields, timeout: 20_000 });
-      if (!r.ok) { log('agent_settings', { patch: r.status }); return { ok: false, status: r.status }; }
+      const url = settingsOnly && forModel ? `/api/agent/state?forModel=${encodeURIComponent(forModel)}` : '/api/agent/state';
+      const r = await api.req(url, { method: 'PATCH', body: fields, signal, timeout: 20_000 });
+      if (!r.ok) {
+        log('agent_settings', { patch: r.status });
+        const result = await r.json().catch(() => null);
+        return { ok: false, status: r.status, ...(typeof result?.message === 'string' && { message: result.message }) };
+      }
       const body = await r.json();
-      if (at !== generation) return { ok: false, status: 0 };
+      if (signal.aborted || !body || body.ok === false || !body.settings) return { ok: false, status: 0 };
       edits += 1;
       take(body);
       return { ok: true, status: r.status };
@@ -187,17 +212,21 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
     }
     return inflight;
   }
-  /** Old web releases return full agent state. Only poll again per turn once the narrow response is supported. */
+  /** Let a pending save settle before the next turn. Use the small read once its server support is known. */
   async function refreshForTurn(signal) {
     if (signal?.aborted) return false;
-    if (settingsOnly) return refresh({ fresh: true, timeout: 3_000, signal });
-    if (known || !inflight) return modelServed;
-    const deadline = AbortSignal.any([AbortSignal.timeout(3_000), ...(signal ? [signal] : [])]);
-    const stop = Promise.withResolvers();
-    function cancel() { stop.resolve(); }
-    deadline.addEventListener('abort', cancel, { once: true });
-    try { await Promise.race([inflight, stop.promise]); }
-    finally { deadline.removeEventListener('abort', cancel); }
+    const pending = saving ?? (!known ? inflight : null);
+    if (!pending && !settingsOnly) return modelServed;
+    const deadline = AbortSignal.any([AbortSignal.timeout(3_000), life.signal, ...(signal ? [signal] : [])]);
+    if (pending) {
+      const stop = Promise.withResolvers();
+      function cancel() { stop.resolve(); }
+      deadline.addEventListener('abort', cancel, { once: true });
+      try {
+        const result = await Promise.race([pending, stop.promise]);
+        if (result?.ok === false) return false;
+      } finally { deadline.removeEventListener('abort', cancel); }
+    }
     if (deadline.aborted) return false;
     return settingsOnly ? refresh({ fresh: true, timeout: 3_000, signal: deadline }) : modelServed;
   }
@@ -214,7 +243,8 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
     patch,
     start() { running = true; return refresh(); },
     stop({ reset = false } = {}) {
-      generation += 1; inflight = null;
+      life.abort(); life = new AbortController();
+      generation += 1; inflight = null; saving = null;
       running = false; known = false; modelServed = false; sawModel = false; settingsOnly = false; served = new Set(); if (timer) clearTimer(timer); timer = null;
       if (reset) { current = { ...SETTINGS_DEFAULTS }; avatar = null; }
     },

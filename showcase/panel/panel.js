@@ -556,9 +556,10 @@
   // The Effort slider for a slot ('default', a job kind, 'backup1' or 'backup2') running `value` ('provider:modelId').
   // Nothing when no model is chosen; a note when the model can't think. hint: show the explanation under it.
   function effortRow(slot, value, hint = false) {
-    const m = findModel(value);
+    const shared = slot === 'default' ? state.model?.sharedEfforts : null;
+    const m = shared ? state.model : findModel(value);
     if (!m) return null;
-    const stops = effortStops(m);
+    const stops = shared ?? effortStops(m);
     if (!stops) return el('p', { className: 'effort-none', textContent: "This model doesn't think." });
     const ticks = el('div', { className: 'effort-ticks', 'aria-hidden': 'true' }, stops.map((s, i) => { const t = el('span', { textContent: EFFORT_NAMES[s] ?? s }); t.style.setProperty('--i', i); return t; }));
     ticks.style.setProperty('--n', stops.length);
@@ -581,7 +582,9 @@
     const model = state.model ? `${state.model.provider}:${state.model.id}` : '';
     const select = on.length ? el('span', { className: 'px field select' },
       el('select', { 'aria-label': 'Model', 'data-k': 'model', on: { change: (e) => act(`model:${e.target.value}`) } },
-        model ? null : el('option', { value: '', textContent: 'Pick a model', disabled: true, selected: true }),
+        model && findModel(model) ? null
+          : model ? el('option', { value: model, textContent: state.model.name, disabled: true, selected: true })
+          : el('option', { value: '', textContent: 'Pick a model', disabled: true, selected: true }),
         modelOptgroups(model))) : null;
     // The accounts, then each local server (Ollama, LM Studio, the ones added) and the Add a server row.
     const servers = state.localServers ?? [];

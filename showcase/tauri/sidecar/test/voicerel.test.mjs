@@ -89,7 +89,7 @@ const res = (status, body) => ({ status, ok: status >= 200 && status < 300, head
   const phraseAction = side.slice(side.indexOf("else if (id.startsWith('wakephrase:')"), side.indexOf("else if (id === 'clapcal'"));
   assert.ok(phraseAction.length > 100, 'the wakephrase action');
   assert.doesNotMatch(phraseAction, /ask\(/, 'no ask for the phrase');
-  assert.match(phraseAction, /agentSettings\.patch\(\{ wakePhrase: r\.phrase \}\)/, 'saved in Hydra when paired');
+  assert.match(phraseAction, /saveSharedPreference\(\{ wakePhrase: r\.phrase \}\)/, 'saved in Hydra when paired');
   assert.doesNotMatch(side, /id === 'wakename'/, 'the old ask is gone');
   assert.match(panel, /function phraseRow\(v\) \{/);
   assert.match(panel, /el\('input', \{ type: 'text', value: ui\.phrase \?\? now, 'aria-labelledby': 'lbl-wakephrase', 'data-k': 'wakephrase'/);

@@ -70,6 +70,7 @@ test('a late hands-free wake cannot make a tap wake provisional', () => {
 const sidekick = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
 const powerSource = sidekick.match(/^let [^\n]*pendingWake = null,[\s\S]*?^const power = createPower\(\{[\s\S]*?^\}\);/m)[0];
 const voiceSource = sidekick.match(/^const micPick = [^\n]*\n([\s\S]*?^function onVoice\(m\) \{[\s\S]*?^\})/m)[1];
+const sleepWordSource = sidekick.match(/^const sleepWordNow = [^\n]+/m)[0];
 const voiceConfigSource = sidekick.match(/^let voiceConfigSent = [^\n]*\n[\s\S]*?^const voiceConfig = \(\) => \{[\s\S]*?^\};/m)[0];
 const wakeSource = readFileSync(new URL('../voiceturn.mjs', import.meta.url), 'utf8').match(/^export (function wakeActions\(why\) \{[\s\S]*?^\})/m)[1];
 const wakeRoutes = sidekick.match(/^  else if \(m\.type === 'agent_power'\)[\s\S]*?^  else if \(m\.type === 'orb_listen'\) \{[\s\S]*?^  \}/m)[0];
@@ -85,7 +86,8 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0 } = {}) {
     ...powerModule,
     createPower: (options) => powerModule.createPower({ ...options, ...clock }),
     Date: { now: clock.now }, setTimeout: clock.setTimer, clearTimeout: clock.clearTimer,
-    config, VOICE_OK: true, MAC: false, NEEDS_MODEL: false, viewGate: { owner: () => false },
+    config, agentSettings: { current: {} }, servedNow: (field) => Object.hasOwn(state.agentSettings.current, field),
+    VOICE_OK: true, MAC: false, NEEDS_MODEL: false, viewGate: { owner: () => false },
     voiceReady: () => true, phraseListening: () => false, phraseOn: () => false, wakePhraseNow: () => 'Hey Hydra',
     clapTalkOn: () => false, bargeOn: () => false, clapSensitivity: () => 0.5, notchMode: () => 'off',
     busy, queued: 0, voiceBusy: false, voiceHelperUp: true, saidPending: false, emptyTake: false, addOnTake: false,
@@ -109,7 +111,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0 } = {}) {
   const routeSource = `function route(m) { if (false) {}\n${wakeRoutes}\n${cancelRoute}\n}`;
   const menuSource = `function menuAction(id) { if (false) {}\n${panelWake}\n}`;
   const { power, onVoice, route, menuAction, voiceConfig } = runInNewContext(
-    `${wakeSource}\n${powerSource}\n${voiceConfigSource}\n${voiceSource}\n${routeSource}\n${menuSource}\n({ power, onVoice, route, menuAction, voiceConfig });`, state);
+    `${wakeSource}\n${powerSource}\n${sleepWordSource}\n${voiceConfigSource}\n${voiceSource}\n${routeSource}\n${menuSource}\n({ power, onVoice, route, menuAction, voiceConfig });`, state);
   const voiceState = (state, mode = 'handsfree') => onVoice({
     type: 'voice_state', state, mode: state === 'listening' ? mode : null, ask: state === 'listening' ? false : null,
   });
@@ -129,6 +131,16 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0 } = {}) {
   sent.length = 0;
   return { clock, power, route, menuAction, voiceConfig, onVoice, voiceState, silentCancel, finishEmpty, finishWords, said, logged, sent, spoken, state, hushed, refreshed };
 }
+
+test('voice configuration follows the account sleep word and keeps the Mac fallback', () => {
+  const { voiceConfig, state, sent } = sidecar();
+  state.config.sleepWord = 'Sleep locally';
+  voiceConfig();
+  assert.equal(sent.findLast((item) => item.type === 'voice_config').sleepWord, 'Sleep locally');
+  state.agentSettings.current.sleepWord = 'Sleep everywhere';
+  voiceConfig();
+  assert.equal(sent.findLast((item) => item.type === 'voice_config').sleepWord, 'Sleep everywhere');
+});
 
 test('idle releases the take and unhushes before arming a waiting voiced ask', () => {
   const { state, voiceState, hushed } = sidecar();

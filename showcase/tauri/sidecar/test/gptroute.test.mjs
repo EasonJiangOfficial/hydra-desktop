@@ -11,7 +11,7 @@ import vm from 'node:vm';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { AUTH_PROVIDERS, AuthStorage, NotLoggedInError, OPENAI_CHATGPT_KEY, getModel, getSupportedThinkingLevels } from '@kenkaiiii/gg-core';
 import { agentEvents, stallWatch } from '../agentstream.mjs';
-import { brainFor, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedVoiceModel } from '../agentsettings.mjs';
+import { brainFor, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel } from '../agentsettings.mjs';
 import { oneShot } from '../brain.mjs';
 import { resolveEffort } from '../effort.mjs';
 import { createBrainTurn } from '../brain-server.mjs';
@@ -54,7 +54,7 @@ function sidekick(stubs) {
     has: (_, key) => typeof key === 'string' && (key in stubs || !(key in globalThis)),
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
-  const signatures = ['function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
+  const signatures = ['function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
   const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};')].join('\n');
@@ -66,6 +66,7 @@ function sidekick(stubs) {
   real.prepareAgent = new Function('scope', `with (scope) { ${source('async function readyAgent(')}; return readyAgent; }`)(scope);
   real.prefetchAgent = new Function('scope', `with (scope) { ${source('async function waitForModel(')}; ${source('function warmUp(')}; return warmUp; }`)(scope);
   real.trayMenu = new Function('scope', `with (scope) { ${source('function menu(')}; return menu; }`)(scope);
+  stubs.menuModel = real.menuModel;
   const memory = ['async function memoryYes', 'function ask', 'function showAsk'].map((s) => source(`${s}(`)).join('\n');
   real.memoryYes = new Function('scope', `with (scope) { ${memory}; return memoryYes; }`)(scope);
   return real;
@@ -133,13 +134,13 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
   const st = {
     ...voiceTurn, SpeechText, CueFilter, ReplyStream, EchoFilter, FinalText, agentEvents, stallWatch,
     openAIResponseSummary, responseFailureDiagnostic, responseFailureFields,
-    brainFor, gptRoute, hydraModelPick, legacyNativeDefault, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
+    brainFor, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
     OPENAI_CHATGPT_KEY, NotLoggedInError, auth: { getCredentials: async (id) => { assert.equal(id, OPENAI_CHATGPT_KEY); }, resolveCredentials: async (id) => {
       assert.equal(id, OPENAI_CHATGPT_KEY);
       return { accessToken: 'synthetic-plan', accountId: 'synthetic-account' };
     } },
     relayAsk: new AsyncLocalStorage(), localRequestPair: new AsyncLocalStorage(), connectorTool, connectorGroup, connectorLevel, credentialArgs, credentialTurn, SAFE,
-    notePairing: () => null, problem: (_where, err) => err.message, aloud: (line) => line,
+    phoneViewAvailable: () => false, notePairing: () => null, problem: (_where, err) => err.message, aloud: (line) => line,
     pairingLife: new AbortController(), localTurnLife: new AbortController(), pairingChanges: Promise.resolve(), changingPairing: false, voicePairing: null, voiceResetPending: null,
     path, os, randomUUID,
     limits: createLimits(), limitFrom, firstFree, untilWords, PROVIDER_LABELS: labels, viewGate,
@@ -149,7 +150,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
     oauthOn: new Map([['openai', chatgpt]]), refreshAuth: noop, claudeCodeRoute: async () => ({}),
     relayAsker: noop, noteSync: { turnEnded: (turn) => lifecycle.push(['turnEnded', turn]) },
     system: () => '', getModel: () => ({}), forProvider: () => [], thinkingFor: () => 'low',
-    intro: null, retryInfo: null, retryNext: null, session: null, hydraKey: null, pendingNativeModel: null, skillsUsed: new Set(),
+    preferAccountModel: false, hydraRevoked: false, intro: null, retryInfo: null, retryNext: null, session: null, hydraKey: null, pendingNativeModel: null, skillsUsed: new Set(),
     heardSleepWord: () => false, takeAt: null, addOnTake: false, takeSnap: () => null, queued: 0, localStopSequence: 0, pendingLocalStop: null, running: Promise.resolve(),
     routeForTurn: () => null, foldFirst: () => null, frontWithin: async () => '', briefNote: () => null,
     interruptedAfter: '', takeQuizNote: () => '', ink: { listNote: () => '' }, desk: { along: () => '', started: noop },
@@ -487,8 +488,8 @@ test('the embedded bridge serializes Chat start and end through the existing ack
   const window = {};
   window.top = window;
   const location = { origin: 'https://hydra-olive-one.vercel.app', set href(value) { navigations.push(new URL(value)); } };
-  vm.runInNewContext(script, { window, location, document: { addEventListener: noop }, setTimeout: noop, clearTimeout: noop });
-  const { beginChatTurn, endChatTurn } = window.hydraDesktop;
+  vm.runInNewContext(script.replace('__HYDRA_DESKTOP_SETTINGS__', 'true'), { window, location, document: { addEventListener: noop }, setTimeout: noop, clearTimeout: noop });
+  const { beginChatTurn, endChatTurn, refreshSettings } = window.hydraDesktop;
   const id = beginChatTurn();
   endChatTurn(id);
   endChatTurn(-1);
@@ -502,6 +503,9 @@ test('the embedded bridge serializes Chat start and end through the existing ack
   assert.equal(navigations[1].searchParams.get('turn'), String(id));
   ack(1);
   assert.equal(navigations.length, 2);
+  refreshSettings();
+  assert.equal(navigations.length, 3);
+  assert.equal(navigations[2].hostname, 'settings');
 });
 
 async function relayRun(f, { inputs = [], runTurn = f.relayTurn, turnFields = {} } = {}) {
@@ -708,20 +712,20 @@ test('the Linux brain honors a pinned Claude model and refuses a pinned ChatGPT 
   assert.equal(seen.length, 1);
 });
 
-async function linkedVoiceFixture({ config = {}, settings, watchImmediately = true, script = async function* () { yield* reply('Synthetic response.'); } }) {
+async function linkedVoiceFixture({ config = {}, settings, saveSettings, watchImmediately = true, script = async function* () { yield* reply('Synthetic response.'); } }) {
   const voiceClaude = [];
   const f = fixture({ config, script, Claude: fakeAgent(script, voiceClaude) });
   const accesses = [];
   const watcher = createSettingsWatch({
     api: { async req(url, opts) {
       accesses.push([url, opts.timeout, !!opts.signal]);
-      const r = await settings();
-      return r ? Response.json({ settings: r }, { headers: { 'x-hydra-settings-only': '1' } }) : Response.json({}, { status: 503 });
+      const r = opts.method === 'PATCH' ? await saveSettings?.(opts.body) : await settings();
+      return r ? Response.json({ ...(opts.method === 'PATCH' && { ok: true }), settings: r }, { headers: { 'x-hydra-settings-only': '1' } }) : Response.json({}, { status: 503 });
     } },
     onChange: () => { f.st.agentStale = true; }, onInitialModel: f.rememberNativeSharedBaseline, setTimer: () => null, clearTimer: () => {},
   });
   Object.assign(f.st, {
-    agentSettings: watcher, notePairing: () => 'synthetic-pairing', readyAgent: f.prepareAgent, makeAgent: f.makeAgent,
+    agentSettings: watcher, hydraKey: 'synthetic-device-key', hydraKeyRead: true, hydraRevoked: false, notePairing: () => 'synthetic-pairing', readyAgent: f.prepareAgent, makeAgent: f.makeAgent,
     getModel, levelsOf: getSupportedThinkingLevels, thinkingFor: f.thinkingFor, ensureModel: f.ensureModel,
     routed: null, defaultPick: null, canRun: () => true, runnableSpec: () => true, routeBack: noop, saveConfig: noop,
     credsFor: async () => ({ accessToken: 'synthetic-native' }), newSession: (provider, model) => ({ provider, model, messages: [] }),
@@ -732,6 +736,105 @@ async function linkedVoiceFixture({ config = {}, settings, watchImmediately = tr
   accesses.length = 0;
   return { f, voiceClaude, accesses };
 }
+
+test('the Mac menu sees saved account changes and its model and effort edits reach the next turn', async () => {
+  const opus = 'claude-opus-5-5';
+  const sonnet = 'claude-sonnet-5-5';
+  let saved = { model: opus, effortLive: 'low', effortRoutine: 'medium' };
+  const patches = [];
+  const { f, voiceClaude } = await linkedVoiceFixture({
+    config: { provider: 'anthropic', model: opus },
+    settings: () => saved,
+    saveSettings: (patch) => { patches.push(patch); saved = { ...saved, ...patch }; return saved; },
+  });
+  Object.assign(f.st, { power: { asleep: true }, update: {}, loggingIn: null, SLOTS: ['default'], isSetting: () => true,
+    hydraRevoked: false });
+  const trayLabel = () => {
+    f.trayMenu();
+    return f.sent.findLast(({ type }) => type === 'menu').items[0].label;
+  };
+  assert.match(trayLabel(), /Opus/);
+  saved = { ...saved, model, effortLive: 'high' };
+  await f.st.agentSettings.refresh({ fresh: true });
+  assert.match(trayLabel(), /Sol/);
+  assert.equal(f.st.config.model, opus, 'a settings read does not rewrite the active runtime route');
+  await f.onMenu('model:anthropic:' + sonnet);
+  await f.onMenu('effort_default:xhigh');
+  assert.deepEqual(patches, [{ model: sonnet }, { effortLive: 'xhigh' }]);
+  assert.match(trayLabel(), /Sonnet/);
+  await f.prompt(request);
+  assert.deepEqual(voiceClaude.map(({ model, thinking }) => [model, thinking]), [[sonnet, 'xhigh']]);
+});
+
+test('a slow read cannot overwrite a saved preference, and offline changes are not replayed into a new pairing', async () => {
+  const before = { model: 'claude-opus-5-5', effortLive: 'low', wakePhrase: 'Hello Hydra' };
+  const chosen = { ...before, model, effortLive: 'high' };
+  const replacement = { model: 'claude-sonnet-5-5', effortLive: 'medium' };
+  const response = (settings) => Response.json({ ok: true, settings }, { headers: { 'x-hydra-settings-only': '1' } });
+  const late = Promise.withResolvers();
+  const queued = Promise.withResolvers();
+  let get = () => response(before);
+  const calls = [];
+  const watch = createSettingsWatch({ api: { req(url, opts) {
+    if (opts.method !== 'PATCH') return get();
+    calls.push([url, opts.body]); return calls.length === 1 ? response(chosen) : queued.promise;
+  } }, setTimer: () => null, clearTimer: () => {} });
+  await watch.start();
+  get = () => late.promise;
+  const old = watch.refresh({ fresh: true });
+  assert.equal((await watch.patch({ model })).ok, true);
+  late.resolve(response(before));
+  await old;
+  assert.deepEqual([watch.current.model, watch.current.effortLive], [model, 'high']);
+
+  const offline = watch.patch({ effortLive: 'xhigh' }, { forModel: model });
+  const waiting = watch.patch({ model: before.model });
+  watch.stop({ reset: true });
+  get = () => response(replacement);
+  await watch.start();
+  queued.resolve(response(chosen));
+  assert.equal((await offline).ok, false);
+  assert.equal((await waiting).ok, false);
+  assert.equal(calls.length, 2, 'a pending edit from the previous pairing never reaches the replacement');
+  assert.equal(calls[1][0], '/api/agent/state?forModel=gpt-6.2-sol');
+  assert.deepEqual([watch.current.model, watch.current.effortLive, watch.current.wakePhrase], [replacement.model, 'medium', 'Hey Hydra']);
+
+  get = () => { throw new Error('offline'); };
+  assert.equal(await watch.refreshForTurn(), false);
+  assert.equal(watch.current.model, replacement.model);
+  get = () => response(chosen);
+  assert.equal(await watch.refreshForTurn(), true);
+  assert.equal(watch.current.model, chosen.model);
+  assert.equal(calls.length, 2, 'reconnection only reads');
+  watch.stop();
+});
+
+test('queued Mac preferences do not write over a newer account choice after the first request fails offline', async () => {
+  const pending = Promise.withResolvers();
+  const before = { model: 'claude-opus-5-5', effortLive: 'low' };
+  const newlySaved = { model: 'claude-sonnet-5-5', effortLive: 'high' };
+  let expected = before;
+  const writes = [];
+  const watch = createSettingsWatch({ api: { req(url, options) {
+    if (options.method !== 'PATCH') {
+      return Response.json({ settings: expected }, { headers: { 'x-hydra-settings-only': '1' } });
+    }
+    writes.push([url, options.body]);
+    return pending.promise;
+  } }, setTimer: () => null, clearTimer: () => {} });
+  await watch.start();
+  const first = watch.patch({ model }, { forModel: before.model });
+  const second = watch.patch({ effortLive: 'medium' }, { forModel: model });
+  expected = newlySaved;
+  pending.resolve(Response.json({}, { status: 503 }));
+  assert.equal((await first).ok, false);
+  assert.equal((await second).ok, false);
+  assert.deepEqual(writes, [['/api/agent/state?forModel=claude-opus-5-5', { model }]]);
+  await watch.refresh({ fresh: true });
+  assert.equal(watch.current.model, newlySaved.model);
+  assert.equal(watch.current.effortLive, newlySaved.effortLive);
+  watch.stop();
+});
 
 test('a linked native voice turn picks the current shared selection before speaking or submitting an attachment', async () => {
   let current = { model, effortLive: 'xhigh' };

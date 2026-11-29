@@ -11,7 +11,7 @@ import { Agent } from '@kenkaiiii/gg-agent';
 import { ClaudeCodeAgent, claudeAiEnv, claudeCodeInstaller, closeSpare, connectorTool } from './claudecode.mjs';
 import { HYDRA_ORIGIN, createHydraTools, hydraApi, pairDevice, pairingBinding, setCapabilities, showTool } from './hydramcp.mjs';
 import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
-import { avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
+import { avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
 import { BLOCK, SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, approveAllSays, credentialArgs, deletesCall, isYes, moneyCall, redactArgs } from './safety.mjs';
 import { credentialTurn } from './hardlimits-core.mjs';
 import { agentsRoot, createAgents, holdAfterLaunch, newsDesk, wantsAgent } from './agents.mjs';
@@ -316,6 +316,7 @@ let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel,
 // Hybrid models (route.mjs): while a heavy job runs on its own model, config.provider and config.model hold that model
 // and `defaultPick` holds the user's default. Only the default is ever saved.
 let routed = null, defaultPick = null, pendingNativeModel = null;
+let preferAccountModel = false;
 let turnWords = ''; // what they said this turn, verbatim: attached to every handoff (route, agents)
 let turnIntent = ''; // raw request for the connector guard, before display/system-line filtering
 const configToSave = () => routed && defaultPick ? { ...config, provider: defaultPick.provider, model: defaultPick.model } : config;
@@ -364,6 +365,7 @@ function setOrbMode(detached, from = 'panel', drag = null) {
 // Paired, Hydra's own settings decide (W6: one source, every surface); an older server that doesn't send a field, or
 // not paired: this Mac's own value.
 const servedNow = (field) => !!hydraKey && !hydraRevoked && agentSettings.served.has(field);
+const sleepWordNow = () => (servedNow('sleepWord') ? agentSettings.current.sleepWord : config.sleepWord) || DEFAULT_SLEEP_WORD;
 const clapSensitivity = () => (servedNow('clapSensitivity') ? CLAP_LEVELS[agentSettings.current.clapSensitivity]
   : Number.isFinite(Number(config.clapSensitivity)) ? Math.max(0, Math.min(1, Number(config.clapSensitivity))) : 0.5);
 // The wake phrase (one flow, R10-14): Hydra's own only from a read that sent one, else the owner's own typed here, else
@@ -511,7 +513,7 @@ const hydraHttp = hydraApi({ base: HYDRA_ORIGIN, getKey: async () => {
 const hydraTools = createHydraTools({ api: hydraHttp, log: (k, d) => logLine(k, d) });
 // Hydra's shared agent settings (W5 contract 1): wake phrase, sleep word, model and effort, read at start, on a change
 // push from the Hydra window (refreshSettings) and every 60 s.
-const agentSettings = createSettingsWatch({ api: hydraHttp, log: (k, d) => logLine(k, d), onInitialModel: rememberNativeSharedBaseline,
+const agentSettings = createSettingsWatch({ api: hydraHttp, log: (k, d) => logLine(k, d), onInitialModel: (model) => { rememberNativeSharedBaseline(model); menu(); },
   onChange: (next, before) => applyHydraSettings(next, before),
 });
 const approveAll = () => agentSettings.current.approveAll === true;
@@ -831,10 +833,25 @@ function ensureModel() {
 }
 
 /** Settle the shared default before routing a fresh local turn. An active turn keeps its own route. */
+function accountModel() {
+  if (!agentSettings.modelServed || hydraRevoked) return null;
+  const selected = sharedVoiceModel({ ...config, ...defaultPick, ...(preferAccountModel && { modelMode: 'shared' }) }, agentSettings.current);
+  return selected;
+}
+
+function menuModel() {
+  const shared = accountModel();
+  if (shared) return { ...shared, effort: agentSettings.current.effortLive };
+  const selected = defaultPick ?? config;
+  // Never display another pairing's cached default while this account is loading.
+  if (config.modelMode === 'shared' || (hydraKey && !hydraRevoked && !legacyNativeDefault(selected))) return {};
+  return selected;
+}
+
 function syncSharedModel() {
   const { current, modelServed } = agentSettings;
   if (!modelServed) return;
-  const selected = sharedVoiceModel({ ...config, ...defaultPick }, current);
+  const selected = accountModel();
   const changed = config.lastSharedModel !== current.model;
   config.lastSharedModel = current.model;
   if (!selected) { if (changed) saveConfig(); return; }
@@ -856,6 +873,7 @@ function settleNativeModel({ announce = false } = {}) {
   if (!selected || selected.pair !== notePairing() || !canRun(selected.provider, selected.model)) return;
   routeBack();
   const { provider, model } = selected;
+  preferAccountModel = false;
   Object.assign(config, { provider, model, modelMode: 'native', lastSharedModel: selected.lastSharedModel });
   config.lastModels = { ...config.lastModels, [provider]: model };
   agent = null;
@@ -1975,7 +1993,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   if (!retrying && pendingNativeModel) settleNativeModel();
   migrateNativeDefault();
   const prepSignal = AbortSignal.any([turnSignal, pairingSignal]);
-  let settingsUnavailable = false;
+  let settingsUnavailable = !drawPair && config.modelMode === 'shared' && !hydraKeyRead;
   if (own && drawPair && !retrying) {
     const fresh = await agentSettings.refreshForTurn(prepSignal);
     if (pairingChanged() || (guide && guide !== intro)) return;
@@ -2950,9 +2968,10 @@ function setPhoneView(on) {
 
 // The right-click menu: the basics. The panel and Desktop Settings hold the preferences.
 function menu() {
-  const current = getModel(config.model);
+  const selected = menuModel();
+  const current = getModel(selected.model);
   const phone = phoneConsent.state();
-  const status = busy ? `${lookName()} is working…` : loggingIn ? `Signing in to ${PROVIDER_LABELS[loggingIn]}…` : current ? `${current.name} · ${PROVIDER_LABELS[config.provider] ?? config.provider}` : 'Not signed in';
+  const status = busy ? `${lookName()} is working…` : loggingIn ? `Signing in to ${PROVIDER_LABELS[loggingIn]}…` : current ? `${current.name} · ${PROVIDER_LABELS[selected.provider] ?? selected.provider}` : 'Not signed in';
   const items = [
     { id: 'status', label: status, enabled: false },
     { sep: true },
@@ -3031,11 +3050,15 @@ function askDesktopSetting({ prompt, placeholder, value, mask }) {
 const panelNote = (text, bad = false, p = null) => panelNotice({ kind: 'note', text, bad, ...(p ? linked(p) : {}) });
 function refreshPanelSettings() {
   if (VOICE_OK) send({ type: 'voice_mics' });
+  if (hydraKey && !hydraRevoked) void agentSettings.refresh({ fresh: true, timeout: 3_000 }).then(() => menu());
   Promise.all([refreshAuth(), signedIn.get('local') && syncLocal(), tts().local && speech.checkLocal()])
     .catch(() => {}).finally(() => { panel(); refreshCatalogs(); });
 }
 function panelState(settingsOnly = false) {
-  const current = getModel(config.model);
+  const selected = menuModel();
+  const current = getModel(selected.model);
+  const efforts = Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? '']));
+  if (selected.effort) efforts.default = selected.effort;
   const doing = activity.doing();
   return {
     version: VERSION, whatsNewFrom: config.whatsNewFrom ?? null, os: MAC ? 'mac' : process.platform === 'win32' ? 'win' : LINUX ? 'linux' : 'other', snap: SNAP_OK,
@@ -3053,7 +3076,7 @@ function panelState(settingsOnly = false) {
     // The Shortcuts page's type-to-ask pick: the pairs talk isn't using, or off.
     writeKeys: HOTKEYS_OK ? { value: keys().write ? sortMods(keys().write).join('+') : 'off',
       pairs: writeChords(process.platform).filter((c) => !samePair(c, keys().talk)).map((c) => [sortMods(c).join('+'), pairWords(c)]) } : null,
-    model: current ? { provider: config.provider, id: config.model, name: current.name, providerLabel: PROVIDER_LABELS[config.provider] ?? config.provider } : null,
+    model: current ? { provider: selected.provider, id: selected.model, name: current.name, providerLabel: PROVIDER_LABELS[selected.provider] ?? selected.provider, ...(selected.effort && { sharedEfforts: sharedEfforts(selected.model) }) } : null,
     providers: MENU_PROVIDERS.map((p) => {
       const meta = AUTH_PROVIDERS.find((x) => x.value === p);
       const on = !!signedIn.get(p);
@@ -3095,17 +3118,17 @@ function panelState(settingsOnly = false) {
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
     studio: tts().local ? studioState() : null,
     voice: VOICE_OK ? {
-      on: !!config.voice, lang: speechLangId(), langOnline: langInfo && langInfo.id === speechLangId() ? langInfo.online : null, studioSpeak: config.studioSpeak === 'full' || config.studioSpeak === 'medium' ? config.studioSpeak : 'short', keys: HOTKEYS_OK ? talkSymbols() : null, ready: voiceReady(), mac: MAC, autoListen: !!config.autoListen, listenEvery: !!config.listenEvery, listenSecs: listenSecs(), listenChoices: LISTEN_SECS, snoozeListen: !!config.snoozeListen, wake: WAKE_OK, wakeWord: phraseOn(), wakeName: wakeName(config), wakePhrase: wakePhraseNow(), clapTalk: clapTalkOn(), barge: bargeOn(), bargeNA: bargeUnavailable, sleepWord: config.sleepWord || DEFAULT_SLEEP_WORD,
+      on: !!config.voice, lang: speechLangId(), langOnline: langInfo && langInfo.id === speechLangId() ? langInfo.online : null, studioSpeak: config.studioSpeak === 'full' || config.studioSpeak === 'medium' ? config.studioSpeak : 'short', keys: HOTKEYS_OK ? talkSymbols() : null, ready: voiceReady(), mac: MAC, autoListen: !!config.autoListen, listenEvery: !!config.listenEvery, listenSecs: listenSecs(), listenChoices: LISTEN_SECS, snoozeListen: !!config.snoozeListen, wake: WAKE_OK, wakeWord: phraseOn(), wakeName: wakeName(config), wakePhrase: wakePhraseNow(), clapTalk: clapTalkOn(), barge: bargeOn(), bargeNA: bargeUnavailable, sleepWord: sleepWordNow(),
       // The mic picker: what the voice helper lists, the pick ('' is automatic) and the mic automatic uses now.
       mics: mics.list, mic: config.mic ?? '', micAuto: mics.list.find((x) => x.id === mics.auto)?.name ?? '',
       download: NEEDS_MODEL && config.voice && !voiceReady() ? { status: voiceModel.status, pct: voiceModel.total ? Math.floor((voiceModel.done / voiceModel.total) * 100) : 0, size: sizeLabel() } : null,
     } : null,
-    sound: !!config.sound, volume: volumeNow(), actions: !!config.allowActions, lite: !!config.lite, hybrid: { on: !!config.hybrid, jobs: JOB_KINDS.map((j) => ({ ...j, value: parseSpec(config.heavy?.[j.kind])?.spec ?? '' })), active: routed?.spec ?? '' }, subagents: { on: !!config.subagents, delegate: DELEGATE_MODES.includes(config.delegate) ? config.delegate : 'ask', crew: SUBAGENTS.map((s) => { const c = activeCrew(config.crew, crewSpec, hybridActive() ? config.heavy : null).find((x) => x.id === s.id); return { id: s.id, label: s.label, hint: s.hint, value: parseSpec(config.crew?.[s.id])?.spec ?? '', via: c?.via ?? '', uses: c?.spec.spec ?? '' }; }) }, efforts: Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? ''])), fallbacks: { on: !!config.backups, slots: [0, 1].map((i) => parseSpec(config.fallbacks?.[i])?.spec ?? ''), limited: limits.list().filter((l) => !l.key.includes(':') && (isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? l.key, until: l.until })), unavailable: limits.list().filter((l) => !(isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? modelName(l.key.split(':').slice(1).join(':')) ?? l.key, why: becauseOf(l.kind), until: l.until })), using: routed && /^backup/.test(routed.slot ?? '') ? routed.spec : '' }, notch: notchMode(), notchReal: notchScreen, brief: { on: !!config.morningBrief, todoist: !!config.briefTodoist, canTodoist: HANDS_OK }, focus: HANDS_OK ? { until: focusBlock?.until ?? null, task: focusBlock?.task ?? '', list: distractionList(), custom: !!config.distractions } : null, sync: { dir: config.syncDir || '', at: syncInfo.at, error: syncInfo.error, paused: !!syncInfo.paused }, gameMode: HANDS_OK ? config.gameSidebar !== false : null,
+    sound: !!config.sound, volume: volumeNow(), actions: !!config.allowActions, lite: !!config.lite, hybrid: { on: !!config.hybrid, jobs: JOB_KINDS.map((j) => ({ ...j, value: parseSpec(config.heavy?.[j.kind])?.spec ?? '' })), active: routed?.spec ?? '' }, subagents: { on: !!config.subagents, delegate: DELEGATE_MODES.includes(config.delegate) ? config.delegate : 'ask', crew: SUBAGENTS.map((s) => { const c = activeCrew(config.crew, crewSpec, hybridActive() ? config.heavy : null).find((x) => x.id === s.id); return { id: s.id, label: s.label, hint: s.hint, value: parseSpec(config.crew?.[s.id])?.spec ?? '', via: c?.via ?? '', uses: c?.spec.spec ?? '' }; }) }, efforts, fallbacks: { on: !!config.backups, slots: [0, 1].map((i) => parseSpec(config.fallbacks?.[i])?.spec ?? ''), limited: limits.list().filter((l) => !l.key.includes(':') && (isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? l.key, until: l.until })), unavailable: limits.list().filter((l) => !(isQuota(l.kind) || l.kind === 'busy')).map((l) => ({ label: PROVIDER_LABELS[l.key] ?? modelName(l.key.split(':').slice(1).join(':')) ?? l.key, why: becauseOf(l.kind), until: l.until })), using: routed && /^backup/.test(routed.slot ?? '') ? routed.spec : '' }, notch: notchMode(), notchReal: notchScreen, brief: { on: !!config.morningBrief, todoist: !!config.briefTodoist, canTodoist: HANDS_OK }, focus: HANDS_OK ? { until: focusBlock?.until ?? null, task: focusBlock?.task ?? '', list: distractionList(), custom: !!config.distractions } : null, sync: { dir: config.syncDir || '', at: syncInfo.at, error: syncInfo.error, paused: !!syncInfo.paused }, gameMode: HANDS_OK ? config.gameSidebar !== false : null,
     login: login.supported ? { on: login.on } : null,
     update: { available: update.available, installing: update.installing, checking: update.checking, result: update.result, page: update.page, done: update.done },
     intro: !!intro,
     // Hydra: asleep or awake, the sleep word, the clap wake's sensitivity, and the link to Hydra's data.
-    hydra: { olderData: OLDER_DATA ? OLDER_DATA.replace(os.homedir(), '~') : null, detached: orbDetached(), asleep: power.asleep, sleepWord: config.sleepWord || DEFAULT_SLEEP_WORD, clap: clapSensitivity(), clapCal: !!config.clapCalibration, clapCalibrating, wake: phraseOn(),
+    hydra: { olderData: OLDER_DATA ? OLDER_DATA.replace(os.homedir(), '~') : null, detached: orbDetached(), asleep: power.asleep, sleepWord: sleepWordNow(), clap: clapSensitivity(), clapCal: !!config.clapCalibration, clapCalibrating, wake: phraseOn(),
       url: hydraLink.url, link: hydraKey ? (hydraRevoked ? 'unpaired' : 'ready') : hydraLink.status(), tools: hydraTools.count, relay: relay.running },
     // The latest error anyone saw, for Copy last error.
     problem: lastProblem ? { code: lastProblem.code, at: lastProblem.at } : null,
@@ -3131,7 +3154,7 @@ const voiceConfig = () => {
   nativeNow();
   // The key phrase listens asleep too (it wakes Hydra, W5 contract 4); it's Hydra's own (agent_settings.wake_phrase).
   // No mute: Hydra never mutes or unmutes the Mac (nosystemmute.mjs).
-  const msg = { type: 'voice_config', enabled, sound: !!config.sound, wake: phraseOn(), wakeName: config.wakeName || '', wakePhrase: wakePhraseNow(), lang: MAC ? speechLangId() : 'auto', clap: MAC && (power.asleep || clapTalkOn()), asleep: power.asleep, clapTalk: clapTalkOn(), barge: bargeOn(), clapSensitivity: clapSensitivity(), clapCal: config.clapCalibration ?? null, sleepWord: config.sleepWord || DEFAULT_SLEEP_WORD, ...(NEEDS_MODEL ? { model: MODEL_DIR } : {}) };
+  const msg = { type: 'voice_config', enabled, sound: !!config.sound, wake: phraseOn(), wakeName: config.wakeName || '', wakePhrase: wakePhraseNow(), lang: MAC ? speechLangId() : 'auto', clap: MAC && (power.asleep || clapTalkOn()), asleep: power.asleep, clapTalk: clapTalkOn(), barge: bargeOn(), clapSensitivity: clapSensitivity(), clapCal: config.clapCalibration ?? null, sleepWord: sleepWordNow(), ...(NEEDS_MODEL ? { model: MODEL_DIR } : {}) };
   const key = JSON.stringify(msg);
   if (key !== voiceConfigSent) { voiceConfigSent = key; send(msg); }
   // The native listening pill beside the cursor stays hidden while the notch capsule is where I appear.
@@ -3472,6 +3495,11 @@ async function onMenu(id, via, localTurnId) {
   else if (/^effort_\w+:/.test(id)) {
     const [, slot, level] = id.match(/^effort_(\w+):(.*)$/s);
     if (!SLOTS.includes(slot) || !isSetting(level)) return;
+    const shared = slot === 'default' ? accountModel() : null;
+    if (shared) {
+      if (sharedEfforts(shared.model).includes(level)) await saveSharedPreference({ effortLive: level }, { forModel: shared.model });
+      return;
+    }
     config.efforts = { ...config.efforts, [slot]: level }; agent = null; saveConfig(); menu();
   }
   // Backup models, in order, for when a platform is at its limit.
@@ -3495,6 +3523,11 @@ async function onMenu(id, via, localTurnId) {
   else if (id.startsWith('model:')) {
     const [, p, ...rest] = id.split(':');
     const model = rest.join(':');
+    if (hydraKey && !hydraRevoked && sharedModelProvider(model) === p) {
+      pendingNativeModel = null;
+      await saveSharedPreference({ model }, { forModel: agentSettings.modelServed ? agentSettings.current.model : undefined });
+      return;
+    }
     if (!canRun(p, model)) return;
     pendingNativeModel = { provider: p, model, pair: notePairing(), lastSharedModel: agentSettings.modelServed ? agentSettings.current.model : config.lastSharedModel };
     if (!queued && !busy) settleNativeModel({ announce: true });
@@ -3632,9 +3665,8 @@ async function onMenu(id, via, localTurnId) {
     // Typed in place on the Listening page (no ask: that rendered on the overlay orb, hidden while it's attached).
     const r = cleanPhrase(id.slice(11, 200));
     if (!r.ok) { panelNote(r.why, true); return; }
+    if (hydraKey && !hydraRevoked) { await saveSharedPreference({ wakePhrase: r.phrase }); return; }
     config.wakePhrase = r.phrase; saveConfig();
-    // Paired: saved in Hydra too (one source for every surface), or the server's would come back.
-    if (hydraKey && !hydraRevoked) { const p = await agentSettings.patch({ wakePhrase: r.phrase }); if (!p.ok) panelNote(`Saved on this Mac. Hydra didn't take it (${p.status || 'offline'}), so its own phrase still counts.`, true); }
     agentStale = true; voiceConfig(); menu();
   }
   else if (id === 'clapcal' && MAC) { clapCalibrating = true; send({ type: 'voice_clap_calibrate' }); panel(); }
@@ -3649,18 +3681,19 @@ async function onMenu(id, via, localTurnId) {
   else if (id === 'power:wake') power.wake('panel');
   else if (id === 'power:sleep') power.sleep('panel');
   else if (id === 'sleepword') {
-    const typed = await ask({ prompt: `Sleep word (now "${config.sleepWord || DEFAULT_SLEEP_WORD}"; leave empty for "${DEFAULT_SLEEP_WORD}")`, placeholder: DEFAULT_SLEEP_WORD });
+    const typed = await ask({ prompt: `Sleep word (now "${sleepWordNow()}"; leave empty for "${DEFAULT_SLEEP_WORD}")`, placeholder: DEFAULT_SLEEP_WORD });
     if (typed == null) return;
     const r = cleanSleepWord(typed);
     if (!r.ok) { say(r.why, 'concerned'); return; }
+    if (hydraKey && !hydraRevoked) { await saveSharedPreference({ sleepWord: r.phrase || DEFAULT_SLEEP_WORD }); return; }
     config.sleepWord = r.phrase; saveConfig(); voiceConfig(); panel();
   }
   else if (id.startsWith('clapsens:')) {
     const k = Number(id.slice(9));
     if (Number.isFinite(k) && k >= 0 && k <= 1) {
-      config.clapSensitivity = Math.round(k * 100) / 100; saveConfig();
       const level = Object.keys(CLAP_LEVELS).reduce((a, b) => (Math.abs(CLAP_LEVELS[b] - k) < Math.abs(CLAP_LEVELS[a] - k) ? b : a));
-      if (hydraKey && !hydraRevoked) await agentSettings.patch({ clapSensitivity: level });
+      if (hydraKey && !hydraRevoked) { await saveSharedPreference({ clapSensitivity: level }); return; }
+      config.clapSensitivity = Math.round(k * 100) / 100; saveConfig();
       voiceConfig(); panel();
     }
   }
@@ -3738,7 +3771,7 @@ let snapping = false;
 async function onSpoken(text, area, { pairBinding = notePairing(), pairingSignal = pairingLife.signal } = {}) {
   // The sleep word in a take: Hydra sleeps at once, and the words never reach the model. While a turn runs only its exact
   // words count (C5); what was heard is logged.
-  if (heardSleepWord(text, config.sleepWord || DEFAULT_SLEEP_WORD, { strict: busy })) { logLine('sleep_word', { heard: text.slice(0, 120), strict: busy }); power.sleep('sleep_word'); return; }
+  if (heardSleepWord(text, sleepWordNow(), { strict: busy })) { logLine('sleep_word', { heard: text.slice(0, 120), strict: busy }); power.sleep('sleep_word'); return; }
   power.talked();
   hush(false);
   // A yes/no Hydra said aloud: a clear yes or no answers it (C3); anything else is words for the turn.
@@ -4002,6 +4035,23 @@ function revokePairing() {
   hydraLink.setKey(null);
   hydraTools.clear();
   agentSettings.stop({ reset: true });
+  leaveSharedRoute();
+  applyHydraSettings(agentSettings.current, agentSettings.current);
+}
+
+function leaveSharedRoute() {
+  preferAccountModel = false;
+  pendingNativeModel = null;
+  delete config.lastSharedModel;
+  if (config.modelMode === 'shared') {
+    routeBack();
+    delete config.modelMode;
+    delete config.sharedEffort;
+    config.provider = null;
+    config.model = null;
+    agentStale = true;
+  }
+  saveConfig();
 }
 
 function pairingAuth(ok, status) {
@@ -4038,6 +4088,7 @@ async function restorePairing() {
   hydraKey = key;
   hydraKeyRead = true;
   if (key) hydraOnline();
+  else if (config.modelMode === 'shared') { leaveSharedRoute(); ensureModel(); menu(); }
 }
 
 function hydraOnline() {
@@ -4058,14 +4109,23 @@ function applyHydraSettings(next, before) {
   if (style !== agentStyle) { agentStyle = style; agentStale = true; }
   const voiceId = agentSettings.avatar?.voiceId || '';
   if (voiceId !== HydraVoice.voiceId) { HydraVoice.voiceId = voiceId; HydraVoice.forget(); }
-  if (typeof next.sleepWord === 'string') {
-    const c = cleanSleepWord(next.sleepWord);
-    if (c.ok && c.phrase !== (config.sleepWord || '')) { config.sleepWord = c.phrase; saveConfig(); logLine('sleep_word', { from: 'hydra' }); }
-  }
   if (next.model !== before.model || next.effortLive !== before.effortLive) { agentStale = true; logLine('agent_model', { model: next.model, effort: next.effortLive }); }
   voiceConfig();
-  panel();
+  menu();
 }
+
+async function saveSharedPreference(fields, options) {
+  const pair = notePairing();
+  const result = await agentSettings.patch(fields, options);
+  if (pair !== notePairing()) return;
+  if (result.ok && fields.model) preferAccountModel = true;
+  if (!result.ok) {
+    panelNote(result.message || 'Could not reach Hydra. Try again.', true);
+    void agentSettings.refresh({ fresh: true, timeout: 3_000 });
+  }
+  menu();
+}
+
 // Hydra's tools for the local voice agent: a gated one waits for the owner's yes in Hydra; the UI tool moves the window.
 function localHydraTools() {
   if (!hydraKey) return [];
@@ -4140,10 +4200,15 @@ async function relayTurn(turn, h) {
   await refreshAuth({ cached: true });
   // Hydra's model and effort (agent_settings): effort_routine for a routine, effort_live for the rest.
   const picked = pinnedRelayModel(turn);
+  const settingsRoute = !picked && turn.surface !== 'routine' && drawPair && agentSettings.settingsOnly;
+  if (settingsRoute && !await agentSettings.refreshForTurn(h.signal)) {
+    h.signal?.throwIfAborted();
+    throw Object.assign(new Error('Hydra could not check your selected model. Try again.'), { code: 'agent_settings_unavailable' });
+  }
   h.signal?.throwIfAborted();
   const { model, thinking } = picked ? { model: picked.model, thinking: picked.effort } : brainFor(agentSettings.current, turn.surface);
   const route = picked ?? gptRoute({ model, chatgpt: !!oauthOn.get('openai') });
-  const runModel = route.model, provider = route.provider ?? 'anthropic';
+  const runModel = route.model, provider = route.provider ?? sharedModelProvider(route.model) ?? 'anthropic';
   let cc = null;
   let credentials;
   if (provider === 'openai') {
@@ -4368,7 +4433,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'voice_barge_available') { bargeUnavailable = false; panel(); }
   else if (m.type === 'voice_barge_unavailable') { bargeUnavailable = true; logLine('barge', { unavailable: true }); panel(); }
   // Talking over Hydra (barge-in): the helper already cut its voice off; the next turn knows what was heard.
-  else if (m.type === 'hydra_settings_changed') agentSettings.refresh({ fresh: agentSettings.settingsOnly });
+  else if (m.type === 'hydra_settings_changed' && hydraKey && !hydraRevoked) agentSettings.refresh({ fresh: true, timeout: 3_000 });
   // The player played an ask's question to its end (its mark): the voice helper on the Mac, else the overlay.
   else if (m.type === 'voice_played') askPlayed(String(m.mark ?? ''));
   else if (m.type === 'reply_said') { heardTrack.finished(); power.busy(); if (!busy) { holdWake(false); saidPending = false; clearTimeout(saidCap); stir(); } }
