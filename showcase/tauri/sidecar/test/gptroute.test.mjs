@@ -229,7 +229,9 @@ function localWakeFixture() {
     heardSleepWord, onSpoken: f.onSpoken, pending: new Map(), snap: null, snapping: false, SNAP_OK: true,
     fs: { unlink: async () => {} }, hands: async () => ({ cancelled: false }), fitImage: noop,
     imageBlock: async () => image, warmUp: noop, wakeTake: null, pendingWake: null, cutTake: false,
-    voiceMuted: true, voiceInputEnabled: () => f.st.config.voice === true, VOICE_ON: () => false,
+    voiceMuted: true,
+    voiceInputEnabled: () => f.st.config.voice === true && f.st.config.voiceDeafened !== true,
+    VOICE_ON: () => false,
     localChatTurn: null, localChatTimer: null, modelWait: null, foldWait: null,
     interruptQuietly: f.interruptQuietly,
   });
@@ -485,6 +487,8 @@ test('a native final transcript wakes once and dispatches once while the sleep w
 
 test('embedded Chat only wakes and holds for the current activity marker, with a cap for abandoned requests', () => {
   const f = localWakeFixture();
+  f.st.config.voice = true;
+  f.st.config.voiceDeafened = true;
   assert.equal(f.localChatLimit, 6 * 60_000);
   const mark = (id, active) => f.onLocalChat({ id, active });
   mark(0, true);
@@ -516,7 +520,7 @@ test('embedded Chat only wakes and holds for the current activity marker, with a
   assert.equal(f.st.power.asleep, true);
   assert.equal(f.runs.length, 0);
   assert.equal(f.st.voiceMuted, true);
-  assert.equal(f.st.voicePaused, true);
+  assert.equal(f.st.config.voiceDeafened, true);
   assert.equal(f.sent.some(({ type, msg }) => type === 'listen' || msg?.kind === 'voice_pause' || msg?.kind === 'volume'), false);
 });
 
