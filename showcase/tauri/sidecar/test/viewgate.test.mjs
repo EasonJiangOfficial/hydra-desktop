@@ -11,14 +11,14 @@ const tool = (name, fn = async () => `${name} done`) => ({ name, description: ''
 {
   const ambiguous = { surface: 'phone', context: { phoneMacChoiceRequired: true } };
   let ran = 0;
-  for (const name of ['open', 'manage_app', 'act_in_app', 'take_screenshot', 'write_file', 'restore_deleted']) {
+  for (const name of ['open', 'manage_app', 'act_in_app', 'take_screenshot', 'write_file', 'restore_deleted', 'show_list', 'send_agent', 'save_skill', 'update_job', 'future_native_tool']) {
     const mac = tool(name, async () => { ran++; });
     assert.match(await guardPhoneMacTool(ambiguous, mac).execute(), /Choose a Mac in Computer/);
     assert.equal(guardPhoneMacTool({ surface: 'phone', context: {} }, mac), mac);
     assert.equal(guardPhoneMacTool({ ...ambiguous, surface: 'desktop' }, mac), mac);
   }
   assert.equal(ran, 0, 'a tool offered so Hydra can identify the intent never runs before a device is selected');
-  const ordinary = tool('list_commitments');
+  const ordinary = tool('about_roamies');
   assert.equal(guardPhoneMacTool(ambiguous, ordinary), ordinary);
 }
 

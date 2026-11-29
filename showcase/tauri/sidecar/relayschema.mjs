@@ -115,6 +115,7 @@ export const relayEventSchema = z.discriminatedUnion("type", [
       status: z.enum(["start", "done", "error"]),
       summary: z.string().max(LIMITS.toolSummary),
       callId: z.uuid().optional(),
+      macLocal: z.literal(true).optional(),
     })
     .strict(),
   z.object({ type: z.literal("ui"), action: uiActionSchema }).strict(),
@@ -201,9 +202,11 @@ export const relayApprovalSchema = z.object({
  */
 export const CAPABILITIES_HEADER = "x-hydra-capabilities";
 export const CHOOSE_MAC_MESSAGE = "Choose a Mac in Computer, then send the task there.";
+export const PORTABLE_NATIVE_TOOLS = Object.freeze(["about_roamies", "web_search"]);
 export const MAC_SCREEN_TOOLS = Object.freeze(["take_screenshot", "list_windows", "read_window", "act_in_app", "draw", "open", "manage_app"]);
 export const PHONE_MAC_TOOLS = Object.freeze([
   ...MAC_SCREEN_TOOLS, "see_photo", "read_file", "list_files", "search_files", "write_file", "list_deleted", "restore_deleted",
+  "show_list", "send_agent", "save_skill", "update_job",
 ]);
 export const RELAY_WORKER_FRESH_MS = 45_000;
 export const TURN_HEADER = "x-hydra-turn";

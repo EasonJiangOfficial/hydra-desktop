@@ -205,6 +205,7 @@ export function cleanEvent(ev) {
     default: return [];
   }
   if ((e.type === 'tool' || e.type === 'confirm') && ev.callId !== undefined) e.callId = ev.callId;
+  if (e.type === 'tool' && e.status === 'start' && ev.macLocal === true) e.macLocal = true;
   return relayEventSchema.safeParse(e).success ? [e] : [];
 }
 
@@ -243,7 +244,7 @@ export const SURFACE_WORDS = { web: 'on the web', phone: 'on the phone', routine
 export const isSubturn = (turn) => typeof turn?.parentTurnId === 'string' && turn.parentTurnId.length > 0;
 export function pinnedRelayModel(turn) {
   if (turn.modelRoute === undefined) return null;
-  const picked = turn.surface !== 'routine' && !isSubturn(turn) ? explicitModelRoute(turn.modelRoute) : null;
+  const picked = turn.surface !== 'routine' && (!isSubturn(turn) || turn.context?.ownerServerMacModel === 1) ? explicitModelRoute(turn.modelRoute) : null;
   if (!picked) throw Object.assign(new Error('Hydra could not use the selected model or effort. Select the model again and retry.'), { code: 'mac_model_route_invalid' });
   return picked;
 }
