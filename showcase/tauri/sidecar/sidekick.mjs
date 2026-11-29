@@ -2292,12 +2292,13 @@ function showAsk(opts, signal) {
   if (to === panelAsk) send({ type: 'panel_show' });
   // The setup guide has no buttons: its answer box takes a typed y.
   if (onboarding && opts.choices && !opts.guideEpoch) opts = { ...opts, placeholder: `${opts.placeholder} Type y to allow.` };
-  to({ kind: 'ask', id, ...opts });
+  const { approvalTarget, ...display } = opts;
+  to({ kind: 'ask', id, ...display });
   // In a voice turn the question is said in Hydra's voice; a yes/no gives up after a minute (C3: never a silent wait).
   const voice = opts.choices && !onboarding && busy && turnVoice && !voiceMuted ? turnVoice : null;
   return new Promise((resolve) => {
     // The setup guide waits as long as it takes (the owner reads each step there).
-    const a = trackAsk({ id, route, question: opts.prompt || opts.placeholder, choices: !!opts.choices, voice, log: logLine, deadlineMs: onboarding && !opts.guideEpoch ? 0 : ASK_DEADLINE_MS,
+    const a = trackAsk({ id, route, question: opts.prompt || opts.placeholder, approvalTarget, choices: !!opts.choices, voice, log: logLine, deadlineMs: onboarding && !opts.guideEpoch ? 0 : ASK_DEADLINE_MS,
       close: () => to({ kind: 'cancel_ask', id }),
       // Answered any way, ended or cancelled: the take opened for it closes (one that heard the answer has already ended).
       resolve: (v, by) => { if (by === 'voice' && askTake?.id === id) askTake = null; askTakeEnd(id); pending.delete(id); yesNoOpen.delete(id); pendingNow(); power.busy(); resolve(v); } });

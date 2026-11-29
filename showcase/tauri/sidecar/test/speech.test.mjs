@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { EchoFilter, ReplyStream } from '../reply.mjs';
+import { spokenText } from '../sysvoice.mjs';
 import { SpeechText, speakable, CueFilter, VOICE_CUES, CUE_INTENSITY, endsWithQuestion, LISTEN_SECS, listenWait, listensAfter } from '../speech.mjs';
 
 const said = (chunks, flushAt = []) => {
@@ -39,6 +41,45 @@ assert.equal(speakable('Hi [landlord name], thanks'), 'Hi landlord name, thanks'
 assert.equal(speakable('Hi [Landlord]'), 'Hi Landlord', 'not a cue: brackets go');
 assert.equal(speakable('✅ 🎬'), '');
 assert.equal(speakable('*waves* hello'), 'waves hello');
+// Machine text can be requested as an answer. Only ordinary prose and short code labels reach speech.
+{
+  const fixtures = [
+    [
+      'From a fresh scratch folder use `node -e "console.log(1, 2)"` then open the report.',
+      'From a fresh scratch folder use then open the report.',
+    ],
+    ['For this recipe `print("note. rest")` is a marker.', 'For this recipe is a marker.'],
+    ['The command is on screen.\necho fixture | wc -c\nDone.', 'The command is on screen. Done.'],
+    ['Explanation.\nnode example.js --message "Here is my first sentence. Here is another." | wc -c\nDone.', 'Explanation. Done.'],
+    ['Explanation.\n{"name":"open","arguments":{"target":"https://example.com"}}\nDone.', 'Explanation. Done.'],
+    ['Explanation.\n{\n  "fixture": {"value":"not a brace }"},\n  "count": 7\n}\nDone.', 'Explanation. Done.'],
+    ['Explanation.\n  console.log("fixture");\nDone.', 'Explanation. Done.'],
+    ['Here is the ID.\n9aee42c983111bf79211a804d6a55725d760b5cf.\nDone.', 'Here is the ID. Done.'],
+    ['"To be or not to be": that was the question.', '"To be or not to be": that was the question.'],
+    ['Open end-of-year-2026-operations-summary-final.pdf.', 'Open end-of-year-2026-operations-summary-final.pdf.'],
+    ['The backtick character is ` and the rest of this sentence matters.', 'The backtick character is and the rest of this sentence matters.'],
+    ['Use `npm`. Budget 2026-12 is $4.99. Open Report 2026.pdf.', 'Use npm. Budget 2026-12 is $4.99. Open Report 2026.pdf.'],
+  ];
+  for (const [answer, spoken] of fixtures) {
+    for (const parts of [[answer], Array.from(answer)]) {
+      for (const early of [false, true]) {
+        let shown = '';
+        const heard = [], filter = new EchoFilter();
+        const voice = new SpeechText((s) => heard.push(early ? spokenText(s) : s), { early });
+        const text = new ReplyStream((event) => {
+          if (event.type === 'text') { shown += event.text; voice.push(event.text); }
+        });
+        for (const part of parts) text.push(filter.push(part));
+        text.push(filter.flush());
+        text.endTurn();
+        voice.flush();
+        assert.equal(shown, answer, 'written code stays exact');
+        assert.equal(heard.join(' '), spoken, `speech, early=${early}, parts=${parts.length}: ${answer}`);
+      }
+    }
+  }
+}
+assert.deepEqual(said(['{"fixture": {\n', 'Back to ordinary speech.'], [0]), ['Back to ordinary speech.'], 'a partial machine block cannot silence the next turn');
 // Maths symbols are said as words (#120); the text on screen keeps them.
 assert.equal(speakable('3² is 9.'), '3 squared is 9.');
 assert.equal(speakable('A cube of side 2 has volume 2³.'), 'A cube of side 2 has volume 2 cubed.');

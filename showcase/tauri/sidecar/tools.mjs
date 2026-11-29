@@ -495,8 +495,8 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   // one tagged deletion: true, but never a hard one (owner's hard limits, safety.mjs hardAsk): pay (it pays, buys,
   // moves money or trades) or secret (it can show sign-ins). BLOCK verdicts and refusals never reach here.
   // `always` tells an agent job's parent that only the owner may answer (answer_agent can't say yes for them).
-  async function confirm(question, ctx, { deletion = false, pay = false, secret = false } = {}) {
-    const answer = await ask({ placeholder: question, choices: ['Allow', "Don't allow"], always: true, deletion, pay, secret }, ctx?.signal);
+  async function confirm(question, ctx, { deletion = false, pay = false, secret = false, approvalTarget } = {}) {
+    const answer = await ask({ placeholder: question, choices: ['Allow', "Don't allow"], always: true, deletion, pay, secret, ...(approvalTarget ? { approvalTarget } : {}) }, ctx?.signal);
     return isYes(answer);
   }
   // Owner's hard limit (fixed, not a setting): a password manager's window is never read, looked at or acted in.
@@ -1573,7 +1573,10 @@ A drawing stays on screen until the user closes it. Every drawing is saved to th
         const v = checkWrite(p, HOME, { exists, own });
         const f = allowed(v);
         // Owner's rule (DESIGN.md "Mac actions"): every write asks, new file or overwrite, with the real path.
-        if (!(await confirm(v.level === ASK ? v.reason : `${exists ? 'Overwrite' : 'Create'} ${f}?`, ctx, { deletion: exists }))) throw new Error(`${userName} said no, so I didn't write ${f}.`);
+        const question = v.level === ASK ? v.reason : `${exists ? 'Overwrite' : 'Create'} ${f}?`;
+        const verb = question.startsWith('Overwrite ') ? 'Overwrite' : 'Create';
+        const approvalTarget = { action: verb.toLowerCase(), kind: 'path', target: f, review: question !== `${verb} ${f}?` };
+        if (!(await confirm(question, ctx, { deletion: exists, approvalTarget }))) throw new Error(`${userName} said no, so I didn't write ${f}.`);
         await fs.mkdir(path.dirname(f), { recursive: true });
         // A file that's there is kept in Recently deleted as it was, so the change can be undone (restore_deleted).
         if (exists) await keepOldFile(f).catch(() => null);
@@ -1604,14 +1607,17 @@ A drawing stays on screen until the user closes it. Every drawing is saved to th
         allowed(ov);
         // Owner's rule (DESIGN.md "Mac actions"): every open asks, naming the real target and the app.
         const isLink = /^[a-z][a-z0-9+.-]*:/i.test(t) && !/^[a-z]:\\/i.test(t);
-        const shown = isLink ? t : /^[~/.]/.test(t) || /^[a-z]:\\/i.test(t) ? checkRead(expand(t), HOME).path : `the app ${t}`;
-        const question = ov.level === ASK ? ov.reason : `Open ${shown}${app ? ` in ${app}` : ''}?`;
+        const isPath = /^[~/.]/.test(t) || /^[a-z]:\\/i.test(t);
+        const shown = isLink ? t : isPath ? checkRead(expand(t), HOME).path : `the app ${t}`;
+        const directQuestion = `Open ${shown}${app ? ` in ${app}` : ''}?`;
+        const question = ov.level === ASK ? ov.reason : directQuestion;
+        const approvalTarget = { action: 'open', kind: isLink ? 'link' : isPath ? 'path' : 'app', target: shown, app, review: question !== directQuestion };
         // A hidden or app-data file (secret: it can hold sign-ins), or a password manager opened (its vault on screen),
         // asks under Approve all too (a hard ask; nothing of it is read here).
         const vault = isPasswordApp(app) || (!isLink && isPasswordApp(path.basename(t)));
-        if (!(await confirm(question, ctx, { secret: !!ov.secret || vault }))) throw new Error(`${userName} said no, so I didn't open ${t}.`);
+        if (!(await confirm(question, ctx, { secret: !!ov.secret || vault, approvalTarget }))) throw new Error(`${userName} said no, so I didn't open ${t}.`);
         // mailto: has no //, but it's a link too (it used to be taken for an app name and fail).
-        const isUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(t) || /^mailto:/i.test(t), isPath = /^[~/.]/.test(t) || /^[a-z]:\\/i.test(t);
+        const isUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(t) || /^mailto:/i.test(t);
         let r;
         const inApp = app && ['darwin', 'win32'].includes(process.platform) && (isUrl || isPath) ? ['-a', String(app)] : [];
         if (process.platform === 'darwin') r = await run('open', isUrl || isPath ? [...inApp, isPath ? expand(t) : t] : ['-a', t]);

@@ -84,6 +84,21 @@ assert.equal(sr.textContent, 'Run npm test?');
 assert.equal(R.notchHit(100, 20), true, 'Allow buttons take clicks');
 assert.equal(R.notchHit(900, 20), false, 'outside it, never');
 assert.equal(R.notchTakes(), true, 'Linux gets its box as a click area while it has buttons');
+// Confirmation text is literal both visually and for the screen reader. Normal replies still drop Markdown markers.
+{
+  const question = 'Open https://example.test/share?item=blue__widget&name=`*`&value=<b>?';
+  const h = R.notch.prompt(question, ['Allow', "Don't allow"], noop);
+  flush();
+  const textBlock = capsule.querySelector('.nc-text');
+  assert.equal(textBlock.children.map((c) => c.textContent).join('\n'), question);
+  assert.equal(sr.textContent, question);
+  h.close();
+  R.notch.close(); flush();
+  R.notch.text('**Normal reply**');
+  R.notch.done(); flush();
+  assert.equal(textBlock.children.map((c) => c.textContent).join('\n'), 'Normal reply');
+  assert.equal(sr.textContent, 'Normal reply');
+}
 // A line said while it's closed ("I heard you…") is measured once it's open, so its card fits it (it kept the last
 // reply's height, and lost its bottom padding).
 R.notch.close(); flush(); frames();
