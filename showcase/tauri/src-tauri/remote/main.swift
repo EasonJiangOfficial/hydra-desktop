@@ -43,6 +43,7 @@ final class Remote {
     let cap = Capture()
     var pill: Pill?
     var frame: CGImage?
+    private var frameDisplayedAt: UInt64 = 0
     var dirty: [CGRect] = [], wholeDirty = false, needKey = true, blacked = false
     // What the sidecar asked for: credits frames (at most 2, its acknowledge window), at this quality and scale.
     var pending: (q: Double, scale: Double, key: Bool)?, credits = 0
@@ -69,6 +70,7 @@ final class Remote {
     var heldTarget: Hit.Target?
     var dragged = false
     var windowDrag: Hit.WindowDrag?
+    private var windowMoveReceipt: (input: Any, movedAt: UInt64, capture: Int, timeout: DispatchWorkItem)?
     var displayID: CGDirectDisplayID = CGMainDisplayID()
     var focusKey = "", lockedNow = false
     var pumpItem: DispatchWorkItem?
@@ -376,6 +378,7 @@ final class Remote {
     func arrived(_ img: CGImage, _ rects: [CGRect]?, displayed: UInt64) {
         guard leaseActive(), displayed >= shieldsAfter, captureReady() else { return }
         frame = img
+        frameDisplayedAt = displayed
         if rects?.isEmpty == true {
             if needKey { pump() }
             return
@@ -423,6 +426,7 @@ final class Remote {
         frameId &+= 1
         let kk = k, id = frameId, gen = geomGen, sh = shieldPixels(shields, k: kk), scale = p.scale
         let capture = captureRevision, appliedShields = shieldStamp
+        let displayed = frameDisplayedAt
         encoding = true
         let fl = flags
         enc.async { [weak self] in
@@ -434,7 +438,10 @@ final class Remote {
                 let current = me.captureRevision == capture
                 if current && !me.paused { me.pollWindows() }
                 let allowed = current && me.captureReady() && me.shieldStamp == appliedShields
-                if allowed { for m in msgs ?? [] { Out.scr(m) } }
+                if allowed, let msgs {
+                    for m in msgs { Out.scr(m) }
+                    if !all { me.finishWindowMove(displayed: displayed) }
+                }
                 // Nothing encoded: the credit goes back (the sidecar still waits for this frame) and the next try is whole.
                 if current && (!allowed || msgs == nil) { me.credits = min(2, me.credits + 1); me.pending = me.pending ?? (p.q, p.scale, true); me.wholeDirty = true; me.needKey = true }
                 me.encoding = false; me.pump()
@@ -446,6 +453,27 @@ final class Remote {
         var event: [String: Any] = ["ev": "refused", "n": n, "why": why]
         if windowDragLost { event["windowDragLost"] = true }
         Out.event(event)
+    }
+
+    /// The sidecar admits one move at a time. Leave room for a newly shielded frame before applying the next
+    /// position, and release the already-applied receipt on timeout if capture or the viewer is congested.
+    private func awaitWindowMoveFrame(_ n: Any) {
+        let movedAt = mach_absolute_time()
+        let deadline = DispatchTime.now() + 2 * Pace.gap
+        let timeout = DispatchWorkItem { [weak self] in self?.finishWindowMove() }
+        windowMoveReceipt = (n, movedAt, captureRevision, timeout)
+        DispatchQueue.main.asyncAfter(deadline: deadline, execute: timeout)
+        pollWindows()
+    }
+
+    private func finishWindowMove(displayed: UInt64? = nil, dragContinues: Bool = true) {
+        guard let receipt = windowMoveReceipt else { return }
+        if let displayed {
+            guard receipt.capture == captureRevision, displayed >= receipt.movedAt else { return }
+        }
+        receipt.timeout.cancel()
+        windowMoveReceipt = nil
+        Out.event(["ev": "done", "n": receipt.input, "dragged": dragContinues])
     }
 
     func canMoveWindow(_ target: Hit.Target, at point: CGPoint, generation: Int?) -> Bool {
@@ -485,11 +513,12 @@ final class Remote {
         let p = point(m)
         if let drag = windowDrag {
             if t == "move" {
+                guard windowMoveReceipt == nil else { return refuse(n, "changed") }
                 guard drag.move(to: p, permit: { self.canMoveWindow(drag.target, at: p, generation: generation) }) else {
                     windowDrag = nil
                     return refuse(n, "changed", windowDragLost: true)
                 }
-                return Out.event(["ev": "done", "n": n, "dragged": true])
+                return awaitWindowMoveFrame(n)
             }
             windowDrag = nil
         }
@@ -592,6 +621,7 @@ final class Remote {
 
     func cancelPress() {
         windowDrag = nil
+        finishWindowMove(dragContinues: false)
         guard held else { return }
         held = false; dragged = false
         // Balance the event in the original process, at a point outside the desktop and every control.
