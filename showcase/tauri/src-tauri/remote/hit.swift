@@ -49,8 +49,10 @@ enum Hit {
         let window: Control
         let document: String?
         let related: [LabelledElement]
+        let windowDrag: Bool
 
-        init?(_ element: AXUIElement, window: AXUIElement, related: [LabelledElement], screen: CGDirectDisplayID, point: CGPoint?) {
+        init?(_ element: AXUIElement, window: AXUIElement, related: [LabelledElement], screen: CGDirectDisplayID, point: CGPoint?,
+              mayDragWindow: Bool = false) {
             var pid: pid_t = 0, windowPid: pid_t = 0
             guard AXUIElementGetPid(element, &pid) == .success, pid > 0,
                   AXUIElementGetPid(window, &windowPid) == .success, pid == windowPid,
@@ -61,9 +63,10 @@ enum Hit {
             let r = control.rect
             let frame = CGRect(x: r[0], y: r[1], width: r[2], height: r[3])
             guard bounds.intersects(frame) else { return nil }
+            let windowDrag = mayDragWindow && control.role == "AXWindow" && control.subrole == "AXStandardWindow" &&
+                CFEqual(control.element, window.element) && point.map { Hit.windowTitleBar(control, frame: frame, at: $0) } == true
             if let point {
-                guard bounds.contains(point), frame.contains(point),
-                      !["AXWindow", "AXApplication", "AXWebArea", "AXUnknown"].contains(control.role) else { return nil }
+                guard bounds.contains(point), frame.contains(point), Hit.pointRoleAllowed(control.role, windowDrag: windowDrag) else { return nil }
             }
             self.pid = pid
             self.launched = launched
@@ -73,14 +76,83 @@ enum Hit {
             self.window = window
             self.document = Hit.attr(window.element, kAXDocumentAttribute) as? String
             self.related = related
+            self.windowDrag = windowDrag
         }
 
         func matches(_ other: Target) -> Bool {
             pid == other.pid && launched == other.launched && screen == other.screen && bounds == other.bounds &&
-            control.matches(other.control) && window.matches(other.window) && document == other.document &&
+            control.matches(other.control) && window.matches(other.window) && document == other.document && windowDrag == other.windowDrag &&
             related.count == other.related.count && zip(related, other.related).allSatisfy { a, b in
                 a.label == b.label && CFEqual(a.element, b.element)
             }
+        }
+    }
+
+    static func pointRoleAllowed(_ role: String, windowDrag: Bool) -> Bool {
+        if role == "AXWindow" { return windowDrag }
+        return !["AXApplication", "AXWebArea", "AXUnknown"].contains(role)
+    }
+
+    /// The system window controls provide the actual title bar row on this window. A generic AXWindow hit
+    /// outside that row or over any control is still ambiguous. The row is measured in global display points.
+    static func titleBarContains(_ point: CGPoint, frame: CGRect, close: CGRect, controls: [CGRect]) -> Bool {
+        guard !close.isEmpty, frame.contains(close),
+              close.midY - frame.minY <= 2 * close.height,
+              point.x > frame.minX, point.x < frame.maxX,
+              point.y > frame.minY,
+              point.y < 2 * close.midY - frame.minY else { return false }
+        return !controls.contains { $0.insetBy(dx: -1, dy: -1).contains(point) }
+    }
+
+    private static func buttonRect(_ window: AXUIElement, _ attribute: String) -> CGRect? {
+        guard let value = attr(window, attribute), CFGetTypeID(value) == AXUIElementGetTypeID(),
+              let r = rect(value as! AXUIElement) else { return nil }
+        return CGRect(x: r[0], y: r[1], width: r[2], height: r[3])
+    }
+
+    private static func windowTitleBar(_ window: Control, frame: CGRect, at point: CGPoint) -> Bool {
+        let element = window.element
+        var movable = DarwinBoolean(false)
+        guard (attr(element, "AXFullScreen") as? Bool) != true,
+              AXUIElementIsAttributeSettable(element, kAXPositionAttribute as CFString, &movable) == .success,
+              movable.boolValue, let close = buttonRect(element, kAXCloseButtonAttribute) else { return false }
+        let buttons = [kAXMinimizeButtonAttribute, kAXZoomButtonAttribute, kAXFullScreenButtonAttribute,
+                       kAXToolbarButtonAttribute, "AXProxyIcon"]
+        return titleBarContains(point, frame: frame, close: close, controls: [close] + buttons.compactMap { buttonRect(element, $0) })
+    }
+
+    /// A proved blank title bar can only move its original AX window. It never creates a down/up pair on the Mac.
+    final class WindowDrag {
+        let target: Target
+        private let offset: CGPoint
+        private let frontPID: pid_t?
+        private var frame: [Double]
+
+        init(target: Target, point: CGPoint) {
+            self.target = target
+            self.frame = target.window.rect
+            self.offset = CGPoint(x: point.x - target.window.rect[0], y: point.y - target.window.rect[1])
+            self.frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        }
+
+        static func newOrigin(at point: CGPoint, offset: CGPoint) -> CGPoint {
+            CGPoint(x: point.x - offset.x, y: point.y - offset.y)
+        }
+
+        func move(to point: CGPoint, permit: () -> Bool) -> Bool {
+            let element = target.window.element
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPID,
+                  NSRunningApplication(processIdentifier: target.pid)?.launchDate == target.launched,
+                  let current = Control(element), current.rect == frame, current.role == target.window.role,
+                  current.subrole == target.window.subrole, current.label == target.window.label,
+                  Hit.attr(element, kAXDocumentAttribute) as? String == target.document,
+                  (Hit.attr(element, "AXFullScreen") as? Bool) != true else { return false }
+            var origin = Self.newOrigin(at: point, offset: offset)
+            guard let value = AXValueCreate(.cgPoint, &origin), permit(),
+                  AXUIElementSetAttributeValue(element, kAXPositionAttribute as CFString, value) == .success,
+                  let newFrame = Hit.rect(element) else { return false }
+            frame = newFrame
+            return true
         }
     }
 

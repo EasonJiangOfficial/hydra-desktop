@@ -289,7 +289,7 @@ export function createRemoteView({
     const displays = (me.displays.length ? me.displays : [d]).map((x) => ({ id: x.id, name: String(x.name ?? 'Display').slice(0, 120), w: px(x.w), h: px(x.h), main: !!x.main }));
     const agent = agentNow();
     me.busySent = agent.busy;
-    ctl(me, { t: 'hello', v: 1, mac: { name: String(macName).slice(0, 120) }, displays, display: d.id, locked: me.locked, agent });
+    ctl(me, { t: 'hello', v: 1, mac: { name: String(macName).slice(0, 120) }, displays, display: d.id, locked: me.locked, agent, pointerCancel: true });
     ctl(me, { t: 'geom', gen: me.gen, display: d.id, w: px(me.frame.w), h: px(me.frame.h) });
     if (me.shieldsDisplay.length) ctl(me, { t: 'shield', rects: me.shieldsDisplay.slice(0, 64).map((r) => toFrame(me, r)) });
     gate.tap({ agent: (st) => { if (s === me) agentOut(me, st); } });
@@ -436,7 +436,7 @@ export function createRemoteView({
         if (e.resume === me.resuming) me.resuming = null;
         me.display = e.display; me.frame = { w: e.w, h: e.h }; me.gen = e.gen;
         me.inflight.clear(); me.lost.clear(); me.asked = 0;
-        me.dragFrom = null; me.lastPoint = null; me.dragged = false;
+        me.dragFrom = null; me.lastPoint = null; me.dragged = false; me.windowDrag = false;
         if (me.live) ctl(me, { t: 'geom', gen: me.gen, display: e.display, w: px(e.w), h: px(e.h) });
         shields(me, me.winList);
         if (me.resuming !== null) break;
@@ -564,6 +564,20 @@ export function createRemoteView({
   }
 
   // ---------- the phone ----------
+  function queuePressCancel(me) {
+    // A down whose AX proof or helper receipt is still pending must go before the release. The helper
+    // balances its held event at an inert point in the original process; it never delivers a drop.
+    me.queue = me.queue.then(() => {
+      if (!leaseActive(me)) return;
+      me.deadPress = true;
+      me.dragFrom = null;
+      me.lastPoint = null;
+      me.dragged = false;
+      me.windowDrag = false;
+      me.helper.send({ cmd: 'cancelPress' });
+    }).catch(() => {});
+  }
+
   function switchDisplay(me, id) {
     if (me.switchingDisplay !== null || me.resuming !== null) { me.queuedDisplay = id; return; }
     if (id === me.display) return;
@@ -580,10 +594,13 @@ export function createRemoteView({
     switch (m.t) {
       case 'hello': me.phoneHello = true; tryLive(me); break;
       case 'ack': onAck(me, m.f); break;
+      case 'cancel':
+        if (me.live) queuePressCancel(me);
+        break;
       case 'pause':
         if (me.paused) break;
         me.paused = true; me.resuming = null; me.displayRevision += 1; me.asks.clear(); me.helper.send({ cmd: 'pause' });
-        me.dragFrom = null; me.lastPoint = null; me.dragged = false;
+        me.dragFrom = null; me.lastPoint = null; me.dragged = false; me.windowDrag = false;
         me.hiddenTimer = later(me, () => end(me, 'hidden'), HIDDEN_MS);
         break;
       case 'resume':
@@ -637,7 +654,12 @@ export function createRemoteView({
   function onPeerState(me, st) {
     if (!leaseActive(me)) return;
     if (st === 'open') { me.open = true; clock.clearTimeout(me.lostTimer); tryLive(me); }
-    else if (st === 'closed') { me.open = false; clock.clearTimeout(me.lostTimer); me.lostTimer = later(me, () => end(me, 'error', { by: 'channel' }), LOST_MS); }
+    else if (st === 'closed') {
+      me.open = false;
+      if (me.live) queuePressCancel(me);
+      clock.clearTimeout(me.lostTimer);
+      me.lostTimer = later(me, () => end(me, 'error', { by: 'channel' }), LOST_MS);
+    }
   }
 
   // Busy: a turn runs (model thinking included: gate.busy), or a Mac tool ran in the last 3 s.
@@ -670,7 +692,7 @@ export function createRemoteView({
     me.hits.set(id, (e) => { clock.clearTimeout(t); resolve(e); });
     me.helper.send({ cmd, id, ...extra });
   });
-  const hitTest = (me, m, verify) => ask(me, 'hit', { x: m.x, y: m.y, ...(verify == null ? {} : { verify }) });
+  const hitTest = (me, m, verify) => ask(me, 'hit', { x: m.x, y: m.y, ...(m.t === 'down' ? { windowDrag: true } : {}), ...(verify == null ? {} : { verify }) });
   /** Return, Space or a newline submits or presses what has focus now, not what the 200 ms poll last saw (a Tab just
    *  before moves it): the focus is read live first. false: no answer. */
   const submits = (m) => (m.t === 'key' && ['return', 'enter', 'space'].includes(String(m.k).toLowerCase().split('+').at(-1))) || (m.t === 'text' && /[\r\n]/.test(m.s));
@@ -705,8 +727,14 @@ export function createRemoteView({
     const unchangedDisplay = () => displayReady(me) && me.displayRevision === displayRevision;
     if (!unchangedDisplay()) return refused(me, m.n, 'changed');
     // The rest of a press that was refused or is waiting for a yes: never a drag or a button up on its own.
-    if (me.deadPress && (m.t === 'move' || m.t === 'up')) { if (m.t === 'up') me.deadPress = false; return; }
-    if (m.t === 'down') me.deadPress = true;
+    if (me.deadPress && (m.t === 'move' || m.t === 'up')) {
+      if (m.t === 'up') { me.deadPress = false; me.windowDrag = false; }
+      return;
+    }
+    if (m.t === 'down') { me.deadPress = true; me.windowDrag = false; }
+    // A proved native title-bar press moves its window by AXPosition. Up only clears that hold. If the
+    // helper refused the down, a proofless up still cannot click or drop onto anything.
+    if (m.t === 'up' && me.windowDrag) return act(me, m, true);
     // A key or text goes where focus is now, not where the 200 ms poll last saw it (a Tab or a click just before
     // moves it): read live first, the window's buttons too when it submits.
     let target;
@@ -753,6 +781,7 @@ export function createRemoteView({
       else if (leaseActive(me)) refused(me, m.n, 'changed');
       return;
     }
+    if (m.t === 'down') me.windowDrag = target?.windowDrag === true;
     if (await act(me, sent, retried, target?.id) === 'retry' && !me.ended) return input(me, sent, displayRevision, true);
   }
   async function answer(me, m) {
@@ -796,7 +825,7 @@ export function createRemoteView({
     if (m.t === 'down') { me.dragFrom = { x: m.x, y: m.y }; me.dragged = false; }
     if (m.t === 'move' && me.dragFrom) me.dragged = true;
     if (m.t === 'down' || m.t === 'move') me.lastPoint = { x: m.x, y: m.y };
-    if (m.t === 'up') { me.lastPoint = null; me.dragFrom = null; me.dragged = false; }
+    if (m.t === 'up') { me.lastPoint = null; me.dragFrom = null; me.dragged = false; me.windowDrag = false; }
     if (me.sent.size > 64) me.sent.delete(me.sent.keys().next().value);
     return new Promise((resolve) => {
       const was = { m, retried, proof, late: false, done: (r) => { clock.clearTimeout(t); resolve(r); } };

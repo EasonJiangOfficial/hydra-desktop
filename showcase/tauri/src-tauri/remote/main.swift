@@ -68,6 +68,7 @@ final class Remote {
     var heldButton: CGMouseButton = .left
     var heldTarget: Hit.Target?
     var dragged = false
+    var windowDrag: Hit.WindowDrag?
     var displayID: CGDirectDisplayID = CGMainDisplayID()
     var focusKey = "", lockedNow = false
     var pumpItem: DispatchWorkItem?
@@ -140,8 +141,9 @@ final class Remote {
             if blacked { blacked = false; needKey = true }
             pump()
         case "input": input(m)
+        case "cancelPress": cancelPress()
         case "hit":
-            readTarget(m, point: point(m), buttons: false)
+            readTarget(m, point: point(m), buttons: false, mayDragWindow: (m["windowDrag"] as? Bool) == true)
         case "focus":
             // Read now, for Return, Space or a newline (the 200 ms poll may be behind a Tab), with the window's buttons.
             readTarget(m, point: nil, buttons: (m["buttons"] as? Bool) ?? true)
@@ -167,18 +169,18 @@ final class Remote {
         return CGPoint(x: f.minX + x * f.width, y: f.minY + y * f.height)
     }
 
-    func target(at point: CGPoint?, buttons: Bool) -> ([String: Any], Hit.Target?) {
+    func target(at point: CGPoint?, buttons: Bool, mayDragWindow: Bool = false) -> ([String: Any], Hit.Target?) {
         var identity: Hit.Target?
         let record: (AXUIElement, AXUIElement, [Hit.LabelledElement]) -> Void = { [self] control, window, related in
-            identity = Hit.Target(control, window: window, related: related, screen: displayID, point: point)
+            identity = Hit.Target(control, window: window, related: related, screen: displayID, point: point, mayDragWindow: mayDragWindow)
         }
         let event = point.map { Hit.at($0, target: record) } ?? Hit.focus(buttons: buttons, target: record)
         return (event, identity)
     }
 
-    func readTarget(_ m: [String: Any], point: CGPoint?, buttons: Bool) {
+    func readTarget(_ m: [String: Any], point: CGPoint?, buttons: Bool, mayDragWindow: Bool = false) {
         guard let id = m["id"] as? Int else { return }
-        let (event, identity) = target(at: point, buttons: buttons)
+        let (event, identity) = target(at: point, buttons: buttons, mayDragWindow: mayDragWindow)
         if point == nil { invalidateFocusApprovals(for: identity?.control.element) }
         let now = continuousClock.now
         var proved = false
@@ -199,7 +201,9 @@ final class Remote {
             }
         }
         if !proved, let verify = m["verify"] as? Int { approvals.removeValue(forKey: verify) }
-        Out.event(["ev": "hit", "id": id, "proved": proved].merging(event) { a, _ in a })
+        var result: [String: Any] = ["ev": "hit", "id": id, "proved": proved]
+        if proved && identity?.windowDrag == true { result["windowDrag"] = true }
+        Out.event(result.merging(event) { a, _ in a })
     }
 
     func displays() -> [[String: Any]] {
@@ -357,7 +361,10 @@ final class Remote {
         let key = Windows.key([f])
         if key != focusKey { focusKey = key; Out.event(["ev": "focus"].merging(f) { a, _ in a }) }
         let l = Hit.locked()
-        if l != lockedNow { approvals.removeAll(); lockedNow = l; Out.event(["ev": "locked", "locked": l]) }
+        if l != lockedNow {
+            if l { cancelPress() }
+            approvals.removeAll(); lockedNow = l; Out.event(["ev": "locked", "locked": l])
+        }
     }
 
     func invalidateFocusApprovals(for current: AXUIElement?) {
@@ -437,10 +444,23 @@ final class Remote {
 
     func refuse(_ n: Any, _ why: String) { Out.event(["ev": "refused", "n": n, "why": why]) }
 
+    func canMoveWindow(_ target: Hit.Target, at point: CGPoint, generation: Int?) -> Bool {
+        let display = displayFrame
+        let local = CGPoint(x: point.x - display.minX, y: point.y - display.minY)
+        return leaseValid() && inputDisplayMatches(generation) && !Hit.locked() &&
+            target.screen == displayID && target.bounds == display && display.contains(point) &&
+            !shields.contains(where: { $0.contains(local) }) &&
+            !Hit.focusExcluded(Int(target.pid), exclude: cap.exclude, pids: windowPids)
+    }
+
     func input(_ m: [String: Any]) {
         // A lease expiring inside a sent key pair must let its balancing release finish before the process exits.
         defer { _ = leaseActive() }
         let n = m["n"] ?? 0, t = m["t"] as? String ?? ""
+        if t == "up" && windowDrag != nil {
+            windowDrag = nil
+            return Out.event(["ev": "done", "n": n])
+        }
         let needsTarget = ["key", "text", "click", "down", "up", "scroll"].contains(t)
         // The window list as it is now, not as the last 100 ms poll saw it: a cmd+tab to a password manager just
         // before this key moves the generation, and the key is refused 'changed' until the sidecar has its shields.
@@ -456,10 +476,21 @@ final class Remote {
         if !inputDisplayMatches(generation) { return refuse(n, "changed") }
         if Hit.locked() { return refuse(n, "locked") }
         let p = point(m)
+        if let drag = windowDrag {
+            if t == "move" {
+                guard drag.move(to: p, permit: { self.canMoveWindow(drag.target, at: p, generation: generation) }) else {
+                    windowDrag = nil
+                    return refuse(n, "changed")
+                }
+                return Out.event(["ev": "done", "n": n])
+            }
+            windowDrag = nil
+        }
         let pointTarget: CGPoint? = t == "key" || t == "text" ? nil : p
         let approved = (m["approved"] as? Bool) == true
         if needsTarget {
-            guard let approval, approval.verified == approved, approval.point == pointTarget else { return refuse(n, "changed") }
+            guard let approval, approval.verified == approved, approval.point == pointTarget,
+                  !approval.target.windowDrag || (t == "down" && !approved) else { return refuse(n, "changed") }
         }
         // What is under a click or a press, read once for the checks below.
         let h: [String: Any]? = (t == "click" || t == "down" || t == "up") ? Hit.at(p) : nil
@@ -500,11 +531,17 @@ final class Remote {
             if needsTarget { pollWindows() }
             guard inputDisplayMatches(generation), !Hit.locked() else { return false }
             guard let approval else { return !needsTarget }
-            let (_, current) = target(at: pointTarget, buttons: approval.buttons)
+            let (_, current) = target(at: pointTarget, buttons: approval.buttons, mayDragWindow: approval.target.windowDrag)
             guard let current, approval.target.matches(current), continuousClock.now < approval.expires else { return false }
             if t == "up", !dragged, heldTarget?.matches(current) != true { return false }
             if pointTarget == nil && NSWorkspace.shared.frontmostApplication?.processIdentifier != current.pid { return false }
             return inputDisplayMatches(generation) && !Hit.locked() && leaseValid()
+        }
+        if let target = approval?.target, target.windowDrag {
+            guard !held, permit(), canMoveWindow(target, at: p, generation: generation) else { return refuse(n, "changed") }
+            windowDrag = Hit.WindowDrag(target: target, point: p)
+            completed = true
+            return Out.event(["ev": "done", "n": n])
         }
         // A single left click on a focused app's native button can invoke the exact verified element.
         // Other pointer gestures keep normal dispatch but re-read the hit after every hover/down delay.
@@ -546,6 +583,7 @@ final class Remote {
     }
 
     func cancelPress() {
+        windowDrag = nil
         guard held else { return }
         held = false; dragged = false
         // Balance the event in the original process, at a point outside the desktop and every control.
@@ -738,6 +776,16 @@ enum SelfTest {
         let right = Input.plan(["t": "click", "x": 0.25, "y": 0.25, "b": "r", "c": 1], frame: f, held: false) ?? []
         check(right.count == 3 && right[1] == .mouse(.rightMouseDown, CGPoint(x: 350, y: 200), .right, 1), "hold is a right click")
         check(Input.plan(["t": "move", "x": 0.1, "y": 0.1], frame: f, held: true) == [.mouse(.leftMouseDragged, CGPoint(x: 200, y: 80), .left, 1)], "a move while held drags")
+        let windowFrame = CGRect(x: 200, y: 100, width: 500, height: 400)
+        let close = CGRect(x: 213, y: 112, width: 14, height: 14)
+        let zoom = CGRect(x: 254, y: 112, width: 14, height: 14)
+        check(Hit.titleBarContains(CGPoint(x: 450, y: 130), frame: windowFrame, close: close, controls: [close, zoom]), "a blank standard window title bar can move")
+        check(!Hit.titleBarContains(CGPoint(x: 220, y: 119), frame: windowFrame, close: close, controls: [close, zoom]), "native close stays a control")
+        check(!Hit.titleBarContains(CGPoint(x: 261, y: 119), frame: windowFrame, close: close, controls: [close, zoom]), "native zoom stays a control")
+        check(!Hit.titleBarContains(CGPoint(x: 450, y: 170), frame: windowFrame, close: close, controls: [close, zoom]), "ambiguous window content is not title chrome")
+        check(!Hit.titleBarContains(CGPoint(x: 900, y: 119), frame: windowFrame, close: close, controls: [close, zoom]), "an adjacent window cannot use this title bar")
+        check(Hit.pointRoleAllowed("AXWindow", windowDrag: true) && !Hit.pointRoleAllowed("AXWindow", windowDrag: false) && !Hit.pointRoleAllowed("AXWebArea", windowDrag: true), "only a verified window move can accept an AXWindow point")
+        check(Hit.WindowDrag.newOrigin(at: CGPoint(x: 560, y: 190), offset: CGPoint(x: 250, y: 30)) == CGPoint(x: 310, y: 160), "a title bar drag moves its window without pointer events")
         check(Input.plan(["t": "scroll", "x": 0.5, "y": 0.5, "dx": 0.0, "dy": -300.0], frame: f, held: false)?.last == .scroll(CGPoint(x: 600, y: 400), -300, 0), "scroll at a point, in pixels")
         check(Input.plan(["t": "key", "k": "cmd+shift+z"], frame: f, held: false) == [.key(6, [.maskCommand, .maskShift])], "a key carries all its modifiers")
         check(Input.plan(["t": "key", "k": "cmd+nope"], frame: f, held: false) == nil, "an unknown key is not pressed")
