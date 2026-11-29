@@ -8,7 +8,7 @@
   const send = (msg) => invoke('sidecar_send', { msg }).catch(() => {});
   // An ask's question has played here to its end: only then does the sidecar open its take (principle 1).
   if (Roamie.voiceOut) Roamie.voiceOut.onPlayed = (id, mark) => send({ type: 'voice_played', id, mark });
-  const typing = (on) => invoke('set_typing', { on }).catch(() => {});
+  const typing = (on, focusChat = false) => invoke('set_typing', { on, focusChat }).catch(() => {});
   // Drawings (ink.js) talk to the sidecar (started, waits done, buttons, closed cards) and arm the shell's click watch.
   if (Roamie.ink) { Roamie.ink.send = send; Roamie.ink.invoke = (cmd, args) => invoke(cmd, args).catch(() => {}); }
   // The agents' corner (agent-home.js): Stop, Allow, file tiles and Open folder go to the sidecar.
@@ -103,19 +103,62 @@
     if (e.key === 'Enter' && !e.isComposing && !(lines && e.shiftKey)) { e.preventDefault(); finishAsk(text); }
     else if (e.key === 'Escape') { e.preventDefault(); finishAsk(null); }
   };
-  const finishAsk = (text) => {
+  const finishAsk = (text, focusChat = false) => {
     if (!ask) return;
     const { id, h, label } = ask;
     const ask0 = ask;
     ask = null;
     if (label != null) field.setAttribute('aria-label', label);
     field.blur(); field.value = '';
-    typing(false);
+    typing(false, focusChat);
     h.close();
     if (id) send({ type: 'answer', id, text });
     // A typed request: the capsule comes out now, not when the brain gets round to starting the turn.
     if (id && text && ask0?.bar && notchOn()) N().begin();
   };
+  const pasteInChat = /Mac/.test(navigator.platform) ? async (files, cancelled) => {
+    const target = ask;
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    const packet = (type, payload = {}) => invoke('chat_paste', { packet: { id, type, ...payload } });
+    const deadline = Date.now() + 25_000;
+    let cancel, timeout;
+    const abort = new Promise((_, reject) => {
+      cancel = () => reject(Error('Chat paste expired'));
+      timeout = setTimeout(cancel, 25_000);
+      cancelled.addEventListener('abort', cancel, { once: true });
+    });
+    const send = async (type, payload) => {
+      if (cancelled.aborted || Date.now() >= deadline) throw new Error('Chat paste expired');
+      const result = await Promise.race([packet(type, payload), abort]);
+      if (type === 'begin' ? !Array.isArray(result) : result !== true) throw new Error('Chat paste unavailable');
+      return result;
+    };
+    const chunk = 256 * 1024;
+    try {
+      const manifest = files.slice(0, 50).map(({ name, type: mime, size }) => ({ name, mime, size }));
+      const approved = await send('begin', { files: manifest, total: files.length });
+      if (approved.some((index, i) => !Number.isInteger(index) || index < 0 || index >= manifest.length || (i > 0 && index <= approved[i - 1]))) {
+        throw new Error('Invalid chat paste response');
+      }
+      for (const file of approved) {
+        const source = files[file];
+        for (let offset = 0; offset < source.size; offset += chunk) {
+          if (cancelled.aborted) return;
+          const bytes = new Uint8Array(await source.slice(offset, offset + chunk).arrayBuffer());
+          let binary = '';
+          for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+          await send('chunk', { file, offset, bytes: btoa(binary) });
+        }
+      }
+      await send('finish', { caption: bar.holdCaption() });
+      await send('show');
+      if (!cancelled.aborted && ask === target) finishAsk(null, true);
+    } finally {
+      clearTimeout(timeout);
+      cancelled.removeEventListener('abort', cancel);
+      void packet('cancel').catch(() => {});
+    }
+  } : undefined;
   const openAsk = (m) => {
     const a = getAgent();
     if (!a) return;
@@ -125,7 +168,7 @@
       ask = { id: m.id, bar: true, h: { close: () => bar.close(), focus() {} }, choices: null, sel: -1, label: null };
       bar.open({
         placeholder: m.prompt || m.placeholder || '', value: m.value || '', label: field.getAttribute('aria-label'), cursor,
-        onKey: (e) => askKey(e, bar.value, true), onPress: focusField, onLeft: () => finishAsk(null),
+        onKey: (e) => askKey(e, bar.value, true), onPress: focusField, onLeft: () => finishAsk(null), onMedia: pasteInChat,
       });
       focusField();
       return;

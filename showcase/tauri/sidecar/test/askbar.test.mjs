@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 
-// Without a document only the placement rule loads, which is all that's tested here.
+// Without a document only the placement rule loads.
 const window = { Roamie: {} };
-vm.runInNewContext(fs.readFileSync(new URL('../../../roamies/ask-bar.js', import.meta.url), 'utf8'), { window, Math });
+const source = fs.readFileSync(new URL('../../../roamies/ask-bar.js', import.meta.url), 'utf8');
+vm.runInNewContext(source, { window, Math });
 const place = (cursor, size = [320, 38], bounds = B) => Array.from(window.Roamie.askBarPlace(cursor, size, bounds));
 // A 1440 x 900 screen with a menu bar on top and a Dock below, less the 8 px kept clear of every edge.
 const B = { l: 8, t: 41, r: 1432, b: 812 };
@@ -53,14 +54,14 @@ console.log('askbar tests: passed');
   const document = { createElement: () => { const n = node(); made.push(n); return n; }, head: node(), body: node() };
   let now = 0;
   const w = { Roamie: {} };
-  vm.runInNewContext(fs.readFileSync(new URL('../../../roamies/ask-bar.js', import.meta.url), 'utf8'),
-    { window: w, Math, document, performance: { now: () => now }, innerWidth: 1440, innerHeight: 900 });
+  vm.runInNewContext(source, { window: w, Math, document, AbortController, performance: { now: () => now }, innerWidth: 1440, innerHeight: 900 });
   const bar = w.Roamie.askBar;
   let left = 0;
   const open = (o = {}) => bar.open({ ...o, onLeft: () => { left++; bar.close(); } });
   open();
   const ta = made.find((n) => 'rows' in n);
   const el = made.find((n) => n.className === 'ab');
+  const status = made.find((n) => n.className === 'ab-paste-status');
   ta.value = 'draft of a long question';
   now = 1000; ta.on.blur();
   assert.equal(left, 1, 'clicking away leaves the ask');
@@ -79,4 +80,42 @@ console.log('askbar tests: passed');
   open(); ta.value = '   '; now = 3000; ta.on.blur();
   open(); assert.equal(bar.value, '', 'nothing but spaces is not kept');
   console.log('askbar click-away tests: passed');
+
+  bar.close();
+  const media = new File([new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112])], 'synthetic.mp4');
+  const fire = (files, isTrusted = true) => {
+    let prevented = false;
+    ta.on.paste?.({ isTrusted, clipboardData: { files, getData: () => '/tmp/synthetic.mp4' }, preventDefault: () => { prevented = true; } });
+    return prevented;
+  };
+  let activeSignal;
+  let finish;
+  let calls = 0;
+  open({ value: 'Keep my caption', onMedia(files, signal) {
+    calls++;
+    assert.equal(files[0], media, 'gets the OS File object with its bytes');
+    activeSignal = signal;
+    return new Promise((resolve) => { finish = resolve; });
+  } });
+  assert.equal(fire([]), false, 'a text pathname pastes normally');
+  assert.equal(fire([media], false), false, 'scripted events cannot move native Ask files');
+  assert.equal(fire([media]), true, 'genuine media suppresses the Finder pathname fallback');
+  assert.ok(!ta.readOnly, 'the caption stays editable during transfer');
+  assert.equal(fire([media]), true, 'a competing paste cannot insert its text fallback');
+  assert.equal(status.textContent, 'Already attaching.', 'the competing paste is rejected visibly');
+  assert.equal(calls, 1, 'one transfer can be active');
+  assert.equal(bar.holdCaption(), 'Keep my caption');
+  assert.equal(ta.readOnly, true, 'late edits cannot be lost after the final caption snapshot');
+  assert.equal(status.textContent, 'Attaching…');
+  bar.close();
+  assert.equal(activeSignal.aborted, true, 'closing aborts the transfer');
+  assert.equal(ta.readOnly, false);
+  finish();
+  open({ value: 'Keep my caption', onMedia: async () => { throw new Error('No receiver'); } });
+  assert.equal(fire([media]), true);
+  await new Promise(setImmediate);
+  assert.equal(bar.value, 'Keep my caption');
+  assert.equal(status.textContent, 'Open Hydra Chat to attach this file.');
+  bar.close();
+  console.log('askbar media paste tests: passed');
 }

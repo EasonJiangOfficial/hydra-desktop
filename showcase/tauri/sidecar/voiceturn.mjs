@@ -197,7 +197,7 @@ const FILLER = ['it', 'please', 'hydra', 'um', 'uh', 'oh', 'well', 'that', 'than
 const YES_WORDS = new Set([...YES_STRONG, ...FILLER, 'go', 'do', 'of', 'fine', 'thing', 'for', 'right', 'all', 'can', 'may', 'am', 'that\'s', 'is', 'good']);
 const NO_STRONG = new Set(['no', 'nope', 'nah', "don't", 'dont', 'not', 'skip', 'cancel', 'never', 'stop']);
 const NO_WORDS = new Set([...NO_STRONG, ...FILLER, 'do', 'allow', 'mind', 'leave', 'way', 'need', 'want', 'to', 'need', 'actually']);
-const VERBS = /^(open|search|fetch|bring|put|save|drop|change|forget|snooze|schedule|remove|replace|delete|list|install|quit|close|hide|minimize|run|read|send|type|move|copy|write|restore|overwrite|connect|start|use|remember)\b/i;
+const VERBS = /^(open|search|fetch|bring|put|save|create|drop|change|forget|snooze|schedule|remove|replace|delete|list|install|quit|close|hide|minimize|run|read|send|type|move|copy|write|restore|overwrite|connect|start|use|remember)\b/i;
 const VERB_WORDS = new Set(VERBS.source.slice(2, VERBS.source.indexOf(')')).split('|'));
 const wordsOf = (t) => String(t ?? '').toLowerCase().replace(/[’]/g, "'").split(/[^\p{L}\p{N}']+/u).filter(Boolean);
 /** A take's words as the answer to a waiting yes/no: 'yes', 'no', or null when they aren't a clear one (then they're
@@ -225,18 +225,55 @@ export function spokenAnswer(text, question = '') {
   return yes && !no ? 'yes' : no && !yes ? 'no' : null;
 }
 const short = (q) => String(q ?? '').trim().replace(/\bhttps?:\/\//g, '').replace(/\/(?=[?\s]|$)/g, '');
-/** The question as Hydra says it: "Can I open ui.elevenlabs.io? Say yes or no." Its first line is always said (the
- *  action and its target: "Can I forget "likes green tea"?"); what follows it (the reason, the steps) points at the
- *  screen, where it's shown in full. Only a first line too long to say is the generic line. */
-export function spokenQuestion(q) {
-  const s = short(q), lines = s.split('\n'), first = (lines[0] ?? '').trim(), more = lines.slice(1).some((l) => l.trim());
-  const steps = /^In (.+), every step I'd take:$/.exec(first);
-  if (steps) return `Can I act in ${steps[1]}? The steps are on the screen. Say yes or no.`;
-  if (!first || first.length > 140) return 'Can I go ahead? The details are on the screen. Say yes or no.';
-  const line = first.replace(/[:.]$/, '');
-  const asked = VERBS.test(line) ? `Can I ${line[0].toLowerCase()}${line.slice(1)}` : line;
-  return `${asked}${/\?$/.test(asked) ? '' : '?'}${more ? ' The details are on the screen.' : ''} Say yes or no.`;
+const TARGET_WORDS = { '_': 'underscore', '#': 'hash', '*': 'asterisk', '`': 'backtick', '[': 'left bracket', ']': 'right bracket', '>': 'greater than', '<': 'less than' };
+const sayTarget = (text) => text.replace(/[_#*`\[\]<>]/g, (mark) => ` ${TARGET_WORDS[mark]} `).replace(/ +/g, ' ').trim();
+const encodedTarget = /%[0-9a-f]{2}|[\x00-\x1f\x7f]/i;
+
+function targetSpeech({ action, kind, target, app, review }) {
+  const where = app && !encodedTarget.test(app) ? ` in ${sayTarget(app)}` : '';
+  const visual = (question, detail) => ({
+    line: `${question} Review the ${detail} and choose Allow on screen.`,
+    visual: true,
+  });
+  let label = target;
+  if (kind === 'link') {
+    let url;
+    try { url = new URL(target); } catch { return visual('Can I open this link?', 'full address'); }
+    if (url.protocol === 'mailto:') return visual(`Can I open this email draft${where}?`, 'recipient and full link');
+    const host = url.host ? ` on ${sayTarget(url.host)}` : '';
+    if (!/^https?:$/.test(url.protocol) || url.search || url.hash || url.username || url.password || encodedTarget.test(target) || encodedTarget.test(url.pathname)) {
+      return visual(`Can I open this link${host}${where}?`, 'full address');
+    }
+    label = url.protocol === 'http:' ? `the H T T P address ${short(target)}` : short(target);
+  }
+  if (encodedTarget.test(label) || (app && !where)) return visual(`Can I ${action} this item${where}?`, kind === 'path' ? 'full path' : 'full details');
+  const question = `Can I ${action} ${sayTarget(label)}${where}?`;
+  if (question.length > 900) return visual(`Can I ${action} this item${where}?`, 'full details');
+  if (review) return visual(question, 'full details');
+  return { line: `${question} Say yes or no.`, visual: false };
 }
+
+// Some confirmations are only complete on screen. A preview of an address or a list of pages cannot authorize it by voice.
+function speechQuestion(q, approvalTarget) {
+  if (approvalTarget) return targetSpeech(approvalTarget);
+  const lines = short(q).split('\n');
+  const first = (lines[0] ?? '').trim(), more = lines.slice(1).some((line) => line.trim());
+  const steps = /^In (.+), every step I'd take:$/.exec(first);
+  if (steps) return { line: `Can I act in ${steps[1]}? The steps are on the screen. Say yes or no.`, visual: false };
+  if (/^Fetch these pages:$/i.test(first) && more) {
+    return { line: 'Can I fetch these pages? Review the full details and confirm on screen.', visual: true };
+  }
+  if (!first || first.length > 140) {
+    return { line: 'Can I go ahead? Review the full details and confirm on screen.', visual: true };
+  }
+  const label = first.replace(/[:.]$/, '');
+  const line = /^(?:open|create|overwrite)\b/i.test(label) ? sayTarget(label) : label;
+  const asked = VERBS.test(line) ? `Can I ${line[0].toLowerCase()}${line.slice(1)}` : line;
+  return { line: `${asked}${/\?$/.test(asked) ? '' : '?'}${more ? ' The details are on the screen.' : ''} Say yes or no.`, visual: false };
+}
+
+/** Say the action and target when they fit. Complex destinations use the full visual confirmation instead. */
+export function spokenQuestion(question, approvalTarget) { return speechQuestion(question, approvalTarget).line; }
 const ING = { open: 'opening it', search: 'the search', fetch: 'fetching it', bring: 'bringing it forward', save: 'saving it', drop: 'dropping it', change: 'the change',
   forget: 'forgetting it', snooze: 'the snooze', schedule: 'scheduling it', remove: 'removing it', replace: 'replacing it', delete: 'deleting it', install: 'installing it',
   quit: 'quitting it', close: 'closing it', hide: 'hiding it', minimize: 'minimizing it', read: 'reading it', send: 'sending it', write: 'writing it', restore: 'restoring it' };
@@ -251,17 +288,19 @@ export function skippedLine(q) {
  * voice turn (voice.progress), and a yes/no one given up after deadlineMs: said ("I didn't hear a yes…") in a voice
  * turn, closed on screen (close()), and answered null (a no), so the turn never waits in silence. deadlineMs 0: none.
  */
-export function trackAsk({ id, route, question, choices = false, voice = null, deadlineMs = ASK_DEADLINE_MS, log = () => {}, resolve, close = () => {},
+export function trackAsk({ id, route, question, approvalTarget, choices = false, voice = null, deadlineMs = ASK_DEADLINE_MS, log = () => {}, resolve, close = () => {},
   now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
   const t0 = now();
   // Said aloud only when the voice took the question (it refuses once the turn's voice ended): an ask never said is
   // never answered by a spoken word, nor expires aloud. The voice gives back the question's mark, which the player
   // reports (played) once it has really played all of it: never a guess from its length.
-  const line = spokenQuestion(question);
-  const said = choices && voice ? voice.progress?.(line, 'ask') : null;
-  const mark = typeof said === 'string' && said ? said : null;
+  // For a link or path that cannot be said in full, play the instruction without an ask mark.
+  // The full prompt and the Allow button stay on screen, and a spoken yes cannot answer it.
+  const speech = choices ? speechQuestion(question, approvalTarget) : null;
+  const said = speech && voice ? voice.progress?.(speech.line, speech.visual ? 'progress' : 'ask') : null;
+  const mark = !speech?.visual && typeof said === 'string' && said ? said : null;
   let voiced = !!mark, open = true, timer = null, playedAt = null;
-  log('ask', { id, route, ...(choices ? { yesno: true } : {}), ...(voiced ? { spoken: true } : {}) });
+  log('ask', { id, route, ...(choices ? { yesno: true } : {}), ...(said ? { spoken: true } : {}) });
   const done = (answer, how, by) => {
     if (!open) return false;
     open = false;
@@ -291,7 +330,7 @@ export function trackAsk({ id, route, question, choices = false, voice = null, d
     /** The turn's voice ended: no spoken answer, nothing said at its expiry. */
     unvoice() { voiced = false; },
     /** text: what the screen sent ('yes' for the first choice, null for the rest or a cancel); by: 'voice' when said. */
-    answer(text, by) { return done(text, choices ? (text === 'yes' ? 'yes' : 'no') : text == null ? 'cancelled' : 'typed', by); },
+    answer(text, by) { if (speech?.visual && by === 'voice') return false; return done(text, choices ? (text === 'yes' ? 'yes' : 'no') : text == null ? 'cancelled' : 'typed', by); },
     cancel() { return done(null, 'cancelled'); },
   };
 }

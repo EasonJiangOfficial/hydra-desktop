@@ -248,7 +248,12 @@ pub fn open_main(app: &AppHandle) {
     }
     let nav_app = app.clone();
     // The default WKWebView store is on disk (not incognito), so the sign-in cookie survives restarts.
-    let built = WebviewWindowBuilder::new(app, MAIN_LABEL, WebviewUrl::App("launch/index.html".into()))
+    let builder = WebviewWindowBuilder::new(app, MAIN_LABEL, WebviewUrl::App("launch/index.html".into()));
+    // Tauri otherwise consumes Finder drops as native window events. Let WebKit give Hydra's
+    // web composer the dropped File objects, just as it does with the picker and Paste.
+    #[cfg(target_os = "macos")]
+    let builder = builder.disable_drag_drop_handler();
+    let built = builder
         .title("Hydra")
         .inner_size(1440.0, 900.0)
         .min_inner_size(900.0, 600.0)

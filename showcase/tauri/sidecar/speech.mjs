@@ -128,11 +128,44 @@ function mathWords(s) {
   return s;
 }
 
+// Inline code may contain sentence breaks and spaces. Keep it intact until the speech formatter decides
+// what to say. The display uses the original stream, including all code and punctuation.
+function inlineCode(line, replace) {
+  let open = null, end = 0, out = '';
+  for (const ticks of line.matchAll(/(?<!\\)`+/g)) {
+    if (!open) open = ticks;
+    else if (ticks[0].length === open[0].length) {
+      const after = ticks.index + ticks[0].length;
+      out += line.slice(end, open.index) + replace(line.slice(open.index, after), line.slice(open.index + open[0].length, ticks.index));
+      end = after; open = null;
+    }
+  }
+  return open ? out + line.slice(end, open.index) + replace(line.slice(open.index), null) : out + line.slice(end);
+}
+const JSON_OBJECT = /^\s*\{\s*(?:"|$)/;
+// Explicit terminal syntax, a script with flags, or a qualified function call with a quoted argument.
+const CODE_LINE = /^\s*(?:\$[ \t]+\S|[a-z][\w-]*[ \t]+\S+\.(?:[cm]?[jt]sx?|py|rb|sh)[ \t]+--?[\w-]+(?=[\s=]|$)|(?:[\w$]+\.)+[\w$]+\(\s*["']|(?:echo|printf)[ \t]+(?:["']|.*\s(?:\|{1,2}|&&|>>?)\s+\S))/;
+const OPAQUE_DIGEST = /\b[a-f0-9]{32,128}\b/gi;
+
+function jsonDepth(text) {
+  let depth = 0;
+  for (const [token] of text.matchAll(/"(?:\\.|[^"\\])*"|[{}]/g)) {
+    if (token === '{') depth++;
+    else if (token === '}') depth--;
+  }
+  return depth;
+}
+
 export function speakable(text) {
   let s = String(text ?? '');
+  if (JSON_OBJECT.test(s) || CODE_LINE.test(s)) return '';
+  s = inlineCode(s, (span, code) => {
+    if (code == null) return span.replace(/^`+/, ''); // an unmatched literal backtick is not a code span
+    return code.length > 24 || /[/\\{}();=<>]|^\S+\.[a-z0-9]{1,5}$/i.test(code) ? '' : code;
+  });
   s = s.replace(/\[([^\]]*)\]\((?:https?:|mailto:)[^)]*\)/g, '$1') // [name](url) → name
     .replace(/<?\b(?:https?:\/\/|www\.)\S+/gi, (u) => u.match(/[.,!?;:)>]*$/)[0].replace(/>/g, '')) // bare URLs (keep the full stop)
-    .replace(/`([^`]*)`/g, (_, c) => (c.length > 24 || /[/\\{}();=<>]|^\S+\.[a-z0-9]{1,5}$/i.test(c) ? '' : c)) // code: short words only
+    .replace(OPAQUE_DIGEST, (word) => (/\d/.test(word) && /[a-f]/i.test(word) ? '' : word))
     .replace(/(\*\*|__|\*|~~)(?=\S)([^*~]*?\S)\1/g, '$2') // bold, italic, strike
     .replace(/(?:^|\s)(?:~|\/)?(?:[\w.-]+\/){2,}[\w-]*(?:\.\w+)*/g, ' ') // file paths (the sentence's full stop stays)
     .replace(/\[([^\]]{1,40})\]/g, (m, inner, at, all) => (IS_CUE.test(m) || (LOOSE.test(m) && SENTENCE_START.test(all.slice(0, at))) ? m.toLowerCase() : inner)) // voice cues stay; [placeholders] lose their brackets (Fish would act them out)
@@ -175,6 +208,7 @@ export class SpeechText {
     this.buf = '';
     this.atLineStart = true;
     this.fence = false;
+    this.json = 0; // an unmarked JSON object, until its closing brace
     this.skip = false; // inside a screen-only line
     this.tone = null; // a cue for the next sentence, from the body's emote, when it has none of its own
     this.early = !!early;
@@ -190,7 +224,13 @@ export class SpeechText {
   push(text) { this.buf += text; this.drain(false); }
 
   /** Before a tool call and at the end of a turn: say what's there even without a sentence end. */
-  flush() { this.drain(true); }
+  flush() {
+    this.drain(true);
+    this.atLineStart = true;
+    this.fence = false;
+    this.json = 0;
+    this.skip = false;
+  }
 
   out(s) {
     if (this.capped) return;
@@ -206,9 +246,16 @@ export class SpeechText {
     for (;;) {
       if (this.capped) { this.buf = ''; return; } // past the spoken cap: the rest is text only
       if (!this.buf) return;
+      const nl = this.buf.indexOf('\n');
+      const line = nl < 0 ? this.buf : this.buf.slice(0, nl);
+      if (this.json || (this.atLineStart && !this.fence && JSON_OBJECT.test(line))) {
+        if (nl < 0 && !all) return;
+        this.json = Math.max(0, this.json + jsonDepth(line));
+        this.buf = nl < 0 ? '' : this.buf.slice(nl + 1);
+        continue;
+      }
       if (this.atLineStart) {
-        const nl = this.buf.indexOf('\n');
-        const head = (nl < 0 ? this.buf : this.buf.slice(0, nl)).trimStart();
+        const head = line.trimStart();
         // Not enough of the line yet to know what kind it is ("1" could become "1. ").
         const maybeSources = head && 'sources:'.startsWith(head.toLowerCase().replace(/\s+$/, ''));
         if (nl < 0 && !all && (maybeSources || (head.length < 9 && !/[\p{L}]{3}/u.test(head)))) return;
@@ -216,8 +263,7 @@ export class SpeechText {
         if (/^```|^~~~/.test(head)) { this.fence = !this.fence; this.skip = true; }
         else this.skip = this.fence || SCREEN_ONLY.test(head);
       }
-      const nl = this.buf.indexOf('\n');
-      if (this.skip) {
+      if (this.skip || CODE_LINE.test(line)) {
         if (nl < 0) { if (all) this.buf = ''; return; }
         this.buf = this.buf.slice(nl + 1);
         this.atLineStart = true; this.skip = false;
@@ -225,16 +271,16 @@ export class SpeechText {
       }
       if (nl === 0) { this.buf = this.buf.slice(1); this.atLineStart = true; continue; } // blank line
       // Prose: a full line, or a sentence that has ended.
-      const line = nl < 0 ? this.buf : this.buf.slice(0, nl);
-      const first = this.early && !this.chunks ? earlyCut(line, nl, all) : null;
+      const cuts = inlineCode(line, (span) => '_'.repeat(span.length));
+      const first = this.early && !this.chunks ? earlyCut(cuts, nl, all) : null;
       let cut = -1, from = -1;
       if (first) { cut = first.end; from = first.from; }
       else {
         SENTENCE_END.lastIndex = 0;
         let m;
-        while ((m = SENTENCE_END.exec(line))) { if (m.index + m[0].length < line.length || nl >= 0) { cut = m.index + m[0].length; break; } }
+        while ((m = SENTENCE_END.exec(cuts))) { if (m.index + m[0].length < line.length || nl >= 0) { cut = m.index + m[0].length; break; } }
         if (cut < 0 && nl >= 0) cut = nl;
-        if (cut < 0 && line.length > LONG) { const sp = line.lastIndexOf(', ', LONG); cut = sp > 40 ? sp + 1 : line.lastIndexOf(' ', LONG); }
+        if (cut < 0 && line.length > LONG) { const sp = cuts.lastIndexOf(', ', LONG); cut = sp > 40 ? sp + 1 : cuts.lastIndexOf(' ', LONG); }
         if (cut <= 0) {
           if (all) { this.out(this.buf); this.buf = ''; }
           return;
