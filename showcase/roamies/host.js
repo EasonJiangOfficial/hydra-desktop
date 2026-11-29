@@ -328,6 +328,7 @@
   function agentEvent(e) {
     const a = getAgent();
     if (!a) return;
+    Roamie.hydra?.agentEvent(e);
     switch (e.type) {
       case 'start':
         dropAutoListen();
@@ -511,21 +512,24 @@
     invoke('orb_state', { msg: o }).catch(() => {});
   }
   setInterval(pushOrb, 66);
-  // A click on the floating orb (E4): asleep it wakes Hydra, which listens at once; awake it opens a take (or ends the
-  // one open). A press that moves 6 px or more is a drag (core.js), not a click.
-  let orbPress = null;
-  document.addEventListener('pointerdown', (e) => {
-    const a = getAgent();
-    orbPress = e.button === 0 && !Roamie.orbAttached && a?.visible && a.pos && Math.hypot(e.clientX - a.pos.x, e.clientY - a.pos.y) < a.pos.r * 1.2 ? [e.clientX, e.clientY] : null;
-  }, true);
-  document.addEventListener('pointerup', (e) => {
-    const p = orbPress; orbPress = null;
-    if (!p || Math.hypot(e.clientX - p[0], e.clientY - p[1]) >= 6) return;
+  // The overlay's pointer handler recognizes a tap. Asleep it wakes Hydra; awake it opens or sends a take.
+  Roamie.orbTap = () => {
     send(Roamie.asleep ? { type: 'agent_power', on: true, from: 'orb' } : { type: 'orb_listen', from: 'orb' });
-  }, true);
+  };
   // Dragged out of the Hydra window (docs/BRIDGE.md detach { x, y, dragging }): the orb comes out under the cursor and
   // rides it; the shell calls this when the button is let go (main.rs ORB_DRAG), and it settles there.
-  window.__roamieOrbDrop = () => { if (Roamie.orbDrag) { Roamie.orbDrag = false; getAgent()?.carry?.(false); } };
+  window.__roamieOrbDrop = (x, y) => {
+    // A screen move can queue the drag start. Keep its release in that same order.
+    if (held) { held.q.push({ kind: 'orb_drop', x, y }); return; }
+    if (!Roamie.orbDrag) return;
+    Roamie.orbDrag = false;
+    const a = getAgent();
+    // Older shells send no coordinates. The last cursor message is still fresher than the last drawn frame.
+    const point = Number.isFinite(x) && Number.isFinite(y) ? [x, y] : cursor;
+    if (point) a?.drop?.(...point);
+    else a?.carry?.(false);
+    if (a && !a.visible && !Roamie.orbAttached) a.show();
+  };
   // Right-click on the floating orb: offer to attach it to the Hydra window.
   document.addEventListener('contextmenu', (e) => {
     const a = getAgent();
@@ -535,6 +539,7 @@
   }, true);
 
   function onVoice(m) {
+    Roamie.hydra?.voiceEvent(m);
     if (m.type === 'state') hearing2 = m.state === 'listening';
     // Windows: the pen trail while the talk keys are held (pen.js).
     if (m.type === 'ink') { Roamie.pen?.(m); return; }
@@ -630,12 +635,17 @@
     if (m.kind === 'orb_mode') { Roamie.orbAttached = !m.detached; pushOrb(true); return; }
     if (m.kind === 'wake_phrase') { wakePhrase = !!m.on; pushOrb(true); return; }
     // Its chimes play once: only in the overlay that holds Hydra (every overlay gets these messages).
-    if (m.kind === 'power') { Roamie.asleep = !!m.asleep; if (m.asleep && m.sound && getAgent()) Roamie.sfx?.play('sleep'); pushOrb(true); return; }
+    if (m.kind === 'power') { Roamie.asleep = !!m.asleep; if (m.asleep && m.sound && getAgent()) Roamie.sfx?.play('sleep');
+      if (m.asleep) Roamie.hydra?.sleep();
+      pushOrb(true);
+      return;
+    }
     // Woken by a double clap or the key phrase (E4): the orb's 900 ms wake burst (hydra.js). The wake chime plays in the
     // voice helper (cue.swift), so it is never muted.
     if (m.kind === 'woke') { Roamie.wokeAt = performance.now(); return; }
     // A spoken turn at work (E4): the orb's pending pulse keeps time with the helper's pending loop (it fades in at 0.6 s).
     if (m.kind === 'pending') { Roamie.pendingAt = m.on ? performance.now() + 600 : null; return; }
+    if (m.kind === 'orb_drop') { window.__roamieOrbDrop(m.x, m.y); return; }
     if (m.kind === 'orb_drag') {
       const a = getAgent(), o = Roamie.origin ?? { x: 0, y: 0 };
       if (!a) return;

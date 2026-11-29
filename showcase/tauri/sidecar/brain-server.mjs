@@ -29,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 import { ClaudeCodeAgent, NOT_CLAUDE_AI, claudeAiEnv, connectorTool } from './claudecode.mjs';
 import { z } from 'zod';
 import { HYDRA_ORIGIN, createHydraTools, delay, hydraApi, pairDevice, showTool } from './hydramcp.mjs';
-import { askSummary, authStale, connectorGroup, connectorLevel, createRelay, relaySession, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
+import { askSummary, authStale, connectorGroup, connectorLevel, createRelay, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
 import { LIMITS, subturnResultSchema } from './relayschema.mjs';
 import { SAFE, credentialArgs, deletesCall, moneyCall } from './safety.mjs';
 import { credentialTurn } from './hardlimits-core.mjs';
@@ -237,6 +237,10 @@ let floorLogged = false; // the fixed part of a request (tool schemas, system pr
 export function createBrainTurn({ hydraTools, api = null, executable, settings = async () => SETTINGS_DEFAULTS, cwd, env = process.env, log = () => {}, query, spawn, askMac = {} }) {
   return async function brainTurn(turn, h) {
     const { emit, signal, approve, alive = async () => true } = h;
+    const pinned = pinnedRelayModel(turn);
+    if (pinned && pinned.provider !== 'anthropic') {
+      throw Object.assign(new Error('This Hydra server only runs Claude. The selected model needs its connected provider.'), { code: 'mac_model_unavailable' });
+    }
     const p = turnPrompt(turn, SURFACES);
     const hasFiles = !!turn.input?.attachmentIds?.length;
     if (!p.said && !hasFiles) throw new Error('The turn had no words.');
@@ -255,11 +259,11 @@ export function createBrainTurn({ hydraTools, api = null, executable, settings =
       ...(api && (turn.surface === 'web' || turn.surface === 'phone') && !turn.parentTurnId && turn.claimId
         ? [askMacTool({ api, turn, alive, signal, log, deadline: h.deadline, ...askMac })] : []),
     ];
-    const picked = brainFor(await Promise.resolve().then(settings).catch(() => SETTINGS_DEFAULTS), turn.surface);
+    const picked = pinned ? { model: pinned.model, thinking: pinned.effort } : brainFor(await Promise.resolve().then(settings).catch(() => SETTINGS_DEFAULTS), turn.surface);
     const route = gptRoute({ model: picked.model, server: true });
     const model = route.model, thinking = picked.thinking;
     if (route.note) emit({ type: 'text', delta: `${route.note} ` });
-    if (route.fallback) emit({ type: 'model', model, effort: thinking || 'low', fallback: route.fallback });
+    if (pinned || route.fallback) emit({ type: 'model', model, effort: thinking || 'low', ...(route.fallback ? { fallback: route.fallback } : {}) });
     const agent = new ClaudeCodeAgent({
       model, system: BRAIN_SYSTEM, tools: onlyFiles ? [] : tools, maxTurns: 24, thinking,
       ...(hasFiles ? { persistSession: false } : {}),
@@ -334,6 +338,7 @@ export async function main(argv, { env = process.env, out = (s) => console.log(s
     let lastWrite = 0;
     const relay = createRelay({
       api, log: logLine, stateFile: p.stopped,
+      modelRoute: true,
       runTurn: async (turn, h) => {
         // Hydra's tool list now and then (it can change with a deploy); a failed load leaves the last one.
         if (!hydraTools.count || Date.now() - toolsAt > 10 * 60_000) {

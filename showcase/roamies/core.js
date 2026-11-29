@@ -595,6 +595,8 @@
     // On the window, not the canvas: the canvas is only as big as what's drawn, and hit areas can reach past it.
     // Clicks on other page elements (the research card) are theirs.
     const ours = (e) => e.target === canvas || e.target === document.body || e.target === document.documentElement;
+    const ORB_DRAG_PX = 6;
+    const orbMoved = (press, e) => Math.hypot(e.clientX - press.x, e.clientY - press.y) >= ORB_DRAG_PX;
     addEventListener('wheel', (e) => {
       if (!ours(e)) return;
       const o = list.find((q) => q.c.hit?.(e.clientX, e.clientY));
@@ -605,25 +607,54 @@
       const b = list.find((q) => q.c.hit?.(e.clientX, e.clientY));
       if (b) { b.c.press?.(e.clientX, e.clientY); return; }
       const o = hitAt(e.clientX, e.clientY);
-      if (!o) return;
+      if (!o || down) return;
       const m = o.c.mover;
+      const orb = R.hydra && o.def.id === 'sidekick';
+      if (orb && (e.button !== 0 || R.orbDrag)) return;
       canvas.setPointerCapture(e.pointerId);
-      down = { o, x: e.clientX, y: e.clientY, t: performance.now() };
+      down = { o, x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId, orb, startX: m.x, startY: m.y, moved: false };
+      if (orb) {
+        R.hydra.press?.(e.clientX - m.x, e.clientY - m.y, (R.orbPx ?? 48) / 2);
+        return;
+      }
       m.dragging = true; m.flung = false; m.grabX = e.clientX - m.x; m.grabY = e.clientY - m.y;
       o.c.grab?.(e.clientX, e.clientY);
     });
+    canvas.addEventListener('pointermove', (e) => {
+      if (!down?.orb || down.id !== e.pointerId || down.moved || R.orbAttached || !orbMoved(down, e)) return;
+      down.moved = true;
+      R.hydra.press?.(null);
+      const m = down.o.c.mover;
+      m.dragging = true; m.flung = false; m.grabX = down.x - down.startX; m.grabY = down.y - down.startY;
+    });
     const release = (e) => {
-      if (!down) return;
-      const { o, x, y, t } = down; down = null;
+      if (!down || down.id !== e.pointerId) return;
+      const press = down;
+      const { o, x, y, t, orb, startX, startY } = press; down = null;
       const c = o.c, m = c.mover;
       m.dragging = false;
+      if (orb) {
+        if (R.orbAttached) { R.hydra.press?.(null); c.agent?.place(startX, startY); return; }
+        if (press.moved || orbMoved(press, e)) {
+          R.hydra.press?.(null);
+          c.agent?.drop(startX + e.clientX - x, startY + e.clientY - y);
+        } else R.orbTap?.();
+        return;
+      }
       if (Math.hypot(e.clientX - x, e.clientY - y) < 6 && performance.now() - t < 320) {
         c.face?.set('happy', 1.6); c.boop?.(e.clientX, e.clientY); m.mode = 'rest'; m.rest = 1.4;
       } else if (m.speed > 220) m.flung = true;
       else { m.mode = 'rest'; m.rest = 1; }
     };
     canvas.addEventListener('pointerup', release);
-    canvas.addEventListener('pointercancel', () => { if (down) down.o.c.mover.dragging = false; down = null; });
+    const cancelPress = (e) => {
+      if (!down || down.id !== e.pointerId) return;
+      const { o, orb, startX, startY } = down; down = null;
+      o.c.mover.dragging = false;
+      if (orb) { R.hydra.press?.(null); o.c.agent?.place(startX, startY); }
+    };
+    canvas.addEventListener('pointercancel', cancelPress);
+    canvas.addEventListener('lostpointercapture', cancelPress);
 
     let last = performance.now(), skip = false, blank = false, nap = 0, lastSig = '';
     R.wake = () => { if (nap) { clearTimeout(nap); nap = 0; requestAnimationFrame(frame); } };

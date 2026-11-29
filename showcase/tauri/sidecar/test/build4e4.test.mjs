@@ -79,7 +79,7 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
   assert.deepEqual(run({ from: 'orb' }, true, false).woke, ['orb']);
   assert.deepEqual(run({ from: 'evil' }, true, false).woke, ['web'], 'only web or orb');
   // The desktop orb: a click (under 6 px) asleep wakes, awake listens; a drag is a drag.
-  assert.match(host, /Math\.hypot\(e\.clientX - p\[0\], e\.clientY - p\[1\]\) >= 6\) return;\n    send\(Roamie\.asleep \? \{ type: 'agent_power', on: true, from: 'orb' \} : \{ type: 'orb_listen', from: 'orb' \}\);/);
+  assert.match(host, /Roamie\.orbTap = \(\) => \{\n    send\(Roamie\.asleep \? \{ type: 'agent_power', on: true, from: 'orb' \} : \{ type: 'orb_listen', from: 'orb' \}\);/);
 }
 
 // ---- The listen and wake chimes play in the voice helper (never muted), only for the owner's own triggers.
@@ -180,56 +180,10 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
   assert.ok(step < 0.002, 'no harsh transient');
 }
 
-// ---- The desktop orb: listening does not pull in, pending orbits on the pulse, talking pushes out; eased, never a
-// snap; a wake stays put and goes darker and denser; asleep pale and still.
+// ---- The desktop Orb consumes the existing overlay events without changing their voice and tap routing.
 {
-  const R = {};
-  globalThis.window = { Roamie: R };
-  new Function(read('../../../roamies/hydra.js'))();
-  const H = R.hydra;
-  const draw = (st, rad = 12) => { const d = []; H.body({ dot: (x, y, r, shade) => d.push([x, y, r, shade]), L: 4 }, 50, 50, rad, { t: 1, dt: 0.016, ...st }); return d; };
-  const mean = (d) => d.reduce((a, [x, y]) => a + Math.hypot(x - 50, y - 50), 0) / d.length;
-  const rest = mean(draw({}));
-  assert.ok(mean(draw({ mode: 'listen', heard: 0.8 })) >= rest * 0.99, 'listening does not pull the shell in');
-  assert.ok(mean(draw({ mode: 'talk', voice: 0.9 })) > rest, 'talking pushes outward');
-  const loud = draw({ mode: 'talk', voice: 1 }), soft = draw({ mode: 'talk', voice: 0.1 });
-  assert.ok(mean(loud) > mean(soft), 'on its own output level');
-  R.pendingAt = performance.now() - 1200; // the pulse's peak
-  const peak = draw({ mode: 'think' });
-  R.pendingAt = performance.now(); // its trough
-  const low = draw({ mode: 'think' });
-  assert.ok(mean(peak) > mean(low), 'pending swells on the pending pulse');
-  assert.ok(Math.max(...peak.map(([x, y]) => Math.hypot(x - 50, y - 50))) > Math.max(...low.map(([x, y]) => Math.hypot(x - 50, y - 50))), 'its orbiting band reaches out');
-  // A change of state eases over 250 ms: one frame later it has moved a little of the way, after 250 ms all of it.
-  const st = { t: 1, dt: 0.016, mode: 'listen', heard: 0.3 };
-  const k = (d) => ({ dot: (x, y, r, s) => d.push([x, y, r, s]), L: 4 });
-  const a0 = []; H.body(k(a0), 50, 50, 12, st);
-  st.mode = 'talk'; st.voice = 0.9;
-  const a1 = []; H.body(k(a1), 50, 50, 12, st);
-  const full = mean(draw({ mode: 'talk', voice: 0.9 })) - mean(a0);
-  assert.ok(Math.abs(mean(a1) - mean(a0)) < Math.abs(full) * 0.2, 'no snap on the first frame');
-  for (let i = 0; i < 16; i++) H.body({ dot() {}, L: 4 }, 50, 50, 12, st);
-  const a2 = []; H.body(k(a2), 50, 50, 12, st);
-  assert.ok(Math.abs(mean(a2) - mean(draw({ mode: 'talk', voice: 0.9, spin: st.spin }))) < Math.abs(full) * 0.05, 'there by 250 ms');
-  // A wake stays the same sphere: full ink, larger dots, no pull toward the center.
-  R.pendingAt = null;
-  const idle = draw({});
-  R.wokeAt = performance.now() - 200;
-  const burst = draw({});
-  const meanR = (d) => d.reduce((a, [, , r]) => a + r, 0) / d.length;
-  const meanS = (d) => d.reduce((a, [, , , s]) => a + s, 0) / d.length;
-  assert.equal(burst.length, idle.length, 'the same dots, no extra ring');
-  assert.ok(burst.every(([, , , s]) => s === 0), 'full ink');
-  assert.ok(Math.abs(mean(burst) - mean(idle)) / mean(idle) < 0.03, 'the shell stays in place');
-  assert.ok(meanR(burst) > meanR(idle) * 1.2, 'the dots grow, so it reads denser');
-  assert.ok(meanS(burst) < meanS(idle), 'darker than idle');
-  R.wokeAt = performance.now() - 1000;
-  assert.equal(draw({}).length, 220, 'over after 900 ms');
-  // Asleep: pale and still, burst or not.
-  const z1 = draw({ asleep: true, t: 1 }), z2 = draw({ asleep: true, t: 3 });
-  assert.deepEqual(z1.map(([x, y]) => [x.toFixed(3), y.toFixed(3)]), z2.map(([x, y]) => [x.toFixed(3), y.toFixed(3)]));
-  assert.ok(z1.every(([, , , s]) => s >= 0.75));
-  // The overlay feeds it: the burst on 'woke', the pulse's phase on 'pending' (0.6 s: the helper's fade-in).
+  assert.match(host, /function agentEvent\(e\) \{[^]*?Roamie\.hydra\?\.agentEvent\(e\);/);
+  assert.match(host, /function onVoice\(m\) \{\s+Roamie\.hydra\?\.voiceEvent\(m\);/);
   assert.match(host, /m\.kind === 'pending'\) \{ Roamie\.pendingAt = m\.on \? performance\.now\(\) \+ 600 : null; return; \}/);
 }
 
@@ -252,8 +206,22 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
   assert.deepEqual(run(false, 'drop', { x: 1, y: 1 }), { sent: [], uis: [], detached: false }, 'let go over the Hydra window: attached');
   assert.match(side, /m\.type === 'orb_set'\) setOrbMode\(!!m\.detached, m\.from \?\? 'web', m\.drag\);/);
   assert.match(mainRs, /if ORB_DRAG\.load\(Ordering::Relaxed\) && !left_button_down\(\) \{/);
-  assert.match(mainRs, /if over_main_window\(&app, cur\) \{\n\s*to_sidecar\(&app, &json!\(\{ "type": "orb_set", "detached": false, "from": "drop" \}\)\);/);
-  assert.match(host, /window\.__roamieOrbDrop = \(\) => \{ if \(Roamie\.orbDrag\) \{ Roamie\.orbDrag = false; getAgent\(\)\?\.carry\?\.\(false\); \} \};/);
+  assert.match(mainRs, /let release = cursor_global\(&app\);[^]*?__roamieOrbDrop\(\{args\}\)[^]*?release\.is_some_and\(\|point\| over_main_window\(&app, point\)\)/);
+  const drop = host.match(/window\.__roamieOrbDrop = [^]*?\n  };/)[0];
+  const release = ({ cursor = null, args = [], dragging = true } = {}) => {
+    const calls = [], window = {}, Roamie = { orbDrag: dragging };
+    const agent = { visible: true, drop: (...point) => calls.push(point), carry: (on) => calls.push(on) };
+    vm.runInNewContext(drop, { window, Roamie, cursor, held: null, getAgent: () => agent });
+    window.__roamieOrbDrop(...args);
+    window.__roamieOrbDrop(500, 500); // a duplicate or stray release has no effect
+    assert.equal(Roamie.orbDrag, false);
+    return calls;
+  };
+  assert.deepEqual(release({ cursor: [650, 400], args: [726, 460] }), [[726, 460]], 'native release wins over the previous sample');
+  assert.deepEqual(release({ cursor: [650, 400] }), [[650, 400]], 'a legacy shell uses the latest pointer, even before the frame');
+  assert.deepEqual(release({ cursor: [650, 400], args: [726] }), [[650, 400]], 'incomplete release arguments use the latest pointer');
+  assert.deepEqual(release(), [false], 'with no cursor sample, release where the orb is');
+  assert.deepEqual(release({ args: [726, 460], dragging: false }), [], 'a reloaded overlay without its drag ignores the release');
   assert.match(agent, /carry: \(on, x, y\) => \{/);
   for (const w of ['listen?(): void', 'detach(drag?: { x: number; y: number; dragging: true })', "woke?: { at: number; from: 'clap' | 'phrase' }", 'drag=1&x=']) assert.ok(bridge.includes(w), `BRIDGE.md: ${w}`);
 }

@@ -24,7 +24,7 @@ export const LIMITS = Object.freeze({
 });
 
 /** The URL params the shared kit DetailDrawer reads (DESIGN.md section 7). */
-export const panelParamSchema = z.enum(["tx", "day", "account", "task", "goal", "deal", "category", "routine", "taxline", "note"]);
+export const panelParamSchema = z.enum(["tx", "day", "account", "task", "goal", "deal", "category", "routine", "taxline", "note", "exercise", "template", "workout"]);
 export const PANEL_PARAMS = panelParamSchema.options;
 /** The scope: "all" or any entity slug (businesses the owner adds, 0170_businesses.sql). */
 export const scopeSchema = z.string().regex(/^(all|[a-z0-9][a-z0-9-]{0,39})$/, "all, or an entity slug");
@@ -165,9 +165,11 @@ export const relayApprovalSchema = z.object({
  * model's verdict on that action ("money" | "credential" | "none"); approve all runs an ask without the owner only
  * with this declared and hard "none" (a missing verdict asks, like a missing deletion). signedIn (models): the services this Mac is signed in to and
  * runs turns on, like ["chatgpt"]; ChatGPT models are pickable only while a live Mac reports "chatgpt".
+ * modelRoute 1: honors the claim's immutable model and effort and reports its actual route.
  * Unknown keys and unknown sign-in names are dropped; anything unreadable is {}.
  */
 export const CAPABILITIES_HEADER = "x-hydra-capabilities";
+export const RELAY_WORKER_FRESH_MS = 45_000;
 export const capabilitiesSchema = z.preprocess(
   (v) => {
     try {
@@ -181,6 +183,7 @@ export const capabilitiesSchema = z.preprocess(
       approveAllDeletionTags: z.literal(1).optional().catch(undefined),
       hardTags: z.literal(1).optional().catch(undefined),
       attachments: z.literal(1).optional().catch(undefined),
+      modelRoute: z.literal(1).optional().catch(undefined),
       // Filtered entry by entry: an unknown name, a non-string or a long list beside "chatgpt" never drops it.
       signedIn: z
         .array(z.unknown())

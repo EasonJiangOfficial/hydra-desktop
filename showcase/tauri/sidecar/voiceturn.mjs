@@ -148,7 +148,7 @@ export function startupCue({ mac, sound, volume }) {
 /** A turn the owner started himself (typed, said, clicked): not a system turn (news from the agents, a reminder, a
  *  focus nudge: their text starts with "(") nor the get-to-know-you chat. Only his own turns get the pending sound and
  *  the progress lines: a sound with no trigger from him was "sounds play randomly". */
-export const ownTurn = ({ text, news = null, intro = false }) => !news && !intro && !String(text ?? '').startsWith('(');
+export const ownTurn = ({ submitted = true, news = null, intro = false }) => submitted && !news && !intro;
 export const pendingWanted = ({ voice, busy, answerSaid, listening, asking }) => !!voice && !!busy && !answerSaid && !listening && !asking;
 
 /** One phase for every orb. Checked top-down: the first match wins. An approval wait is asking, never working. */

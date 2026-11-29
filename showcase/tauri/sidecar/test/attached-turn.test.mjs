@@ -128,8 +128,11 @@ const api = hydraApi({ base: 'https://hydra.example.test', getKey: async () => '
 });
 await api.req('/api/agent/relay/next', { relayFiles: true });
 await api.req('/api/agent/relay/events');
+await api.req('/api/agent/relay/next', { relayFiles: true, modelRoute: true });
 assert.equal(access[0].attachments, 1);
+assert.equal(access[0].modelRoute, undefined);
 assert.equal(access[1].attachments, undefined);
+assert.deepEqual([access[2].attachments, access[2].modelRoute], [1, 1]);
 console.log('Attached Mac and brain turns passed with a stubbed provider');
 
 import { Agent } from '@kenkaiiii/gg-agent';

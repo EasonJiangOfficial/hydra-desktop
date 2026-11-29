@@ -4,10 +4,14 @@
 // every 60 s; the server brain per turn), so nothing hard-codes a model. Defaults (the contract's, used until the server
 // answers): Opus 5.5, live low, routine medium. An older server may not send the voice fields: `served` says which
 // ones it did, and the Mac keeps its own values for the rest. PATCH /api/agent/state saves a change made on the Mac.
-export const MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'gpt-6.2-astra', 'gpt-6.2-sol', 'grok-4.7'];
-const GPT_MODELS = new Set(['gpt-6.2-astra', 'gpt-6.2-sol']);
+const MODEL_PROVIDERS = Object.freeze({
+  'claude-opus-5-5': 'anthropic', 'claude-sonnet-5-5': 'anthropic', 'claude-haiku-5-5': 'anthropic',
+  'gpt-6.2-astra': 'openai', 'gpt-6.2-sol': 'openai', 'grok-4.7': 'xai',
+});
+export const MODELS = Object.keys(MODEL_PROVIDERS);
+export const sharedModelProvider = (model) => typeof model === 'string' && Object.hasOwn(MODEL_PROVIDERS, model) ? MODEL_PROVIDERS[model] : null;
 const CLAUDE_FALLBACK = 'claude-opus-5-5';
-export const EFFORTS = ['low', 'medium', 'high'];
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 /** The clap sensitivity as the server keeps it, and as the voice helper takes it (0 only loud claps ... 1 soft ones). */
 export const CLAP_LEVELS = Object.freeze({ low: 0.2, medium: 0.5, high: 0.8 });
 export const SETTINGS_DEFAULTS = Object.freeze({ wakePhrase: 'Hey Hydra', sleepWord: null, clapSensitivity: null, model: 'claude-opus-5-5', effortLive: 'low', effortRoutine: 'medium', approveAll: false });
@@ -30,13 +34,18 @@ export function cleanSettings(raw, before = SETTINGS_DEFAULTS) {
   const s = settingsOf(raw);
   const model = pick(s, 'model'), live = pick(s, 'effortLive', 'effort_live'), routine = pick(s, 'effortRoutine', 'effort_routine');
   const sleep = pick(s, 'sleepWord', 'sleep_word'), clap = pick(s, 'clapSensitivity', 'clap_sensitivity'), approveAll = pick(s, 'approveAll', 'approve_all');
+  const pickedModel = MODELS.includes(model) ? model : before.model;
+  const effort = (value, old) => {
+    const picked = EFFORTS.includes(value) ? value : old;
+    return picked === 'max' && sharedModelProvider(pickedModel) !== 'anthropic' ? 'xhigh' : picked;
+  };
   return {
     wakePhrase: cleanWakePhrase(pick(s, 'wakePhrase', 'wake_phrase')) ?? before.wakePhrase,
     sleepWord: typeof sleep === 'string' ? sleep.trim().replace(/\s+/g, ' ').slice(0, 40) : before.sleepWord,
     clapSensitivity: Object.hasOwn(CLAP_LEVELS, clap) ? clap : before.clapSensitivity ?? null,
-    model: MODELS.includes(model) ? model : before.model,
-    effortLive: EFFORTS.includes(live) ? live : before.effortLive,
-    effortRoutine: EFFORTS.includes(routine) ? routine : before.effortRoutine,
+    model: pickedModel,
+    effortLive: effort(live, before.effortLive),
+    effortRoutine: effort(routine, before.effortRoutine),
     // Approve all (owner: "there should be a mode that approves all actions"): only a real boolean; deletions still ask.
     approveAll: typeof approveAll === 'boolean' ? approveAll : before.approveAll ?? false,
   };
@@ -55,22 +64,44 @@ export const wakePhraseFor = (watch) => (watch?.known && watch.served?.has('wake
 export function hydraModelPick({ provider, model, want, routed = false, canRun, chatgpt = false }) {
   if (routed) return null;
   // ChatGPT runs on this Mac's sign-in. Not signed in: leave the Claude pick; the turn says so.
-  if (GPT_MODELS.has(want)) {
+  if (sharedModelProvider(want) === 'openai') {
     if (!chatgpt) return null;
     return provider === 'openai' && model === want ? { same: true } : { provider: 'openai', model: want };
   }
   if ((provider && provider !== 'anthropic') || !canRun('anthropic', want)) return null;
   return provider === 'anthropic' && model === want ? { same: true } : { provider: 'anthropic', model: want };
 }
+/** Which default belongs to shared settings, including configurations saved before this was recorded. */
+export const legacyNativeDefault = ({ provider, model }) => !!(provider && model) &&
+  !(provider === 'anthropic' && sharedModelProvider(model) === 'anthropic') &&
+  !(provider === 'openai' && sharedModelProvider(model) === 'openai');
+
+export function sharedVoiceModel({ provider, model, modelMode, lastSharedModel }, settings) {
+  const changed = !!lastSharedModel && lastSharedModel !== settings.model;
+  const legacyShared = !modelMode && !legacyNativeDefault({ provider, model });
+  const shared = changed || modelMode === 'shared' || legacyShared;
+  return shared ? { provider: sharedModelProvider(settings.model), model: settings.model } : null;
+}
 /**
  * Where a ChatGPT model runs. The Mac runs it when Sign in with ChatGPT is on. Otherwise Claude answers and the
  * caller says why. The VPS (server: true) never runs ChatGPT.
  */
 export function gptRoute({ model, chatgpt = false, server = false }) {
-  if (!GPT_MODELS.has(model)) return { provider: null, model, fallback: null, note: '' };
+  if (sharedModelProvider(model) !== 'openai') return { provider: null, model, fallback: null, note: '' };
   if (server) return { provider: 'anthropic', model: CLAUDE_FALLBACK, fallback: 'server_claude_only', note: 'ChatGPT runs on your Mac, so this answer is from Claude.' };
   if (!chatgpt) return { provider: 'anthropic', model: CLAUDE_FALLBACK, fallback: 'not_connected', note: 'ChatGPT is not signed in on this Mac, so this answer is from Claude.' };
   return { provider: 'openai', model, fallback: null, note: '' };
+}
+/** Null provider is an older client's shorthand for the provider belonging to the model. */
+export function explicitModelRoute(route) {
+  if (!route || typeof route !== 'object' || Array.isArray(route)) return null;
+  const { model, effort, provider: claimed } = route;
+  if (typeof model !== 'string') return null;
+  const provider = sharedModelProvider(model);
+  if (!provider || (claimed !== null && claimed !== provider) || !EFFORTS.includes(effort)) return null;
+  // The shared picker offers max only on Claude. The SDK exposes additional GPT values outside this contract.
+  if (effort === 'max' && provider !== 'anthropic') return null;
+  return { model, effort, provider };
 }
 /** How the active avatar talks. Null: Hydra's own manner. Style never beats a safety rule. */
 export function avatarStyle(avatar) {
@@ -99,19 +130,26 @@ export const brainFor = (settings, surface) => ({ model: settings.model, thinkin
  * Reads the settings now, on refresh() (a change push) and every everyMs. onChange(next, before) runs when any value
  * changed. A failed read (offline, 5xx, unpaired) keeps what it had. current: the last good settings.
  */
-export function createSettingsWatch({ api, onChange = () => {}, log = () => {}, everyMs = SETTINGS_EVERY_MS, setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (h) => clearTimeout(h) }) {
+export function createSettingsWatch({ api, onChange = () => {}, onInitialModel = () => {}, log = () => {}, everyMs = SETTINGS_EVERY_MS, setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (h) => clearTimeout(h) }) {
   // known: a read answered since start (paired), so the wake phrase is Hydra's own, not the default (R10-14).
   let current = { ...SETTINGS_DEFAULTS }, served = new Set(), timer = null, running = false, inflight = null, known = false, avatar = null;
-  let generation = 0;
+  let generation = 0, sequence = 0, accepted = 0, edits = 0, modelServed = false, sawModel = false, settingsOnly = false;
   const arm = () => { if (!running) return; if (timer) clearTimer(timer); timer = setTimer(() => { timer = null; refresh(); }, everyMs); timer?.unref?.(); };
-  async function read(at) {
+  async function read({ signal, timeout = 20_000 } = {}) {
+    const at = generation, seq = ++sequence, edit = edits;
     try {
-      const r = await api.req('/api/agent/state', { timeout: 20_000 });
-      if (!r.ok) { log('agent_settings', { status: r.status }); return current; }
+      const r = await api.req('/api/agent/state?settingsOnly=1', { timeout, signal });
+      if (!r.ok) { log('agent_settings', { status: r.status }); return false; }
       const body = await r.json();
-      if (at === generation) take(body);
-    } catch (e) { if (e?.code !== 'unpaired') log('agent_settings', { error: String(e?.message ?? e).slice(0, 120) }); }
-    return current;
+      if (at !== generation || signal?.aborted) return false;
+      if (seq > accepted && edit === edits) {
+        accepted = seq;
+        settingsOnly = r.headers?.get('x-hydra-settings-only') === '1';
+        take(body);
+      }
+      return modelServed;
+    } catch (e) { if (!signal?.aborted && e?.code !== 'unpaired') log('agent_settings', { error: String(e?.message ?? e).slice(0, 120) }); }
+    return false;
   }
   function take(body) {
     const next = cleanSettings(body, current);
@@ -122,6 +160,8 @@ export function createSettingsWatch({ api, onChange = () => {}, log = () => {}, 
     current = next;
     avatar = nextAvatar;
     served = servedFields(body);
+    modelServed = !!sharedModelProvider(settingsOf(body).model);
+    if (modelServed && !sawModel) { sawModel = true; onInitialModel(next.model); }
     known = true;
     if (changed.length || avatarChanged) { log('agent_settings', { changed: avatarChanged ? [...changed, 'avatar'] : changed }); onChange(next, before); }
   }
@@ -133,30 +173,49 @@ export function createSettingsWatch({ api, onChange = () => {}, log = () => {}, 
       if (!r.ok) { log('agent_settings', { patch: r.status }); return { ok: false, status: r.status }; }
       const body = await r.json();
       if (at !== generation) return { ok: false, status: 0 };
+      edits += 1;
       take(body);
       return { ok: true, status: r.status };
     } catch (e) { log('agent_settings', { patch: String(e?.message ?? e).slice(0, 120) }); return { ok: false, status: 0 }; }
   }
-  function refresh() {
+  function refresh({ fresh = false, ...options } = {}) {
     arm();
+    if (fresh) return read(options);
     if (!inflight) {
-      const request = read(generation).finally(() => { if (inflight === request) inflight = null; });
+      const request = read().then(() => current).finally(() => { if (inflight === request) inflight = null; });
       inflight = request;
     }
     return inflight;
+  }
+  /** Old web releases return full agent state. Only poll again per turn once the narrow response is supported. */
+  async function refreshForTurn(signal) {
+    if (signal?.aborted) return false;
+    if (settingsOnly) return refresh({ fresh: true, timeout: 3_000, signal });
+    if (known || !inflight) return modelServed;
+    const deadline = AbortSignal.any([AbortSignal.timeout(3_000), ...(signal ? [signal] : [])]);
+    const stop = Promise.withResolvers();
+    function cancel() { stop.resolve(); }
+    deadline.addEventListener('abort', cancel, { once: true });
+    try { await Promise.race([inflight, stop.promise]); }
+    finally { deadline.removeEventListener('abort', cancel); }
+    if (deadline.aborted) return false;
+    return settingsOnly ? refresh({ fresh: true, timeout: 3_000, signal: deadline }) : modelServed;
   }
   return {
     get current() { return current; },
     get avatar() { return avatar; },
     get known() { return known; },
+    get modelServed() { return modelServed; },
+    get settingsOnly() { return settingsOnly; },
     /** The voice fields the server sent in its last answer (an older server may send none). */
     get served() { return served; },
     refresh,
+    refreshForTurn,
     patch,
     start() { running = true; return refresh(); },
     stop({ reset = false } = {}) {
       generation += 1; inflight = null;
-      running = false; known = false; served = new Set(); if (timer) clearTimer(timer); timer = null;
+      running = false; known = false; modelServed = false; sawModel = false; settingsOnly = false; served = new Set(); if (timer) clearTimer(timer); timer = null;
       if (reset) { current = { ...SETTINGS_DEFAULTS }; avatar = null; }
     },
   };

@@ -292,7 +292,10 @@ assert.doesNotMatch(fs.readFileSync(new URL('../notesync.mjs', import.meta.url),
   // Filed under the request's own number (review r2 case C): a relay turn's from its own store, one at the Mac its own.
   assert.match(side, /onDrawn: \(seg\) => \{ const r = relayAsk\.getStore\(\); noteSync\.drawn\(\{ \.\.\.seg, turn: r \? r\.turn \?\? seg\.turn : requestNo, words: r \? r\.words \?\? '' : turnWords, pairBinding: r \? r\.pairBinding : requestPair \}\); \}/);
   assert.match(side, /const asking = \{ live: true, turn: drawTurn, words: isSubturn\(turn\) \? '' : said\.said,/);
-  assert.match(side, /const drawTurn = nextTurn\(\);\s+const drawPair = notePairing\(\);[\s\S]{0,1600}const asking = \{ live: true, turn: drawTurn,[^\n]+pairBinding: drawPair,/, 'the relay turn owns its number and pairing');
+  const relayStart = side.indexOf('async function relayTurn(');
+  assert.ok(relayStart >= 0);
+  const relaySrc = side.slice(relayStart, side.indexOf('\n}\n', relayStart));
+  assert.match(relaySrc, /const drawTurn = nextTurn\(\);\s+const drawPair = notePairing\(\);[\s\S]*?const asking = \{ live: true, turn: drawTurn,[^\n]+pairBinding: drawPair,/, 'the relay turn owns its number and pairing');
   assert.match(side, /requestNo = turn;/);
   // A drawing still playing keeps its note open (review r2): each beat the overlay starts is heard.
   assert.match(side, /m\.type === 'draw_started'\) \{ ink\.started\(String\(m\.id\), m\.seg \| 0\); noteSync\.playing\(String\(m\.id\)\);/);

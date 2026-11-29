@@ -117,13 +117,15 @@ async function run({ agent: a, model: md, content }) {
   if (Fake) agent = new Fake({ ...common, provider: md.provider });
   else if (route === 'claude-code') agent = new ClaudeCodeAgent({ ...common, executable: md.cc.executable, env: md.cc.env, cwd: a.dir });
   else {
+    const resolveCredentials = async () => {
+      const c = await request({ t: 'creds' });
+      if (!c?.apiKey || (md.chatgptPlan && !c.accountId)) throw new Error(c?.error || 'No sign-in for this model.');
+      return { apiKey: c.apiKey, ...(c.accountId !== undefined ? { accountId: c.accountId } : {}) };
+    };
+    const plan = md.chatgptPlan ? await resolveCredentials() : {};
     agent = new Agent({
       ...common, provider: md.provider, maxTurnExtensions: 0, baseUrl: md.baseUrl, transportSessionId: a.id ? `roamies-agent-${a.id}` : undefined,
-      resolveCredentials: async () => {
-        const c = await request({ t: 'creds' });
-        if (!c?.apiKey) throw new Error(c?.error || 'No sign-in for this model.');
-        return { apiKey: c.apiKey, ...(c.accountId !== undefined ? { accountId: c.accountId } : {}) };
-      },
+      ...plan, resolveCredentials,
     });
   }
 

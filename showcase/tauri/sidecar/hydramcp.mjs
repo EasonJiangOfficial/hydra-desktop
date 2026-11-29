@@ -33,7 +33,7 @@ export function pairingBinding(key) {
 export function hydraApi({ base = HYDRA_ORIGIN, getKey, fetchImpl = (...a) => fetch(...a) }) {
   /** fetch() on Hydra with the device key. Throws code 'unpaired' when there is no key. body is sent as JSON; raw
    *  (a Buffer) as it is, with contentType. */
-  async function req(path, { method = 'GET', body, raw, contentType = 'application/octet-stream', signal, timeout = 30_000, accept, pairBinding, relayFiles = false } = {}) {
+  async function req(path, { method = 'GET', body, raw, contentType = 'application/octet-stream', signal, timeout = 30_000, accept, pairBinding, relayFiles = false, modelRoute = false } = {}) {
     const key = await getKey();
     if (!key) throw Object.assign(new Error('This Mac is not paired with Hydra.'), { code: 'unpaired' });
     // Check the same key used by fetch, even if the pairing changed during the async lookup.
@@ -41,7 +41,9 @@ export function hydraApi({ base = HYDRA_ORIGIN, getKey, fetchImpl = (...a) => fe
     // E2: every request (relay ones too, GET /relay/next included: a poll without it clears it) declares that this build
     // tags deletions, as the web contract reads it: x-hydra-capabilities: {"approveAllDeletionTags":1}.
     const headers = { Authorization: `Bearer ${key}`, [CAPABILITIES_HEADER]: capabilitiesNow() };
-    if (relayFiles) headers[CAPABILITIES_HEADER] = JSON.stringify({ ...JSON.parse(headers[CAPABILITIES_HEADER]), attachments: 1 });
+    if (relayFiles || modelRoute) headers[CAPABILITIES_HEADER] = JSON.stringify({
+      ...JSON.parse(headers[CAPABILITIES_HEADER]), ...(relayFiles && { attachments: 1 }), ...(modelRoute && { modelRoute: 1 }),
+    });
     if (raw !== undefined) headers['Content-Type'] = contentType;
     else if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (accept) headers.Accept = accept;

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7,18 +8,22 @@ import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { test } from 'node:test';
 import vm from 'node:vm';
-import { AUTH_PROVIDERS } from '@kenkaiiii/gg-core';
+import { Agent } from '@kenkaiiii/gg-agent';
+import { AUTH_PROVIDERS, AuthStorage, NotLoggedInError, OPENAI_CHATGPT_KEY, getModel, getSupportedThinkingLevels } from '@kenkaiiii/gg-core';
 import { agentEvents, stallWatch } from '../agentstream.mjs';
-import { brainFor, gptRoute } from '../agentsettings.mjs';
+import { brainFor, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedVoiceModel } from '../agentsettings.mjs';
+import { oneShot } from '../brain.mjs';
+import { resolveEffort } from '../effort.mjs';
 import { createBrainTurn } from '../brain-server.mjs';
-import { createHydraTools } from '../hydramcp.mjs';
+import { createHydraTools, showTool } from '../hydramcp.mjs';
 import { ClaudeCodeAgent, connectorTool } from '../claudecode.mjs';
 import { credentialTurn } from '../hardlimits-core.mjs';
 import { createLimits, firstFree, limitFrom, untilWords } from '../limits.mjs';
-import { cleanEvent, connectorGroup, connectorLevel, createLocalSync, createRelay, INPUT_PREFIX, isSubturn, moneyTools, moneyTurn, relaySession, routineCallIdentity, toolFilter, turnPrompt } from '../relay.mjs';
+import { cleanEvent, connectorGroup, connectorLevel, createLocalSync, createRelay, INPUT_PREFIX, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from '../relay.mjs';
 import { relayBatchSchema } from '../relayschema.mjs';
 import { explain } from '../errors.mjs';
 import { createPower, heardSleepWord, SLEEP_AFTER_MS } from '../power.mjs';
+import { findModelMention } from '../route.mjs';
 import { EchoFilter, FinalText, ReplyStream } from '../reply.mjs';
 import { CueFilter, SpeechText } from '../speech.mjs';
 import { SAFE, credentialArgs } from '../safety.mjs';
@@ -49,7 +54,7 @@ function sidekick(stubs) {
     has: (_, key) => typeof key === 'string' && (key in stubs || !(key in globalThis)),
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
-  const signatures = ['function makeAgent', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
+  const signatures = ['function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
   const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};')].join('\n');
@@ -57,6 +62,7 @@ function sidekick(stubs) {
   const power = source('const power = createPower({', '\n});');
   const startPower = new Function('scope', `with (scope) { ${power}; return power; }`);
   real.startPower = () => startPower(scope);
+  real.routeForTurn = new Function('scope', `with (scope) { ${source('function routeForTurn(')}; return routeForTurn; }`)(scope);
   real.prepareAgent = new Function('scope', `with (scope) { ${source('async function readyAgent(')}; return readyAgent; }`)(scope);
   real.prefetchAgent = new Function('scope', `with (scope) { ${source('async function waitForModel(')}; ${source('function warmUp(')}; return warmUp; }`)(scope);
   real.trayMenu = new Function('scope', `with (scope) { ${source('function menu(')}; return menu; }`)(scope);
@@ -79,7 +85,8 @@ function fakeAgent(script, runs) {
     getMessages() { return this.messages; }
     prompt(text) {
       this.messages.push({ role: 'user', content: text });
-      const run = { signal: this.options.signal, provider: this.options.provider, model: this.options.model, tools: this.options.tools, text, finished: false };
+      const { signal, provider, model, thinking, tools, apiKey, accountId, resolveCredentials } = this.options;
+      const run = { signal, provider, model, thinking, tools, apiKey, accountId, resolveCredentials, text, finished: false };
       runs.push(run);
       const stream = (async function* () { try { yield* script(run, runs.length); } finally { run.finished = true; } })();
       stream.then = (ok, bad) => Promise.resolve().then(ok, bad);
@@ -125,19 +132,23 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
   let speechId = 0;
   const st = {
     ...voiceTurn, SpeechText, CueFilter, ReplyStream, EchoFilter, FinalText, agentEvents, stallWatch,
-    brainFor, gptRoute, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
+    brainFor, gptRoute, hydraModelPick, legacyNativeDefault, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
+    OPENAI_CHATGPT_KEY, NotLoggedInError, auth: { getCredentials: async (id) => { assert.equal(id, OPENAI_CHATGPT_KEY); }, resolveCredentials: async (id) => {
+      assert.equal(id, OPENAI_CHATGPT_KEY);
+      return { accessToken: 'synthetic-plan', accountId: 'synthetic-account' };
+    } },
     relayAsk: new AsyncLocalStorage(), localRequestPair: new AsyncLocalStorage(), connectorTool, connectorGroup, connectorLevel, credentialArgs, credentialTurn, SAFE,
     notePairing: () => null, problem: (_where, err) => err.message, aloud: (line) => line,
     pairingLife: new AbortController(), localTurnLife: new AbortController(), pairingChanges: Promise.resolve(), changingPairing: false, voicePairing: null, voiceResetPending: null,
     path, os, randomUUID,
     limits: createLimits(), limitFrom, firstFree, untilWords, PROVIDER_LABELS: labels, viewGate,
-    config: { provider, model, ...config }, agentSettings: { current: { model, effortLive: 'low' } },
+    config: { provider, model, ...config }, agentSettings: { current: { model, effortLive: 'low' }, served: new Set(), refreshForTurn: async () => true },
     Agent: fakeAgent(script, runs), ClaudeCodeAgent: Claude, tools: [], hydraLink: { tools: () => [] },
     leanTools: (t) => t, localHydraTools: () => [], hydraTools: { tools: () => [] },
     oauthOn: new Map([['openai', chatgpt]]), refreshAuth: noop, claudeCodeRoute: async () => ({}),
     relayAsker: noop, noteSync: { turnEnded: (turn) => lifecycle.push(['turnEnded', turn]) },
     system: () => '', getModel: () => ({}), forProvider: () => [], thinkingFor: () => 'low',
-    intro: null, retryInfo: null, retryNext: null, session: null, hydraKey: null, skillsUsed: new Set(),
+    intro: null, retryInfo: null, retryNext: null, session: null, hydraKey: null, pendingNativeModel: null, skillsUsed: new Set(),
     heardSleepWord: () => false, takeAt: null, addOnTake: false, takeSnap: () => null, queued: 0, localStopSequence: 0, pendingLocalStop: null, running: Promise.resolve(),
     routeForTurn: () => null, foldFirst: () => null, frontWithin: async () => '', briefNote: () => null,
     interruptedAfter: '', takeQuizNote: () => '', ink: { listNote: () => '' }, desk: { along: () => '', started: noop },
@@ -158,6 +169,9 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
     startProgress: (opts) => voiceTurn.startProgress({ ...opts, now: time.now, setTimer: time.setTimer, clearTimer: time.clearTimer }),
   };
   const real = sidekick(st);
+  st.chatgptCredentials = real.chatgptCredentials;
+  st.sharedChatGPT = real.sharedChatGPT;
+  st.migrateNativeDefault = real.migrateNativeDefault;
   st.readyAgent = async () => { if (!st.agent) real.makeAgent(provider === 'anthropic' ? { env: {} } : null); return null; };
   return { ...real, logs, ui, sent, spoken, runs, lifecycle, stopSignals, time, viewGate, st };
 }
@@ -496,6 +510,7 @@ async function relayRun(f, { inputs = [], runTurn = f.relayTurn, turnFields = {}
   const response = (body) => ({ ok: true, status: 200, json: async () => body });
   const api = { req: async (url, opts) => {
     if (url.startsWith('/api/agent/relay/next')) {
+      assert.equal(opts.modelRoute, true);
       if (!offered) { offered = true; return response({ turn }); }
       await wait(1);
       return { status: 204 };
@@ -511,7 +526,7 @@ async function relayRun(f, { inputs = [], runTurn = f.relayTurn, turnFields = {}
     return response({ status, inputs: unread });
   } };
   const relay = createRelay({
-    api, slots: ['live'], flushMs: 1, minPollMs: 1, inputBeatMs: 2,
+    api, slots: ['live'], flushMs: 1, minPollMs: 1, inputBeatMs: 2, modelRoute: true,
     runTurn: (t, h) => { sourceSignal = h.signal; return runTurn(t, h); },
     log: (kind, fields) => { f.logs.push({ ...fields, kind }); if (kind === 'relay_done') onRelayDone(); },
   });
@@ -524,6 +539,428 @@ const eventsOf = (ui, type) => ui.filter((e) => e.type === type);
 const textOf = (ui, field = 'text') => eventsOf(ui, 'text').map((e) => e[field]).join('');
 const toolsOf = (events) => eventsOf(events, 'tool').map(({ name, status, summary }) => [name, status, summary]);
 const modelStart = (words) => ['model', 'start', `Model busy (${words}), retrying`];
+
+test('a Desktop claim keeps its selected ChatGPT model and effort through overload and added words', async () => {
+  let f;
+  const picked = { provider: 'openai', model: 'gpt-6.2-astra', effort: 'xhigh' };
+  f = fixture({ script: async function* (_, round) {
+    if (round === 1) {
+      f.st.agentSettings.current = { model: 'claude-opus-5-5', effortLive: 'low' };
+      yield retry(1, 2000, 'overloaded');
+      await wait(18);
+    }
+    yield* reply(round === 1 ? 'First answer.' : 'Second answer.');
+  } });
+  const { events } = await relayRun(f, {
+    turnFields: { surface: 'desktop', modelRoute: picked }, inputs: [{ seq: 1, text: 'And tomorrow?' }],
+  });
+  assert.deepEqual(f.runs.map(({ provider, model, thinking }) => [provider, model, thinking]), [
+    ['openai', picked.model, picked.effort], ['openai', picked.model, picked.effort],
+  ]);
+  assert.deepEqual(eventsOf(events, 'model'), [{ type: 'model', model: picked.model, effort: picked.effort }]);
+  assert.equal(events.at(-1).type, 'done');
+});
+
+test('a newly claimed text or image turn runs the selected Claude model even when shared settings still say ChatGPT', async () => {
+  const picked = { provider: null, model: 'claude-sonnet-5-5', effort: 'max' };
+  const runs = [];
+  const Claude = fakeAgent(async function* () { yield* reply('Claude answer.'); }, runs);
+  for (const withImage of [false, true]) {
+    const f = fixture({ Claude, script: async function* () { yield* reply('Wrong provider.'); } });
+    const turnFields = { surface: 'desktop', modelRoute: picked };
+    if (withImage) {
+      turnFields.input = { text: request, attachmentIds: [randomUUID()] };
+      f.st.attachedTurnContent = async (_turn, _said, options) => {
+        assert.deepEqual([options.images, options.documents], [true, true]);
+        return [{ type: 'image', mimeType: 'image/png', data: 'aW5lcnQ=' }];
+      };
+    }
+    const { events } = await relayRun(f, { turnFields });
+    assert.equal(f.runs.length, 0, 'never run ChatGPT for a Claude claim');
+    assert.deepEqual([runs.at(-1)?.model, runs.at(-1)?.thinking], [picked.model, picked.effort]);
+    assert.deepEqual(eventsOf(events, 'model'), [{ type: 'model', model: picked.model, effort: picked.effort }]);
+    assert.equal(events.at(-1).type, 'done');
+  }
+});
+
+test('malformed or signed-out explicit Desktop routes return an error without starting another provider', async () => {
+  for (const [modelRoute, chatgpt, code] of [
+    [{ provider: 'openai', model: 'claude-sonnet-5-5', effort: 'low' }, true, 'mac_model_route_invalid'],
+    [{ provider: 'openai', model, effort: 'max' }, true, 'mac_model_route_invalid'],
+    [null, true, 'mac_model_route_invalid'],
+    [{ provider: 'openai', model, effort: 'low' }, false, 'mac_signed_out'],
+  ]) {
+    const actual = [];
+    const script = async function* () { yield* reply('Unexpected answer.'); };
+    const f = fixture({ chatgpt, script, Claude: fakeAgent(script, actual) });
+    const { events } = await relayRun(f, { turnFields: { surface: 'desktop', modelRoute } });
+    assert.deepEqual([f.runs.length, actual.length], [0, 0]);
+    assert.deepEqual(events.map((e) => [e.type, e.code]), [['error', code]]);
+  }
+});
+
+test('a ChatGPT Desktop claim never reads the paid key when the subscription is missing or exhausted', async () => {
+  for (const [plan, code] of [
+    [null, 'mac_signed_out'],
+    [{ accessToken: 'synthetic-plan', accountId: 'synthetic-account', usageExhaustedUntil: Date.now() + 60_000 }, 'mac_chatgpt_limit'],
+  ]) {
+    const f = fixture({ script: async function* () { yield* reply('Unexpected answer.'); } });
+    const resolved = [];
+    f.st.auth.resolveCredentials = async (slot) => {
+      resolved.push(slot);
+      if (slot !== OPENAI_CHATGPT_KEY) return { accessToken: 'synthetic-paid' };
+      if (!plan) throw new NotLoggedInError(slot);
+      return plan;
+    };
+    const { events } = await relayRun(f, { turnFields: { surface: 'desktop', modelRoute: { provider: 'openai', model, effort: 'high' } } });
+    assert.deepEqual(resolved, [OPENAI_CHATGPT_KEY]);
+    assert.deepEqual(f.runs, []);
+    assert.deepEqual(events.map((e) => [e.type, e.code]), [['error', code]]);
+  }
+});
+
+test('the real ChatGPT Responses transport retries an overload on the same plan model and effort', async () => {
+  const temp = fs.mkdtempSync(path.join(os.homedir(), 'routes-'));
+  const auth = new AuthStorage(path.join(temp, 'auth.json'));
+  const plan = { accessToken: 'synthetic-oauth-plan', refreshToken: 'synthetic-refresh', expiresAt: Date.now() + 3_600_000,
+    accountId: 'synthetic-subscription', baseUrl: 'https://api.openai.com/v1' };
+  await auth.setCredentials(OPENAI_CHATGPT_KEY, plan);
+  await auth.setCredentials('openai', { accessToken: 'synthetic-paid-key', refreshToken: '', expiresAt: Date.now() + 86_400_000 });
+  const f = fixture({ script: async function* () { assert.fail('The serialized Agent must handle the fixture.'); } });
+  Object.assign(f.st, { Agent, auth, showTool });
+  const requests = [], savedFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const target = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+    assert.equal(target.origin, 'https://api.openai.com');
+    assert.equal(target.pathname, '/v1/responses');
+    const headers = new Headers(init.headers);
+    const body = JSON.parse(init.body);
+    requests.push([headers.get('authorization'), body.model, body.reasoning?.effort, body.store]);
+    if (requests.length === 1) return Response.json({ error: { message: 'Model overloaded', type: 'overloaded_error' } }, { status: 529 });
+    assert.equal(requests.length, 2);
+    const item = { type: 'message', id: 'msg_fixture', role: 'assistant', content: [{ type: 'output_text', text: 'Synthetic answer.' }] };
+    const events = [
+      { type: 'response.output_item.added', output_index: 0, item },
+      { type: 'response.output_text.delta', item_id: item.id, content_index: 0, delta: item.content[0].text },
+      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.completed', response: { id: 'resp_fixture', status: 'completed', usage: { input_tokens: 5, output_tokens: 1 }, output: [item] } },
+    ];
+    return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+  };
+  try {
+    const picked = { provider: 'openai', model: 'gpt-6.2-astra', effort: 'xhigh' };
+    const { events } = await relayRun(f, { turnFields: { surface: 'desktop', modelRoute: picked } });
+    assert.deepEqual(eventsOf(events, 'error'), []);
+    assert.deepEqual(requests, Array(2).fill(['Bearer synthetic-oauth-plan', picked.model, picked.effort, false]));
+    assert.deepEqual(logsOf(f, 'relay_retry').map((l) => l.reason), ['overloaded']);
+    assert.equal(textOf(events, 'delta'), 'Synthetic answer.');
+    assert.equal(events.at(-1).type, 'done');
+  } finally { globalThis.fetch = savedFetch; fs.rmSync(temp, { recursive: true, force: true }); }
+});
+
+test('the Linux brain honors a pinned Claude model and refuses a pinned ChatGPT route', async () => {
+  const seen = [];
+  const query = ({ prompt, options }) => Object.assign((async function* () {
+    seen.push([options.model, options.effort]);
+    await prompt[Symbol.asyncIterator]().next();
+    yield { type: 'result', subtype: 'success', is_error: false, result: 'Synthetic answer.' };
+  })(), { interrupt: async () => {}, close: () => {} });
+  const f = fixture({ script: async function* () { yield* reply('Unexpected desktop reply.'); } });
+  const runTurn = createBrainTurn({ hydraTools: f.st.hydraTools, cwd: os.tmpdir(), query,
+    settings: () => assert.fail('A pinned claim must not reread the current model.'),
+  });
+  const route = { provider: 'anthropic', model: 'claude-haiku-5-5', effort: 'high' };
+  const claude = await relayRun(f, { runTurn, turnFields: { surface: 'web', modelRoute: route } });
+  assert.deepEqual(seen, [[route.model, route.effort]]);
+  assert.deepEqual(eventsOf(claude.events, 'model'), [{ type: 'model', model: route.model, effort: route.effort }]);
+  assert.equal(claude.events.at(-1).type, 'done');
+  const gpt = await relayRun(f, { runTurn, turnFields: { surface: 'web', modelRoute: { provider: 'openai', model, effort: 'high' } } });
+  assert.deepEqual(gpt.events.map((e) => [e.type, e.code]), [['error', 'mac_model_unavailable']]);
+  assert.equal(seen.length, 1);
+});
+
+async function linkedVoiceFixture({ config = {}, settings, watchImmediately = true, script = async function* () { yield* reply('Synthetic response.'); } }) {
+  const voiceClaude = [];
+  const f = fixture({ config, script, Claude: fakeAgent(script, voiceClaude) });
+  const accesses = [];
+  const watcher = createSettingsWatch({
+    api: { async req(url, opts) {
+      accesses.push([url, opts.timeout, !!opts.signal]);
+      const r = await settings();
+      return r ? Response.json({ settings: r }, { headers: { 'x-hydra-settings-only': '1' } }) : Response.json({}, { status: 503 });
+    } },
+    onChange: () => { f.st.agentStale = true; }, onInitialModel: f.rememberNativeSharedBaseline, setTimer: () => null, clearTimer: () => {},
+  });
+  Object.assign(f.st, {
+    agentSettings: watcher, notePairing: () => 'synthetic-pairing', readyAgent: f.prepareAgent, makeAgent: f.makeAgent,
+    getModel, levelsOf: getSupportedThinkingLevels, thinkingFor: f.thinkingFor, ensureModel: f.ensureModel,
+    routed: null, defaultPick: null, canRun: () => true, runnableSpec: () => true, routeBack: noop, saveConfig: noop,
+    credsFor: async () => ({ accessToken: 'synthetic-native' }), newSession: (provider, model) => ({ provider, model, messages: [] }),
+    liveBlocks: new Map(), claudeCodeRoute: async () => f.st.config.provider === 'anthropic' ? { env: {} } : null,
+    say: (text, mood) => f.emitUi({ kind: 'say', text, mood }),
+  });
+  if (watchImmediately) await watcher.start();
+  accesses.length = 0;
+  return { f, voiceClaude, accesses };
+}
+
+test('a linked native voice turn picks the current shared selection before speaking or submitting an attachment', async () => {
+  let current = { model, effortLive: 'xhigh' };
+  const { f, voiceClaude, accesses } = await linkedVoiceFixture({ settings: () => current });
+  await f.prompt(request, null, '', true);
+  assert.deepEqual(f.runs.map(({ provider, model, thinking, accountId }) => [provider, model, thinking, accountId]), [['openai', model, 'xhigh', 'synthetic-account']]);
+  assert.equal((await f.runs[0].resolveCredentials()).apiKey, 'synthetic-plan');
+  current = { model: 'claude-sonnet-5-5', effortLive: 'max' };
+  const image = { type: 'image', mimeType: 'image/png', data: 'aW5lcnQ=' };
+  await f.prompt('Describe the synthetic picture.', image, '', true);
+  assert.equal(f.runs.length, 1);
+  assert.deepEqual(voiceClaude.map(({ model, thinking }) => [model, thinking]), [['claude-sonnet-5-5', 'max']]);
+  assert.deepEqual(accesses, Array(2).fill(['/api/agent/state?settingsOnly=1', 3000, true]));
+});
+
+test('a native-only pick only yields to a new shared selection and a shared route refuses a failed refresh', async () => {
+  let current = { model: 'claude-opus-5-5', effortLive: 'low' };
+  const { f, voiceClaude } = await linkedVoiceFixture({
+    config: { modelMode: 'native', lastSharedModel: current.model, provider: 'gemini', model: 'gemini-3.8-flash' },
+    settings: () => current,
+  });
+  await f.prompt(request);
+  assert.deepEqual(f.runs.map(({ provider, model }) => [provider, model]), [['gemini', 'gemini-3.8-flash']]);
+  current = { model: 'claude-haiku-5-5', effortLive: 'medium' };
+  await f.prompt(request);
+  assert.deepEqual(voiceClaude.map(({ model, thinking }) => [model, thinking]), [['claude-haiku-5-5', 'medium']]);
+  current = null;
+  await f.prompt(request);
+  assert.equal(voiceClaude.length, 1);
+  assert.match(f.sent.findLast(({ msg }) => msg?.kind === 'say')?.msg.text, /could not check your selected model/);
+});
+
+test('shared selection changes during credential preparation affect the next native turn only', async () => {
+  let current = { model, effortLive: 'xhigh' };
+  const token = Promise.withResolvers(), resolving = Promise.withResolvers();
+  const { f, voiceClaude } = await linkedVoiceFixture({ settings: () => current });
+  f.st.auth.resolveCredentials = async (slot) => {
+    assert.equal(slot, OPENAI_CHATGPT_KEY);
+    resolving.resolve();
+    return token.promise;
+  };
+  const first = f.prompt(request);
+  await resolving.promise;
+  current = { model: 'claude-opus-5-5', effortLive: 'max' };
+  assert.equal(await f.st.agentSettings.refresh({ fresh: true }), true);
+  token.resolve({ accessToken: 'synthetic-plan', accountId: 'synthetic-account' });
+  await first;
+  assert.deepEqual(f.runs.map(({ model, thinking }) => [model, thinking]), [[model, 'xhigh']]);
+  assert.equal(voiceClaude.length, 0);
+  await f.prompt('A new turn.');
+  assert.deepEqual(voiceClaude.map(({ model, thinking }) => [model, thinking]), [['claude-opus-5-5', 'max']]);
+});
+
+test('changing the native model picker during a reply does not rebuild the active agent', async () => {
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  const { f } = await linkedVoiceFixture({ settings: () => ({ model, effortLive: 'medium' }),
+    script: async function* (_, round) {
+      if (round === 1) { started.resolve(); await finish.promise; }
+      yield* reply('Synthetic answer.');
+    },
+  });
+  const first = f.prompt(request);
+  await started.promise;
+  await f.onMenu('model:gemini:gemini-3.8-flash');
+  assert.equal(f.st.config.provider, 'openai');
+  finish.resolve();
+  await first;
+  await f.prompt('A new turn.');
+  assert.deepEqual(f.runs.map(({ provider, model }) => [provider, model]), [['openai', model], ['gemini', 'gemini-3.8-flash']]);
+});
+
+test('Type to Ask refreshes and pins owner-entered text beginning with a parenthesis', async () => {
+  let current = { model, effortLive: 'low' };
+  const { f, voiceClaude, accesses } = await linkedVoiceFixture({ settings: () => current });
+  current = { model: 'claude-sonnet-5-5', effortLive: 'high' };
+  f.st.ask = async () => '(Quick question) What is two plus two?';
+  f.st.speech.prewarm = noop;
+  await f.typeToAsk();
+  await f.st.running;
+  assert.deepEqual(f.runs.map(({ model }) => model), []);
+  assert.deepEqual(voiceClaude.map(({ model, thinking }) => [model, thinking]), [['claude-sonnet-5-5', 'high']]);
+  assert.equal(accesses.length, 1);
+  assert.equal(f.st.turnWords, '(Quick question) What is two plus two?');
+});
+
+test('explicit Hybrid model requests follow owner provenance even when the text starts with a parenthesis', async () => {
+  const { f } = await linkedVoiceFixture({ config: { modelMode: 'shared', hybrid: true }, settings: () => ({ model, effortLive: 'low' }) });
+  const routes = [];
+  const pickOf = (provider, model, slot) => ({ provider, model, slot, spec: `${provider}:${model}` });
+  const dflt = pickOf('openai', model, 'default');
+  const claude = 'claude-sonnet-5-5';
+  Object.assign(f.st, {
+    findModelMention, pickOf, modelName: String, slotOf: () => null, routeTo: (pick) => routes.push(pick.spec),
+    candidates: () => [{ provider: 'anthropic', id: claude, name: 'Claude Sonnet 5.5' }],
+    defaultsByProvider: () => ({ anthropic: claude }), defaultSpecPick: () => dflt, chainOrder: () => [dflt],
+  });
+  assert.equal(f.routeForTurn('(Quick question) Use Claude for this.', { pinDefault: true, system: false })?.reason, 'named');
+  assert.equal(f.routeForTurn('(Reminder: Use Claude for this.)', { system: true }), null);
+  assert.deepEqual(routes, [`anthropic:${claude}`]);
+});
+
+test('a parenthesized owner addition stays with the held turn across a settings switch', async () => {
+  let current = { model, effortLive: 'medium' };
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  const { f, voiceClaude, accesses } = await linkedVoiceFixture({ settings: () => current,
+    script: async function* (_, round) {
+      if (round === 1) { started.resolve(); await finish.promise; }
+      yield* reply('Synthetic answer.');
+    },
+  });
+  f.st.addOn = f.addOn;
+  f.st.speech.prewarm = noop;
+  f.st.ask = async () => request;
+  await f.typeToAsk({ interrupt: true });
+  await started.promise;
+  current = { model: 'claude-sonnet-5-5', effortLive: 'high' };
+  const additions = [];
+  f.st.agent.addInput = (text) => { additions.push(text); return true; };
+  f.st.ask = async () => '(And tomorrow?)';
+  await f.typeToAsk({ interrupt: true });
+  assert.deepEqual(additions, [`${INPUT_PREFIX}(And tomorrow?)`]);
+  assert.equal(accesses.length, 1);
+  finish.resolve();
+  await f.st.running;
+  assert.equal(f.runs.length, 1);
+  assert.equal(voiceClaude.length, 0);
+  assert.equal(f.st.turnWords, `${request}\n(And tomorrow?)`);
+});
+
+test('legacy native defaults survive a stable shared choice and still work through an unavailable settings request', async () => {
+  for (const shared of ['gpt-6.2-sol', 'claude-opus-5-5']) {
+    let current = { model: shared, effortLive: 'low' };
+    const { f } = await linkedVoiceFixture({ config: { provider: 'gemini', model: 'gemini-3.8-flash', lastModels: { gemini: 'gemini-3.8-flash' } }, settings: () => current });
+    f.st.session = { messages: [], provider: 'gemini', model: 'gemini-3.8-flash' };
+    assert.equal(await f.prepareAgent(() => true), null);
+    assert.equal(f.st.config.model, 'gemini-3.8-flash');
+    current = null;
+    await f.prompt(request);
+    assert.deepEqual(f.runs.map(({ provider, model }) => [provider, model]), [['gemini', 'gemini-3.8-flash']]);
+  }
+});
+
+test('legacy persisted shared defaults still follow the newly selected provider', async () => {
+  for (const [previous, selected] of [
+    [{ provider: 'openai', model }, { provider: 'anthropic', model: 'claude-opus-5-5' }],
+    [{ provider: 'anthropic', model: 'claude-opus-5-5' }, { provider: 'openai', model }],
+  ]) {
+    let current = { model: previous.model, effortLive: 'low' };
+    const { f, voiceClaude } = await linkedVoiceFixture({ config: previous, settings: () => current });
+    current = { model: selected.model, effortLive: 'high' };
+    await f.prompt(request);
+    assert.equal(f.st.config.modelMode, 'shared');
+    assert.deepEqual([f.st.config.provider, f.st.config.model], [selected.provider, selected.model]);
+    assert.deepEqual([...(f.runs.concat(voiceClaude))].map(({ model, thinking }) => [model, thinking]), [[selected.model, 'high']]);
+  }
+});
+
+test('a legacy native choice records the first valid shared model before a later switch on cold startup', async () => {
+  let current = { model, effortLive: 'low' };
+  const { f, voiceClaude } = await linkedVoiceFixture({ watchImmediately: false,
+    config: { provider: 'gemini', model: 'gemini-3.8-flash', lastModels: { gemini: 'gemini-3.8-flash' } }, settings: () => current,
+  });
+  assert.equal(await f.prepareAgent(() => true), null);
+  assert.equal(f.st.config.model, 'gemini-3.8-flash');
+  await f.st.agentSettings.start();
+  assert.equal(f.st.config.lastSharedModel, model);
+  current = { model: 'claude-sonnet-5-5', effortLive: 'high' };
+  await f.prompt(request);
+  assert.deepEqual(voiceClaude.map(({ model }) => model), ['claude-sonnet-5-5']);
+});
+
+test('a tool-less side call inherits the subscription, fails closed on exhaustion, and captures its provider', async () => {
+  const { f } = await linkedVoiceFixture({ config: { modelMode: 'shared' }, settings: () => ({ model, effortLive: 'high' }) });
+  const slots = [], attempts = [], oldFetch = globalThis.fetch;
+  let generic = 0;
+  f.st.credsFor = async () => { generic++; return { accessToken: 'synthetic-paid-token' }; };
+  f.st.auth.getCredentials = async (slot) => {
+    slots.push(slot);
+    return { usageExhaustedUntil: Date.now() + 60_000 };
+  };
+  globalThis.fetch = async () => { attempts.push('would dispatch'); throw new Error('Unexpected outbound request'); };
+  try {
+    const route = await f.sideRoute();
+    f.st.config.provider = 'anthropic'; // a subsequent owner's choice must not change this side call.
+    assert.equal(route.chatgptPlan, true);
+    await assert.rejects(oneShot({ ...route, text: 'Synthetic memory', system: 'Synthetic fixture' }), { code: 'mac_chatgpt_limit' });
+    assert.deepEqual([generic, slots, attempts], [0, [OPENAI_CHATGPT_KEY], []]);
+  } finally { globalThis.fetch = oldFetch; }
+});
+
+test('a background agent launched from a claimed ChatGPT turn inherits its plan across local model changes', async () => {
+  const { f } = await linkedVoiceFixture({ config: { modelMode: 'native', provider: 'gemini', model: 'gemini-3.8-flash' }, settings: () => ({ model, effortLive: 'high' }) });
+  Object.assign(f.st, {
+    pickOf: (provider, model, slot) => ({ provider, model, slot, spec: `${provider}:${model}` }),
+    seesImages: () => true, getContextWindow: () => 10000,
+    credsFor: () => assert.fail('The relay subscription must not see generic credentials.'),
+  });
+  const route = { model, provider: 'openai', thinking: 'xhigh', chatgptPlan: true };
+  const child = await f.st.relayAsk.run({ modelRoute: route }, () => f.agentModel());
+  assert.deepEqual([child.provider, child.model, child.thinking, child.chatgptPlan], ['openai', model, 'xhigh', true]);
+});
+
+test('the background process never falls through to its environment key after a plan-credential failure', async () => {
+  const dir = fs.mkdtempSync(path.join(os.homedir(), 'routing-worker-'));
+  const capture = 'globalThis.fetch = async () => { process.send({t:"unexpected_fetch"}); throw new Error("Fixture transport blocked"); };';
+  const child = fork(new URL('../agentrun.mjs', import.meta.url), [], {
+    env: { HOME: os.homedir(), OPENAI_API_KEY: 'synthetic-paid-environment-key' },
+    execArgv: ['--import', `data:text/javascript,${encodeURIComponent(capture)}`], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+  const closed = Promise.withResolvers(), messages = [];
+  child.on('close', closed.resolve);
+  child.on('message', (msg) => {
+    messages.push(msg);
+    if (msg.t === 'creds') child.send({ t: 'reply', id: msg.id, value: { error: 'Synthetic missing plan.' } });
+  });
+  child.send({ t: 'start', model: { provider: 'openai', model, route: 'api', chatgptPlan: true }, content: 'Synthetic worker prompt',
+    agent: { id: 'fixture', type: 'researcher', dir, userName: 'Fixture', allow: false, maxTurns: 1 } });
+  const timeout = setTimeout(() => child.kill(), 5_000);
+  try {
+    assert.equal(await closed.promise, 0);
+    assert.equal(messages.filter(({ t }) => t === 'creds').length, 1);
+    assert.ok(!messages.some(({ t }) => t === 'unexpected_fetch'));
+    assert.deepEqual(messages.at(-1), { t: 'end', ok: false, error: 'Synthetic missing plan.' });
+  } finally { clearTimeout(timeout); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a same-provider Hybrid GPT alternate keeps the shared subscription while an independent native API route still works', async () => {
+  const dir = fs.mkdtempSync(path.join(os.homedir(), 'alt-plan-'));
+  const auth = new AuthStorage(path.join(dir, 'auth.json'));
+  await auth.setCredentials(OPENAI_CHATGPT_KEY, {
+    accessToken: 'synthetic-plan', accountId: 'synthetic-subscription', refreshToken: 'synthetic-refresh',
+    expiresAt: Date.now() + 3_600_000, usageExhaustedUntil: Date.now() + 60_000,
+  });
+  await auth.setCredentials('openai', { accessToken: 'synthetic-paid-key', refreshToken: '', expiresAt: Date.now() + 86_400_000 });
+  const alternate = 'gpt-6.2-astra';
+  try {
+    for (const modelMode of ['shared', 'native']) {
+      const { f } = await linkedVoiceFixture({ config: { modelMode, model: alternate, hybrid: true }, settings: () => ({ model, effortLive: 'high' }) });
+      const generic = [];
+      Object.assign(f.st, {
+        auth, defaultPick: { provider: 'openai', model },
+        routed: { provider: 'openai', model: alternate, spec: `openai:${alternate}`, slot: null },
+        credsFor: async (provider = f.st.config.provider) => { generic.push(provider); return auth.resolveCredentials(provider); },
+      });
+      const problem = await f.prepareAgent(() => true);
+      if (modelMode === 'shared') {
+        assert.deepEqual(generic, [], 'changing the requested model must never read the paid route');
+        assert.match(problem, /ChatGPT has reached its plan limit/);
+        assert.equal(f.runs.length, 0);
+      } else {
+        assert.equal(problem, null);
+        for await (const _ of f.st.agent.prompt('Synthetic test.')) { /* provider double, no transport */ }
+        assert.equal((await f.runs[0].resolveCredentials()).apiKey, 'synthetic-paid-key');
+        assert.deepEqual(generic, ['openai', 'openai']);
+      }
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
 
 test('Desktop links routine tool events to MCP only when the server advertises support', async () => {
   for (const enabled of [false, true]) {

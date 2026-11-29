@@ -27,15 +27,18 @@ export function sideThinking(provider, model, cap) {
   return LEVELS.indexOf(cap) < LEVELS.indexOf(lowest) ? cap : lowest;
 }
 
-async function once({ system, text, provider, model, cc, credsFor, cwd, signal, chatThinking }) {
+async function once({ system, text, provider, model, cc, credsFor, cwd, signal, chatThinking, chatgptPlan }) {
   const thinking = sideThinking(provider, model, chatThinking);
   const common = { model, system, tools: [], maxTurns: 1, thinking, signal };
+  const plan = chatgptPlan ? await credsFor(model) : null;
+  signal.throwIfAborted();
   const agent = cc
     ? new ClaudeCodeAgent({ ...common, executable: cc.executable, env: cc.env, cwd })
     : new Agent({
       ...common, provider,
       resolveCredentials: async () => { const c = await credsFor(model); return { apiKey: c.accessToken, ...(c.accountId !== undefined ? { accountId: c.accountId } : {}) }; },
-      baseUrl: (await credsFor(model).catch(() => null))?.baseUrl,
+      ...(plan ? { apiKey: plan.accessToken, accountId: plan.accountId, baseUrl: plan.baseUrl }
+        : { baseUrl: (await credsFor(model).catch(() => null))?.baseUrl }),
     });
   let out = '';
   for await (const e of agentEvents(agent.prompt(text))) {
@@ -57,7 +60,7 @@ export async function oneShot(o) {
   try {
     return { text: await (o.run ?? once)({ ...o, model: first, signal }), model: first };
   } catch (e) {
-    if (first === o.model || signal.aborted) throw e;
+    if (first === o.model || signal.aborted || (o.chatgptPlan && /^mac_(?:chatgpt_|signed_out$)/.test(e?.code ?? ''))) throw e;
     console.error(`[brain] ${first} failed (${String(e?.message ?? e).slice(0, 120)}); retrying on ${o.model}`);
     return { text: await (o.run ?? once)({ ...o, signal }), model: o.model };
   }

@@ -1637,16 +1637,28 @@ fn pump_cursor(app: AppHandle) {
         // The orb dragged out of the Hydra window: let go, it drops there; let go over the Hydra window, it goes back in.
         if ORB_DRAG.load(Ordering::Relaxed) && !left_button_down() {
             ORB_DRAG.store(false, Ordering::Relaxed);
+            let release = cursor_global(&app);
             for (label, w) in app.webview_windows() {
-                if is_overlay(&label) {
-                    let _ = w.eval("window.__roamieOrbDrop&&__roamieOrbDrop()");
+                if !is_overlay(&label) {
+                    continue;
                 }
+                // The release can precede the next animation frame. Send the same native point used for reattaching.
+                let args = release.and_then(|(x, y)| {
+                    let pos = w.inner_position().ok()?;
+                    let scale = w.scale_factor().ok()?;
+                    #[cfg(target_os = "macos")]
+                    let (x, y) = {
+                        let o = pos.to_logical::<f64>(scale);
+                        (x - o.x, y - o.y)
+                    };
+                    #[cfg(not(target_os = "macos"))]
+                    let (x, y) = ((x - pos.x as f64) / scale, (y - pos.y as f64) / scale);
+                    (x.is_finite() && y.is_finite()).then(|| format!("{x},{y}"))
+                }).unwrap_or_default();
+                let _ = w.eval(format!("window.__roamieOrbDrop&&__roamieOrbDrop({args})"));
             }
-            if let Ok(raw) = app.cursor_position() {
-                let cur = cursor_from_raw(raw.x, raw.y, primary_scale);
-                if over_main_window(&app, cur) {
-                    to_sidecar(&app, &json!({ "type": "orb_set", "detached": false, "from": "drop" }));
-                }
+            if release.is_some_and(|point| over_main_window(&app, point)) {
+                to_sidecar(&app, &json!({ "type": "orb_set", "detached": false, "from": "drop" }));
             }
         }
         // The voice helper draws the following sidekick itself: the page only needs the cursor for its own bookkeeping.
@@ -1922,6 +1934,8 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
                 hydra::push(app, m);
             }
         }
+        #[cfg(target_os = "macos")]
+        Some("notification_sound_volume") => hydra::notification_sound::play_with_volume(app, &msg),
         Some("login_item") => login_item(app, msg.get("on").and_then(Value::as_bool)),
         Some("menu") => {
             if let Some(items) = msg.get("items").and_then(Value::as_array) {

@@ -147,7 +147,7 @@ function piece(from, to, names, st) {
   const st = { foldWait: null, foldWaitOwn: false, voiceBusy: false, VOICE_ON: () => true, pendingVoice: null, turnVoice: null, busy: false, answerSaid: false,
     yesNoOpen: new Map(), pendingSent: false, power: { asleep: false }, pendingWanted, send: (m) => sent.push(m), ui: () => {} };
   const { pendingNow } = piece('function pendingNow() {', 'let interruptedAfter', ['pendingNow'], st);
-  st.foldWait = new AbortController(); st.foldWaitOwn = ownTurn({ text: '(System, not Ken: these commitments are due now.)' });
+  st.foldWait = new AbortController(); st.foldWaitOwn = ownTurn({ submitted: false });
   pendingNow();
   assert.deepEqual(sent, [], 'a reminder waiting for the fold: no sound');
   st.foldWaitOwn = ownTurn({ text: 'open Safari' }); pendingNow();
@@ -156,7 +156,7 @@ function piece(from, to, names, st) {
   assert.deepEqual(sent.at(-1), { type: 'pending', on: false }, 'not over a yes/no');
   st.yesNoOpen.clear(); pendingNow(); st.power.asleep = true; pendingNow();
   assert.deepEqual(sent.at(-1), { type: 'pending', on: false }, 'not asleep');
-  assert.match(side, /const wait = foldWait = new AbortController\(\);\n    foldWaitOwn = ownTurn\(\{ text, news, intro: !!intro \}\);/);
+  assert.match(side, /const wait = foldWait = new AbortController\(\);\n    foldWaitOwn = own;/);
 }
 
 // ---- 4, 16, 18. A request stopped during the fold wait goes to the thread with its line; why is the abort's reason.

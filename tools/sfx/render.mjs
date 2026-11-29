@@ -252,7 +252,7 @@ SOUNDS.pending = pending;
 
 // Hydra starts (with the launch animation): one note per ring, low to high, an open F major (F - C - A) with a quiet
 // ninth over it, blooming and settling in 1.2 s. Softer than the chimes: its sample peak is set to STARTUP_PEAK, not
-// to the loudness target. Rendered last and reseeded, so its bytes are the same alone or in a full render, and no
+// to the loudness target. Reseeded, so its bytes are the same alone or in a full render, and no
 // other sound changes.
 const STARTUP_PEAK = -20; // dBFS
 SOUNDS.startup = () => {
@@ -263,6 +263,16 @@ SOUNDS.startup = () => {
   add(b, 0.18, 0.34, 0.2, bell(N.A5, { attack: 0.01, tau: 0.5, index: 0.6 }), 1.02);
   add(b, 0.2, 0.06, 0.0, glass(N.G6, { attack: 0.012, tau: 0.4 }), 1.0);
   return finish(b, { len: 1.2, lp: 5500, wet: 0.26, rt: 0.7, peak: STARTUP_PEAK });
+};
+
+// A light strike, a felt A under a glass E. The web ships the same render as public/sounds/notify.wav.
+const NOTIFY_PEAK = -24; // dBFS
+SOUNDS.notify = () => {
+  seed = 0x9e3779b9;
+  const b = blank(0.45);
+  add(b, 0.0, 0.55, -0.1, felt(N.A5, { attack: 0.003, tau: 0.1 }), 0.45);
+  add(b, 0.004, 0.35, 0.1, glass(N.E6, { attack: 0.003, tau: 0.16 }), 0.446);
+  return finish(b, { len: 0.45, lp: 6500, wet: 0.12, rt: 0.35, peak: NOTIFY_PEAK });
 };
 
 function wav24(buf) {

@@ -13,18 +13,27 @@ import { fileURLToPath } from 'node:url';
 const rs = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../../src-tauri/src/hydra.rs'), 'utf8');
 const js = rs.slice(rs.indexOf('const BRIDGE_JS: &str = r#"') + 'const BRIDGE_JS: &str = r#"'.length, rs.indexOf('})();"#;') + '})();'.length);
 const TOKEN = '0123456789abcdef0123456789abcdef';
+const WINDOW_MS = Number(rs.match(/const NOTIFICATION_TEST_WINDOW_MS: u64 = (\d+);/)?.[1]);
 assert.ok(js.startsWith('(() => {') && js.includes('__HYDRA_TOKEN__'));
 
-function page() {
+function page({ origin = 'https://hydra-olive-one.vercel.app', framed = false, now = Date.now, timers = setTimeout } = {}) {
   const navs = [];
-  const location = { origin: 'https://hydra-olive-one.vercel.app', set href(v) { navs.push([v, Date.now()]); }, get href() { return 'https://hydra-olive-one.vercel.app/'; } };
+  const location = { origin, set href(v) { navs.push([v, Date.now()]); }, get href() { return origin + '/'; } };
   // No document.createElement: a frame transport would throw here.
-  const document = { addEventListener() {} };
-  const win = { location, document, setTimeout, clearTimeout, CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } }, dispatchEvent() {} };
-  win.window = win; win.top = win;
+  const events = new Map();
+  const document = { addEventListener(type, fn) { events.set(type, fn); } };
+  const win = { location, document, Date: { now }, setTimeout: timers, clearTimeout, CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } }, dispatchEvent() {} };
+  win.window = win; win.top = framed ? {} : win;
   vm.createContext(win);
-  vm.runInContext(js.replace('__HYDRA_TOKEN__', TOKEN), win);
-  return { win, navs, bridge: win.hydraDesktop };
+  vm.runInContext(js.replace('__HYDRA_TOKEN__', TOKEN).replaceAll('__HYDRA_NOTIFICATION_WINDOW_MS__', String(WINDOW_MS)), win);
+  return {
+    win, navs, bridge: win.hydraDesktop,
+    click(fn, isTrusted = true) {
+      const event = { isTrusted, eventPhase: 1, button: 0 };
+      events.get('click')(event);
+      try { return fn(); } finally { event.eventPhase = 0; }
+    },
+  };
 }
 const parse = (u) => { const url = new URL(u); return { cmd: url.host, t: url.searchParams.get('t'), id: url.searchParams.get('id'), q: url.searchParams }; };
 
@@ -88,4 +97,51 @@ const firsts = [Number(calls[0].id)];
 for (let i = 0; i < 3; i++) { const p = page(); p.bridge.wake(); firsts.push(Number(parse(p.navs[0][0]).id)); }
 assert.ok(new Set(firsts).size > 1, `random starting ids: ${firsts}`);
 assert.ok(firsts.every((n) => n < 1e9), 'ids stay 9 digits');
+
+// Send a test is optional on older shells and can run only once inside a trusted click.
+{
+  assert.equal(page({ framed: true }).bridge, undefined);
+  assert.equal(page({ origin: 'https://example.com' }).bridge, undefined);
+  const p = page({ now: () => 1700000000000 });
+  assert.equal(typeof p.bridge.testNotificationSound, 'function', 'the Mac exposes the notification test');
+  assert.equal((await p.bridge.testNotificationSound()).status, 'unavailable');
+  assert.equal((await p.click(() => p.bridge.testNotificationSound(), false)).status, 'unavailable');
+  assert.equal((await p.click(async () => { await Promise.resolve(); return p.bridge.testNotificationSound(); })).status, 'unavailable');
+  assert.equal(p.navs.length, 0, 'no navigation outside a trusted click');
+  for (const status of ['played', 'muted', 'unavailable']) {
+    const [result, repeat] = p.click(() => [p.bridge.testNotificationSound('file:///bad.wav'), p.bridge.testNotificationSound()]);
+    assert.equal((await repeat).status, 'unavailable');
+    const call = parse(p.navs.at(-1)[0]);
+    assert.equal(call.cmd, 'test-notification-sound');
+    assert.deepEqual([...call.q.keys()], ['t', 'id', 'deadline'], 'the page cannot pick a sound, command or level');
+    assert.equal(Number(call.q.get('deadline')), 1700000000000 + WINDOW_MS);
+    p.win.__hydraDesktopPush({ ack: Number(call.id) });
+    p.win.__hydraDesktopPush({ res: { id: Number(call.id), result: { status } } });
+    assert.equal((await result).status, status);
+    assert.equal(p.bridge.snapshot().status, undefined);
+  }
+  assert.equal(p.navs.length, 3);
+}
+
+// An ack can arrive after the click deadline but ahead of the browser timeout callback.
+for (const delay of [2000, WINDOW_MS]) {
+  const clickedAt = 1700000000000;
+  let now = clickedAt;
+  const p = page({ now: () => now, timers: (fn, ms) => ms === WINDOW_MS ? 0 : setTimeout(fn, ms) });
+  p.bridge.wake();
+  const result = p.click(() => p.bridge.testNotificationSound());
+  assert.equal(p.navs.length, 1);
+  now += delay;
+  p.win.__hydraDesktopPush({ ack: Number(parse(p.navs[0][0]).id) });
+  if (delay === WINDOW_MS) {
+    assert.equal(p.navs.length, 1, 'an expired queued request never enters native navigation');
+    assert.equal((await result).status, 'unavailable');
+  } else {
+    const call = parse(p.navs[1][0]);
+    assert.equal(Number(call.q.get('deadline')), clickedAt + WINDOW_MS, 'navigation does not renew the click deadline');
+    p.win.__hydraDesktopPush({ ack: Number(call.id) });
+    p.win.__hydraDesktopPush({ res: { id: Number(call.id), result: { status: 'muted' } } });
+    assert.equal((await result).status, 'muted');
+  }
+}
 console.log('bridgequeue: ok');

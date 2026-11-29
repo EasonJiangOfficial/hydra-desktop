@@ -1,0 +1,24 @@
+{
+  "web": "3899f8c1423fe23c16dc9f601de0372ba266534f",
+  "esbuild": "0.28.2",
+  "files": {
+    "showcase/roamies/hydra-orb.js": {
+      "sha256": "bc10c2cd32472ce38a334f7116a9209995ec7ef756ce9b27727edaa49b1f505b",
+      "from": {
+        "src/components/agent/orb-body.ts": "a99be9fc52597bdfa73d4bc06a65c4261e222442a1d53ffd94b82ff150cfb462",
+        "src/components/agent/orb-canvas.ts": "06646519266c9a4bef10493f6501d68793117d1207d6291be758a718fee9cf61",
+        "src/components/agent/orb-forms.ts": "614b49300b1c8b974146e7ff19f9a032d671571304e9b51e1cd23630a1895658",
+        "src/components/agent/orb-links.ts": "ccb3a7c3be88a98a6e618dd35c59e8e4366cb4d411e91915400ec2b3ab57a985",
+        "src/components/agent/orb-math.ts": "347ce53d46a11310f28a03e37e82632343dfd10d9c806cc7744de1b56fc77a29",
+        "src/components/agent/orb-morph.ts": "0bcf19ea50cdb04f5854485ed5d6c7ca8debeef82e0b3dc28e1f04c0a7a9b803",
+        "src/components/agent/orb-network.ts": "e65d8b85ffd7542e10d7722a863504e130be465045fab13768a986dfae719d31",
+        "src/components/agent/orb-overlays.ts": "a9b80172cce097c0b177fbf8107108c5f9660566b6f02f6bca3455750e4ba569",
+        "src/components/agent/orb-paint.ts": "668e1a305beb5d40c989b73154fe54d533ce5b8f008191dbcd9baa41a85bca98",
+        "src/components/agent/orb-shapes.ts": "849b0b0b170a9e51e23e9c41fb4d025dbd666793edfe29aaf1d3781018305bde",
+        "src/components/agent/orb-signals.ts": "1703389c82b6268b90d0a8167e1b35c85e4c3a0312641c25622eb04e85e743ce",
+        "src/components/agent/orb-structures.ts": "edbf3bc7ce999d437184ee88933b0661d0a0be3e9eb6c43dfd7678a340bdb9d5",
+        "src/components/agent/orb-voice.ts": "22ce0d7e2e026bd5cf61cfa3551f4e384275f45e716ada74fe8060046e50740e"
+      }
+    }
+  }
+}

@@ -62,7 +62,7 @@ function fakeClock() {
   const retiredPairingPrompt = Promise.withResolvers();
   const state = {
     busy: true, running: Promise.resolve(), queued: 0, requestPair: 'pair-a', pairingLife: life,
-    ownTurn, AbortController, localTurnLife: new AbortController(), localStopSequence: 0, pendingLocalStop: null,
+    ownTurn, AbortController, localTurnLife: new AbortController(), localStopSequence: 0, pendingLocalStop: null, pendingNativeModel: null,
     localChatTurn: null, pending: new Map(),
     ui: ({ id }) => stopIds.push(id), menu: () => {}, power: { busy: () => idleRestarts++ },
     notePairing: () => pairing, localRequestPair: { run: (_binding, fn) => fn() },

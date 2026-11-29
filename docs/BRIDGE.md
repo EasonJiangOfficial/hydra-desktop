@@ -58,6 +58,7 @@ interface HydraDesktop {
   unpair(): Promise<void>; // forgets the device key here (the web revokes it on the server, after asking)
   refreshSettings?(): void; // version 3, added (W5): the agent settings changed (PATCH /api/agent/state); the Mac reads
                             // them again now instead of at its next 60 s read
+  testNotificationSound?(): Promise<{ status: 'played' | 'muted' | 'unavailable' }>;
 }
 declare global { interface Window { hydraDesktop?: HydraDesktop } }
 ```
@@ -96,6 +97,13 @@ per-launch token and a request id (`id=<n>`, starting at a random point on each 
 that call and is not merged into the state. `setup` and `requestPermission` are answered by the shell (permissions)
 and the sidecar (pairing, Claude); `pair`, `signInClaude` and `unpair` by the sidecar. The pairing code is letters,
 digits and dashes (6 to 20); the device key it is traded for goes to the Keychain only and never to the page.
+
+Call `testNotificationSound()` synchronously from the trusted click on Settings → Send a test. The focused Mac
+window plays the bundled notification bell using Hydra's local Sound and volume settings. `played` means the player
+completed successfully. `muted` means the local settings silence it. If the method is missing, or returns
+`unavailable`, the Mac could not play the bell through this bridge. The queue, local settings check, and playback
+share a five-second window from the click. The caller requests a silent test push to
+avoid a second chime and handles notification delivery separately.
 
 The embedded Chat composer may call `beginChatTurn()` when it sends a request and `endChatTurn(id)` when the stream
 settles. The marker carries only a page request ID. A start wakes the idle orb silently and holds idle sleep until the

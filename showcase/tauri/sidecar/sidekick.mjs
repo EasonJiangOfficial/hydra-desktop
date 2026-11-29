@@ -10,15 +10,15 @@ import { noSystemMute, MUTE_NOTICE } from './nosystemmute.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { ClaudeCodeAgent, claudeAiEnv, claudeCodeInstaller, closeSpare, connectorTool } from './claudecode.mjs';
 import { HYDRA_ORIGIN, createHydraTools, hydraApi, pairDevice, pairingBinding, setCapabilities, showTool } from './hydramcp.mjs';
-import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, relaySession, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
-import { avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, wakePhraseFor } from './agentsettings.mjs';
+import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
+import { avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
 import { BLOCK, SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, approveAllSays, credentialArgs, deletesCall, isYes, moneyCall, redactArgs } from './safety.mjs';
 import { credentialTurn } from './hardlimits-core.mjs';
 import { agentsRoot, createAgents, holdAfterLaunch, newsDesk, wantsAgent } from './agents.mjs';
 import { agentEvents, stallWatch } from './agentstream.mjs';
 import { CATALOG_PROVIDERS, createCatalogs } from './catalogs.mjs';
 import {
-  AUTH_PROVIDERS, AuthStorage, CHATGPT_USAGE_URL, OPENAI_CHATGPT_KEY, apiKeyStorageKeys, claudeCodeEnv, dualAuthProvider, ensureClaudeCodeBinary, getAuthStorageKeys, getContextWindow, getDefaultModel, getModel,
+  AUTH_PROVIDERS, AuthStorage, CHATGPT_USAGE_URL, NotLoggedInError, OPENAI_CHATGPT_KEY, apiKeyStorageKeys, claudeCodeEnv, dualAuthProvider, ensureClaudeCodeBinary, getAuthStorageKeys, getContextWindow, getDefaultModel, getModel,
   getModelsForProvider, getSupportedThinkingLevels, loginChatGPT, ollamaServedContext, parseLocalModelId, pointScale, registerRuntimeModels, resolveClaudeCodeBinary, revokeChatGPTSignIn, signInWithClaudeCode,
   signOutOfClaudeCode, storageKeyProvider,
 } from '@kenkaiiii/gg-core';
@@ -310,7 +310,7 @@ let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel,
 { const cue = startupCue({ mac: MAC, sound: !!config.sound, volume: volumeNow() }); if (cue) send(cue); }
 // Hybrid models (route.mjs): while a heavy job runs on its own model, config.provider and config.model hold that model
 // and `defaultPick` holds the user's default. Only the default is ever saved.
-let routed = null, defaultPick = null;
+let routed = null, defaultPick = null, pendingNativeModel = null;
 let turnWords = ''; // what they said this turn, verbatim: attached to every handoff (route, agents)
 let turnIntent = ''; // raw request for the connector guard, before display/system-line filtering
 const saveConfig = () => writeJson(CONFIG_PATH, routed && defaultPick ? { ...config, provider: defaultPick.provider, model: defaultPick.model } : config, { backup: true });
@@ -490,7 +490,9 @@ const hydraHttp = hydraApi({ base: HYDRA_ORIGIN, getKey: async () => {
 const hydraTools = createHydraTools({ api: hydraHttp, log: (k, d) => logLine(k, d) });
 // Hydra's shared agent settings (W5 contract 1): wake phrase, sleep word, model and effort, read at start, on a change
 // push from the Hydra window (refreshSettings) and every 60 s.
-const agentSettings = createSettingsWatch({ api: hydraHttp, log: (k, d) => logLine(k, d), onChange: (next, before) => applyHydraSettings(next, before) });
+const agentSettings = createSettingsWatch({ api: hydraHttp, log: (k, d) => logLine(k, d), onInitialModel: rememberNativeSharedBaseline,
+  onChange: (next, before) => applyHydraSettings(next, before),
+});
 const approveAll = () => agentSettings.current.approveAll === true;
 const autoYes = (opts) => approveAllSays(approveAll(), opts);
 const relay = createRelay({
@@ -498,6 +500,7 @@ const relay = createRelay({
   // The turns this Mac stopped, kept across restarts so a stopped turn is never run twice.
   stateFile: path.join(DATA_DIR, 'relay-stopped.json'),
   onAuth: pairingAuth,
+  modelRoute: true,
 });
 // The owner's own turns here (voice or typed) in his shared Hydra thread, so the web and phone see them too.
 const localSync = createLocalSync({ api: hydraHttp, pairing: notePairing, log: (k, d) => logLine(k, d) });
@@ -772,10 +775,25 @@ const runnable = (p) => getModelsForProvider(p).filter((m) => canRun(p, m.id));
 // Subagents may run on a model that can't see images: they work from a written brief, and pictures are left out.
 const canRunText = (p, id) => !!signedIn.get(p) && getModelsForProvider(p).some((m) => m.id === id) && getAuthStorageKeys(p, id).some((k) => k === p || storedKeys.has(k));
 const textOnly = (p) => getModelsForProvider(p).filter((m) => !seesImages(p, m.id) && canRunText(p, m.id));
+function migrateNativeDefault() {
+  if (routed || config.modelMode || !legacyNativeDefault(config)) return;
+  config.modelMode = 'native';
+  if (agentSettings.modelServed) config.lastSharedModel = agentSettings.current.model;
+  saveConfig();
+}
+
+function rememberNativeSharedBaseline(model) {
+  if (config.modelMode !== 'native' || config.lastSharedModel) return;
+  config.lastSharedModel = model;
+  saveConfig();
+}
+
 function ensureModel() {
   // Signed in with Claude: Hydra's model decides (agent_settings.model), not a pick made here. A heavy job's own
   // model (routed) keeps its turn.
-  const pick = hydraModelPick({ provider: config.provider, model: config.model, want: agentSettings.current.model, routed, canRun, chatgpt: !!oauthOn.get('openai') });
+  migrateNativeDefault();
+  if (config.modelMode && !routed && getModel(config.model)) return true;
+  const pick = config.modelMode ? null : hydraModelPick({ provider: config.provider, model: config.model, want: agentSettings.current.model, routed, canRun, chatgpt: !!oauthOn.get('openai') });
   if (pick) {
     if (!pick.same) { config.provider = pick.provider; config.model = pick.model; agentStale = true; saveConfig(); }
     return true;
@@ -789,6 +807,42 @@ function ensureModel() {
   config.model = fallbackModel([config.lastModels?.[p], p === 'anthropic' ? agentSettings.current.model : FAST[p], getDefaultModel(p).id], (id) => canRun(p, id), runnable(p));
   saveConfig();
   return true;
+}
+
+/** Settle the shared default before routing a fresh local turn. An active turn keeps its own route. */
+function syncSharedModel() {
+  const { current, modelServed } = agentSettings;
+  if (!modelServed) return;
+  const selected = sharedVoiceModel({ ...config, ...defaultPick }, current);
+  const changed = config.lastSharedModel !== current.model;
+  config.lastSharedModel = current.model;
+  if (!selected) { if (changed) saveConfig(); return; }
+  const before = defaultPick ?? config;
+  const update = config.modelMode !== 'shared' || before.provider !== selected.provider || before.model !== selected.model || config.sharedEffort !== current.effortLive;
+  if (update) {
+    routeBack();
+    stickyPick = null;
+    config.modelMode = 'shared';
+    Object.assign(config, selected, { sharedEffort: current.effortLive });
+    agentStale = true;
+  }
+  if (changed || update) saveConfig();
+}
+
+function settleNativeModel({ announce = false } = {}) {
+  const selected = pendingNativeModel;
+  pendingNativeModel = null;
+  if (!selected || selected.pair !== notePairing() || !canRun(selected.provider, selected.model)) return;
+  routeBack();
+  const { provider, model } = selected;
+  Object.assign(config, { provider, model, modelMode: 'native', lastSharedModel: selected.lastSharedModel });
+  config.lastModels = { ...config.lastModels, [provider]: model };
+  agent = null;
+  saveConfig(); menu();
+  const small = provider === 'local' && !config.lite && isSmallModel(model);
+  if (announce) say(`Switched to ${getModel(model)?.name ?? model}.${small ? ' It looks like a small model, so Lite mode may suit it better: switch it on on the Model page.' : ''}`, small ? 'concerned' : 'happy');
+  if (small) panelNote('A small model like this works best with Lite mode on (just below).');
+  if (provider === 'local') measureLocal(model).catch(() => {});
 }
 
 // ---------- models: heavy jobs, a model they name, backups and limits ----------
@@ -853,14 +907,21 @@ function armRestore() {
  * Before a turn: pick the model it runs on and say what handoff note (if any) it needs: { reason, from, kind, untilText }
  * or null. `text` is what they said; system lines ("(Reminder…)") and chit-chat never switch anything.
  */
-function routeForTurn(text) {
-  const t = String(text ?? ''), system = !t || t.startsWith('(');
+function routeForTurn(text, { pinDefault = false, system = false } = {}) {
+  const t = String(text ?? '');
   const dflt = defaultSpecPick(), prev = routed?.spec ?? dflt.spec, prevSlot = routed?.slot ?? 'default';
   turnNamed = null;
   let want = null, why = null, kindLabel = '';
   if (!system && config.hybrid) {
     const named = findModelMention(t, candidates(), defaultsByProvider());
     if (named && named.spec !== dflt.spec) { want = pickOf(named.provider, named.model, null); why = 'named'; turnNamed = want; }
+  }
+  // A configured hybrid mode still honors a model explicitly named in the request.
+  if (pinDefault) {
+    if (!want) { routeBack(); return null; }
+    want.slot = slotOf(want.spec);
+    routeTo(want);
+    return want.spec === prev ? null : { reason: 'named', from: modelName(prev.split(':').slice(1).join(':')) };
   }
   if (!want && !system && hybridActive()) {
     const p = pickHeavy(jobKinds(t), config.heavy, runnableSpec);
@@ -901,6 +962,32 @@ function noteTool(name) {
 }
 // Which of the provider's stored credentials this model uses (gemini-api, kimi-code, the ChatGPT plan before an OpenAI key…).
 const credsFor = (provider = config.provider, model = config.model) => auth.resolveCredentials(provider, { storageKeys: getAuthStorageKeys(provider, model) });
+function sharedChatGPT(provider) {
+  const selected = defaultPick ?? config;
+  const legacyShared = !config.modelMode && !legacyNativeDefault(selected) && (!!hydraKey || agentSettings.modelServed);
+  return provider === 'openai' && selected.provider === 'openai' && (config.modelMode === 'shared' || legacyShared);
+}
+function credentialsForModel({ provider, model, chatgptPlan }) {
+  return chatgptPlan ? chatgptCredentials() : credsFor(provider, model);
+}
+async function chatgptCredentials() {
+  // The generic OpenAI slot may return a paid API key when the plan is unavailable or at its limit.
+  const limited = () => Object.assign(new Error('ChatGPT has reached its plan limit. Try again after the limit resets.'), { code: 'mac_chatgpt_limit' });
+  let plan;
+  try {
+    const saved = await auth.getCredentials(OPENAI_CHATGPT_KEY);
+    if (saved?.usageExhaustedUntil > Date.now()) throw limited();
+    plan = await auth.resolveCredentials(OPENAI_CHATGPT_KEY);
+  } catch (error) {
+    if (error?.code === 'mac_chatgpt_limit') throw error;
+    if (!(error instanceof NotLoggedInError)) throw Object.assign(new Error('Hydra could not renew your ChatGPT sign-in. Try again in a moment.'), { code: 'mac_chatgpt_auth_unavailable' });
+  }
+  if (!plan?.accessToken || !plan.accountId) {
+    throw Object.assign(new Error('Sign in to ChatGPT in Hydra Desktop to use this model.'), { code: 'mac_signed_out' });
+  }
+  if (plan.usageExhaustedUntil > Date.now()) throw limited();
+  return plan;
+}
 
 const userName = (() => {
   try {
@@ -946,10 +1033,11 @@ const { tools: macTools, hands, whereNow, frontNow: frontData, frontBounds, ink,
   skills: { changed: () => panel(), used: (s) => { skillsUsed.add(s.slug); } },
   // web_search's side search runs on the chat's own Anthropic sign-in; other providers use the keyless engines.
   sideSearch: async () => {
-    if (config.provider !== 'anthropic') return null;
-    const cc = await claudeCodeRoute();
+    const { provider, model } = relayAsk.getStore()?.modelRoute ?? config;
+    if (provider !== 'anthropic') return null;
+    const cc = await claudeCodeRoute(provider);
     if (cc) return { cc, cwd: WORKDIR };
-    const c = await credsFor();
+    const c = await credsFor(provider, model);
     return c?.accessToken ? { apiKey: c.accessToken, baseUrl: c.baseUrl } : null;
   },
 });
@@ -969,7 +1057,7 @@ const agents = createAgents({
   fork, ui, root: agentsRoot(), userName, runner: fileURLToPath(new URL('./agentrun.mjs', import.meta.url)),
   safety: { checkRead, checkWrite, checkOpen, checkLink }, log: (kind, data) => { logLine(kind, data); if (kind === 'agent_end') panel(); }, // a scheduled job's row shows how its run went
   config: {
-    model: agentModel, subagent: (name) => { const s = config.subagents ? findSubagent(name, crewNow()) : null; return s ? { id: s.id, label: s.label, type: s.type, role: s.role, spec: s.spec.spec, slot: s.slot } : null; }, userWords: () => turnWords, openUrl: (u) => openUrl(u), creds: (m) => credsFor(m.provider, m.model), allowActions: () => !!config.allowActions, image: () => turnImage,
+    model: agentModel, subagent: (name) => { const s = config.subagents ? findSubagent(name, crewNow()) : null; return s ? { id: s.id, label: s.label, type: s.type, role: s.role, spec: s.spec.spec, slot: s.slot } : null; }, userWords: () => turnWords, openUrl: (u) => openUrl(u), creds: credentialsForModel, allowActions: () => !!config.allowActions, image: () => turnImage,
     open: (p) => (process.platform === 'win32' ? winOpen(p) : new Promise((r) => execFile(MAC ? 'open' : 'xdg-open', [p], () => r()))),
     reveal: async (p) => reveal(p),
     // Starting an agent and copying what it made ask the owner (agents.mjs; owner's rule, DESIGN.md "Mac actions").
@@ -1208,24 +1296,26 @@ async function claudeCodeRoute(provider = config.provider) {
 }
 // What a new agent runs on: the provider, model and route picked right now, with the chat's thinking level.
 async function agentModel(override) {
+  const parent = relayAsk.getStore()?.modelRoute;
   await refreshAuth();
-  if (!ensureModel()) throw new Error(`No AI model is signed in. Tell ${userName} to sign in on the Model page in ${PANEL}.`);
+  if (!parent && !ensureModel()) throw new Error(`No AI model is signed in. Tell ${userName} to sign in on the Model page in ${PANEL}.`);
   // The model for an agent: one they named for it, the one they named this turn, the one set for background agents,
   // else the default; the first of those whose platform isn't at its limit (then the backups).
   // A subagent's model (an object: its pick and its effort slot) is used as it is; a name in words needs hybrid models on.
   const given = override && typeof override === 'object' ? override : null;
   const named = !given && override && config.hybrid ? findModelByName(override, candidates(), defaultsByProvider()) : null;
   if (!given && override && config.hybrid && !named) throw new Error(`I can't use "${override}": it isn't signed in here, or I don't know it. Ask ${userName} which model to use.`);
-  const h = hybridActive() ? pickHeavy(['agents'], config.heavy, runnableSpec) : null;
+  const h = !parent && hybridActive() ? pickHeavy(['agents'], config.heavy, runnableSpec) : null;
   const gp = given ? parseSpec(given.spec) : null;
   // Their own words win: a model they named this turn beats the one picked for the specialist.
-  const want = named ? pickOf(named.provider, named.model, null) : turnNamed ?? (gp ? pickOf(gp.provider, gp.model, given.slot) : null) ?? (h ? pickOf(h.provider, h.model, 'agents') : null);
+  const want = named ? pickOf(named.provider, named.model, null) : (parent ? null : turnNamed) ?? (gp ? pickOf(gp.provider, gp.model, given.slot) : null) ?? (h ? pickOf(h.provider, h.model, 'agents') : null);
   // The first model in line that can actually start: one whose route fails (Claude Code missing, say) is skipped, so a
   // background agent still starts on the next model instead of failing the launch.
-  const order = [want, ...chainOrder()];
+  const fallback = parent ? pickOf(parent.provider, parent.model, 'default') : defaultSpecPick();
+  const order = parent ? [want, fallback] : [want, ...chainOrder()];
   let use = null, slot = null, cc = null, failure = null;
   for (let tries = 0; tries < 4 && !use; tries++) {
-    const { pick } = firstFree(order, limits), cand = pick ?? (tries === 0 || !failure ? defaultSpecPick() : null);
+    const { pick } = firstFree(order, limits), cand = pick ?? (tries === 0 || !failure ? fallback : null);
     if (!cand) break;
     const sl = want && cand.spec === want.spec ? (want.slot ?? slotOf(want.spec)) : cand.slot;
     try { cc = await claudeCodeRoute(cand.provider); use = cand; slot = sl; }
@@ -1233,10 +1323,12 @@ async function agentModel(override) {
   }
   if (!use) throw failure ?? new Error(`No AI model is ready for an agent. Tell ${userName} to check the Model page in ${PANEL}.`);
   const provider = use.provider, model = use.model;
-  const m = getModel(model), c = cc ? {} : await credsFor(provider, model).catch(() => ({}));
+  const chatgptPlan = provider === 'openai' && (parent?.chatgptPlan ?? sharedChatGPT(provider));
+  const m = getModel(model), c = cc ? {} : chatgptPlan ? await chatgptCredentials() : await credsFor(provider, model).catch(() => ({}));
   return {
     provider, model, route: cc ? 'claude-code' : 'api', cc: cc ?? undefined, images: !!cc || seesImages(provider, model),
-    thinking: thinkingFor(slot, provider, model),
+    thinking: parent?.model === model ? parent.thinking : thinkingFor(slot, provider, model),
+    ...(chatgptPlan ? { chatgptPlan: true } : {}),
     baseUrl: c.baseUrl, modelInfo: provider === 'local' ? m : undefined, budget: Math.round(getContextWindow(model, { provider }) * 0.6),
   };
 }
@@ -1249,14 +1341,14 @@ function thinkingFor(slot, provider, model) {
   const m = getModel(model);
   if (!m?.supportsThinking) return undefined;
   // Hydra's own model thinks at Hydra's live effort (agent_settings.effort_live).
-  const hydra = slot === 'default' && provider === 'anthropic' && model === agentSettings.current.model;
-  const setting = hydra ? agentSettings.current.effortLive : config.efforts?.[slot] ?? '', supported = levelsOf(provider, model);
+  const hydra = slot === 'default' && !routed && (config.modelMode === 'shared' || (!config.modelMode && provider === 'anthropic' && model === agentSettings.current.model));
+  const setting = hydra ? config.sharedEffort ?? agentSettings.current.effortLive : config.efforts?.[slot] ?? '', supported = levelsOf(provider, model);
   // No list of levels (a local model): as before, the app's default unless they turned it off.
   if (!supported.length) return setting === 'off' ? undefined : (setting || CHAT_THINKING) ?? undefined;
   return resolveEffort(setting, supported, CHAT_THINKING) ?? undefined;
 }
-function makeAgent(cc) {
-  const m = getModel(config.model);
+function makeAgent(cc, plan) {
+  const { provider, model } = config;
   controller = new AbortController();
   const prior = forProvider(session?.messages ?? [], session?.provider, config.provider);
   if (session) { session.provider = config.provider; session.model = config.model; }
@@ -1288,16 +1380,18 @@ function makeAgent(cc) {
   }
   agent = new Agent({
     ...common,
-    provider: config.provider,
+    provider,
     // One hour on Anthropic (falls back to 5 min elsewhere); the key keeps one conversation on one cache.
     cacheRetention: 'long',
     promptCacheKey: session?.id ? `roamies-${session.id}` : undefined,
     transportSessionId: session?.id ? `roamies-${session.id}` : undefined, // OpenCode Go routes and caches by it
     // No native search: the web_search tool works on every provider, and its results don't fill the context.
     resolveCredentials: async () => {
-      const c = await credsFor();
+      const c = await (plan ? chatgptCredentials() : credsFor(provider, model));
       return { apiKey: c.accessToken, ...(c.accountId !== undefined ? { accountId: c.accountId } : {}) };
     },
+    // gg-agent retains the initial key if refresh fails. Seed a plan run only with its own credentials.
+    ...(plan ? { apiKey: plan.accessToken, accountId: plan.accountId } : {}),
     baseUrl: credsBaseUrl,
   });
 }
@@ -1311,8 +1405,8 @@ function publishLocalStop() {
   ui({ kind: 'local_turn_stop', id: pendingLocalStop?.id ?? null });
   menu();
 }
-function enqueue(text, { interrupt = false, image = null, note = '', byVoice = false, listenAfter = false, news = null, pairBinding = notePairing(), pairingSignal = pairingLife.signal, retry = null, guide = null, submitted = byVoice || !!image || ownTurn({ text, news, intro: !!guide }) } = {}) {
-  if (!pairingSignal.aborted && interrupt && busy && !image && addOn(text, pairBinding)) return running;
+function enqueue(text, { interrupt = false, image = null, note = '', byVoice = false, listenAfter = false, news = null, pairBinding = notePairing(), pairingSignal = pairingLife.signal, retry = null, guide = null, submitted = !news && !guide } = {}) {
+  if (submitted && !pairingSignal.aborted && interrupt && busy && !image && addOn(text, pairBinding)) return running;
   const turnSignal = localTurnLife.signal;
   const stoppable = submitted && !guide && !news && !pairingSignal.aborted;
   const stop = stoppable ? (pendingLocalStop ??= { id: ++localStopSequence, count: 0 }) : null;
@@ -1329,6 +1423,7 @@ function enqueue(text, { interrupt = false, image = null, note = '', byVoice = f
         publishLocalStop();
       }
       if (--queued === 0) {
+        if (pendingNativeModel) settleNativeModel();
         power.busy(); // idle sleep counts from the end of the queued work, including a failed preparation
         maybeCompact();
       }
@@ -1512,7 +1607,10 @@ function applyPendingFold() {
 // ---------- the memory pass ----------
 // Facts come only from here: what the fold call returns, and a pass over a conversation as it ends.
 async function sideRoute() {
-  return { provider: config.provider, model: config.model, cc: await claudeCodeRoute(), credsFor: (m) => credsFor(config.provider, m), cwd: WORKDIR, chatThinking: CHAT_THINKING };
+  const { provider, model } = config;
+  const chatgptPlan = sharedChatGPT(provider);
+  const cc = await claudeCodeRoute(provider);
+  return { provider, model, cc, chatgptPlan, credsFor: (m) => credentialsForModel({ provider, model: m, chatgptPlan }), cwd: WORKDIR, chatThinking: CHAT_THINKING };
 }
 // Owner's rule: a memory change asks (store.mjs learnFactsAsked shows each fact and what it replaces).
 async function memoryYes(question, signal) {
@@ -1740,6 +1838,10 @@ async function readyAgent(current) {
   await refreshAuth({ cached: true });
   if (!current()) return null;
   if (!ensureModel()) { openPanel('model'); return 'Sign in to an AI provider first: I opened the Model page for you. Then ask me again!'; }
+  const plan = sharedChatGPT(config.provider) ? await chatgptCredentials().catch((error) => error) : undefined;
+  if (!current()) return null;
+  if (plan instanceof Error) return plan.message;
+  if (config.modelMode && !routed && !plan && !runnableSpec(config.provider, config.model)) return `${PROVIDER_LABELS[config.provider]} is not connected in Hydra Desktop. Connect it on this Mac to use the selected model.`;
   if (config.provider === 'local') {
     if (!getModel(config.model)) await syncLocal();
     if (!current()) return null;
@@ -1758,11 +1860,11 @@ async function readyAgent(current) {
   if (!current()) return null;
   if (agent && agentRoute !== (cc ? 'claude-code' : 'api')) agent = null; // signed in or out of Claude meanwhile
   if (!agent) {
-    const c = await credsFor().catch(() => null);
+    const c = plan ?? await credsFor().catch(() => null);
     if (!current()) return null;
     credsBaseUrl = c?.baseUrl;
     credsAccountId = c?.accountId;
-    makeAgent(cc);
+    makeAgent(cc, plan);
   }
   return null;
 }
@@ -1824,7 +1926,8 @@ const stir = desk.stir;
 // news: the agent ids this system turn passes on.
 const snoozeListenOn = () => VOICE_OK && !!config.voice && !!config.snoozeListen && voiceReady() && !intro;
 async function prompt(text, image = null, note = '', byVoice = false, news = null, listenAfter = false, drawPair = notePairing(), pairingSignal = pairingLife.signal, turnSignal = localTurnLife.signal) {
-  const guide = localRequestPair.getStore()?.guide;
+  const request = localRequestPair.getStore();
+  const guide = request?.guide;
   if (guide && guide !== intro) return;
   const pairingCurrent = () => !pairingSignal.aborted && drawPair === notePairing();
   const pairingChanged = () => {
@@ -1836,21 +1939,33 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   requestPair = drawPair;
   turnIntent = String(text ?? '');
   // What they said, word for word, for the handoffs below (a heavy model, a background agent). System lines aren't theirs.
-  turnWords = news || intro || String(text).startsWith('(') ? '' : String(text);
+  const own = ownTurn({ submitted: request?.submitted, news, intro: !!intro });
+  turnWords = own ? String(text) : '';
   nextMessageLearn(turnWords);
   skillsUsed.clear();
   // Retrying after a usage limit: the failed run is already out of the saved conversation (its words are this text), and
   // the next model is told.
   const retrying = retryInfo?.text === text ? retryInfo : null, retryCount = retrying?.count ?? 0;
+  if (!retrying && pendingNativeModel) settleNativeModel();
+  migrateNativeDefault();
+  const prepSignal = AbortSignal.any([turnSignal, pairingSignal]);
+  let settingsUnavailable = false;
+  if (own && drawPair && !retrying) {
+    const fresh = await agentSettings.refreshForTurn(prepSignal);
+    if (pairingChanged() || (guide && guide !== intro)) return;
+    if (!prepSignal.aborted && fresh) syncSharedModel();
+    else settingsUnavailable = config.modelMode !== 'native';
+  }
   if (retrying) { retryInfo = retrying; agent = null; }
-  const handoff = routeForTurn(turnWords || '(system)');
+  const sharedTurn = own && config.modelMode === 'shared';
+  const handoff = settingsUnavailable || prepSignal.aborted ? null : routeForTurn(turnWords, { pinDefault: sharedTurn, system: !own });
   if (retrying) retryInfo = null;
   // Before busy: the fold under way lands now, and the agent is built from the folded history. The wait is part of the
   // request: Stop or the sleep word end it (foldWait), and the pending sound plays meanwhile.
-  const fold = foldFirst();
+  const fold = prepSignal.aborted || settingsUnavailable ? null : foldFirst();
   if (fold) {
     const wait = foldWait = new AbortController();
-    foldWaitOwn = ownTurn({ text, news, intro: !!intro });
+    foldWaitOwn = own;
     pendingNow(); logLine('fold_wait', {});
     await Promise.race([fold, new Promise((r) => wait.signal.addEventListener('abort', r, { once: true }))]);
     foldWait = null; foldWaitOwn = false; pendingNow();
@@ -1864,10 +1979,11 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     }
   }
   const prep = modelWait = {};
-  const prepSignal = AbortSignal.any([turnSignal, pairingSignal]);
   const current = () => !prepSignal.aborted && pairingCurrent() && (!guide || guide === intro);
   let ready;
-  try { ready = await waitForModel(prepSignal, current); }
+  try {
+    ready = settingsUnavailable ? { message: 'Hydra could not check your selected model. Try again when this Mac can reach Hydra.' } : await waitForModel(prepSignal, current);
+  }
   finally { if (modelWait === prep) modelWait = null; }
   if (pairingChanged() || (guide && guide !== intro)) return;
   if (turnSignal.aborted) {
@@ -1888,7 +2004,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   busy = true; quiet = false; autoTurn = null; rvTurn?.done(); rvTurn = viewGate.turn(); // RV
   saidPending = true; clearTimeout(saidCap); stir();
   holdWake(true);
-  if (!intro && !text.startsWith('(')) activity.asked(text);
+  if (own) activity.asked(text);
   menu();
   controller = new AbortController(); { const c = controller; rvTurn.signal.addEventListener('abort', () => c.abort(), { once: true }); } // RV: any Stop ends it
   agent.setSignal(controller.signal);
@@ -1907,7 +2023,6 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   // it now.") each 5.5 s with nothing new (C2, E4); never while muted, while the owner talks or while a yes/no waits.
   // Only the owner's own turns (ownTurn): a reminder, the agents' news or a focus nudge plays no pending sound and says
   // no progress line.
-  const own = ownTurn({ text, news, intro: !!intro });
   const progress = turnProgress = startProgress({ voice: own && voice, live: () => busy && turnVoice === voice, muted: () => voiceMuted || voiceBusy,
     waiting: () => yesNoOpen.size > 0 || approvalOpen > 0, onLine: (line) => {
       ui({ kind: 'agent', e: { type: 'thinking', text: `${line} ` } });
@@ -2130,7 +2245,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     if (controller.signal.aborted) voice?.abort(); else spoken?.flush();
     // A usage limit: note when it resets, and carry the request on with the next model that's free. The next model
     // opens its reply by saying so (the handoff note), so they're told in its own voice.
-    const lim = controller.signal.aborted || stalled || config.provider === 'local' || !(config.hybrid || config.backups) ? null : limitFrom(err);
+    const lim = sharedTurn || controller.signal.aborted || stalled || config.provider === 'local' || !(config.hybrid || config.backups) ? null : limitFrom(err);
     if (lim) {
       // A model that's gone from the account is skipped on its own; anything else takes its whole platform out for a while.
       limits.mark(lim.kind === 'missing' ? `${config.provider}:${config.model}` : config.provider, lim.until, lim.kind);
@@ -2636,14 +2751,14 @@ async function focusTick() {
   if (r.end) {
     const drifts = b.drifts;
     stopFocus();
-    if (!busy && !onboarding) enqueue(`(System, not ${userName}: their ${b.minutes}-minute focus block${b.task ? ` on ${b.task}` : ''} just ended, with ${drifts} drift${drifts === 1 ? '' : 's'}. Tell them in one or two sentences, in character, celebrating it. Start with the [happy] tag.)`);
+    if (!busy && !onboarding) enqueue(`(System, not ${userName}: their ${b.minutes}-minute focus block${b.task ? ` on ${b.task}` : ''} just ended, with ${drifts} drift${drifts === 1 ? '' : 's'}. Tell them in one or two sentences, in character, celebrating it. Start with the [happy] tag.)`, { submitted: false });
     return;
   }
   // A nudge waits while a conversation is going on; the next look decides again.
   if (r.nudge && !busy && !onboarding && !loggingIn && !power.asleep) {
     logLine('focus', { nudge: true });
     const left = Math.max(1, Math.round((b.until - Date.now()) / 60_000));
-    enqueue(`(System, not ${userName}: they're in a focus block${b.task ? ` on ${b.task}` : ''} with ${left} min left, but have been on ${r.nudge} for a bit. Nudge them back playfully in one short sentence, in character: teasing, never scolding. Start with the [remind] tag.)`);
+    enqueue(`(System, not ${userName}: they're in a focus block${b.task ? ` on ${b.task}` : ''} with ${left} min left, but have been on ${r.nudge} for a bit. Nudge them back playfully in one short sentence, in character: teasing, never scolding. Start with the [remind] tag.)`, { submitted: false });
   } else if (r.nudge) b.nudgedAt = 0;
 }
 // ---------- memory sync (sync.mjs) ----------
@@ -3290,15 +3405,11 @@ async function onMenu(id, via, localTurnId) {
     say(`Heavy jobs will use ${getModel(h.model)?.name ?? h.model}.`, 'happy');
   }
   else if (id.startsWith('model:')) {
-    routeBack(); // the default is being changed: any heavy job's model steps aside
     const [, p, ...rest] = id.split(':');
-    if (!canRun(p, rest.join(':'))) return;
-    config.provider = p; config.model = rest.join(':'); config.lastModels = { ...config.lastModels, [p]: config.model }; agent = null; saveConfig(); menu();
-    // A small local model can't do most of what the full Roamies asks of it: Lite mode is suggested (#73).
-    const small = p === 'local' && !config.lite && isSmallModel(config.model);
-    say(`Switched to ${getModel(config.model)?.name ?? config.model}.${small ? ' It looks like a small model, so Lite mode may suit it better: switch it on on the Model page.' : ''}`, small ? 'concerned' : 'happy');
-    if (small) panelNote('A small model like this works best with Lite mode on (just below).');
-    if (p === 'local') measureLocal(config.model).catch(() => {});
+    const model = rest.join(':');
+    if (!canRun(p, model)) return;
+    pendingNativeModel = { provider: p, model, pair: notePairing(), lastSharedModel: agentSettings.modelServed ? agentSettings.current.model : config.lastSharedModel };
+    if (!queued && !busy) settleNativeModel({ announce: true });
   } else if (id.startsWith('write:') && HOTKEYS_OK) keysFromPanel({ write: id === 'write:off' ? 'off' : id.slice(6).split('+') }); // #65
   else if (id.startsWith('talk:') && HOTKEYS_OK) keysFromPanel({ talk: id.slice(5).split('+') });
   else if (id.startsWith('shortcut:') && HOTKEYS_OK) {
@@ -3584,7 +3695,7 @@ function hush(on) {
   if (!voicePaused) { send({ type: 'ui', msg: { kind: 'voice_pause', on } }); nativeSpeech({ paused: on }); }
 }
 function addOn(text, pairBinding) {
-  if (pairBinding !== notePairing() || pairBinding !== requestPair) return false;
+  if (!turnWords || pairBinding !== notePairing() || pairBinding !== requestPair) return false;
   const into = addOnTo(text, { busy, addInput: (t) => agent?.addInput?.(t), enqueue });
   if (into === 'turn') {
     turnWords = turnWords ? `${turnWords}\n${text}` : text;
@@ -3940,14 +4051,24 @@ async function relayTurn(turn, h) {
   const drawPair = notePairing();
   await refreshAuth({ cached: true });
   // Hydra's model and effort (agent_settings): effort_routine for a routine, effort_live for the rest.
-  const { model, thinking } = brainFor(agentSettings.current, turn.surface);
-  const route = gptRoute({ model, chatgpt: !!oauthOn.get('openai') });
-  const runModel = route.provider ? route.model : model;
+  const picked = pinnedRelayModel(turn);
+  h.signal?.throwIfAborted();
+  const { model, thinking } = picked ? { model: picked.model, thinking: picked.effort } : brainFor(agentSettings.current, turn.surface);
+  const route = picked ?? gptRoute({ model, chatgpt: !!oauthOn.get('openai') });
+  const runModel = route.model, provider = route.provider ?? 'anthropic';
   let cc = null;
-  if (route.provider !== 'openai') {
+  let credentials;
+  if (provider === 'openai') {
+    if (!oauthOn.get('openai')) throw Object.assign(new Error('Sign in to ChatGPT in Hydra Desktop to use this model.'), { code: 'mac_signed_out' });
+    credentials = await chatgptCredentials();
+  } else if (provider === 'xai') {
+    if (canRun('xai', runModel)) credentials = await credsFor('xai', runModel).catch(() => null);
+    if (!credentials?.accessToken) throw Object.assign(new Error('Grok is not connected in Hydra Desktop. Connect Grok on this Mac to use it here.'), { code: 'mac_model_unavailable' });
+  } else {
     try { cc = await claudeCodeRoute('anthropic'); } catch (e) { throw Object.assign(new Error(String(e?.message ?? e)), { code: 'mac_claude' }); }
     if (!cc) throw Object.assign(new Error('Hydra Desktop is not signed in with Claude.'), { code: 'mac_signed_out' });
   }
+  h.signal?.throwIfAborted();
   const said = turnPrompt(turn);
   const hasFiles = !!turn.input?.attachmentIds?.length;
   if (!said.said && !hasFiles) throw new Error('The turn had no words.');
@@ -3959,6 +4080,7 @@ async function relayTurn(turn, h) {
     return origin ? { callId: origin.callId } : {};
   };
   const asking = { live: true, turn: drawTurn, words: isSubturn(turn) ? '' : said.said, pairBinding: drawPair, ask: relayAsker(approve), alive,
+    modelRoute: { provider, model: runModel, thinking, chatgptPlan: provider === 'openai' },
     ownerWords: () => isSubturn(turn) ? '' : `${said.said}\n${h.ownerAdditions?.() ?? ''}`,
   };
   const inRelay = (fn) => relayAsk.run(asking, fn);
@@ -3979,21 +4101,18 @@ async function relayTurn(turn, h) {
   h = { ...h, signal };
   try {
   const content = hasFiles ? await attachedTurnContent(turn, said, {
-    documents: !!cc, images: !!cc || seesImages('openai', runModel), signal,
+    documents: !!cc, images: !!cc || seesImages(provider, runModel), signal,
   }) : said.text;
   if (route.note) emit({ type: 'text', delta: `${route.note} ` });
-  if (route.fallback || route.provider === 'openai') {
+  if (picked || route.fallback || provider === 'openai') {
     const effort = thinking || 'low';
     logLine('relay_model', { id: turn.id, model: runModel, effort, fallback: route.fallback });
     emit({ type: 'model', model: runModel, effort, ...(route.fallback ? { fallback: route.fallback } : {}) });
   }
-  const agentRun = route.provider === 'openai'
+  const agentRun = credentials
     ? new Agent({
-      model: runModel, provider: 'openai', system: system(), tools: onlyFiles ? [] : list, maxTurns: 24, thinking, signal,
-      resolveCredentials: async () => {
-        const c = await credsFor('openai', runModel);
-        return { apiKey: c.accessToken, ...(c.accountId !== undefined ? { accountId: c.accountId } : {}) };
-      },
+      model: runModel, provider, system: system(), tools: onlyFiles ? [] : list, maxTurns: 24, thinking, signal,
+      apiKey: credentials.accessToken, accountId: credentials.accountId, baseUrl: credentials.baseUrl,
     })
     : new ClaudeCodeAgent({
     model: runModel, system: system(), tools: onlyFiles ? [] : list, maxTurns: 24, thinking,
@@ -4002,7 +4121,7 @@ async function relayTurn(turn, h) {
     gate: (name, input, s) => inRelay(() => connectorGate(name, input, s, may)),
   });
   const names = new Map();
-  logLine('relay_request', { surface: turn.surface, chars: said.said.length, history: said.history, model, thinking, sub: isSubturn(turn) });
+  logLine('relay_request', { surface: turn.surface, chars: said.said.length, history: said.history, model: runModel, thinking, sub: isSubturn(turn) });
   // Only the final answer is the reply, without emote tags (W5 contract 7).
   const reply = new FinalText((t) => emit({ type: 'text', delta: t }));
   try {
@@ -4010,7 +4129,7 @@ async function relayTurn(turn, h) {
     // done Hydra holds for his words is answered in it too (relaySession: relay.mjs, which sends the usage snake_case).
     await relaySession({
       agent: agentRun, text: content, h, onRound: () => reply.flush(),
-      modelRetries: { id: turn.id, provider: PROVIDER_LABELS[route.provider ?? 'anthropic'], log: logLine },
+      modelRetries: { id: turn.id, provider: PROVIDER_LABELS[provider], log: logLine },
       onEvent: (e) => {
         if (e.type === 'text_delta') reply.push(e.text);
         else if (e.type === 'turn_end') reply.turnEnd(e.stopReason);
@@ -4043,6 +4162,10 @@ async function onBridge(m) {
       if (!oauthOn.get('anthropic')) { await oauthLogin('anthropic'); await refreshAuth(); }
       answer(oauthOn.get('anthropic') ? { ok: true } : { ok: false, error: 'Claude sign-in did not finish.' });
     } else if (m.cmd === 'unpair') { await unpairHere(); answer(null); }
+    else if (m.cmd === 'testNotificationSound' && MAC) {
+      // Read the live local settings. Only the shell picks the sound and reports playback to the page.
+      send({ type: 'notification_sound_volume', id, volume: config.sound && !voiceMuted ? volumeNow() : 0 });
+    }
   } catch (e) { answer({ ok: false, error: String(e?.message ?? e).slice(0, 200) }); }
 }
 async function pairHere(code) {
@@ -4137,7 +4260,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'voice_barge_available') { bargeUnavailable = false; if (panelOpen) panel(); }
   else if (m.type === 'voice_barge_unavailable') { bargeUnavailable = true; logLine('barge', { unavailable: true }); if (panelOpen) panel(); }
   // Talking over Hydra (barge-in): the helper already cut its voice off; the next turn knows what was heard.
-  else if (m.type === 'hydra_settings_changed') agentSettings.refresh();
+  else if (m.type === 'hydra_settings_changed') agentSettings.refresh({ fresh: agentSettings.settingsOnly });
   // The player played an ask's question to its end (its mark): the voice helper on the Mac, else the overlay.
   else if (m.type === 'voice_played') askPlayed(String(m.mark ?? ''));
   else if (m.type === 'reply_said') { heardTrack.finished(); power.busy(); if (!busy) { holdWake(false); saidPending = false; clearTimeout(saidCap); stir(); } }
@@ -4234,7 +4357,7 @@ async function remindTick() {
   menu(); showList({ flash: due[0].id, seconds: 6 });
   const list = due.map((c) => `- ${c.id}: ${c.text}${c.due ? ` (was due ${fmtWhen(c.due)})` : ''}${c.next ? ` [repeating reminder: already moved on to ${fmtWhen(c.next)}, nothing to mark done]` : c.kind === 'reminder' ? ' [plain reminder: already cleared, nothing to mark done]' : ''}${c.repeat && !c.next ? ` [repeats ${repeatLabel(c.repeat)}${c.missed ? '; the last time went by without being done' : ''}]` : ''}`).join('\n');
   if (signedIn.size && [...signedIn.values()].some(Boolean)) {
-    enqueue(`(System, not ${userName}: these commitments are due now. Nudge ${userName} about them in one or two sentences, in character. Start with the [remind] tag, or [upset] if it's well overdue. If they answer "snooze", "in 10 minutes" or "move it to tomorrow", use snooze_reminder.)\n${list}`, { listenAfter: snoozeListenOn() });
+    enqueue(`(System, not ${userName}: these commitments are due now. Nudge ${userName} about them in one or two sentences, in character. Start with the [remind] tag, or [upset] if it's well overdue. If they answer "snooze", "in 10 minutes" or "move it to tomorrow", use snooze_reminder.)\n${list}`, { listenAfter: snoozeListenOn(), submitted: false });
   } else {
     ui({ kind: 'agent', e: { type: 'emote', action: 'remind' } });
     say(`Reminder: ${due[0].text}`, 'concerned');
