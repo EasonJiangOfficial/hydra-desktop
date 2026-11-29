@@ -377,7 +377,10 @@ pub fn navigate(app: &AppHandle, link: &str) {
 
 /// The relay's shared limits (Hydra's src/lib/agent/relay-schema.ts): the panels a UI action may open, and a path
 /// inside Hydra. Match the schema's `internalHref`, including its decoded path checks and character limit.
-const PANEL_PARAMS: [&str; 9] = ["tx", "day", "account", "task", "goal", "deal", "category", "routine", "taxline"];
+const PANEL_PARAMS: &[&str] = &[
+    "tx", "day", "account", "task", "goal", "deal", "category", "routine", "taxline", "note",
+    "exercise", "template", "workout",
+];
 fn is_internal_href(h: &str) -> bool {
     if h.chars().count() > 500 || !h.starts_with('/') || h.starts_with("//")
         || h.chars().any(|c| c == '\\' || c.is_whitespace() || c.is_control() || c == '\u{feff}') { return false; }
@@ -666,7 +669,10 @@ mod tests {
         assert_eq!(p(json!({ "ui": { "kind": "navigate", "href": "https://evil.com/" } })), None);
         assert_eq!(p(json!({ "ui": { "kind": "setScope", "scope": "ugc" } })), Some(json!({ "ui": { "kind": "setScope", "scope": "ugc", "at": 0 } })));
         assert_eq!(p(json!({ "ui": { "kind": "setScope", "scope": "work" } })), None);
-        assert_eq!(p(json!({ "ui": { "kind": "openPanel", "param": "tx", "value": "abc" } })), Some(json!({ "ui": { "kind": "openPanel", "param": "tx", "value": "abc", "at": 0 } })));
+        for param in ["tx", "note", "exercise", "template", "workout"] {
+            assert_eq!(p(json!({ "ui": { "kind": "openPanel", "param": param, "value": "abc" } })),
+                Some(json!({ "ui": { "kind": "openPanel", "param": param, "value": "abc", "at": 0 } })));
+        }
         // The relay's shared limits: known panels, plain ids, plain paths, short selectors.
         assert_eq!(p(json!({ "ui": { "kind": "openPanel", "param": "wallet", "value": "abc" } })), None, "unknown panel");
         assert_eq!(p(json!({ "ui": { "kind": "openPanel", "param": "tx", "value": "a b" } })), None, "ids are letters, digits, _ and -");
