@@ -532,10 +532,12 @@ export function createRemoteView({
     const sh = shieldsFor(list, { home, display: d, secretSeen: me.secretSeen, focus: me.focus });
     if (sh.secret) me.secretSeen = true;
     const key = (r) => r.join(',');
-    const fresh = new Set(sh.rects.map(key));
+    // Keep the linger at its physical location when the selected display or its origin changes.
+    const rects = sh.rects.map(([x, y, w, h]) => [x + d.x, y + d.y, w, h]);
+    const fresh = new Set(rects.map(key));
     for (const r of me.shieldsCur ?? []) if (!fresh.has(key(r))) me.linger.push({ r, until: now + LINGER_MS });
     me.linger = me.linger.filter((l) => l.until > now && !fresh.has(key(l.r)));
-    me.shieldsCur = sh.rects; me.exclude = sh.exclude; me.ids = sh.ids; me.frontSecret = sh.frontSecret;
+    me.shieldsCur = rects; me.exclude = sh.exclude; me.ids = sh.ids; me.frontSecret = sh.frontSecret;
     sendShields(me);
     if (me.linger.length) {
       clock.clearTimeout(me.lingerTimer);
@@ -543,7 +545,8 @@ export function createRemoteView({
     }
   }
   function sendShields(me) {
-    const rects = [...me.shieldsCur, ...me.linger.map((l) => l.r)];
+    const d = disp(me);
+    const rects = [...me.shieldsCur, ...me.linger.map((l) => l.r)].map((r) => clipTo(r, d)).filter(Boolean);
     me.shieldsDisplay = rects;
     me.helper.send({ cmd: 'shields', gen: me.winGen, rects, exclude: me.exclude ?? [] });
     if (me.live) ctl(me, { t: 'shield', rects: rects.slice(0, 64).map((r) => toFrame(me, r)) });

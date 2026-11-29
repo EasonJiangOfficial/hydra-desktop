@@ -59,6 +59,10 @@ final class Remote {
     // Display points, as the sidecar sends them: turned into frame pixels at paint time, so shields that came before
     // the capture's size was known (the first window list goes out before `ready`) are not scaled by zero.
     var shields: [CGRect] = []
+    var shieldRevision = 0
+    var shieldsAfter: UInt64 = 0
+    /// Window layout and mask changes can arrive independently, including a focus or linger change in the same layout.
+    var shieldStamp: (generation: Int, revision: Int) { (shieldsGen, shieldRevision) }
     var geomGen: UInt8 = 0, frameId: UInt32 = 0
     var held = false, paused = false, started = false, encoding = false
     var heldButton: CGMouseButton = .left
@@ -125,7 +129,12 @@ final class Remote {
             let gen = (m["gen"] as? Int) ?? 0
             guard gen == windowsGen, gen >= shieldsGen else { return }
             shieldsGen = gen
-            shields = ((m["rects"] as? [[Double]]) ?? []).filter { $0.count == 4 }.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }
+            let rects = ((m["rects"] as? [[Double]]) ?? []).filter { $0.count == 4 }.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }
+            if rects != shields {
+                shields = rects; shieldRevision += 1; shieldsAfter = mach_absolute_time()
+                // Old source pixels may contain what was shielded. Refresh even if there is no capture damage.
+                frame = nil; dirty = []; wholeDirty = false; needKey = true
+            }
             cap.setExclude(Set(((m["exclude"] as? [Int]) ?? []) + [pill?.windowID ?? -1]))
             startWhenShielded()
             if blacked { blacked = false; needKey = true }
@@ -219,7 +228,7 @@ final class Remote {
         Out.event(["ev": "pill", "at": clock()])
         IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), "Hydra Phone View" as CFString, &wake)
         cap.exclude = [p.windowID]
-        cap.onFrame = { [weak self] img, rects in self?.arrived(img, rects) }
+        cap.onFrame = { [weak self] img, rects, displayed in self?.arrived(img, rects, displayed: displayed) }
         cap.onStop = { [weak self] why in Out.event(["ev": "error", "why": String(why.prefix(200))]); self?.finish(by: "capture") }
         pollWindows()
         Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -357,10 +366,14 @@ final class Remote {
         }
     }
 
-    func arrived(_ img: CGImage, _ rects: [CGRect]?) {
-        guard leaseActive(), captureReady() else { return }
+    func arrived(_ img: CGImage, _ rects: [CGRect]?, displayed: UInt64) {
+        guard leaseActive(), displayed >= shieldsAfter, captureReady() else { return }
         frame = img
-        if let rects { guard !rects.isEmpty else { return }; dirty += rects } else { wholeDirty = true }
+        if rects?.isEmpty == true {
+            if needKey { pump() }
+            return
+        }
+        if let rects { dirty += rects } else { wholeDirty = true }
         lastChange = clock()
         pump()
     }
@@ -402,7 +415,7 @@ final class Remote {
         if act != .black { needKey = false }
         frameId &+= 1
         let kk = k, id = frameId, gen = geomGen, sh = shieldPixels(shields, k: kk), scale = p.scale
-        let capture = captureRevision, appliedShields = shieldsGen
+        let capture = captureRevision, appliedShields = shieldStamp
         encoding = true
         let fl = flags
         enc.async { [weak self] in
@@ -413,7 +426,7 @@ final class Remote {
                 guard let me = self, me.leaseActive() else { return }
                 let current = me.captureRevision == capture
                 if current && !me.paused { me.pollWindows() }
-                let allowed = current && me.captureReady() && me.shieldsGen == appliedShields
+                let allowed = current && me.captureReady() && me.shieldStamp == appliedShields
                 if allowed { for m in msgs ?? [] { Out.scr(m) } }
                 // Nothing encoded: the credit goes back (the sidecar still waits for this frame) and the next try is whole.
                 if current && (!allowed || msgs == nil) { me.credits = min(2, me.credits + 1); me.pending = me.pending ?? (p.q, p.scale, true); me.wholeDirty = true; me.needKey = true }
@@ -627,6 +640,30 @@ enum SelfTest {
         if let all = Patches.paint(marker, shields: [], all: true), let j = Patches.jpeg(all, rect: CGRect(x: 0, y: 0, width: 400, height: 300), quality: 0.6, scale: 1), let (_, _, px) = pixels(j) {
             check(stride(from: 0, to: px.count, by: 4).allSatisfy { px[$0] < 30 && px[$0 + 2] < 30 }, "all black is all black")
         } else { check(false, "all black") }
+        // A field shield may change with no window change or capture damage. A new key frame must use new pixels.
+        if #available(macOS 14.0, *) {
+            let remote = Remote()
+            remote.leaseMs = 10_000
+            remote.setLease(Date().timeIntervalSince1970 * 1_000 + 10_000)
+            remote.windowsGen = 4
+            remote.handle(#"{"cmd":"shields","gen":4,"rects":[[100,50,120,80]]}"#)
+            let encodedWithShield = remote.shieldStamp, capturedWithShield = mach_absolute_time()
+            remote.frame = marker; remote.needKey = false
+            remote.handle(#"{"cmd":"shields","gen":3,"rects":[]}"#)
+            check(remote.frame === marker && !remote.needKey && remote.shieldStamp == encodedWithShield,
+                  "an older shield generation cannot change the cached frame")
+            remote.handle(#"{"cmd":"shields","gen":4,"rects":[[100,50,120,80]]}"#)
+            check(remote.frame === marker && !remote.needKey && remote.shieldStamp == encodedWithShield,
+                  "an unchanged shield does not disrupt an idle frame")
+            remote.handle(#"{"cmd":"shields","gen":4,"rects":[]}"#)
+            check(remote.frame == nil && remote.needKey, "removing the shield drops cached pixels and requests a key frame")
+            check(remote.shieldStamp != encodedWithShield && capturedWithShield < remote.shieldsAfter,
+                  "a same-generation change invalidates previously captured and encoded frames")
+            remote.frame = marker; remote.needKey = false
+            remote.handle(#"{"cmd":"shields","gen":4,"rects":[[100,50,120,80]]}"#)
+            check(remote.frame == nil && remote.needKey, "adding a shield requests a key frame even without screen damage")
+            remote.leaseWatchdog?.invalidate()
+        }
         // Pacing.
         func pace(_ now: Double, lastSent: Double = 0, lastChange: Double = 0, wg: Int = 1, sg: Int = 1, wAt: Double = 0, key: Bool = false, dirty: Bool = false, q: Double = 0.6, refined: Bool = false) -> Pace.Act {
             Pace.next(now: now, lastSent: lastSent, lastChange: lastChange, windowsGen: wg, shieldsGen: sg, windowsAt: wAt, wantKey: key, dirty: dirty, lastQ: q, refined: refined)

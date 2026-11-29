@@ -23,8 +23,8 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     var size = CGSize.zero          // frame pixels
     var exclude: Set<Int> = []
     var maxLong = 1920
-    /// On the main queue: (frame, changed rects in frame pixels). Rects nil: the whole frame changed.
-    var onFrame: ((CGImage, [CGRect]?) -> Void)?
+    /// On the main queue: (frame, changed rects in frame pixels, display time). Rects nil: the whole frame changed.
+    var onFrame: ((CGImage, [CGRect]?, UInt64) -> Void)?
     var onStop: ((String) -> Void)?
     private var revision = 0
     private var updatingFilter = false
@@ -136,7 +136,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
               let img = ctx.makeImage() else { return }
         DispatchQueue.main.async {
             guard self.stream === stream, let framesAfter = self.framesAfter, displayed >= framesAfter else { return }
-            self.onFrame?(img, dirty)
+            self.onFrame?(img, dirty, displayed)
         }
     }
 }
