@@ -270,7 +270,9 @@ function fakeClock() {
 
   // These real Open and Write calls show their original Allow prompt. Neither fake TTS reads raw encoded
   // destinations, changes literal file names, or allows a local HTML warning to be approved by voice.
-  const directory = mkdtempSync(path.join(os.tmpdir(), 'hydra-confirmation-fixture-'));
+  // macOS TMPDIR can be under /private/var, which the real Open guard correctly blocks as a system path.
+  const fixtureTemp = process.platform === 'darwin' ? '/private/tmp' : os.tmpdir();
+  const directory = mkdtempSync(path.join(fixtureTemp, 'hydra-confirmation-fixture-'));
   try {
     const root = realpathSync(directory);
     const link = 'https://example.test/share?view=grid&item=blue%20widget';
