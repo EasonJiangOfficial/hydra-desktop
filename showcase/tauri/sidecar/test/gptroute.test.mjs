@@ -22,6 +22,7 @@ import { credentialTurn } from '../hardlimits-core.mjs';
 import { createLimits, firstFree, limitFrom, untilWords } from '../limits.mjs';
 import { cleanEvent, connectorGroup, connectorLevel, createLocalSync, createRelay, INPUT_PREFIX, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from '../relay.mjs';
 import { relayBatchSchema } from '../relayschema.mjs';
+import { fetchRoutineXaiKey, routineFailureReason, routineModelPick, routineUnavailable, runRoutineModel } from '../routine-model.mjs';
 import { explain, openAIResponseSummary, responseFailureDiagnostic, responseFailureFields } from '../errors.mjs';
 import { createPower, heardSleepWord, SLEEP_AFTER_MS } from '../power.mjs';
 import { findModelMention } from '../route.mjs';
@@ -138,6 +139,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
     openAIResponseSummary, responseFailureDiagnostic, responseFailureFields,
     brainFor, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
     relayMoviePlayback, relayLayoutUi, pushWindowUi: noop,
+    fetchRoutineXaiKey, routineFailureReason, routineModelPick, routineUnavailable, runRoutineModel,
     OPENAI_CHATGPT_KEY, NotLoggedInError, auth: { getCredentials: async (id) => { assert.equal(id, OPENAI_CHATGPT_KEY); }, resolveCredentials: async (id) => {
       assert.equal(id, OPENAI_CHATGPT_KEY);
       return { accessToken: 'synthetic-plan', accountId: 'synthetic-account' };
@@ -553,9 +555,9 @@ test('the embedded bridge serializes Chat start and end through the existing ack
   assert.equal(navigations[2].hostname, 'settings');
 });
 
-async function relayRun(f, { inputs = [], runTurn = f.relayTurn, turnFields = {} } = {}) {
+async function relayRun(f, { inputs = [], runTurn = f.relayTurn, turnFields = {}, acceptBatch = () => true } = {}) {
   const turn = { id: randomUUID(), claimId: randomUUID(), surface: 'phone', input: { text: request }, history: [], ...turnFields };
-  const events = [];
+  const events = [], batches = [];
   let offered = false, status = 'claimed', sourceSignal, onRelayDone;
   const ended = new Promise((resolve) => { onRelayDone = resolve; });
   const response = (body) => ({ ok: true, status: 200, json: async () => body });
@@ -568,6 +570,8 @@ async function relayRun(f, { inputs = [], runTurn = f.relayTurn, turnFields = {}
     }
     assert.equal(url, '/api/agent/relay/events');
     const b = relayBatchSchema.parse(opts.body);
+    batches.push(b);
+    if (!acceptBatch(b.events)) return { status: 409 };
     const unread = inputs.filter((i) => i.seq > b.inputsSeen);
     for (const e of b.events) {
       if (e.type === 'done' && unread.length) continue;
@@ -577,13 +581,13 @@ async function relayRun(f, { inputs = [], runTurn = f.relayTurn, turnFields = {}
     return response({ status, inputs: unread });
   } };
   const relay = createRelay({
-    api, slots: ['live'], flushMs: 1, minPollMs: 1, inputBeatMs: 2, modelRoute: true,
+    api, slots: [turn.surface === 'routine' ? 'routine' : 'live'], flushMs: 1, minPollMs: 1, inputBeatMs: 2, modelRoute: true,
     runTurn: (t, h) => { sourceSignal = h.signal; return runTurn(t, h); },
     log: (kind, fields) => { f.logs.push({ ...fields, kind }); if (kind === 'relay_done') onRelayDone(); },
   });
   relay.start();
   try { await ended; } finally { await relay.stop(); }
-  return { events, turn, sourceSignal };
+  return { events, batches, turn, sourceSignal };
 }
 const logsOf = (f, kind) => f.logs.filter((l) => l.kind === kind);
 const eventsOf = (ui, type) => ui.filter((e) => e.type === type);
@@ -2092,4 +2096,156 @@ test('a backup model retry cannot adopt a replacement device pairing', async () 
   await f.st.running;
   assert.equal(f.runs.length, 1);
   assert.deepEqual(eventsOf(f.ui, 'error').map((e) => e.message), ['The device pairing changed. Ask again.']);
+});
+
+const namedRoutine = (model, effort, ifUnavailable = 'stop') => ({ surface: 'routine', model, effort, ifUnavailable, routineModels: 1 });
+
+test('named Fable and negotiated Default run the actual Claude model and report their actual effort', async () => {
+  const claudeRuns = [];
+  const Claude = fakeAgent(async function* () { yield* reply('Routine done.'); }, claudeRuns);
+  const f = fixture({ Claude });
+  f.st.agentSettings.current = { model: 'claude-sonnet-5-5', effortRoutine: 'max' };
+  for (const [turnFields, picked, effort] of [
+    [namedRoutine('claude-fable-5-2', 'xhigh'), 'claude-fable-5-2', 'xhigh'],
+    [{ surface: 'routine', routineModels: 1 }, 'claude-sonnet-5-5', 'max'],
+  ]) {
+    const { events, batches } = await relayRun(f, { turnFields });
+    const receipt = { type: 'model', model: picked, effort, billing: 'plan' };
+    assert.deepEqual(batches[0].events, [receipt]);
+    assert.deepEqual(eventsOf(events, 'model'), [receipt]);
+    assert.deepEqual([claudeRuns.at(-1).model, claudeRuns.at(-1).thinking], [picked, effort]);
+    assert.equal(events.at(-1).type, 'done');
+  }
+  const { events } = await relayRun(f, { turnFields: { surface: 'routine' } });
+  assert.deepEqual(eventsOf(events, 'model'), [], 'older server has its exact legacy wire shape');
+  assert.equal(events.at(-1).type, 'done');
+});
+
+test('a routine quota fallback starts only after an accepted standalone receipt', async () => {
+  for (const mode of ['accepted', 'refused', 'used', 'stop']) {
+    let approvedFallback = false;
+    const claudeRuns = [];
+    const Claude = fakeAgent(async function* () {
+      assert.equal(approvedFallback, true);
+      yield* reply('Finished on Claude.');
+    }, claudeRuns);
+    const f = fixture({ Claude, script: async function* () {
+      if (mode === 'used') yield { type: 'tool_call_start', name: 'hydra_get_app_map', toolCallId: 'fixture' };
+      throw Object.assign(new Error('quota detail fixture'), { status: 429 });
+    } });
+    const { events, batches } = await relayRun(f, {
+      turnFields: namedRoutine('gpt-6.2-sol', 'high', mode === 'stop' ? 'stop' : 'claude'),
+      acceptBatch(batch) {
+        if (batch.some(({ fallback }) => fallback)) {
+          assert.equal(batch.length, 1, 'fallback receipt is sent alone');
+          if (mode === 'refused') return false;
+          approvedFallback = true;
+        }
+        return true;
+      },
+    });
+    assert.deepEqual(batches[0].events, [{ type: 'model', model: 'gpt-6.2-sol', effort: 'high', billing: 'plan' }]);
+    assert.equal(f.runs.length, 1);
+    assert.equal(claudeRuns.length, mode === 'accepted' ? 1 : 0);
+    if (mode === 'accepted') {
+      assert.deepEqual(eventsOf(events, 'model').at(-1), { type: 'model', model: 'claude-opus-5-5', effort: 'high', billing: 'plan', fallback: 'quota' });
+      assert.equal(events.at(-1).type, 'done');
+    }
+    if (mode === 'used' || mode === 'stop') {
+      assert.equal(events.at(-1).code, 'model_quota');
+      assert.equal(events.some(({ fallback }) => fallback), false);
+      assert.equal(JSON.stringify(events).includes('quota detail fixture'), false);
+    }
+  }
+});
+
+test('a named Grok routine uses only the paired official key for its turn', async () => {
+  const key = 'synthetic-routine-key';
+  const f = fixture({ script: async function* (options) {
+    assert.equal(options.apiKey, undefined);
+    assert.equal((await options.resolveCredentials()).apiKey, key);
+    yield* reply('Finished on Grok.');
+  } });
+  const fetches = [];
+  f.st.notePairing = () => 'paired-turn-fixture';
+  f.st.hydraHttp = { req: async (path, options) => { fetches.push({ path, options }); return Response.json({ key }); } };
+  f.st.credsFor = () => assert.fail('must never read or fall back to the local provider key');
+  const { events } = await relayRun(f, { turnFields: namedRoutine('grok-4.7', 'xhigh') });
+  assert.equal(fetches.length, 1);
+  assert.equal(fetches[0].path, '/api/agent/relay/keys/xai');
+  assert.equal(fetches[0].options.pairBinding, 'paired-turn-fixture');
+  assert.equal(fetches[0].options.redirect, 'error');
+  assert.deepEqual(eventsOf(events, 'model'), [{ type: 'model', model: 'grok-4.7', effort: 'xhigh', billing: 'api' }]);
+  assert.equal(events.at(-1).type, 'done');
+  assert.equal(JSON.stringify([events, f.logs]).includes(key), false);
+  assert.equal((await f.runs[0].resolveCredentials()).apiKey, undefined, 'the key is discarded on exit');
+});
+
+test('named routine contract on the Linux brain preserves Claude selection and blocks a non-Claude named turn', async () => {
+  const runs = [];
+  const f = fixture({});
+  const query = ({ options }) => Object.assign((async function* () {
+    runs.push([options.model, options.effort, options.env.ANTHROPIC_API_KEY]);
+    yield { type: 'stream_event', event: { type: 'message_start', message: { usage: {} } } };
+    yield { type: 'stream_event', event: { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: {} } };
+    yield { type: 'result', subtype: 'success', is_error: false, result: 'ok' };
+  })(), { interrupt: async () => {}, close: () => {} });
+  const runTurn = createBrainTurn({ hydraTools: f.st.hydraTools, cwd: os.tmpdir(), query,
+    settings: () => ({ model: 'grok-4.7', effortRoutine: 'medium' }), env: { ANTHROPIC_API_KEY: 'synthetic-key' } });
+  for (const [turnFields, model, effort] of [
+    [namedRoutine('claude-fable-5-2', 'xhigh'), 'claude-fable-5-2', 'xhigh'],
+    [{ surface: 'routine', routineModels: 1 }, 'claude-opus-5-5', 'medium'],
+  ]) {
+    const { events } = await relayRun(f, { turnFields, runTurn });
+    assert.deepEqual(eventsOf(events, 'model'), [{ type: 'model', model, effort, billing: 'plan' }]);
+    assert.deepEqual(runs.at(-1), [model, effort, undefined]);
+  }
+  const { events } = await relayRun(f, { turnFields: namedRoutine('gpt-6.2-sol', 'xhigh', 'claude'), runTurn });
+  assert.equal(events.at(-1).code, 'model_not_connected');
+  assert.equal(runs.length, 2);
+});
+
+
+test('a signed-out provider obeys the named routine’s choice to stop or use Opus', async () => {
+  const claudeRuns = [];
+  const Claude = fakeAgent(async function* () { yield* reply('Hello from Claude.'); }, claudeRuns);
+  const f = fixture({ Claude, chatgpt: false });
+  const stopped = await relayRun(f, { turnFields: namedRoutine('gpt-6.2-sol', 'high') });
+  assert.equal(stopped.events.at(-1).code, 'model_not_connected');
+  assert.deepEqual(eventsOf(stopped.events, 'model'), []);
+  assert.equal(claudeRuns.length, 0);
+  const switched = await relayRun(f, { turnFields: namedRoutine('gpt-6.2-sol', 'high', 'claude') });
+  assert.deepEqual(eventsOf(switched.events, 'model'), [
+    { type: 'model', model: 'claude-opus-5-5', effort: 'high', billing: 'plan', fallback: 'not_connected' },
+  ]);
+  assert.equal(switched.events.at(-1).type, 'done');
+  assert.equal(claudeRuns.length, 1);
+  assert.equal(f.runs.length, 0, 'a missing plan never tries a paid OpenAI credential');
+});
+
+
+test('a routine’s recognized provider failure only falls back before any text', async () => {
+  const fallbackRuns = [];
+  const Claude = fakeAgent(async function* () { yield* reply('Recovered on Claude.'); }, fallbackRuns);
+  for (const used of [false, true]) {
+    const f = fixture({ Claude, script: async function* () {
+      if (used) yield { type: 'text_delta', text: 'A partial result.' };
+      throw Object.assign(new Error('provider details fixture'), { status: 503 });
+    } });
+    const { events } = await relayRun(f, { turnFields: namedRoutine('gpt-6.2-sol', 'high', 'claude') });
+    assert.equal(fallbackRuns.length, 1);
+    assert.equal(events.at(-1).type, used ? 'error' : 'done');
+    assert.equal(events.at(-1).code, used ? 'model_provider_unavailable' : undefined);
+    assert.equal(events.find(({ fallback }) => fallback)?.fallback, used ? undefined : 'provider_error');
+    assert.equal(JSON.stringify(events).includes('provider details fixture'), false);
+  }
+});
+
+test('a routine model missing from this runtime follows the accepted fallback policy', async () => {
+  const f = fixture({ Claude: fakeAgent(async function* () { yield* reply('Recovered.'); }, []) });
+  const { events } = await relayRun(f, { turnFields: namedRoutine('claude-not-present-in-fixture', 'max', 'claude') });
+  assert.deepEqual(eventsOf(events, 'model'), [
+    { type: 'model', model: 'claude-opus-5-5', effort: 'max', billing: 'plan', fallback: 'not_connected' },
+  ]);
+  assert.equal(events.at(-1).type, 'done');
 });

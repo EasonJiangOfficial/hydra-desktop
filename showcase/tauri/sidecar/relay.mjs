@@ -590,6 +590,16 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
       posting = p;
       return (await p)?.status === 'claimed' && !lost && !closed;
     };
+    // A named fallback has to be admitted by the current claim before its provider is started.
+    const recordRoutineModel = async (receipt) => {
+      if (lost || closed || turnCtrl.signal.aborted || turn.surface !== 'routine' || !claimId) return false;
+      const events = cleanEvent(receipt);
+      if (receipt?.type !== 'model' || events.length !== 1) return false;
+      await flush();
+      const result = posting.then(() => !lost && !closed && !turnCtrl.signal.aborted && post(events));
+      posting = result;
+      return (await result)?.status === 'claimed' && !lost && !closed;
+    };
     // The runner's end (0191 done hold). [] once Hydra took the done (or the turn is over); else the owner's words
     // that came while it worked, which the runner answers in the same session before it calls done() again.
     let holds = 0;
@@ -627,7 +637,7 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
     const inputs = (fn) => { onInput = fn; while (waiting.length && !closed && deliver(waiting[0])) waiting.shift(); };
     try {
       // deadline: when Hydra ends a live turn (its 280 s cap), so a tool that waits (ask_mac) can answer before it.
-      await runTurn(turn, { emit, signal: turnCtrl.signal, approve, alive, onInput: inputs, ownerAdditions: () => additions.join('\n'), done, deadline: isLive ? t0 + liveCapMs : null, money: moneyTurn(turn) });
+      await runTurn(turn, { emit, signal: turnCtrl.signal, approve, alive, onInput: inputs, ownerAdditions: () => additions.join('\n'), done, recordRoutineModel, deadline: isLive ? t0 + liveCapMs : null, money: moneyTurn(turn) });
       if (!closed && !lost) {
         // A runner that ended without done(): its words, if Hydra held the end, have nobody to answer them. Say so.
         if ((await done()).length) emit(ADDITIONS_UNANSWERED);

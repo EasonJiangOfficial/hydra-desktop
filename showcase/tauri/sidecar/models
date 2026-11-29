@@ -1,0 +1,4 @@
+// Relay vocabulary mirrored from the web models.ts. The parity test compares the declarations at runtime.
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+export const FALLBACKS = ["not_connected", "provider_error", "server_claude_only", "quota", "mac_outdated"];
+export const BILLING_MODES = ["plan", "api"];

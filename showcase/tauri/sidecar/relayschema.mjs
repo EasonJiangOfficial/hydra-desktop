@@ -1,11 +1,12 @@
 import { z } from "zod";
 import { hardTagSchema } from "./hard-limits";
+import { BILLING_MODES, EFFORTS, FALLBACKS } from "./models";
 
 /**
  * The relay wire contract (W3 contract and its fixes, 2026-11-22): the ONE source of every shape and
  * limit the Mac posts. The server validates with these; Hydra Desktop copies this file verbatim into
  * its tests (and its event validation), so a shape mismatch fails a test on both sides.
- * Keep it plain JavaScript inside a .ts file (only `zod`, no type syntax) so it runs as .mjs too.
+ * Keep the schema in plain JavaScript syntax for the matching Desktop .mjs modules.
  */
 
 export const LIMITS = Object.freeze({
@@ -101,8 +102,9 @@ export const relayEventSchema = z.discriminatedUnion("type", [
     .object({
       type: z.literal("model"),
       model: z.string().min(1).max(100),
-      effort: z.enum(["low", "medium", "high", "xhigh", "max"]),
-      fallback: z.enum(["not_connected", "provider_error", "server_claude_only"]).optional(),
+      effort: z.enum(EFFORTS),
+      billing: z.enum(BILLING_MODES).optional(),
+      fallback: z.enum(FALLBACKS).optional(),
     })
     .strict(),
   z.object({ type: z.literal("error"), message: z.string().min(1).max(LIMITS.errorMessage), code: z.string().max(LIMITS.errorCode).optional() }).strict(),
@@ -189,6 +191,7 @@ export const capabilitiesSchema = z.preprocess(
       attachments: z.literal(1).optional().catch(undefined),
       modelRoute: z.literal(1).optional().catch(undefined),
       moviePlayback: z.literal(1).optional().catch(undefined),
+      routineModels: z.literal(1).optional().catch(undefined),
       // Filtered entry by entry: an unknown name, a non-string or a long list beside "chatgpt" never drops it.
       signedIn: z
         .array(z.unknown())

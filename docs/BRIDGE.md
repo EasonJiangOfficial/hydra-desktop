@@ -78,6 +78,8 @@ This includes first-party single-page navigation, excludes its query and fragmen
 A layout action originating from a paired relay turn reaches only the turn's original Hydra surface. Its active claim
 is attached outside the model's tool arguments and checked again before dispatch. The response uses existing Navigate
 and Highlight actions in order. Refreshes of the tool list run at pairing, on wake, and every ten minutes.
+Routine runners declare `routineModels: 1` and report which model, effort and billing route an accepted claim uses.
+An older server can continue sending Default routines without the new receipt fields.
 
 ## Attached and detached (version 2)
 
