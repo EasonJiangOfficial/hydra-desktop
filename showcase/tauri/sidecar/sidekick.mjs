@@ -15,7 +15,7 @@ import { HYDRA_ORIGIN, createHydraTools, createWindowSequence, hydraApi, isHydra
 import { MOVIE_PROMPT, createMoviePlayerBridge, isHydraPlayerUrl, relayMoviePlayback } from './movieplayback.mjs';
 import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, nativePhoneMacChoice, pinnedRelayModel, relaySession, requestContext, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
 import { fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, routineModelPick, routineSettingsUnavailable, routineUnavailable, runRoutineModel } from './routine-model.mjs';
-import { avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
+import { hostedLiveModel, OPENAI_ORG_PROVIDER, avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
 import { matchesLocalHistory, replaceLocalHistory } from './local-history.mjs';
 import { appendVpsChat, streamVpsChat } from './vps-chat.mjs';
 import { VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from './vps-model.mjs';
@@ -257,7 +257,7 @@ const OAUTH = {
     return loginChatGPTWithLocalCallback(loginChatGPT, cb, { ...(previous ? { previous } : {}), signal });
   },
 };
-const PROVIDER_LABELS = { ...Object.fromEntries(AUTH_PROVIDERS.map((p) => [p.value, p.label])), local: 'Local models', [VPS_QWEN_PROVIDER]: 'VPS' };
+const PROVIDER_LABELS = { ...Object.fromEntries(AUTH_PROVIDERS.map((p) => [p.value, p.label])), local: 'Local models', [VPS_QWEN_PROVIDER]: 'VPS', [OPENAI_ORG_PROVIDER]: 'OpenAI API' };
 // What a sign-in is called (the product), where the provider's label is the company.
 const SIGNIN_NAMES = { anthropic: 'Claude', openai: 'ChatGPT' };
 const MENU_PROVIDERS = ['anthropic', 'openai', ...AUTH_PROVIDERS.map((p) => p.value), 'local'].filter((v, i, a) => a.indexOf(v) === i);
@@ -891,12 +891,12 @@ function migrateNativeDefault() {
   if (routed || config.modelMode || !legacyNativeDefault(config)) return;
   config.modelMode = 'native';
   // An already selected Qwen account is not the legacy local model's baseline.
-  if (agentSettings.modelServed && agentSettings.current.model !== VPS_QWEN_MODEL) config.lastSharedModel = agentSettings.current.model;
+  if (agentSettings.modelServed && !hostedLiveModel(agentSettings.current)) config.lastSharedModel = agentSettings.current.model;
   saveConfig();
 }
 
 function rememberNativeSharedBaseline(model) {
-  if (config.modelMode !== 'native' || config.lastSharedModel || model === VPS_QWEN_MODEL) return;
+  if (config.modelMode !== 'native' || config.lastSharedModel || hostedLiveModel(agentSettings.current)) return;
   config.lastSharedModel = model;
   saveConfig();
 }
@@ -945,18 +945,18 @@ function syncSharedModel() {
   if (!modelServed) return;
   const selected = accountModel();
   const changed = config.lastSharedModel !== current.model;
-  const wasVps = config.modelMode === 'shared' && config.lastSharedModel === VPS_QWEN_MODEL;
+  const hosted = hostedLiveModel(current);
   config.lastSharedModel = current.model;
   if (!selected) { if (changed) saveConfig(); return; }
   const before = defaultPick ?? config;
-  const update = selected.model === VPS_QWEN_MODEL ? !wasVps
+  const update = hosted ? config.modelMode !== 'shared' || changed
     : config.modelMode !== 'shared' || before.provider !== selected.provider || before.model !== selected.model || config.sharedEffort !== current.effortLive;
   if (update) {
     routeBack();
     stickyPick = null;
     config.modelMode = 'shared';
-    // The paired VPS is not a local SDK provider. Keep the previous local route for desktop-only work.
-    if (selected.model !== VPS_QWEN_MODEL) Object.assign(config, selected, { sharedEffort: current.effortLive });
+    // Keep the previous local SDK route for desktop-only work.
+    if (!hosted) Object.assign(config, selected, { sharedEffort: current.effortLive });
     agentStale = true;
   }
   if (changed || update) saveConfig();
@@ -1586,7 +1586,7 @@ function enqueue(text, { interrupt = false, image = null, note = '', byVoice = f
       if (--queued === 0) {
         if (pendingNativeModel) settleNativeModel();
         power.busy(); // idle sleep counts from the end of the queued work, including a failed preparation
-        if (accountModel()?.model !== VPS_QWEN_MODEL) maybeCompact();
+        if (!hostedLiveModel(agentSettings.current)) maybeCompact();
       }
     });
   return running;
@@ -2098,7 +2098,8 @@ async function pruneUsage() {
 let lastReply = '', lastFailed = false;
 let vpsNativeInput = null;
 
-async function runVpsNativeTurn(text, { byVoice, listenAfter, pairBinding, signal }) {
+async function runVpsNativeTurn(text, { byVoice, listenAfter, pairBinding, signal, route }) {
+  const org = route?.provider === OPENAI_ORG_PROVIDER;
   const turn = nextTurn();
   requestNo = turn;
   const gate = viewGate.turn();
@@ -2133,12 +2134,16 @@ async function runVpsNativeTurn(text, { byVoice, listenAfter, pairBinding, signa
   }
   vpsNativeInput = (words) => {
     if (active.aborted) return false;
+    if (org) {
+      panelNote('Send those words after the OpenAI API reply finishes.', true);
+      return 'refused';
+    }
     if (turnId) sendAddition(words); else waiting.push(words);
     return true;
   };
   try {
     await streamVpsChat({
-      api: hydraHttp, text, byVoice, threadId: localSync.threadId, pairBinding, signal: active,
+      api: hydraHttp, text, byVoice, threadId: localSync.threadId, pairBinding, signal: active, route,
       onThread: (id) => localSync.rememberThread(id, pairBinding),
       onTurn: (id) => { turnId = id; waiting.splice(0).forEach(sendAddition); },
       onText: (delta) => {
@@ -2234,7 +2239,7 @@ async function waitForModel(signal, current) {
 // About to be asked (talk keys down, the ask bubble open): Claude Code starts now instead of after the words
 // arrive. Queued like a request, so it never swaps the agent under one that's running.
 function warmUp() {
-  if (accountModel()?.model === VPS_QWEN_MODEL) return;
+  if (hostedLiveModel(agentSettings.current)) return;
   const pair = notePairing(), signal = AbortSignal.any([pairingLife.signal, localTurnLife.signal]);
   const current = () => !signal.aborted && pair === notePairing();
   running = running.then(async () => {
@@ -2307,12 +2312,15 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const fresh = await agentSettings.refreshForTurn(prepSignal);
     if (pairingChanged() || (guide && guide !== intro)) return;
     if (!prepSignal.aborted && fresh) syncSharedModel();
-    else settingsUnavailable = config.modelMode !== 'native' || accountModel()?.model === VPS_QWEN_MODEL;
+    else settingsUnavailable = config.modelMode !== 'native' || hostedLiveModel(agentSettings.current) || agentSettings.routingUnknown;
   }
   if (retrying) { retryInfo = retrying; agent = null; }
-  if (own && !retrying && !settingsUnavailable && !prepSignal.aborted && accountModel()?.model === VPS_QWEN_MODEL) {
-    if (image) return say('Qwen3.5 4B supports text chat and voice transcripts.', 'concerned');
-    return runVpsNativeTurn(turnWords, { byVoice, listenAfter, pairBinding: drawPair, signal: prepSignal });
+  const route = own && !retrying && !settingsUnavailable && !prepSignal.aborted ? accountModel() : null;
+  if (route && (route.model === VPS_QWEN_MODEL || route.provider === OPENAI_ORG_PROVIDER)) {
+    if (image) return say(route.provider === OPENAI_ORG_PROVIDER
+      ? 'OpenAI API chat accepts text and voice. Choose another model for attachments or computer actions.'
+      : 'Qwen3.5 4B supports text chat and voice transcripts.', 'concerned');
+    return runVpsNativeTurn(turnWords, { byVoice, listenAfter, pairBinding: drawPair, signal: prepSignal, route });
   }
   let history;
   if (!guide && !settingsUnavailable && !prepSignal.aborted) {
@@ -3386,7 +3394,7 @@ function menu() {
   const selected = menuModel();
   if (contextModel !== selected.model) { contextModel = selected.model; contextChanged(); }
   const isVps = selected.model === VPS_QWEN_MODEL;
-  const current = isVps ? { name: VPS_QWEN_NAME } : getModel(selected.model);
+  const current = isVps ? { name: VPS_QWEN_NAME } : selected.provider === OPENAI_ORG_PROVIDER ? selected : getModel(selected.model);
   const phone = phoneConsent.state();
   const status = busy ? `${lookName()} is working…` : loggingIn ? `Signing in to ${PROVIDER_LABELS[loggingIn]}…` : current ? `${current.name} · ${isVps && !agentSettings.vpsQwenAvailable ? 'Offline' : PROVIDER_LABELS[selected.provider] ?? selected.provider}` : 'Not signed in';
   const items = [
@@ -3477,7 +3485,7 @@ function panelState(settingsOnly = false) {
   const selected = menuModel();
   const isVps = selected.model === VPS_QWEN_MODEL;
   const vpsAvailable = !!notePairing() && agentSettings.vpsQwenAvailable;
-  const current = isVps ? { name: VPS_QWEN_NAME } : getModel(selected.model);
+  const current = isVps ? { name: VPS_QWEN_NAME } : selected.provider === OPENAI_ORG_PROVIDER ? selected : getModel(selected.model);
   const efforts = Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? '']));
   if (selected.effort) efforts.default = selected.effort;
   const doing = activity.doing();
@@ -3486,7 +3494,7 @@ function panelState(settingsOnly = false) {
     // Wayland: shortcuts are commands bound in the desktop's settings (bind), and there's no Cursor size.
     wayland: WAYLAND, bind: HOTKEYS_OK ? null : BIND,
     status: busy ? { state: 'busy', text: doing ?? 'Thinking' } : loggingIn ? { state: 'busy', text: loginStatus || `Signing in to ${PROVIDER_LABELS[loggingIn]}` } : isVps && !vpsAvailable ? { state: 'off', text: 'Offline' } : current ? { state: 'ready', text: 'Ready' } : { state: 'off', text: 'Not signed in' },
-    busy, canNew: !busy && (isVps ? !!localSync.threadId : !!session?.messages.length),
+    busy, canNew: !busy && (isVps || selected.provider === OPENAI_ORG_PROVIDER ? !!localSync.threadId : !!session?.messages.length),
     // The type-to-ask shortcut, for the Ask button's tooltip (none on Wayland).
     askKeys: HOTKEYS_OK ? writeSymbols() || null : null,
     // The Shortcuts page: the talk pairs, and the other shortcuts as people on this computer say them.
@@ -3497,7 +3505,7 @@ function panelState(settingsOnly = false) {
     // The Shortcuts page's type-to-ask pick: the pairs talk isn't using, or off.
     writeKeys: HOTKEYS_OK ? { value: keys().write ? sortMods(keys().write).join('+') : 'off',
       pairs: writeChords(process.platform).filter((c) => !samePair(c, keys().talk)).map((c) => [sortMods(c).join('+'), pairWords(c)]) } : null,
-    model: current ? { provider: selected.provider, id: selected.model, name: current.name, providerLabel: PROVIDER_LABELS[selected.provider] ?? selected.provider, ...(!isVps && selected.effort && { sharedEfforts: sharedEfforts(selected.model) }) } : null,
+    model: current ? { provider: selected.provider, id: selected.model, name: current.name, providerLabel: PROVIDER_LABELS[selected.provider] ?? selected.provider, ...(!isVps && selected.effort && { sharedEfforts: selected.efforts ?? sharedEfforts(selected.model) }) } : null,
     ...(vpsAvailable || isVps ? { vpsModel: { provider: VPS_QWEN_PROVIDER, id: VPS_QWEN_MODEL, name: VPS_QWEN_NAME, label: PROVIDER_LABELS[VPS_QWEN_PROVIDER], available: vpsAvailable } } : {}),
     providers: MENU_PROVIDERS.map((p) => {
       const meta = AUTH_PROVIDERS.find((x) => x.value === p);
@@ -4010,7 +4018,7 @@ async function onMenu(id, via, localTurnId) {
   else if (id === 'voice:deafen') setVoiceDeafened(config.voiceDeafened !== true);
   else if (id === 'new') {
     endIntro();
-    if (menuModel().model === VPS_QWEN_MODEL) localSync.forgetThread();
+    if (hostedLiveModel(agentSettings.current) && accountModel()) localSync.forgetThread();
     else {
       freshSession('new');
       session.startsIndependent = true;
@@ -4057,7 +4065,7 @@ async function onMenu(id, via, localTurnId) {
     if (!SLOTS.includes(slot) || !isSetting(level)) return;
     const shared = slot === 'default' ? accountModel() : null;
     if (shared) {
-      if (sharedEfforts(shared.model).includes(level)) await saveSharedPreference({ effortLive: level }, { forModel: shared.model });
+      if ((shared.efforts ?? sharedEfforts(shared.model)).includes(level)) await saveSharedPreference({ effortLive: level }, { forModel: shared.model });
       return;
     }
     config.efforts = { ...config.efforts, [slot]: level }; agent = null; saveConfig(); menu();
@@ -4387,7 +4395,9 @@ function hush(on) {
 }
 function addOn(text, pairBinding) {
   if (!turnWords || pairBinding !== notePairing() || pairBinding !== requestPair) return false;
-  const into = vpsNativeInput?.(text) ? 'turn' : addOnTo(text, { busy, addInput: (t) => !vpsNativeInput && agent?.addInput?.(t), enqueue });
+  const hosted = vpsNativeInput?.(text);
+  if (hosted === 'refused') return true;
+  const into = hosted ? 'turn' : addOnTo(text, { busy, addInput: (t) => !vpsNativeInput && agent?.addInput?.(t), enqueue });
   if (into === 'turn') {
     turnWords = turnWords ? `${turnWords}\n${text}` : text;
     turnIntent += `\n${text}`;
@@ -4853,6 +4863,9 @@ async function relayTurn(turn, h) {
   const chatgpt = !!oauthOn.get('openai');
   const routine = turn.surface === 'routine' && routineModelPick(turn, routineSettings, { chatgpt });
   const defaultPick = brainFor(agentSettings.current, turn.surface);
+  if (!picked && !routine && agentSettings.current.openAIOrg?.model === defaultPick.model) {
+    throw Object.assign(new Error('Ask again from the OpenAI API route.'), { code: 'openai_org_unsupported' });
+  }
   if (!picked && !routine && defaultPick.model === VPS_QWEN_MODEL) {
     throw vpsQwenError('vps_qwen_offline', 'Qwen3.5 4B runs on the VPS. Try again when it is available.');
   }

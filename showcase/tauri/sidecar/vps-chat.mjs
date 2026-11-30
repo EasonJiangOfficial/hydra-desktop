@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { OPENAI_ORG_PROVIDER } from './agentsettings.mjs';
 import { appendInputSchema } from './relayschema.mjs';
 import { VPS_QWEN_EFFORT, VPS_QWEN_MODEL, streamLines, vpsQwenError } from './vps-model.mjs';
 
@@ -69,33 +70,47 @@ async function readFoodLog(body, signal, requestId, expectedThreadId) {
   return { threadId, text };
 }
 
-/** Submit the immutable model choice as this paired owner. Require a Qwen receipt or a committed server food log receipt. */
-export async function streamVpsChat({ api, text, byVoice, threadId, pairBinding, signal, onThread, onTurn, onText }) {
-  if (!pairBinding) throw unavailable();
+/** Submit the immutable model choice as this paired owner and verify the route before revealing the reply. */
+export async function streamVpsChat({ api, text, byVoice, threadId, pairBinding, signal, onThread, onTurn, onText, route }) {
+  const org = route?.provider === OPENAI_ORG_PROVIDER;
+  const expectedModel = org ? { model: route.model, effort: route.effort } : { model: VPS_QWEN_MODEL, effort: VPS_QWEN_EFFORT };
+  const offline = org ? () => vpsQwenError('openai_org_offline', 'Hydra could not reach the OpenAI API route. Try again when Hydra is available.') : unavailable;
+  const invalid = org ? () => vpsQwenError('openai_org_invalid_receipt', 'Hydra could not verify the OpenAI API reply. Check the conversation before sending again.') : failed;
+  const orgError = (event) => org && typeof event?.code === 'string' && /^openai_org_[a-z_]+$/.test(event.code) && typeof event.message === 'string';
+  if (!pairBinding) throw offline();
   const limit = AbortSignal.timeout(295_000);
   const active = signal ? AbortSignal.any([signal, limit]) : limit;
-  const foodLogRequestId = randomUUID();
+  const foodLogRequestId = org ? null : randomUUID();
   const existingThreadId = UUID.safeParse(threadId).success ? threadId : null;
   try {
     const response = await api.req(PINNED_TURN, {
       method: 'POST', body: {
         input: byVoice ? { audioTranscript: text } : { text }, surface: 'desktop',
         ...(existingThreadId && { threadId: existingThreadId }),
-        expectedModel: { model: VPS_QWEN_MODEL, effort: VPS_QWEN_EFFORT },
-        foodLogRequestId,
+        expectedModel, ...(org ? { openAIOrgRequestId: randomUUID() } : { foodLogRequestId }),
       },
-      signal: active, pairBinding, timeout: 295_000, accept: 'text/event-stream', redirect: 'error', foodLogReceipt: true,
+      signal: active, pairBinding, timeout: 295_000, accept: 'text/event-stream', redirect: 'error', foodLogReceipt: !org,
     });
     if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
+      if (org && response.status === 409) {
+        const problem = await response.json().catch(() => null);
+        if (problem?.error === 'openai_org_unsupported' && typeof problem.message === 'string') {
+          throw vpsQwenError(problem.error, problem.message.slice(0, 500));
+        }
+      }
+      if (!response.bodyUsed) void response.body?.cancel().catch(() => {});
       if (response.status === 409) throw vpsQwenError('model_selection_changed', 'Model settings changed. Try again.');
-      throw unavailable();
+      throw offline();
     }
     if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
       void response.body?.cancel().catch(() => {});
-      throw failed();
+      throw invalid();
     }
     if (response.headers.get('x-hydra-food-log') === '1') {
+      if (org) {
+        void response.body.cancel().catch(() => {});
+        throw invalid();
+      }
       const foodLogThreadId = existingThreadId?.toLowerCase() ?? foodLogRequestId;
       const stop = () => {
         if (signal.reason !== 'stop') return;
@@ -122,7 +137,7 @@ export async function streamVpsChat({ api, text, byVoice, threadId, pairBinding,
       onText(saved.text);
       return;
     }
-    let receipt = false, hasText = false;
+    let receipt = null, hasText = false, buffered = '';
     for await (const line of streamLines(response.body, active)) {
       if (!line.startsWith('data:')) continue;
       const event = JSON.parse(line.slice(5));
@@ -134,34 +149,49 @@ export async function streamVpsChat({ api, text, byVoice, threadId, pairBinding,
           if (UUID.safeParse(event.turnId).success) onTurn(event.turnId);
           break;
         case 'model':
-          if (receipt || event.model !== VPS_QWEN_MODEL || event.effort !== VPS_QWEN_EFFORT || event.fallback || event.billing) throw failed();
-          receipt = true;
+          if (receipt || event.effort !== expectedModel.effort || event.fallback) throw invalid();
+          if (org ? event.requestedModel !== expectedModel.model || event.billing !== 'api' || typeof event.model !== 'string' || !event.model
+            : event.model !== VPS_QWEN_MODEL || event.billing) throw invalid();
+          receipt = event.model;
           break;
         case 'food_log':
-          throw failed();
+          throw invalid();
         case 'text':
-          if (!receipt || typeof event.delta !== 'string') throw failed();
+          if (!receipt || typeof event.delta !== 'string') throw invalid();
           hasText ||= !!event.delta.trim();
-          onText(event.delta);
+          if (org) {
+            buffered += event.delta;
+            if (buffered.length > 64 * 1024) throw invalid();
+          } else onText(event.delta);
           break;
-        case 'done':
-          if (!receipt || !hasText) throw failed();
+        case 'done': {
           active.throwIfAborted();
+          if (!receipt || !hasText) throw invalid();
+          if (org) {
+            const usage = event.openAIOrgUsage;
+            if (usage?.requestedModel !== expectedModel.model || usage.actualModel !== receipt ||
+                !['completed', 'usage_missing'].includes(usage.status)) throw invalid();
+            onText(buffered);
+          }
           return;
+        }
         case 'error':
-          throw turnError(event);
+          if (!org) throw turnError(event);
+          if (!orgError(event) || event.requestedModel !== expectedModel.model) throw offline();
+          throw vpsQwenError(event.code, event.message.slice(0, 500));
         case 'tool':
         case 'confirm':
         case 'ui':
-          throw failed();
+          throw invalid();
       }
     }
-    throw failed();
+    throw invalid();
   } catch (error) {
     signal?.throwIfAborted();
-    if (limit.aborted) throw vpsQwenError('vps_qwen_timeout', 'Qwen3.5 4B timed out. Try a shorter request.');
-    if (TURN_ERRORS.has(error?.code) || error?.code === 'model_selection_changed') throw error;
-    throw unavailable();
+    if (limit.aborted) throw org ? vpsQwenError('openai_org_timeout', 'The OpenAI API request timed out. Check the conversation before sending again.')
+      : vpsQwenError('vps_qwen_timeout', 'Qwen3.5 4B timed out. Try a shorter request.');
+    if (orgError(error) || TURN_ERRORS.has(error?.code) || error?.code === 'model_selection_changed') throw error;
+    throw offline();
   }
 }
 

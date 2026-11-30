@@ -11,7 +11,7 @@ import vm from 'node:vm';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { AUTH_PROVIDERS, AuthStorage, NotLoggedInError, OPENAI_CHATGPT_KEY, getModel, getSupportedThinkingLevels } from '@kenkaiiii/gg-core';
 import { agentEvents, stallWatch } from '../agentstream.mjs';
-import { brainFor, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel } from '../agentsettings.mjs';
+import { brainFor, createSettingsWatch, gptRoute, hostedLiveModel, OPENAI_ORG_PROVIDER, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel } from '../agentsettings.mjs';
 import { oneShot } from '../brain.mjs';
 import { resolveEffort } from '../effort.mjs';
 import { createBrainTurn } from '../brain-server.mjs';
@@ -149,7 +149,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
     ...voiceTurn, SpeechText, CueFilter, ReplyStream, EchoFilter, FinalText, agentEvents, stallWatch,
     appendVpsChat, streamVpsChat, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError, vpsNativeInput: null,
     openAIResponseSummary, responseFailureDiagnostic, responseFailureFields,
-    brainFor, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
+    brainFor, gptRoute, hostedLiveModel, OPENAI_ORG_PROVIDER, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
     relayMoviePlayback, relayLayoutUi, relayMcpHooks, createWindowSequence, isHydraArtifactTool, pushWindowUi: noop,
     fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, routineModelPick, routineSettingsUnavailable, routineUnavailable, runRoutineModel,
     OPENAI_CHATGPT_KEY, NotLoggedInError, auth: { getCredentials: async (id) => { assert.equal(id, OPENAI_CHATGPT_KEY); }, resolveCredentials: async (id) => {
@@ -196,6 +196,84 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
   return { ...real, logs, ui, sent, spoken, runs, lifecycle, stopSignals, time, viewGate, st };
 }
 const request = 'What is on Thursday?';
+
+test('paired Ask and captured voice use the exact OpenAI API choice, report refusals, and never run a local provider', async () => {
+  const f = localWakeFixture();
+  f.st.config.voice = true;
+  const state = {
+    model: 'gpt-5.4', effortLive: 'xhigh', effortRoutine: 'medium', routineModel: 'claude-opus-5-5',
+    openAIOrg: { model: 'gpt-5.4', name: 'GPT-5.4', efforts: ['low', 'medium', 'high', 'xhigh'] },
+  };
+  const calls = [], writes = [], threadId = randomUUID(), turnId = randomUUID();
+  const returnedModel = 'gpt-5.4-2026-03-05';
+  let result = 'done';
+  const api = { req: async (route, options) => {
+    if (route.startsWith('/api/agent/state')) {
+      if (options.method === 'PATCH') {
+        assert.equal(route, '/api/agent/state?forModel=gpt-5.4');
+        writes.push(options.body);
+        Object.assign(state, options.body);
+      }
+      return Response.json({ settings: state }, { headers: { 'x-hydra-settings-only': '1' } });
+    }
+    assert.equal(route, '/api/agent/turn/pinned');
+    assert.equal(options.pairBinding, 'native-test-pair');
+    calls.push(options.body);
+    if (result === 'unsupported') return Response.json({ error: 'openai_org_unsupported', message: 'OpenAI API chat accepts text and voice.' }, { status: 409 });
+    const replay = result === 'allowance'
+      ? [{ type: 'error', code: 'openai_org_allowance', requestedModel: state.model, message: 'Token allowance reached.' }]
+      : [{ type: 'thread', threadId }, { type: 'turn', turnId },
+        { type: 'model', model: returnedModel, requestedModel: state.model, effort: state.effortLive, billing: result === 'wrong-billing' ? undefined : 'api' },
+        { type: 'text', delta: 'An API reply.' },
+        ...(result === 'unconfirmed' ? [{ type: 'error', code: 'openai_org_usage_unconfirmed', requestedModel: state.model,
+          message: 'Hydra could not confirm the usage update.' }] : []),
+        { type: 'done', openAIOrgUsage: { requestedModel: state.model, actualModel: returnedModel, status: 'completed' } }];
+    return new Response(replay.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } });
+  } };
+  const watch = createSettingsWatch({ api });
+  Object.assign(f.st, { agentSettings: watch, hydraKey: 'fixture', hydraHttp: api,
+    notePairing: () => 'native-test-pair', menu: f.trayMenu, loggingIn: null,
+    PROVIDER_LABELS: { ...labels, [OPENAI_ORG_PROVIDER]: 'OpenAI API' },
+    localSync: { threadId: null, rememberThread(id) { this.threadId = id; }, record: () => assert.fail('duplicate local save') },
+  });
+  assert.equal(await watch.refresh({ fresh: true }), true);
+  await f.enqueue('Synthetic typed question');
+  await f.onMenu('effort_default:high');
+  assert.deepEqual(writes, [{ effortLive: 'high' }]);
+  assert.equal(watch.current.effortLive, 'high');
+  assert.deepEqual(brainFor(watch.current, 'routine'), { model: 'claude-opus-5-5', thinking: 'medium' });
+  const take = 'org-native-voice';
+  f.onVoice({ type: 'voice_take_started', take });
+  f.onVoice({ type: 'voice_state', state: 'listening', mode: 'hold', take });
+  f.onVoice({ type: 'voice_state', state: 'processing', mode: 'hold', take });
+  f.onVoice({ type: 'voice', text: 'Synthetic spoken question', take });
+  f.onVoice({ type: 'voice', text: 'Synthetic spoken question', take });
+  f.onVoice({ type: 'voice_state', state: 'idle', take });
+  await f.st.running;
+  assert.deepEqual(calls.map(({ openAIOrgRequestId, ...body }) => body), [
+    { input: { text: 'Synthetic typed question' }, surface: 'desktop', expectedModel: { model: 'gpt-5.4', effort: 'xhigh' } },
+    { input: { audioTranscript: 'Synthetic spoken question' }, surface: 'desktop', threadId, expectedModel: { model: 'gpt-5.4', effort: 'high' } },
+  ]);
+  assert.equal(new Set(calls.map(({ openAIOrgRequestId }) => openAIOrgRequestId)).size, 2);
+  assert.ok(calls.every(({ openAIOrgRequestId }) => /^[0-9a-f-]{36}$/.test(openAIOrgRequestId)));
+  assert.ok(f.sent.some((packet) => packet.type === 'menu' && packet.items.some((item) => item.label === 'GPT-5.4 · OpenAI API')));
+  for (const refusal of ['allowance', 'unsupported', 'wrong-billing', 'unconfirmed']) {
+    result = refusal;
+    await f.enqueue('Synthetic refused question');
+  }
+  delete state.openAIOrg;
+  await f.enqueue('Synthetic unattested question');
+  assert.equal(calls.length, 6, 'a missing settings attestation cannot produce a model turn');
+  assert.equal(f.runs.length, 0);
+  assert.deepEqual(eventsOf(f.ui, 'text').map(({ text }) => text), ['An API reply.', 'An API reply.']);
+  assert.deepEqual(eventsOf(f.ui, 'error').map(({ message }) => message), [
+    'Token allowance reached.', 'OpenAI API chat accepts text and voice.',
+    'Hydra could not verify the OpenAI API reply. Check the conversation before sending again.',
+    'Hydra could not confirm the usage update.',
+  ]);
+  assert.match(f.sent.findLast(({ msg }) => msg?.kind === 'say')?.msg.text, /could not check your selected model/);
+  watch.stop();
+});
 
 test('native model picker uses Qwen for Ask, captured voice and the voice Context report', async () => {
   const f = localWakeFixture();
