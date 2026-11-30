@@ -44,7 +44,7 @@ export function scrMsg({ gen = 0, flags = 3, frame = 1, x = 0, y = 0, w = 10, h 
 /** The remote helper: records every command; answers `next` with one frame when auto is on, `hit` from hits, and
  *  `focus` (a live read) with the last focus event emitted plus `buttons`. windows: a first window list, sent as the
  *  real helper does (main.swift start(): pill, windows gen 1, then displays and ready). */
-export function fakeHelper({ auto = true, displays = [{ id: 1, name: 'Built-in', x: 0, y: 0, w: 1000, h: 800, main: true }], windows } = {}) {
+export function fakeHelper({ auto = true, displays = [{ id: 1, name: 'Built-in', x: 0, y: 0, w: 1000, h: 800, main: true }], windows, motion } = {}) {
   let ev = () => {}, scr = () => {}, exit = () => {}, frame = 0, gen = 0, display = 1;
   const proofs = new Map();
   const identityOf = (target) => target.identity === null ? null : JSON.stringify(target.identity ?? [target.app, target.role, target.label, target.defaultButton]);
@@ -60,7 +60,7 @@ export function fakeHelper({ auto = true, displays = [{ id: 1, name: 'Built-in',
     focus: { role: 'AXTextArea', label: '', secure: false, secureInput: false }, buttons: undefined,
     send(o) {
       h.cmds.push(o);
-      if (o.cmd === 'start') queueMicrotask(() => { ev({ ev: 'pill', at: 1 }); if (windows) ev({ ev: 'windows', gen: 1, list: windows }); ev({ ev: 'displays', list: displays }); ev({ ev: 'ready', display: 1, w: 1000, h: 800, gen: 0 }); });
+      if (o.cmd === 'start') queueMicrotask(() => { ev({ ev: 'pill', at: 1 }); if (windows) ev({ ev: 'windows', gen: 1, list: windows }); ev({ ev: 'displays', list: displays }); ev({ ev: 'ready', display: 1, w: 1000, h: 800, gen: 0, motion }); });
       if (o.cmd === 'focus') queueMicrotask(() => read(o, { ...h.focus, ...(h.buttons ? { buttons: h.buttons } : {}) }));
       if (o.cmd === 'next' && h.auto) queueMicrotask(() => h.frame());
       if (o.cmd === 'hit') queueMicrotask(() => read(o, hit()));

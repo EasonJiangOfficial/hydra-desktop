@@ -11,9 +11,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { fakeApi, fakeClock, fakeHelper, fakePeer, flush, SESSION } from './fakeremote.mjs';
 
-function rig({ enabled = true, perms = { screen: true, ax: true }, busy = false, auto = true, displays, pairing } = {}) {
+function rig({ enabled = true, perms = { screen: true, ax: true }, busy = false, auto = true, displays, pairing, motion } = {}) {
   const clock = fakeClock(), api = fakeApi(), peer = fakePeer(), st = { enabled, perms, busy, stops: 0, probes: 0, helpers: 0 }, logs = [];
-  let helper = fakeHelper({ auto, ...(displays ? { displays } : {}) });
+  let helper = fakeHelper({ auto, ...(displays ? { displays } : {}), motion });
   const gate = createViewGate({ clock, onStop: () => { st.stops += 1; } });
   const view = createRemoteView({
     api, clock, gate, pairing, home: '/Users/test', macName: 'Mac mini',
@@ -163,6 +163,39 @@ const contract = (peer) => { for (const m of peer.sent) assert.ok(macMessageSche
   assert.ok(qs.includes(0.4), `80 ms round trips for 2 s step up (${qs})`);
   assert.equal(qs.filter((q, i) => i && q !== qs[i - 1]).length <= 2, true, 'one step per 2 s, not a jump');
   contract(r.peer);
+  r.view.stop();
+}
+
+// ---- negotiated motion pacing and credit limits ----
+{
+  const r = rig({ motion: { fps: 60, credits: 4 } });
+  await r.live();
+  const h = r.helper;
+  assert.equal(h.count('next'), 2, 'new helper still starts with two credits');
+  for (let i = 0; i < 13; i++) {
+    await r.ackNext(17);
+    assert.ok(h.count('next') - r.acked <= 4, 'paced burst stays within four credits');
+  }
+  assert.equal(h.last('next').fps, 60, 'sustained fast draw acknowledgements request 60 fps');
+  assert.ok(h.count('next') - r.acked > 2, 'healthy throughput can borrow extra pull credits');
+
+  const asked = h.count('next');
+  r.peer.phone({ t: 'ack', f: 999_999, ms: 0 });
+  await flush();
+  assert.equal(h.count('next'), asked, 'an unknown frame cannot release extra credits');
+
+  await r.clock.advance(160);
+  await r.ackAll();
+  assert.equal(h.last('next').fps, 30, 'a delayed phone returns to 30 fps');
+  assert.equal(h.count('next') - r.acked, 2, 'a delayed phone gets two credits again');
+  r.peer.phone({ t: 'pause' }); await flush();
+  r.peer.buffered = 300_000;
+  r.peer.phone({ t: 'resume' }); await flush();
+  const beforeDrain = h.count('next');
+  r.peer.buffered = 0;
+  await r.clock.advance(60);
+  assert.equal(h.count('next') - beforeDrain, 2);
+  assert.equal(h.cmds.filter((m) => m.cmd === 'next').at(-2).key, true, 'resume keeps its key request through a buffer hold');
   r.view.stop();
 }
 

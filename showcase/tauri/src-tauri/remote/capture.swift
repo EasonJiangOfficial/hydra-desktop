@@ -61,7 +61,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
             size = Capture.frameSize(d, maxLong: maxLong)
             let cfg = SCStreamConfiguration()
             cfg.width = Int(size.width); cfg.height = Int(size.height)
-            cfg.minimumFrameInterval = CMTime(value: 1, timescale: Pace.framesPerSecond)
+            cfg.minimumFrameInterval = CMTime(value: 1, timescale: Pace.maximumFPS)
             cfg.showsCursor = true
             cfg.pixelFormat = kCVPixelFormatType_32BGRA
             cfg.queueDepth = 3

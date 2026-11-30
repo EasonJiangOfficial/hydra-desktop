@@ -1,17 +1,19 @@
 // The phone's live view of this Mac (RV plan D2, section 5 and 7): the /api/agent/remote/mac poll (only while Phone
 // View is on and Screen Recording and Accessibility are granted), one WebRTC peer per session, the pull chain (the
-// phone's ack asks the helper for the next frame: 2 in flight at most), quality steps, shields, the input rules
+// phone's ack grants the helper another frame within a bounded window), quality steps, shields, the input rules
 // (remotepolicy.mjs), money asks, agent captions, take over and hand back (viewgate.mjs), auto ends and beats.
 // The helper (src-tauri/remote, roamies-remote) holds the pixels and the hands; frames never touch Hydra's servers.
 // Never logged or posted: typed text, pixels. The peer, the helper, the clock and Hydra's API are parameters.
 import { spawn, execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { phoneMessageSchema, macSessionSchema, ASK_MS, BEAT_S, ICE_WAIT_MS, SWEEP_S } from './remoteschema.mjs';
+import { phoneMessageSchema, macSessionSchema, ASK_MS, BEAT_S, ICE_WAIT_MS, SCR_FLAGS, SCR_HEADER, SWEEP_S } from './remoteschema.mjs';
 import { checkInput, movesCursor, shieldsFor, cardTail, editTail, focusHidden, keyChar, payCtx } from './remotepolicy.mjs';
 
 const POLL = '/api/agent/remote/mac';
 const STEPS = [[0.6, 1], [0.4, 0.75], [0.3, 0.5]]; // [quality, scale]
 const WINDOW = 2, SEND_MAX = 256 * 1024, MAX_LONG = 1920;
+const NORMAL_FPS = 30, FAST_FPS = 60, FAST_CREDITS = 4;
+const FAST_ACK_MS = 58, DOWN_ACK_MS = 78, SLOW_ACK_MS = 105, FAST_STABLE_MS = 130, MOTION_GAP_MS = 110;
 const BEAT_MS = BEAT_S * 1_000, LEASE_MS = SWEEP_S * 1_000, LINGER_MS = 500, HIDDEN_MS = 60_000, LOST_MS = 15_000;
 // A frame the phone never acknowledged (it dropped it: its hello or geom came after the frame on another stream).
 const FRAME_LOST_MS = 2_000;
@@ -210,6 +212,7 @@ export function createRemoteView({
       id: sess.id, pairBinding, helper, peer: null, cancel: new AbortController(), live: false, answered: false, ended: false, open: false, phoneHello: false, ready: false,
       display: null, displays: [], frame: { w: 0, h: 0 }, gen: 0, displayRevision: 0, switchingDisplay: null, locked: false,
       step: 0, asked: 0, inflight: new Map(), lost: new Map(), ewma: null, lowSince: null, paused: false, resuming: null, holdTimer: null,
+      maxCredits: WINDOW, creditLimit: WINDOW, motionFps: NORMAL_FPS, motionSince: null, motionAt: null, frameBytes: 0, screenKey: false,
       winGen: 0, winList: [], ids: [], shieldsCur: [], exclude: [], frontSecret: false, secretSeen: false, focusSent: null, dragFrom: null, dragged: false, linger: [], lingerTimer: null, shieldsDisplay: [], focus: {}, tail: '', moved: false, tails: new Map(),
       sent: new Map(), busySent: null, beatOk: false, beating: false, warned: false,
       asks: new Map(), hits: new Map(), hitSeq: 0, queue: Promise.resolve(), lastPoint: null, control: false, taking: false,
@@ -303,9 +306,9 @@ export function createRemoteView({
       // (onAck), so a slow link stretches the wait instead of asking a whole key frame almost every frame.
       let lost = false;
       const lostMs = Math.min(10_000, Math.max(FRAME_LOST_MS, 3 * (me.ewma ?? 0)));
-      for (const [id, at] of me.inflight) if (now - at > lostMs) { me.inflight.delete(id); me.lost.set(id, at); lost = true; }
+      for (const [id, frame] of me.inflight) if (now - frame.at > lostMs) { me.inflight.delete(id); me.lost.set(id, frame); lost = true; }
       while (me.lost.size > 64) me.lost.delete(me.lost.keys().next().value);
-      if (lost) pump(me, true);
+      if (lost) { resetFramePace(me); pump(me, true); }
       // The phone's busy follows what the input rule uses (a Mac tool's 3 s after, a turn with no Mac tool yet).
       if (busy !== me.busySent) agentMsg(me, { t: 'agent', busy, paused: gate.owner(), ...(me.control ? { control: true } : {}) });
       // A task the owner watched has just ended: the idle clock starts again from here, not from his last touch.
@@ -375,32 +378,65 @@ export function createRemoteView({
   // ---------- the pull chain ----------
   function pump(me, key = false) {
     if (!me.live || !leaseActive(me) || !displayReady(me)) return;
+    me.screenKey ||= key;
     clock.clearTimeout(me.holdTimer); me.holdTimer = null;
-    while (me.asked + me.inflight.size < WINDOW) {
-      if ((me.peer.bufferedAmount?.() ?? 0) > SEND_MAX) { me.holdTimer = later(me, () => pump(me), 50); return; }
+    while (me.asked + me.inflight.size < me.creditLimit) {
+      if ((me.peer.bufferedAmount?.() ?? 0) > SEND_MAX) { me.holdTimer = clock.setTimeout(() => pump(me), 50); return; }
       const [q, scale] = STEPS[me.step];
       me.asked += 1;
-      me.helper.send({ cmd: 'next', q, scale, ...(key ? { key: true } : {}) });
-      key = false;
+      me.helper.send({ cmd: 'next', q, scale, ...(me.maxCredits > WINDOW ? { fps: me.motionFps } : {}), ...(me.screenKey ? { key: true } : {}) });
+      me.screenKey = false;
     }
   }
   function onScr(me, b) {
-    if (!me.live || !leaseActive(me) || !displayReady(me) || b.length < 16 || b[1] !== me.gen) return;
+    if (!me.live || !leaseActive(me) || !displayReady(me) || b.length < SCR_HEADER || b[1] !== me.gen) return;
     me.peer.sendScr(b);
     me.stats.bytes += b.length;
+    me.frameBytes += b.length;
     const flags = b.readUInt16BE(2);
-    if ((flags & 3) === 3) { // last chunk of the last patch: a whole frame
+    if ((flags & (SCR_FLAGS.lastChunk | SCR_FLAGS.lastPatch)) === (SCR_FLAGS.lastChunk | SCR_FLAGS.lastPatch)) {
       me.asked = Math.max(0, me.asked - 1);
-      me.inflight.set(b.readUInt32BE(4), clock.now());
+      me.inflight.set(b.readUInt32BE(4), { at: clock.now(), mono: monotonic(), bytes: me.frameBytes, refine: !!(flags & SCR_FLAGS.refine) });
+      me.frameBytes = 0;
       me.stats.frames += 1;
     }
   }
+  function resetFramePace(me) {
+    me.motionFps = NORMAL_FPS;
+    me.creditLimit = WINDOW;
+    me.motionSince = me.motionAt = null;
+  }
+  function updateFramePace(me, sent) {
+    if (me.maxCredits === WINDOW || !displayReady(me)) return;
+    const ackMs = monotonic() - sent.mono;
+    const buffered = me.peer.bufferedAmount?.() ?? 0;
+    // Budget against the most recent complete JPEG, including every patch. Never revoke issued credits.
+    const budget = Math.max(WINDOW, Math.min(me.maxCredits, Math.floor(SEND_MAX / sent.bytes)));
+    if (ackMs > SLOW_ACK_MS || buffered >= SEND_MAX / 2 || (me.motionAt != null && sent.mono - me.motionAt > MOTION_GAP_MS)) {
+      resetFramePace(me);
+    }
+    if (sent.refine) return;
+    me.motionAt = sent.mono;
+    if (ackMs <= FAST_ACK_MS && buffered < SEND_MAX / 4 && budget >= 3) {
+      me.motionSince ??= sent.mono;
+      if (sent.mono - me.motionSince >= FAST_STABLE_MS) me.motionFps = FAST_FPS;
+    } else {
+      me.motionSince = null;
+    }
+    if (ackMs > DOWN_ACK_MS || budget < 3) me.motionFps = NORMAL_FPS;
+    // Leave room for one frame to be built while previous frames travel and decode. Slow or backlogged links
+    // keep the original two-frame limit so they can catch up without preserving extra stale screen updates.
+    const needed = Math.ceil((ackMs + 14) * me.motionFps / 1000);
+    me.creditLimit = ackMs > SLOW_ACK_MS || buffered >= SEND_MAX / 2 ? WINDOW : Math.max(WINDOW, Math.min(budget, needed));
+  }
   function onAck(me, f) {
-    const sent = me.inflight.get(f) ?? me.lost.get(f);
+    const current = me.inflight.get(f);
+    const sent = current ?? me.lost.get(f);
+    if (sent == null) return;
     for (const id of [...me.inflight.keys()]) if (id <= f) me.inflight.delete(id);
     for (const id of [...me.lost.keys()]) if (id <= f) me.lost.delete(id);
     if (sent != null) {
-      const now = clock.now(), rtt = now - sent;
+      const now = clock.now(), rtt = now - sent.at;
       me.ewma = me.ewma == null ? rtt : me.ewma * 0.7 + rtt * 0.3;
       const down = me.ewma > 500 ? 2 : me.ewma > 250 ? 1 : 0;
       if (down > me.step) { me.step = down; me.lowSince = null; }
@@ -409,6 +445,7 @@ export function createRemoteView({
         else if (now - me.lowSince >= 2_000 && me.step > 0) { me.step -= 1; me.lowSince = now; }
       } else me.lowSince = null;
     }
+    if (current) updateFramePace(me, current);
     pump(me);
   }
 
@@ -426,6 +463,7 @@ export function createRemoteView({
       }
       case 'ready':
         if (me.ready || !validGeometry(me, e, me.gen)) return end(me, 'error', { by: 'display' });
+        if (e.motion?.fps === FAST_FPS && e.motion.credits === FAST_CREDITS) me.maxCredits = FAST_CREDITS;
         me.display = e.display; me.frame = { w: e.w, h: e.h }; me.gen = e.gen ?? 0; me.ready = true;
         shields(me, me.winList); // before any `next`: the helper reads stdin in order
         tryLive(me); break;
@@ -437,6 +475,8 @@ export function createRemoteView({
         if (e.resume === me.resuming) me.resuming = null;
         me.display = e.display; me.frame = { w: e.w, h: e.h }; me.gen = e.gen;
         me.inflight.clear(); me.lost.clear(); me.asked = 0;
+        me.frameBytes = 0;
+        resetFramePace(me);
         me.dragFrom = null; me.lastPoint = null; me.dragged = false; me.windowDrag = false; me.pressRequest = null;
         if (me.live) ctl(me, { t: 'geom', gen: me.gen, display: e.display, w: px(e.w), h: px(e.h) });
         shields(me, me.winList);
@@ -681,6 +721,7 @@ export function createRemoteView({
       case 'pause':
         if (me.paused) break;
         me.paused = true; me.resuming = null; me.displayRevision += 1; me.asks.clear(); me.helper.send({ cmd: 'pause' });
+        clock.clearTimeout(me.holdTimer); me.holdTimer = null;
         me.dragFrom = null; me.lastPoint = null; me.dragged = false; me.windowDrag = false; me.pressRequest = null;
         me.hiddenTimer = later(me, () => end(me, 'hidden'), HIDDEN_MS);
         break;
@@ -944,6 +985,7 @@ export function createRemoteView({
     me.ended = true;
     me.cancel.abort();
     clock.clearTimeout(me.leaseTimer);
+    clock.clearTimeout(me.holdTimer);
     clock.clearTimeout(me.lingerTimer);
     me.lingerTimer = null;
     me.linger = [];

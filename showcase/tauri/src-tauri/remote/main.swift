@@ -45,8 +45,9 @@ final class Remote {
     var frame: CGImage?
     private var frameDisplayedAt: UInt64 = 0
     var dirty: [CGRect] = [], wholeDirty = false, needKey = true, blacked = false
-    // What the sidecar asked for: credits frames (at most 2, its acknowledge window), at this quality and scale.
+    // The sidecar's bounded frame credits and its latest request settings.
     var pending: (q: Double, scale: Double, key: Bool)?, credits = 0
+    var frameGap = Pace.gap
     var lastSent = -1.0, lastChange = 0.0, lastQ = 0.6, refine = Refine()
     // A display switch is under way: no frame is kept or encoded until the new stream's geometry and shields are in.
     var switching = false, displaysItem: DispatchWorkItem?
@@ -125,7 +126,8 @@ final class Remote {
         case "lease":
             if let until = m["until"] as? Double { setLease(until) }
         case "next":
-            credits = min(2, credits + 1)
+            credits = min(Pace.maximumCredits, credits + 1)
+            frameGap = Pace.frameGap(m["fps"] as? Int)
             pending = ((m["q"] as? Double) ?? 0.6, (m["scale"] as? Double) ?? 1, (pending?.key ?? false) || ((m["key"] as? Bool) ?? false))
             pump()
         case "shields":
@@ -284,7 +286,7 @@ final class Remote {
         captureRevision += 1; captureCheck = nil; startingCapture = false
         switching = true
         cap.stop()
-        credits = 0; pending = nil
+        credits = 0; pending = nil; frameGap = Pace.gap
         frame = nil; dirty = []; wholeDirty = false; refine = Refine()
     }
 
@@ -299,6 +301,7 @@ final class Remote {
             if !first { geomGen &+= 1 }
             Out.event(["ev": "displays", "list": displays()])
             var geometry: [String: Any] = ["ev": first ? "ready" : "geom", "gen": Int(geomGen), "display": Int(id), "w": size.width, "h": size.height]
+            if first { geometry["motion"] = ["fps": Int(Pace.maximumFPS), "credits": Pace.maximumCredits] }
             if let resumeID { geometry["resume"] = resumeID; self.resumeID = nil }
             Out.event(geometry)
             pollWindows(force: true)
@@ -393,7 +396,7 @@ final class Remote {
         guard leaseActive(), captureReady(), !encoding, credits > 0, let p = pending, let img = frame else { return }
         let now = clock()
         let decide = { [self] in Pace.next(now: now, lastSent: lastSent, lastChange: lastChange, windowsGen: windowsGen, shieldsGen: shieldsGen, windowsAt: windowsAt,
-                                           wantKey: p.key || needKey, dirty: wholeDirty || !dirty.isEmpty, lastQ: lastQ, refined: !refine.pending) }
+                                           wantKey: p.key || needKey, dirty: wholeDirty || !dirty.isEmpty, lastQ: lastQ, refined: !refine.pending, gap: frameGap) }
         let act = decide()
         // Pixels are about to go: read the window list now, after this frame was captured. A vault window that opened
         // (or a tab that switched to one) since the last 100 ms poll then holds the pixels until it has its shield.
@@ -443,7 +446,7 @@ final class Remote {
                     if !all { me.finishWindowMove(displayed: displayed) }
                 }
                 // Nothing encoded: the credit goes back (the sidecar still waits for this frame) and the next try is whole.
-                if current && (!allowed || msgs == nil) { me.credits = min(2, me.credits + 1); me.pending = me.pending ?? (p.q, p.scale, true); me.wholeDirty = true; me.needKey = true }
+                if current && (!allowed || msgs == nil) { me.credits = min(Pace.maximumCredits, me.credits + 1); me.pending = me.pending ?? (p.q, p.scale, true); me.wholeDirty = true; me.needKey = true }
                 me.encoding = false; me.pump()
             }
         }
@@ -738,16 +741,24 @@ enum SelfTest {
             remote.frame = marker; remote.needKey = false
             remote.handle(#"{"cmd":"shields","gen":4,"rects":[[100,50,120,80]]}"#)
             check(remote.frame == nil && remote.needKey, "adding a shield requests a key frame even without screen damage")
+            for _ in 0..<6 { remote.handle(#"{"cmd":"next","fps":60}"#) }
+            check(remote.credits == 4 && remote.frameGap == 1.0 / 60, "the helper honors 60 fps and caps the credit window at four")
+            remote.handle(#"{"cmd":"next"}"#)
+            check(remote.frameGap == 1.0 / 30, "an older sender's request preserves 30 fps pacing")
             remote.leaseWatchdog?.invalidate()
         }
         // Pacing.
-        func pace(_ now: Double, lastSent: Double = 0, lastChange: Double = 0, wg: Int = 1, sg: Int = 1, wAt: Double = 0, key: Bool = false, dirty: Bool = false, q: Double = 0.6, refined: Bool = false) -> Pace.Act {
-            Pace.next(now: now, lastSent: lastSent, lastChange: lastChange, windowsGen: wg, shieldsGen: sg, windowsAt: wAt, wantKey: key, dirty: dirty, lastQ: q, refined: refined)
+        func pace(_ now: Double, lastSent: Double = 0, lastChange: Double = 0, wg: Int = 1, sg: Int = 1, wAt: Double = 0, key: Bool = false, dirty: Bool = false, q: Double = 0.6, refined: Bool = false, gap: Double = Pace.gap) -> Pace.Act {
+            Pace.next(now: now, lastSent: lastSent, lastChange: lastChange, windowsGen: wg, shieldsGen: sg, windowsAt: wAt, wantKey: key, dirty: dirty, lastQ: q, refined: refined, gap: gap)
         }
         if case let .wait(s) = pace(10.03, lastSent: 10, dirty: true) {
             check(abs(s - (1.0 / 30 - 0.03)) < 0.0001, "motion waits out a 30 fps interval")
         } else { check(false, "motion waits before the 30 fps interval") }
         check(pace(10.034, lastSent: 10, dirty: true) == .patches, "a changed frame can go after 34 ms")
+        let fastGap = Pace.frameGap(60)
+        check(pace(10.02, lastSent: 10, dirty: true, gap: fastGap) == .patches, "60 fps can send a new dirty frame after 20 ms")
+        check(pace(11, lastSent: 10.9, lastChange: 10, refined: true, gap: fastGap) == .wait(-1), "60 fps stays idle after the settled refine")
+        check(Pace.frameGap(nil) == Pace.gap && Pace.frameGap(120) == Pace.gap, "missing or unsupported rates default to 30 fps")
         if case .wait = pace(10.5, lastSent: 10, wg: 2, sg: 1, wAt: 10, dirty: true) {} else { check(false, "no pixels before shields") }
         check(pace(11.01, lastSent: 10, wg: 2, sg: 1, wAt: 10, dirty: true) == .black, "black after 1 s with no shields")
         check(pace(11, lastSent: 10, key: true) == .key, "a key frame when asked")
