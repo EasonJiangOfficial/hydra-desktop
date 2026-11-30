@@ -380,7 +380,7 @@ export async function main(argv, { env = process.env, out = (s) => console.log(s
     let lastWrite = 0;
     const relay = createRelay({
       api, log: logLine, stateFile: p.stopped,
-      modelRoute: true, vpsQwenAvailable: vpsQwen?.available, ...(findClaude && { qwenOnly: () => !findClaude() }),
+      modelRoute: true, vpsQwenAvailable: vpsQwen?.available, qwenPreload: vpsQwen?.preload ? vpsQwen : undefined, ...(findClaude && { qwenOnly: () => !findClaude() }),
       runTurn: async (turn, h) => {
         // This pinned text route uses only localhost; it needs neither the tool catalog nor Claude's runner.
         if (turn.modelRoute?.model === VPS_QWEN_MODEL || turn.model === VPS_QWEN_MODEL || (findClaude && !findClaude())) return turnRun(turn, h);

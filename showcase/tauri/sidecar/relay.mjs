@@ -32,6 +32,7 @@
 // Offline or refused between turns: it backs off (1 s up to a minute), never a busy loop.
 import { DANGER, delay, waitApproval } from './hydramcp.mjs';
 import { agentEvents } from './agentstream.mjs';
+import { VPS_QWEN_MODEL } from './vps-model.mjs';
 import { retryGate } from './voiceturn.mjs';
 import { explain, responseFailureFields } from './errors.mjs';
 import { explicitModelRoute } from './agentsettings.mjs';
@@ -420,7 +421,7 @@ function readFailed(file) {
   } catch { return []; }
 }
 
-export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitSecs = 25, heartbeatMs = 20_000, flushMs = 150, backoff = BACKOFF, retry = RETRY, minPollMs = 1000, slots = SLOTS, onAuth = () => {}, onReconnect = () => {}, waitFor = (id, signal) => waitApproval(api, id, { signal }), liveCapMs = 280_000, capWindowMs = 40_000, capBeatMs = 5000, inputBeatMs = 5000, failedMs = FAILED_MS, now = Date.now, stateFile = null, modelRoute = false, vpsQwenAvailable, qwenOnly }) {
+export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitSecs = 25, heartbeatMs = 20_000, flushMs = 150, backoff = BACKOFF, retry = RETRY, minPollMs = 1000, slots = SLOTS, onAuth = () => {}, onReconnect = () => {}, waitFor = (id, signal) => waitApproval(api, id, { signal }), liveCapMs = 280_000, capWindowMs = 40_000, capBeatMs = 5000, inputBeatMs = 5000, failedMs = FAILED_MS, now = Date.now, stateFile = null, modelRoute = false, vpsQwenAvailable, qwenOnly, qwenPreload }) {
   let ctrl = null, loopP = null;
   const current = new Map(); // slot -> turn id
   // turn id -> when this Mac stopped it (unreachable or a bad event); kept in stateFile across restarts.
@@ -442,6 +443,7 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
   async function loop(signal, slot) {
     let fails = 0;
     let disconnected = false;
+    let preloadBinding;
     const connected = () => {
       fails = 0;
       onAuth(true);
@@ -454,10 +456,15 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
         const pairBinding = await api.pairBinding?.();
         const vpsQwen = await vpsQwenAvailable?.();
         if (signal.aborted) break;
-        const r = await api.req(`/api/agent/relay/next?wait=${waitSecs}&slot=${slot}`, {
+        const canPreload = slot === 'live' && vpsQwen === true && !!qwenPreload?.preload;
+        if (slot === 'live' && (!canPreload || preloadBinding !== pairBinding)) qwenPreload?.cancelPreload();
+        const preloadId = canPreload && qwenPreload.preloadId();
+        const warmQuery = preloadId ? `&qwenPreload=${encodeURIComponent(preloadId)}` : '';
+        const r = await api.req(`/api/agent/relay/next?wait=${waitSecs}&slot=${slot}${warmQuery}`, {
           signal, timeout: (waitSecs + 15) * 1000, relayFiles: true, modelRoute,
           ...(vpsQwen === true && { vpsQwen }),
           ...(qwenOnly?.() && { vpsQwenOnly: true }),
+          ...(qwenPreload?.preload && vpsQwen === true && { qwenPreload: true }),
           ...(pairBinding !== undefined && { pairBinding }),
         });
         if (signal.aborted) break;
@@ -475,9 +482,21 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
         const j = await r.json().catch(() => null);
         if (signal.aborted) break;
         connected();
-        if (j?.turn?.id) await serve(j.turn, signal, slot, pairBinding);
+        if (j?.turn?.id) {
+          if (j.turn.modelRoute?.model !== VPS_QWEN_MODEL) qwenPreload?.cancelPreload();
+          await serve(j.turn, signal, slot, pairBinding);
+        } else if (canPreload && j && Object.hasOwn(j, 'qwenPreload')) {
+          const offer = j.qwenPreload;
+          if (offer === null) qwenPreload.cancelPreload();
+          if (!current.size && typeof offer?.id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(offer.id) &&
+              typeof offer.expiresAt === 'string') {
+            preloadBinding = pairBinding;
+            qwenPreload.preload(offer, signal);
+          }
+        }
       } catch (e) {
         if (signal.aborted) break;
+        if (slot === 'live') qwenPreload?.cancelPreload();
         if (e?.code === 'unpaired') { log('relay', { stopped: 'unpaired', slot }); break; }
         disconnected = true;
         const wait = e?.wait ?? backoff[Math.min(fails++, backoff.length - 1)];

@@ -11,6 +11,7 @@ import { test } from 'node:test';
 import { brainFor, cleanSettings, createSettingsWatch, explicitModelRoute, readRoutineSettings } from '../agentsettings.mjs';
 import { brainPaths, createBrainTurn, writeKey } from '../brain-server.mjs';
 import { hydraApi } from '../hydramcp.mjs';
+import { createRelay } from '../relay.mjs';
 import { CAPABILITIES_HEADER } from '../relayschema.mjs';
 import { appendVpsChat, streamVpsChat } from '../vps-chat.mjs';
 import { VPS_QWEN_EFFORT, VPS_QWEN_MODEL, VPS_QWEN_PROVIDER } from '../vps-model.mjs';
@@ -353,4 +354,230 @@ test('Stop releases a warm Qwen stream before the relay can take another turn', 
     emit: (event) => { if (event.type === 'text') controller.abort(); },
   }), { code: 'vps_qwen_stopped' });
   assert.deepEqual(requests, ['15s', 0]);
+});
+
+function selectionFixture({ now = Date.now, headroom = 7 * 1024 * 1024, limit = 4608 * 1024, enabled = true } = {}) {
+  const offer = { id: randomUUID(), expiresAt: new Date(now() + 15_000).toISOString() };
+  const requests = [];
+  let loaded;
+  const gate = new Promise((resolve) => { loaded = resolve; });
+  let began;
+  const started = new Promise((resolve) => { began = resolve; });
+  const worker = createVpsQwen({
+    allowWarmReuse: enabled, now, headroomKiB: async () => headroom, limitKiB: async () => limit,
+    fetchImpl: async (url, options) => {
+      if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+      const body = JSON.parse(options.body);
+      requests.push({ url, body, signal: options.signal });
+      if (!body.messages) return json({ done: true, done_reason: 'unload' });
+      if (body.messages.length) return new Response(JSON.stringify(chunk('Ready', true)) + '\n');
+      began();
+      return new Promise((resolve, reject) => {
+        options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
+        void gate.then(resolve);
+      });
+    },
+  });
+  const finishLoad = (ok = true) => loaded(ok ? json({ done: true, done_reason: 'load' }) : new Response(null, { status: 503 }));
+  return { worker, offer, requests, started, finishLoad };
+}
+
+test('one fresh selection loads before any prompt; first foreground takes over the same in-flight load', async () => {
+  const base = 1_700_000_000_000;
+  let clock = base;
+  const { worker, offer, requests, finishLoad } = selectionFixture({ now: () => clock });
+  const emitted = [];
+  worker.preload?.(offer);
+  worker.preload?.(offer);
+  await delay(0);
+  assert.equal(requests.length, 1, "the idle selection starts one Ollama load");
+  assert.deepEqual(requests[0].body.messages, []);
+  assert.equal(requests[0].url, LOOPBACK + '/api/chat');
+  assert.equal(requests[0].body.stream, false);
+  assert.deepEqual(emitted, []);
+
+  // The real turn begins just before the pickup lease ends, then the same load
+  // completes after expiry without a second Ollama request in flight.
+  clock = base + 14_999;
+  const run = worker.run(chat, { emit: (event) => emitted.push(event) });
+  await delay(0);
+  assert.equal(requests.length, 1);
+  clock = base + 15_001;
+  finishLoad();
+  await run;
+
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1].body.options, requests[0].body.options);
+  assert.ok(requests[1].body.messages.length);
+  assert.deepEqual(emitted, [receipt, { type: 'text', delta: 'Ready' }]);
+  worker.preload(offer);
+  await delay(0);
+  assert.equal(requests.length, 2);
+});
+
+test('the Qwen picker skips low or unknown memory, unsupported budget, old worker, expiry and unpaired lease', async () => {
+  for (const [opts, skip] of [
+    [{ headroom: 6600 * 1024 }, 'low'],
+    [{ headroom: NaN }, 'unknown memory'],
+    [{ limit: NaN }, 'unknown ceiling'],
+    [{ limit: 5000 * 1024 }, 'higher ceiling'],
+    [{ enabled: false }, 'old or disabled worker'],
+    [{}, 'expired'],
+    [{}, 'unpaired'],
+  ]) {
+    const { worker, offer, requests } = selectionFixture(opts);
+    const lease = new AbortController();
+    if (skip === 'unpaired') lease.abort();
+    if (skip === 'expired') offer.expiresAt = new Date(Date.now() - 1).toISOString();
+    worker.preload?.(offer, lease.signal);
+    await delay(0);
+    assert.equal(requests.length, 0, skip);
+  }
+});
+
+test('deselect cancels an idle load, and only an admitted foreground owns its cancellation', async () => {
+  const first = selectionFixture();
+  first.worker.preload(first.offer);
+  await first.started;
+  first.worker.cancelPreload();
+  assert.equal(first.requests[0].signal.aborted, true);
+  first.finishLoad();
+  await delay(0);
+  assert.equal(first.requests.length, 1);
+
+  const second = selectionFixture();
+  second.worker.preload(second.offer);
+  await second.started;
+  const ctrl = new AbortController();
+  const stopped = second.worker.run(chat, { signal: ctrl.signal, emit: () => assert.fail('stopped before generation') });
+  second.worker.cancelPreload();
+  assert.equal(second.requests[0].signal.aborted, false);
+  ctrl.abort();
+  await assert.rejects(stopped, { code: 'vps_qwen_stopped' });
+  assert.equal(second.requests[0].signal.aborted, true);
+  await second.worker.run(chat, { emit() {} });
+  assert.equal(second.requests.length, 2);
+  assert.ok(second.requests[1].body.messages.length);
+});
+
+test('speculative 503 leaves ordinary foreground and its retry usable', async () => {
+  const { worker, offer, started, requests, finishLoad } = selectionFixture();
+  worker.preload(offer);
+  await started;
+  const run = worker.run(chat, { emit() {} });
+  await delay(0);
+  finishLoad(false);
+  await run;
+  await worker.run(chat, { emit() {} });
+  assert.deepEqual(requests.map((request) => request.body.messages.length === 0), [true, false, false]);
+});
+
+test('the paired live relay loads the selection before a foreground claim and never queues a second load', { timeout: 3000 }, async (t) => {
+  const { worker, offer, started, finishLoad, requests } = selectionFixture();
+  const turn = { ...chat, id: randomUUID(), claimId: randomUUID(), threadId: randomUUID() };
+  let polls = 0;
+  let approved;
+  const foreground = new Promise((resolve) => { approved = resolve; });
+  let emitted;
+  const done = new Promise((resolve) => { emitted = resolve; });
+  const posted = [];
+  const base = await withServer(t, async (req, res) => {
+    assert.equal(req.headers.authorization, `Bearer ${KEY}`);
+    const url = new URL(req.url, 'http://relay.test');
+    res.setHeader('Content-Type', 'application/json');
+    if (url.pathname === '/api/agent/relay/next') {
+      const caps = JSON.parse(req.headers[CAPABILITIES_HEADER]);
+      if (caps.qwenPreload !== 1) { res.writeHead(204); return res.end(); }
+      if (++polls === 1) return res.end(JSON.stringify({ qwenPreload: offer }));
+      if (polls === 2) {
+        assert.equal(url.searchParams.get('qwenPreload'), offer.id);
+        approved();
+        return res.end(JSON.stringify({ turn }));
+      }
+      res.writeHead(204);
+      return res.end();
+    }
+    assert.equal(url.pathname, '/api/agent/relay/events');
+    const body = await readBody(req);
+    assert.equal(body.claimId, turn.claimId);
+    posted.push(...body.events);
+    const terminal = body.events.some((event) => event.type === 'done');
+    res.end(JSON.stringify({ status: terminal ? 'done' : 'claimed' }));
+    if (terminal) emitted();
+  });
+  const relay = createRelay({
+    api: hydraApi({ base, getKey: async () => KEY }), slots: ['live'],
+    modelRoute: true, vpsQwenAvailable: worker.available, qwenPreload: worker,
+    runTurn: (turn, h) => worker.run(turn, h),
+  });
+  t.after(() => relay.stop());
+  relay.start();
+  await started;
+  await foreground;
+  assert.deepEqual(requests.map((request) => request.body.messages.length), [0]);
+  assert.deepEqual(posted, []);
+  finishLoad();
+  await done;
+  assert.equal(requests.length, 2);
+  assert.deepEqual(posted.map((event) => event.type), ['model', 'text', 'done']);
+});
+
+test('selection expiry relinquishes a loaded idle runner; a prompt at the boundary follows normal chat', async () => {
+  let clock = 1_700_000_000_000;
+  const { worker, offer, started, finishLoad, requests } = selectionFixture({ now: () => clock });
+  worker.preload(offer);
+  await started;
+  finishLoad();
+  await delay(0);
+  clock = Date.parse(offer.expiresAt);
+  await worker.run(chat, { emit() {} });
+  assert.deepEqual(requests.map(({ url, body }) => [url, body.messages?.length]), [
+    [LOOPBACK + '/api/chat', 0],
+    [LOOPBACK + '/api/generate', undefined],
+    [LOOPBACK + '/api/chat', 2],
+  ]);
+  assert.equal(requests[1].body.keep_alive, 0);
+});
+
+test('a prompt at the boundary discards an unfinished, expired speculative load', async () => {
+  let clock = 1_700_000_000_000;
+  const { worker, offer, started, requests } = selectionFixture({ now: () => clock });
+  worker.preload(offer);
+  await started;
+  clock = Date.parse(offer.expiresAt);
+  await worker.run(chat, { emit() {} });
+  assert.deepEqual(requests.map((request) => request.body.messages.length), [0, 2]);
+  assert.equal(requests[0].signal.aborted, true);
+});
+
+test('an unrelated live claim cancels speculative Qwen before starting a runner', { timeout: 2000 }, async (t) => {
+  const { worker, offer, requests } = selectionFixture();
+  let opened = 0;
+  let entered;
+  const runner = new Promise((resolve) => { entered = resolve; });
+  const relay = createRelay({
+    slots: ['live'], modelRoute: true, vpsQwenAvailable: worker.available, qwenPreload: worker,
+    api: {
+      pairBinding: async () => 'synthetic-pair',
+      req: async (url, options) => {
+        assert.equal(options.pairBinding, 'synthetic-pair');
+        if (!url.startsWith('/api/agent/relay/next')) return json({ status: 'done' });
+        if (++opened === 1) return json({ qwenPreload: offer });
+        if (opened === 2) {
+          assert.equal(new URL(url, 'http://relay.test').searchParams.get('qwenPreload'), offer.id);
+          return json({ turn: { ...chat, id: randomUUID(), claimId: randomUUID(), modelRoute: cl } });
+        }
+        return new Response(null, { status: 204 });
+      },
+    },
+    runTurn: async (turn, h) => {
+      entered([turn.modelRoute.model, requests[0]?.signal.aborted]);
+      await h.done();
+    },
+  });
+  t.after(() => relay.stop());
+  relay.start();
+  assert.deepEqual(await runner, [cl.model, true]);
+  await relay.stop();
+  assert.equal(requests.length, 1);
 });

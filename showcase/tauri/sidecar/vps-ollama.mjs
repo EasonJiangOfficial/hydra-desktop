@@ -7,6 +7,12 @@ const HEALTH_TIMEOUT_MS = 1_500;
 const HEALTH_CACHE_MS = 5_000;
 const TURN_LIMIT_MS = 260_000;
 const WARM_RESERVE_KIB = 2 * 1024 * 1024;
+// The dedicated systemd inference service caps the runner at 4608 MiB. Admission
+// includes that entire cap plus Hydra's host reserve. A host sample is not a reservation.
+const MAX_INFERENCE_KIB = 4608 * 1024;
+const INFERENCE_MEMORY_LIMIT = '/sys/fs/cgroup/system.slice/hydra-local-inference.service/memory.max';
+const WARM_SELECTION_MS = 15_000;
+const RUNNER_OPTIONS = { num_ctx: 2048, num_thread: 1, num_predict: 384 };
 const WARM_KEEP_ALIVE = '15s';
 const WARM_RELEASE_TIMEOUT_MS = 350;
 const SYSTEM = [
@@ -38,11 +44,19 @@ async function availableMemoryKiB(signal) {
   return Number(/^MemAvailable:\s+(\d+) kB$/m.exec(stats)?.[1]);
 }
 
+async function inferenceLimitKiB(signal) {
+  const raw = await readFile(INFERENCE_MEMORY_LIMIT, { encoding: 'utf8', signal });
+  return Number(raw.trim()) / 1024;
+}
+
 /** The worker has a fixed loopback destination; turn input never supplies a URL, tag, tools, or authorization. */
 export function createVpsQwen({
   fetchImpl = fetch, now = Date.now, turnLimitMs = TURN_LIMIT_MS,
-  allowWarmReuse = false, headroomKiB = availableMemoryKiB,
+  allowWarmReuse = false, headroomKiB = availableMemoryKiB, limitKiB = inferenceLimitKiB,
 } = {}) {
+  let warm = null;
+  let foreground = 0;
+  let lastOffer;
   let health = null, expires = 0, probe = null;
   async function available() {
     if (now() < expires) return health;
@@ -79,6 +93,100 @@ export function createVpsQwen({
     }
   }
 
+  function preloadId() {
+    return warm?.owner ? undefined : warm?.id;
+  }
+
+  function cancelPreload() {
+    if (warm && !warm.owner) warm.cancel();
+  }
+
+  function preload(offer, outer) {
+    if (!allowWarmReuse || foreground || !offer || outer?.aborted) return;
+    const expiresAt = Date.parse(offer.expiresAt);
+    const ttl = Math.min(WARM_SELECTION_MS, expiresAt - now());
+    if (!Number.isFinite(ttl) || ttl <= 0 || offer.id === lastOffer) return;
+    lastOffer = offer.id;
+    if (warm) {
+      cancelPreload();
+      return;
+    }
+    const controller = new AbortController();
+    const job = { id: offer.id, deadline: now() + ttl, controller, owner: false, started: false, loaded: false, releasing: false };
+    const dispose = () => {
+      outer?.removeEventListener('abort', cancel);
+      clearTimeout(expiry);
+      if (warm === job) warm = null;
+    };
+    const cancel = () => {
+      if (controller.signal.aborted || job.owner) return;
+      controller.abort();
+      if (job.loaded) {
+        // A matching turn arriving during teardown waits only for its bounded cleanup request.
+        job.releasing = true;
+        job.done = releaseWarmRunner(AbortSignal.timeout(WARM_RELEASE_TIMEOUT_MS)).finally(dispose);
+      }
+    };
+    job.cancel = cancel;
+    outer?.addEventListener('abort', cancel, { once: true });
+    const expiry = setTimeout(cancel, ttl);
+    expiry.unref?.();
+    job.adopt = () => {
+      job.owner = true;
+      clearTimeout(expiry);
+    };
+    warm = job;
+    job.done = (async () => {
+      const signal = controller.signal;
+      const [headroom, ceiling] = await Promise.all([headroomKiB(signal), limitKiB(signal)]);
+      if (!Number.isFinite(ceiling) || ceiling <= 0 || ceiling > MAX_INFERENCE_KIB ||
+          !Number.isFinite(headroom) || headroom < ceiling + WARM_RESERVE_KIB ||
+          signal.aborted || now() >= expiresAt || job.owner) return;
+      job.started = true;
+      const response = await fetchImpl(`${OLLAMA}/api/chat`, {
+        method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' }, signal,
+        body: JSON.stringify({ model: TAG, messages: [], think: false, stream: false, keep_alive: WARM_KEEP_ALIVE, options: RUNNER_OPTIONS }),
+      });
+      // The pinned Ollama sends this after the runner is ready and before generation begins.
+      if (!response.ok) { void response.body?.cancel().catch(() => {}); return; }
+      const body = await response.json();
+      if (body?.done_reason !== 'load' || signal.aborted) return;
+      if (!job.owner && !await hasWarmReserve(signal) && !job.owner) {
+        job.releasing = true;
+        await releaseWarmRunner(AbortSignal.timeout(WARM_RELEASE_TIMEOUT_MS));
+      } else if (!signal.aborted) {
+        job.loaded = true;
+      }
+    })().catch(() => {
+      // Speculation must not set the health cache or produce turn events.
+    }).finally(() => {
+      if (!job.loaded || job.owner) dispose();
+    });
+    job.dispose = dispose;
+  }
+
+  async function adoptPreload(signal) {
+    const job = warm;
+    if (!job) return;
+    if (!job.started) { cancelPreload(); return; }
+    if (now() >= job.deadline) job.cancel();
+    if (job.controller.signal.aborted && !job.releasing) {
+      // Wait for the aborted HTTP call to unwind before submitting ordinary chat.
+      await job.done;
+      return;
+    }
+    job.adopt();
+    const stop = () => job.controller.abort();
+    signal.addEventListener('abort', stop, { once: true });
+    try {
+      signal.throwIfAborted();
+      await job.done;
+    } finally {
+      signal.removeEventListener('abort', stop);
+      job.dispose();
+    }
+  }
+
   async function answer(messages, emit, signal) {
     const keepAlive = allowWarmReuse && await hasWarmReserve(signal) ? WARM_KEEP_ALIVE : 0;
     signal.throwIfAborted();
@@ -88,7 +196,7 @@ export function createVpsQwen({
         method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' }, signal,
         body: JSON.stringify({
           model: TAG, messages, think: false, stream: true, keep_alive: keepAlive,
-          options: { num_ctx: 2048, num_thread: 1, num_predict: 384 },
+          options: RUNNER_OPTIONS,
         }),
       });
     } catch {
@@ -140,8 +248,10 @@ export function createVpsQwen({
     const limit = AbortSignal.timeout(Math.max(1, Math.min(turnLimitMs, Number.isFinite(deadline) ? deadline - now() - 2_000 : turnLimitMs)));
     const active = signal ? AbortSignal.any([signal, limit]) : limit;
     const messages = [{ role: 'system', content: SYSTEM }, ...historyOf(turn.history), { role: 'user', content: said.trim() }];
+    foreground++;
     try {
       active.throwIfAborted();
+      await adoptPreload(active);
       if (!await available()) throw offline();
       active.throwIfAborted();
       emit({ type: 'model', model: VPS_QWEN_MODEL, effort: VPS_QWEN_EFFORT });
@@ -159,8 +269,10 @@ export function createVpsQwen({
       if (limit.aborted) throw vpsQwenError('vps_qwen_timeout', 'Qwen3.5 4B timed out. Try a shorter request.');
       if (error?.code === 'vps_qwen_offline') { health = false; expires = now() + HEALTH_CACHE_MS; }
       throw error;
+    } finally {
+      foreground--;
     }
   }
 
-  return { available, run };
+  return { available, run, preload: allowWarmReuse ? preload : undefined, preloadId, cancelPreload };
 }
