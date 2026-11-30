@@ -5,7 +5,7 @@ import { VPS_QWEN_EFFORT, VPS_QWEN_MODEL, streamLines, vpsQwenError } from './vp
 const PINNED_TURN = '/api/agent/turn/pinned';
 const APPEND_TURN = '/api/agent/turn/append';
 const UUID = z.uuid();
-const MODEL_ERRORS = new Set(['vps_qwen_offline', 'vps_qwen_timeout', 'vps_qwen_failed', 'vps_qwen_stopped', 'vps_qwen_unsupported']);
+const MODEL_ERRORS = new Set(['vps_qwen_offline', 'vps_qwen_timeout', 'vps_qwen_failed', 'vps_qwen_stopped', 'vps_qwen_unsupported', 'vps_qwen_document_failed']);
 const unavailable = () => vpsQwenError('vps_qwen_offline', 'Hydra could not reach Qwen3.5 4B. Try again when the VPS model is available.');
 const failed = () => vpsQwenError('vps_qwen_failed', 'Qwen3.5 4B could not complete this reply.');
 

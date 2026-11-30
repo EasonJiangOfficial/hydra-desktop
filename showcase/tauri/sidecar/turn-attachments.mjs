@@ -63,7 +63,7 @@ export async function attachedTurnContent(turn, prompt, { documents, images, sig
   const blocks = [{ type: 'text', text: AS_DATA }];
   try {
     for (const [i, file] of result.data.entries()) {
-      blocks.push({ type: 'text', text: `Attachment ${i + 1}: ${JSON.stringify({ name: file.name, label: file.label })}` });
+      blocks.push({ type: 'text', text: `Attachment ${i + 1}: ${JSON.stringify({ id: file.id, name: file.name, label: file.label })}` });
       for (const source of file.parts) {
         if (source.type === 'note') { blocks.push({ type: 'text', text: source.text }); continue; }
         const part = source.type === 'document' && !documents ? source.fallback : source;

@@ -15,7 +15,7 @@ import { brainFor, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDe
 import { oneShot } from '../brain.mjs';
 import { resolveEffort } from '../effort.mjs';
 import { createBrainTurn } from '../brain-server.mjs';
-import { createHydraTools, createWindowSequence, relayLayoutUi, relayMcpHooks, showTool } from '../hydramcp.mjs';
+import { createHydraTools, createWindowSequence, isHydraArtifactTool, relayLayoutUi, relayMcpHooks, showTool } from '../hydramcp.mjs';
 import { createMoviePlayerBridge, relayMoviePlayback } from '../movieplayback.mjs';
 import { ClaudeCodeAgent, connectorTool } from '../claudecode.mjs';
 import { credentialTurn } from '../hardlimits-core.mjs';
@@ -146,7 +146,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
     appendVpsChat, streamVpsChat, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError, vpsNativeInput: null,
     openAIResponseSummary, responseFailureDiagnostic, responseFailureFields,
     brainFor, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
-    relayMoviePlayback, relayLayoutUi, relayMcpHooks, createWindowSequence, pushWindowUi: noop,
+    relayMoviePlayback, relayLayoutUi, relayMcpHooks, createWindowSequence, isHydraArtifactTool, pushWindowUi: noop,
     fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, routineModelPick, routineSettingsUnavailable, routineUnavailable, runRoutineModel,
     OPENAI_CHATGPT_KEY, NotLoggedInError, auth: { getCredentials: async (id) => { assert.equal(id, OPENAI_CHATGPT_KEY); }, resolveCredentials: async (id) => {
       assert.equal(id, OPENAI_CHATGPT_KEY);
@@ -1619,6 +1619,81 @@ test('a queued request with its area stays with the pairing that accepted it', a
   assert.deepEqual(eventsOf(f.ui, 'error').map((e) => e.message), ['The device pairing changed. Ask again.']);
   await f.enqueue('Second owner fixture');
   assert.equal(f.runs.length, 1, 'the new pairing can submit its own request');
+});
+
+test('a native local completion sends its trusted MCP turn ID only after a normal provider stop', async () => {
+  const calls = [], posts = [];
+  let refusal = false, standard = false;
+  const f = fixture({ script: async function* ({ tools, signal }) {
+    if (standard) { yield* reply('Ordinary reply.'); return; }
+    yield { type: 'tool_call_start', name: 'hydra_create_artifact', toolCallId: 'file', args: { body: 'private report text' } };
+    const create = tools.find((tool) => tool.name === 'hydra_create_artifact');
+    await create.execute({}, { signal });
+    if (refusal) {
+      yield { type: 'turn_end', stopReason: 'refusal', usage: {} };
+      yield { type: 'agent_done', totalUsage: {} };
+    } else yield* reply('Created the report.');
+  } });
+  f.st.activity.start = () => false;
+  f.st.hydraKey = 'synthetic-test-device-key';
+  f.st.notePairing = () => 'synthetic-pair-binding';
+  f.st.localSync = { record: (record) => posts.push(record) };
+  f.st.hydraTools = createHydraTools({ api: { async req(_url, opts) {
+    const { id, method } = opts.body;
+    if (method === 'tools/call') calls.push(opts);
+    const result = method === 'tools/list' ? { tools: [{ name: 'create_artifact' }] }
+      : { content: [{ type: 'text', text: 'Prepared the report.' }] };
+    return Response.json({ jsonrpc: '2.0', id, result });
+  } } });
+  await f.st.hydraTools.refresh();
+  await f.enqueue('Make this report as a PDF', { byVoice: true });
+  assert.equal(calls[0].toolTurn.localArtifact, true);
+  assert.equal(posts[0].turnId, calls[0].toolTurn.turnId);
+  assert.match(posts[0].turnId, /^[0-9a-f-]{36}$/);
+  refusal = true;
+  await f.enqueue('Make another report as a PDF', { byVoice: true });
+  assert.notEqual(calls[1].toolTurn.turnId, calls[0].toolTurn.turnId);
+  assert.equal(posts[1].turnId, undefined);
+  assert.ok(!JSON.stringify(f.logs).includes('private report text'));
+  standard = true;
+  await f.enqueue('What is my name?', { byVoice: true });
+  assert.equal(posts[2].turnId, undefined);
+});
+
+test('local file receipt is signalled only for the current pairing and matching thread', async () => {
+  const threadId = randomUUID(), otherThread = randomUUID(), turnId = randomUUID(), id = randomUUID();
+  const receipts = [], calls = [];
+  let pair = 'device-a';
+  const sync = createLocalSync({ pairing: () => pair, onArtifacts: (details) => receipts.push(details), sleep: async () => {}, api: {
+    async req(_url, { body }) {
+      calls.push(body);
+      if (calls.length === 1) return new Response(null, { status: 503 });
+      const receipt = { threadId, attachments: [{ id, threadId: calls.length === 3 ? otherThread : threadId }] };
+      if (calls.length === 4) pair = 'device-b';
+      return Response.json(receipt);
+    },
+  } });
+  await sync.record({ user: 'Create a bounded file', assistant: 'Created.', turnId });
+  assert.deepEqual(calls.slice(0, 2).map((body) => body.turnId), [turnId, turnId]);
+  assert.deepEqual(receipts, [{ turnId, threadId }]);
+  await sync.record({ user: 'Wrong attachment thread', turnId: randomUUID() });
+  await sync.record({ user: 'Old pairing receipt', turnId: randomUUID() });
+  assert.deepEqual(receipts, [{ turnId, threadId }]);
+});
+
+test('a handoff-only local receipt refreshes its exact thread after trusted completion', async () => {
+  const threadId = randomUUID(), turnId = randomUUID();
+  const receipts = [];
+  let hasImageHandoff = true;
+  const sync = createLocalSync({ onArtifacts: (details) => receipts.push(details), api: {
+    async req() { return Response.json({ threadId, hasImageHandoff }); },
+  } });
+  assert.ok(isHydraArtifactTool('hydra_prepare_chatgpt_image_prompt'));
+  await sync.record({ user: 'Make an image in ChatGPT', turnId });
+  await sync.record({ user: 'An ordinary reply' });
+  hasImageHandoff = 'true';
+  await sync.record({ user: 'A malformed receipt', turnId: randomUUID() });
+  assert.deepEqual(receipts, [{ turnId, threadId }]);
 });
 
 test('a queued local thread record cannot retry under a different pairing', async () => {

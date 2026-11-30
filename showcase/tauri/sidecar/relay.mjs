@@ -758,7 +758,8 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
 export const LOCAL_QUIET_MS = 30 * 60_000;
 const USER_MAX = localTurnSchema.shape?.user?.maxLength ?? 8000;
 const REPLY_MAX = localTurnSchema.shape?.assistant?.maxLength ?? 32_000;
-export function createLocalSync({ api, pairing = () => undefined, log = () => {}, sleep = delay, retry = RETRY, quietMs = LOCAL_QUIET_MS, now = Date.now }) {
+const MAX_LOCAL_ARTIFACTS = 10;
+export function createLocalSync({ api, pairing = () => undefined, onArtifacts = () => {}, log = () => {}, sleep = delay, retry = RETRY, quietMs = LOCAL_QUIET_MS, now = Date.now }) {
   let thread = null, threadPair, lastAt = 0, revision = 0, chain = Promise.resolve();
   const current = () => (threadPair === pairing() && thread && now() - lastAt < quietMs ? thread : null);
   const rememberThread = (id, pairBinding) => {
@@ -769,7 +770,7 @@ export function createLocalSync({ api, pairing = () => undefined, log = () => {}
   async function send(t) {
     const tid = current();
     const started = revision;
-    let body = { user: t.user, assistant: t.assistant, ...(tid ? { threadId: tid } : {}), at: t.at };
+    let body = { user: t.user, assistant: t.assistant, ...(t.turnId && { turnId: t.turnId }), ...(tid ? { threadId: tid } : {}), at: t.at };
     if (!localTurnSchema.safeParse(body).success) { log('relay_local', { dropped: 'invalid' }); return; }
     for (let i = 0; ; i++) {
       if (t.pairBinding === null || t.pairBinding !== pairing()) return;
@@ -777,11 +778,18 @@ export function createLocalSync({ api, pairing = () => undefined, log = () => {}
       try { r = await api.req('/api/agent/relay/local', { method: 'POST', body, timeout: 20_000, pairBinding: t.pairBinding }); }
       catch (e) { if (e?.code === 'unpaired' || e?.code === 'pair_changed') return; }
       if (r?.ok) {
-        const id = (await r.json().catch(() => null))?.threadId;
+        const receipt = await r.json().catch(() => null);
         if (t.pairBinding !== pairing()) return;
+        const id = receipt?.threadId;
         if (started === revision) {
           rememberThread(id, t.pairBinding);
           lastAt = now();
+        }
+        const files = receipt?.attachments;
+        const hasFiles = Array.isArray(files) && files.length > 0 && files.length <= MAX_LOCAL_ARTIFACTS
+          && files.every((file) => file?.threadId === id && z.uuid().safeParse(file.id).success);
+        if (t.turnId && z.uuid().safeParse(id).success && (hasFiles || receipt?.hasImageHandoff === true)) {
+          onArtifacts({ turnId: t.turnId, threadId: id });
         }
         log('relay_local', { ok: true });
         return;
@@ -805,10 +813,10 @@ export function createLocalSync({ api, pairing = () => undefined, log = () => {}
     rememberThread,
     forgetThread() { thread = null; revision++; },
     /** One finished turn and its pairing. Returns a promise for tests; callers never wait on it. */
-    record({ user, assistant = '', pairBinding = pairing() } = {}) {
+    record({ user, assistant = '', turnId, pairBinding = pairing() } = {}) {
       const u = String(user ?? '').trim().slice(0, USER_MAX);
       if (!u) return Promise.resolve();
-      const t = { user: u, assistant: String(assistant ?? '').trim().slice(0, REPLY_MAX), at: new Date(now()).toISOString(), pairBinding };
+      const t = { user: u, assistant: String(assistant ?? '').trim().slice(0, REPLY_MAX), at: new Date(now()).toISOString(), turnId, pairBinding };
       const p = chain.then(() => send(t)).catch((e) => log('relay_local', { error: String(e?.message ?? e).slice(0, 120) }));
       chain = p;
       return p;
