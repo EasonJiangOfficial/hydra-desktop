@@ -95,6 +95,7 @@ final class Remote {
     private var pendingVideo: (epoch: UInt32, maxWidth: Int?, maxHeight: Int?)?
     private var videoSwitch = 0
     private var lastVideoAttempt = -1.0
+    private var lastVideoDropNotice = -Double.infinity
     private var videoRefineItem: DispatchWorkItem?
     private var videoRefining = false
     var held = false, paused = false, started = false, encoding = false
@@ -489,6 +490,7 @@ final class Remote {
         videoSwitch += 1
         videoEpoch = epoch
         lastVideoAttempt = -1
+        lastVideoDropNotice = -Double.infinity
         credits = 0; pending = nil
         dirty = []; wholeDirty = false; refine = Refine(); needKey = true
         pump()
@@ -528,6 +530,7 @@ final class Remote {
         let capture = captureRevision, appliedShields = shieldStamp, epoch = videoEpoch
         let displayed = frameDisplayedAt
         let id = frameId &+ 1
+        let changed = wholeDirty || !dirty.isEmpty
         let masks = shieldPixels(shields, k: k)
         guard video.submit(source, masks: masks, gen: geomGen, epoch: epoch, id: id, complete: { [weak self, weak video] outcome in
             guard let self, let video, self.video === video, self.leaseActive() else { return }
@@ -546,6 +549,11 @@ final class Remote {
             } else {
                 video.invalidatePrediction()
                 self.needKey = true
+                let now = clock()
+                if allowed && changed && now - self.lastVideoDropNotice >= 0.25 {
+                    self.lastVideoDropNotice = now
+                    Out.event(["ev": "videoDropped", "gen": Int(self.geomGen), "epoch": Int(epoch), "id": Int(id)])
+                }
             }
             self.pump()
         }) else { return }

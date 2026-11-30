@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { createRemoteView, frameReader, spawnRemoteHelper } from '../remoteview.mjs';
 import { createViewGate } from '../viewgate.mjs';
-import { CHUNK_MAX, macMessageSchema, macPostSchema } from '../remoteschema.mjs';
+import { CHUNK_MAX, macMessageSchema, macPostSchema, VID_HEADER, VID_VERSION } from '../remoteschema.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
@@ -65,6 +65,92 @@ function rig({ enabled = true, perms = { screen: true, ax: true }, busy = false,
   assert.deepEqual(received, [['video', 5, 6], ['still', 7]]);
   p.stdout.destroy();
   p.stdin.destroy();
+}
+
+async function codecRig() {
+  const r = rig();
+  const helper = r.helper;
+  let vid = () => {};
+  let opened = true;
+  const sent = [];
+  let buffered = 0;
+  r.helper = {
+    ...helper,
+    onEvent: (read) => helper.onEvent((event) => read(event.ev === 'ready' ? { ...event, video: VID_VERSION } : event)),
+    onVid: (read) => { vid = read; },
+  };
+  r.peer.videoOpen = () => opened;
+  r.peer.videoBuffered = () => buffered;
+  r.peer.sendVid = (buffer) => { sent.push(buffer); return true; };
+  r.peer.closeVideo = () => { opened = false; };
+  await r.live();
+  assert.equal(r.peer.of('hello').at(-1).video, VID_VERSION);
+  const start = () => r.peer.phone({ t: 'videoStart', v: VID_VERSION });
+  start();
+  const epoch = r.peer.of('videoEpoch').at(-1).epoch;
+  const offer = (id, { gen = 0, useEpoch = epoch } = {}) => {
+    const buffer = Buffer.alloc(VID_HEADER + 1);
+    buffer[0] = VID_VERSION;
+    buffer[1] = gen;
+    buffer[2] = 1;
+    buffer.writeUInt32BE(id, 4);
+    buffer.writeUInt32BE(useEpoch, 8);
+    vid(buffer);
+  };
+  offer(1);
+  r.peer.phone({ t: 'videoDraw', epoch, f: 1 });
+  return { ...r, sent, epoch, offer, congested: () => { buffered = 70_000; }, restart: () => { opened = true; start(); } };
+}
+
+// Continuous, authorized source changes must recover even if no frame reached the wire.
+for (const trouble of ['transport', 'encoder']) {
+  const r = await codecRig();
+  assert.equal(r.sent.length, 1);
+  await r.clock.advance(1400);
+  assert.equal(r.peer.of('videoOff').length, 0, 'quiet after a draw is healthy');
+  if (trouble === 'transport') r.congested();
+  const jpegBefore = r.helper.count('next');
+  for (let id = 2; id < 102; id++) {
+    if (trouble === 'transport') r.offer(id);
+    else r.helper.emit({ ev: 'videoDropped', gen: 0, epoch: r.epoch, id });
+    await r.clock.advance(30);
+  }
+  assert.equal(r.sent.length, 1);
+  assert.equal(r.peer.of('videoOff').length, 1);
+  assert.equal(r.peer.of('videoOff')[0].retry, undefined, 'a fault stays latched');
+  assert.ok(r.helper.count('next') > jpegBefore, 'JPEG recovers without a receipt');
+  r.restart();
+  assert.equal(r.peer.of('videoEpoch').length, 1);
+  r.view.stop();
+  const jpegAtEnd = r.helper.count('next');
+  r.offer(102);
+  r.helper.emit({ ev: 'videoDropped', gen: 0, epoch: r.epoch, id: 103 });
+  await r.clock.advance(2000);
+  assert.equal(r.helper.count('next'), jpegAtEnd);
+  assert.equal(r.peer.of('videoOff').length, 1);
+}
+
+// An ordinary pause/resume can renegotiate, using changed geometry and a fresh epoch.
+{
+  const r = await codecRig();
+  r.peer.phone({ t: 'pause' });
+  assert.equal(r.peer.of('videoOff').at(-1).retry, true);
+  r.peer.phone({ t: 'jpegReady' });
+  r.peer.phone({ t: 'resume' });
+  await flush();
+  assert.equal(r.peer.of('geom').at(-1).gen, 1);
+  r.restart();
+  const resumed = r.peer.of('videoEpoch').at(-1);
+  assert.equal(resumed.epoch, r.epoch + 1);
+  assert.equal(resumed.gen, 1);
+  r.offer(2, { gen: 1 });
+  assert.equal(r.sent.length, 1, 'late previous epoch cannot reach the wire');
+  r.offer(3, { gen: 1, useEpoch: resumed.epoch });
+  assert.equal(r.sent.length, 2);
+  r.peer.phone({ t: 'videoDraw', epoch: resumed.epoch, f: 3 });
+  await r.clock.advance(1400);
+  assert.equal(r.peer.of('videoOff').length, 1);
+  r.view.stop();
 }
 
 // Every ctl message the Mac sent matches the contract (remoteschema.mjs).
@@ -1009,7 +1095,7 @@ async function ackPair(q) {
 // byte for byte (including `idle`, `here`, and partial/unknown input outcomes). The hash was taken from the WEB file with shasum -a 256
 // (never from this copy). When the web repo sits next to this one (RV_WEB_SCHEMA), the copy is compared with it too.
 {
-  const WEB_SHA256 = '1375267717338035a9575ef1d889873cbc5ebd8855e0f7f555bf5caffc2d0d0d';
+  const WEB_SHA256 = '808fcdc3655214a8436080086cf9e318a4c36f10b281ef118baad6bcbcbfe125';
   if (process.env.RV_WEB_SCHEMA && fs.existsSync(process.env.RV_WEB_SCHEMA)) {
     assert.ok(fs.readFileSync(process.env.RV_WEB_SCHEMA).equals(fs.readFileSync(new URL('../remoteschema.mjs', import.meta.url))), 'remoteschema.mjs differs from the web head\'s remote-schema.ts');
   }

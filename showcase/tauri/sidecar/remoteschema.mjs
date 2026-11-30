@@ -120,7 +120,7 @@ export const macMessageSchema = z.discriminatedUnion("t", [
   }),
   z.object({ t: z.literal("geom"), gen: z.number().int().min(0).max(255), display: z.number().int(), w: px, h: px }),
   z.object({ t: z.literal("videoEpoch"), epoch: u32, gen: geom }),
-  z.object({ t: z.literal("videoOff"), after: u32 }),
+  z.object({ t: z.literal("videoOff"), after: u32, retry: z.literal(true).optional() }),
   z.object({ t: z.literal("shield"), rects: z.array(rect).max(64) }),
   z.object({ t: z.literal("focus"), rect: rect.nullable(), secure: z.boolean() }),
   z.object({

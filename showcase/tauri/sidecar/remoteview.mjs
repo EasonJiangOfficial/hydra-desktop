@@ -164,6 +164,11 @@ export async function weriftPeer({ offer, iceServers, signal }, clock = { setTim
     videoBuffered: () => vid?.bufferedAmount ?? 0,
     sendVid: (b) => { if (vid?.readyState !== 'open') return false; vid.send(b); return true; },
     onVideoClose: (f) => { videoClosed = f; },
+    closeVideo: () => {
+      const channel = vid;
+      vid = null;
+      channel?.close();
+    },
     onMessage: (f) => { msg = f; }, onState: (f) => { state = f; if (closed) f('closed'); else if (open) f('open'); },
     close,
   };
@@ -408,13 +413,13 @@ export function createRemoteView({
   function advanceVideo(me) {
     if (!me.video) return;
     const epoch = ++me.videoEpoch;
-    me.video = { epoch, last: 0, lastDrawn: 0, needsKey: true };
+    me.video = { epoch, last: 0, lastDrawn: 0, lastActivity: 0, needsKey: true };
     ctl(me, { t: 'videoEpoch', epoch, gen: me.gen });
     clock.clearTimeout(me.videoTimer);
     me.videoTimer = clock.setTimeout(() => stopVideo(me), VIDEO_FIRST_DRAW_MS);
   }
   function startVideo(me) {
-    if (!me.live || !displayReady(me) || !me.videoCapable || me.videoAttempted || !me.peer?.videoOpen?.()) return;
+    if (!me.live || !displayReady(me) || !me.videoCapable || me.videoAttempted || me.waitingJpeg || !me.peer?.videoOpen?.()) return;
     me.videoAttempted = true;
     me.video = {};
     advanceVideo(me);
@@ -422,13 +427,16 @@ export function createRemoteView({
     clock.clearTimeout(me.holdTimer); me.holdTimer = null;
     me.helper.send({ cmd: 'video', enabled: true, epoch: me.video.epoch, ...me.videoViewport });
   }
-  function stopVideo(me) {
-    if (me.ended || !me.video) return;
+  function stopVideo(me, retry = false) {
+    if (me.ended || (!me.video && (!me.peer?.videoOpen?.() || me.waitingJpeg || me.videoAttempted))) return;
     me.video = null;
+    me.videoAttempted = !retry;
     me.waitingJpeg = true;
+    me.jpegReadySeen = false;
     clock.clearTimeout(me.videoTimer);
     me.helper.send({ cmd: 'video', enabled: false });
-    ctl(me, { t: 'videoOff', after: me.lastJpeg });
+    ctl(me, { t: 'videoOff', after: me.lastJpeg, ...(retry ? { retry: true } : {}) });
+    try { me.peer?.closeVideo?.(); } catch { /* already closed */ }
     // JPEG is safe again once the receiver has discarded old JPEG, or after the bounded
     // handshake window so a lost receipt cannot starve a reachable client.
     me.videoTimer = clock.setTimeout(() => finishVideoFallback(me), VIDEO_FALLBACK_MS);
@@ -440,12 +448,20 @@ export function createRemoteView({
     me.inflight.clear(); me.lost.clear(); me.asked = 0;
     pump(me, true);
   }
+  function noteVideoActivity(me, id) {
+    const v = me.video;
+    if (!v || !Number.isInteger(id) || id <= v.lastActivity || id > 0xffffffff) return false;
+    v.lastActivity = id;
+    // A current source that cannot even reach the wire still needs a bounded recovery.
+    me.videoTimer ??= clock.setTimeout(() => stopVideo(me), VIDEO_FIRST_DRAW_MS);
+    return true;
+  }
   function onVid(me, b) {
     const v = me.video;
     if (!v || !me.live || !leaseActive(me) || !displayReady(me) || b.length <= VID_HEADER || b.length > VID_MAX ||
         b[0] !== VID_VERSION || b[1] !== me.gen || b[2] > 1 || b[3] !== 0 || b.readUInt32BE(8) !== v.epoch) return;
     const id = b.readUInt32BE(4), key = b[2] === 1;
-    if (id <= v.last || (!key && (v.needsKey || id !== v.last + 1))) return;
+    if (!noteVideoActivity(me, id) || (!key && (v.needsKey || id !== v.last + 1))) return;
     if ((me.peer.videoBuffered?.() ?? VIDEO_MAX_PENDING) + b.length > VIDEO_MAX_PENDING) {
       v.needsKey = true;
       return;
@@ -458,9 +474,6 @@ export function createRemoteView({
     }
     v.needsKey = false;
     v.last = id;
-    // The phone reports actual draws at intervals. Quiet screens need no feedback;
-    // offered frames with no feedback must never hold the viewer in video mode.
-    me.videoTimer ??= clock.setTimeout(() => stopVideo(me), VIDEO_FIRST_DRAW_MS);
     me.stats.bytes += b.length;
     me.stats.frames++;
   }
@@ -635,7 +648,7 @@ export function createRemoteView({
         if (!me.ready || e.display !== (me.switchingDisplay ?? me.display) || !validGeometry(me, e, (me.gen + 1) & 255)) {
           return end(me, 'error', { by: 'display' });
         }
-        stopVideo(me);
+        stopVideo(me, true);
         me.displayRevision += 1; me.switchingDisplay = null;
         if (e.resume === me.resuming) me.resuming = null;
         me.display = e.display; me.frame = { w: e.w, h: e.h }; me.gen = e.gen;
@@ -706,6 +719,9 @@ export function createRemoteView({
         if (!was?.reported) refused(me, e.n, e.why);
         break;
       }
+      case 'videoDropped':
+        if (displayReady(me) && e.gen === me.gen && e.epoch === me.video?.epoch) noteVideoActivity(me, e.id);
+        break;
       case 'videoError': stopVideo(me); break;
       case 'end': end(me, e.by === 'heartbeat' ? 'timeout' : 'mac', { by: e.by ?? 'helper' }); break;
       case 'error':
@@ -899,7 +915,7 @@ export function createRemoteView({
         }
         break;
       case 'jpegReady':
-        if (!me.videoAttempted || me.video || me.jpegReadySeen) break;
+        if ((me.videoEpoch === 0 && !me.waitingJpeg) || me.video || me.jpegReadySeen) break;
         me.jpegReadySeen = true;
         if (me.waitingJpeg) finishVideoFallback(me);
         else pump(me, true);
@@ -909,7 +925,7 @@ export function createRemoteView({
         break;
       case 'pause':
         if (me.paused) break;
-        stopVideo(me);
+        stopVideo(me, true);
         me.paused = true; me.resuming = null; me.displayRevision += 1; me.asks.clear(); me.helper.send({ cmd: 'pause' });
         clock.clearTimeout(me.holdTimer); me.holdTimer = null;
         me.dragFrom = null; me.lastPoint = null; me.dragged = false; me.windowDrag = false; me.pressRequest = null;
