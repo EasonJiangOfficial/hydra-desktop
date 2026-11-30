@@ -450,23 +450,26 @@ export function createRemoteView({
     const sent = current ?? me.lost.get(f);
     if (sent == null) return;
     const ready = displayReady(me);
-    const full = current && ready && me.inflight.size >= me.creditLimit;
+    const full = me.inflight.size >= me.creditLimit;
     for (const id of [...me.inflight.keys()]) if (id <= f) me.inflight.delete(id);
     for (const id of [...me.lost.keys()]) if (id <= f) me.lost.delete(id);
     if (sent != null) {
       const now = monotonic(), rtt = now - sent.mono;
       me.ewma = me.ewma == null ? rtt : me.ewma * 0.7 + rtt * 0.3;
       const light = sent.area > 0 && 4 * sent.area <= me.frame.w * me.frame.h;
-      if (full && !sent.refine && me.ewma > (light ? LIGHT_ACK_MS : MOTION_ACK_MS)) {
+      const pressured = current && ready && !sent.refine && me.ewma > (light ? LIGHT_ACK_MS : MOTION_ACK_MS);
+      // A slow trailing ACK can drain the window before the helper publishes its next JPEG.
+      // Only full windows add evidence. The send-time gap expires it between bursts.
+      if (full && pressured) {
         me.pressureAcks = me.pressureAt != null && sent.mono - me.pressureAt <= 2 * STALLED_MOTION_ACK_MS
           ? Math.min(2, me.pressureAcks + 1) : 1;
         me.pressureAt = sent.mono;
-      } else {
+      } else if (!pressured) {
         me.pressureAcks = 0;
         me.pressureAt = null;
       }
       const slow = me.ewma > 500 ? 2 : me.ewma > 250 ? 1 : 0;
-      const motion = me.pressureAcks >= 2
+      const motion = full && me.pressureAcks >= 2
         ? (me.step > 0 && me.ewma > STALLED_MOTION_ACK_MS ? 2 : 1)
         : 0;
       const down = Math.max(slow, motion);

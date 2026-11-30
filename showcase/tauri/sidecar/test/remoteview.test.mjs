@@ -132,6 +132,14 @@ const middle = { chunks: [44_000], rect: { w: 600, h: 500 } };
 const reduced = { chunks: [40_000], rect: full.rect };
 const ordinary = { chunks: [1_000], rect: { w: 40, h: 32 } };
 
+async function ackPair(q) {
+  q.send(middle);
+  await q.r.clock.advance(33);
+  q.send(middle);
+  await q.ack(130);
+  await q.ack(130);
+}
+
 {
   const q = await qualityRig();
   await q.stream(40, { chunks: [24_000], rect: { w: 450, h: 280 } }, 90);
@@ -143,6 +151,23 @@ const ordinary = { chunks: [1_000], rect: { w: 40, h: 32 } };
   const q = await qualityRig();
   await q.stream(40, middle, 130);
   assert.deepEqual(q.next(), [0.4, 0.75], 'saturated medium frames can downshift below one transport chunk');
+  await q.stop();
+}
+
+{
+  const q = await qualityRig();
+  for (let i = 0; i < 20; i += 1) await ackPair(q);
+  assert.deepEqual(q.next(), [0.4, 0.75], 'slow ACK pairs keep pressure while the helper prepares the next JPEG');
+  await q.stop();
+}
+
+{
+  const q = await qualityRig();
+  for (let i = 0; i < 4; i += 1) {
+    await q.r.clock.advance(950);
+    await ackPair(q);
+  }
+  assert.deepEqual(q.next(), [0.6, 1], 'isolated ACK pairs do not accumulate sustained pressure');
   await q.stop();
 }
 
