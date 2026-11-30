@@ -311,7 +311,13 @@ pub(crate) fn set_esc(app: &AppHandle, label: &str, on: bool) {
 /// A chunk of 16-bit mono PCM (base64) plays; stop, pause and volume go along; a mark (an ask's question, after its
 /// last chunk) comes back as `played` once everything before it has played. Anything else is not for the helper.
 pub(crate) fn play_cmd(msg: &Value) -> Option<Value> {
-    if msg.get("stop").and_then(Value::as_bool) == Some(true) { return Some(json!({ "cmd": "play_stop" })); }
+    if msg.get("stop").and_then(Value::as_bool) == Some(true) {
+        if let Some(playback) = msg.get("playback") {
+            let id = playback.as_str().filter(|id| (1..=64).contains(&id.len()))?;
+            return Some(json!({ "cmd": "play_stop", "id": id }));
+        }
+        return Some(json!({ "cmd": "play_stop" }));
+    }
     if let Some(on) = msg.get("paused").and_then(Value::as_bool) { return Some(json!({ "cmd": "play_pause", "on": on })); }
     if let Some(v) = msg.get("volume").and_then(Value::as_f64) {
         let mut out = json!({ "cmd": "play_volume", "v": v.clamp(0.0, 1.0) });
@@ -458,6 +464,8 @@ mod tests {
         assert!(!invalid.as_object().unwrap().contains_key("nameEcho"));
         assert_eq!(play_cmd(&json!({ "kind": "speech", "id": "s1", "pcm": "AAAB" })).unwrap()["rate"], json!(44100.0), "Fish's rate by default");
         assert_eq!(play_cmd(&json!({ "kind": "speech", "stop": true })), Some(json!({ "cmd": "play_stop" })));
+        assert_eq!(play_cmd(&json!({ "kind": "speech", "stop": true, "playback": "owned" })), Some(json!({ "cmd": "play_stop", "id": "owned" })));
+        assert_eq!(play_cmd(&json!({ "kind": "speech", "stop": true, "playback": "" })), None);
         assert_eq!(play_cmd(&json!({ "paused": true })), Some(json!({ "cmd": "play_pause", "on": true })));
         assert_eq!(play_cmd(&json!({ "volume": 3.0 })), Some(json!({ "cmd": "play_volume", "v": 1.0 })));
         assert_eq!(play_cmd(&json!({ "volume": 0.0, "cueVolume": 0.37 })),

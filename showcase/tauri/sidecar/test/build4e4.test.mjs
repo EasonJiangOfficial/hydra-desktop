@@ -103,7 +103,7 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
 // ---- The listen and wake chimes play in the voice helper (never muted), only for the owner's own triggers.
 {
   // No mute any more (audit 2026-11-26, 02 A1): the chime simply plays as the take opens.
-  assert.match(swift, /quietEmpty = via == "wake" \|\| via == "barge_name" \|\| via == "chat_speech"\n[\s\S]{0,200}Cue\.pending\(false\)\n        if !dryRun && Cue\.audible\(via: via\) \{ Cue\.play\("listen"\) \}/,
+  assert.match(swift, /quietEmpty = via == "wake" \|\| via == "barge_name" \|\| via == "barge_clap" \|\| via == "chat_speech"\n[\s\S]{0,200}Cue\.pending\(false\)\n        if !dryRun && Cue\.audible\(via: via\) \{ Cue\.play\("listen"\) \}/,
     'the chime plays as the take opens, in the same process');
   assert.match(cue, /static func audible\(via: String\) -> Bool \{ \["clap", "phrase", "keys", "orb"\]\.contains\(via\) \}/);
   assert.doesNotMatch(cue, /OutputMute|kAudioDevicePropertyMute/, 'a cue never touches the system mute');

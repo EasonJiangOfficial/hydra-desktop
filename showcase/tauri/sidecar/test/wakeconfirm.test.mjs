@@ -123,7 +123,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     stir: () => refreshed.push(['stir', state.voiceBusy]), pendingNow: () => refreshed.push(['pendingNow', state.voiceBusy]),
     namedInterruptedVoices: new WeakSet(), turnVoice: {}, saidCap: null, pendingVoice: {},
     turnProgress: { stop: () => speechActions.push('progress'), resume: noop }, noteInterrupted: () => speechActions.push('note'),
-    speech: { playbackId: null, stop() { this.playbackId = null; speechActions.push('stop'); } }, warmUp: noop, hush: (on) => hushed.push(on), whereNow: noop, micPick: noop, askArm: noop,
+    speech: { playbackId: null, stopScope: null, stop(scope) { this.stopScope = scope; this.playbackId = null; speechActions.push('stop'); } }, warmUp: noop, hush: (on) => hushed.push(on), whereNow: noop, micPick: noop, askArm: noop,
     problem: () => ({ text: 'Recognition failed' }),
   };
   const routeSource = `function route(m) { if (false) {}\n${wakeRoutes}\n${cancelRoute}\n}`;
@@ -269,6 +269,19 @@ test('a named take from the old playback cannot cut a newly starting reply', () 
   assert.equal(r.state.speech.playbackId, 'second-reply');
 });
 
+test('an idle clap cannot stop the reply that started while its state was in flight', () => {
+  for (const busy of [false, true]) {
+    const r = sidecar({ busy });
+    r.power.wake('phrase');
+    r.power.talked();
+    r.state.speech.playbackId = 'successor';
+    r.onVoice({ type: 'voice_take_started', take: 'idle-clap' });
+    r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'clap', take: 'idle-clap' });
+    assert.deepEqual(r.speechActions, []);
+    assert.equal(r.state.speech.playbackId, 'successor');
+  }
+});
+
 test('a named follow-up gets to the agent or queues once while that turn has a pending approval', () => {
   for (const acceptsAddition of [true, false]) {
     const r = sidecar({ busy: true, realSpoken: true });
@@ -297,7 +310,7 @@ test('an embedded Chat take returns text only to that Chat and never answers a n
   r.clock.advance(40);
   r.state.speech.playbackId = 'web-chat-playback';
   r.state.chatVoice = createChatVoice({
-    speak: () => ({ id: 'web-chat-playback', say() {} }), stopVoice: () => r.state.speech.stop(),
+    speak: () => ({ id: 'web-chat-playback', say() {} }), stopVoice: (scope) => r.state.speech.stop(scope),
     playbackId: () => r.state.speech.playbackId, canSpeak: () => true, canListen: () => true,
     send() {}, now: r.clock.now, makeScope: () => 'expected-helper-ack',
   });
@@ -391,16 +404,16 @@ test('a late named event from the retired helper cannot cut or reopen listening 
   assert.deepEqual(r.speechActions, []);
 });
 
-test('Deafen or recognizer failure after a named cut retires both native and embedded Chat fresh captures', () => {
-  for (const chat of [false, true]) for (const deafen of [false, true]) {
+test('Deafen or recognizer failure after a playback cut retires both native and embedded Chat fresh captures', () => {
+  for (const via of ['barge_name', 'barge_clap']) for (const chat of [false, true]) for (const deafen of [false, true]) {
     const r = sidecar({ busy: true, realSpoken: true, mac: true });
     r.power.wake('phrase');
     r.power.talked();
-    const playback = 'bluetooth-playback', take = 'fresh-take';
+    const playback = 'active-playback', take = 'fresh-take';
     r.state.speech.playbackId = playback;
     if (chat) {
       r.state.chatVoice = createChatVoice({
-        speak: () => ({ id: playback, say() {} }), stopVoice: () => r.state.speech.stop(),
+        speak: () => ({ id: playback, say() {} }), stopVoice: (scope) => r.state.speech.stop(scope),
         playbackId: () => r.state.speech.playbackId, canSpeak: () => true,
         canListen: () => r.state.config.voiceDeafened !== true,
         cancelTake() {}, send() {}, now: r.clock.now, makeScope: () => 'chat-token',
@@ -410,10 +423,12 @@ test('Deafen or recognizer failure after a named cut retires both native and emb
       r.state.chatVoice.setApproval(88, 'chat-approval');
     }
     r.onVoice({ type: 'voice_take_started', take });
-    const listening = { type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'barge_name', take, playback };
+    const listening = { type: 'voice_state', state: 'listening', mode: 'handsfree', via, take, playback };
     r.onVoice(listening);
     r.onVoice(listening);
     assert.equal(r.speechActions.filter((event) => event === 'stop').length, 1);
+    assert.equal(r.state.speech.stopScope?.playback, playback);
+    assert.equal(r.state.speech.stopScope?.take, take);
     assert.equal(r.state.voiceBusy, true);
 
     if (deafen) r.setDeafened(true);

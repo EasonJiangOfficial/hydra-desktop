@@ -169,10 +169,11 @@ export function createSpeaker({ nameEchoRisk = null, emit, onProblem = () => {},
     return mine;
   }
 
-  function stopAll() {
+  function stopAll(scope) {
+    if (scope && scope.playback !== playbackId) return;
     playbackId = null;
     if (current) { current.abort(); current = null; }
-    emit({ kind: 'speech', stop: true });
+    emit({ kind: 'speech', stop: true, ...scope });
   }
   const replyEmitter = (id, guideEpoch) => (msg) => emit({ kind: 'speech', id, ...msg, ...(guideEpoch ? { guideEpoch } : {}) });
   // An unlabelled source is conservative. Known providers supply the sounding sentence or segment.

@@ -505,12 +505,14 @@
     const wake = !Roamie.asleep && wakePhrase && !speaking && !hearing2 && !responding ? 'phrase' : 'off';
     return { state, wake, micLevel: hearing2 ? micLevel : 0, outputLevel: out, detached: !Roamie.orbAttached };
   }
-  function pushOrb(force = false) {
+  function pushOrb(force = false, drainedPlayback = null) {
     const o = orbNow(), key = `${o.state}|${o.wake}|${o.micLevel.toFixed(2)}|${o.outputLevel.toFixed(2)}|${o.detached}`, now = performance.now();
-    if (!force && key === orbSent && now - orbAt < 2000) return;
-    orbSent = key; orbAt = now;
-    invoke('orb_state', { msg: o }).catch(() => {});
+    const playback = Roamie.voiceOut?.interruptionAudio?.() ?? null;
+    if (!playback && !force && key === orbSent && now - orbAt < 2000) return;
+    orbSent = playback ? '' : key; orbAt = now;
+    invoke('orb_state', { msg: o, playback, drainedPlayback }).catch(() => {});
   }
+  if (Roamie.voiceOut) Roamie.voiceOut.onInterrupted = (drainedPlayback) => pushOrb(true, drainedPlayback);
   setInterval(pushOrb, 66);
   // The overlay's pointer handler recognizes a tap. Asleep it wakes Hydra; awake it opens or sends a take.
   Roamie.orbTap = () => {
