@@ -124,3 +124,16 @@ console.log('host click-through tests: passed');
   assert.equal(agent.visible, false, 'Escape still dismisses an idle overlay after the move');
   assert.deepEqual(stops(), [108]);
 }
+
+{
+  const agent = window.Roamie.tiles[0].creature.agent;
+  const carry = [];
+  agent.visible = true;
+  agent.carry = (...args) => carry.push(args);
+  window.__roamieHost({ kind: 'orb_mode', detached: true });
+  window.__roamieHost({ kind: 'orb_drag', x: 1005, y: 350 });
+  window.__roamieMoved(true);
+  assert.equal(agent.visible, true, 'a display move during sidebar carry does not hide the held Orb');
+  assert.equal(window.Roamie.orbDrag, true);
+  assert.equal(carry.length, 1);
+}

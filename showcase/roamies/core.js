@@ -576,7 +576,11 @@
     // frame sees where the cursor was at that frame's instant: even motion however unevenly they arrive.
     const trail = [], LAG = 14;
     let clockOff = Infinity;
-    R.ptr = (x, y, t) => {
+    R.ptr = (x, y, t, reset = false) => {
+      if (reset) {
+        trail.length = 0; clockOff = Infinity;
+        setPointer(x, y);
+      }
       if (t != null) {
         const nowMs = performance.now();
         // Host clock → page clock: the smallest delay seen (the fastest delivery), creeping up slowly.

@@ -25,7 +25,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 use std::{thread, time::Duration};
 
@@ -96,7 +96,18 @@ static TYPING: AtomicBool = AtomicBool::new(false);
 static INK_WAIT: AtomicBool = AtomicBool::new(false);
 /// The orb is being dragged out of the Hydra window (bridge detach with dragging, docs/BRIDGE.md): the cursor loop
 /// watches the left button and drops it where it is let go.
-static ORB_DRAG: AtomicBool = AtomicBool::new(false);
+static ORB_DRAG: Mutex<OrbDrag> = Mutex::new(OrbDrag { id: 0, active: false, display: None });
+
+struct OrbDrag {
+    id: usize,
+    active: bool,
+    display: Option<(String, tauri::Monitor)>,
+}
+
+fn orb_drag_id() -> Option<usize> {
+    let drag = ORB_DRAG.lock().unwrap();
+    drag.active.then_some(drag.id)
+}
 /// The type-to-ask pair as tap.rs bits (0: none, as on Wayland): a quick tap of it opens the text field by the cursor.
 static WRITE_CHORD: AtomicU8 = AtomicU8::new(0);
 /// The cursor is over something clickable in an overlay (a card, its buttons): a click there is on Roamies, not the app below.
@@ -1187,14 +1198,20 @@ fn follow_cursor(app: &AppHandle) {
 
 /// Move the sidekick's overlay to the screen containing (x, y) (cursor_global's units), if it isn't there.
 fn move_sidekick_to(app: &AppHandle, x: f64, y: f64) {
+    // The active carry owns the overlay's display until release or attachment.
+    if orb_drag_id().is_some() { return; }
     let Some(label) = SIDEKICK_OVERLAY.lock().unwrap().clone() else { return };
     let Some(w) = app.get_webview_window(&label) else { return };
     let Ok(Some(mon)) = app.monitor_from_point(x, y) else { return };
-    if let Ok(Some(now)) = w.current_monitor() {
-        if now.position() == mon.position() && now.size() == mon.size() && now.scale_factor() == mon.scale_factor() {
-            return;
-        }
-    }
+    if w.current_monitor().ok().flatten().is_some_and(|now| same_monitor(&now, &mon)) { return; }
+    move_sidekick_overlay(&w, &mon, false);
+}
+
+fn same_monitor(a: &tauri::Monitor, b: &tauri::Monitor) -> bool {
+    a.position() == b.position() && a.size() == b.size() && a.scale_factor() == b.scale_factor()
+}
+
+fn move_sidekick_overlay(w: &WebviewWindow, mon: &tauri::Monitor, carrying: bool) {
     // Logical on macOS (one points space across screens); physical on Windows, where a logical size
     // would be converted with the old screen's scale.
     #[cfg(target_os = "macos")]
@@ -1209,11 +1226,69 @@ fn move_sidekick_to(app: &AppHandle, x: f64, y: f64) {
         // A pixel short, as when it was made (build_overlays).
         let size = tauri::PhysicalSize::new(mon.size().width, mon.size().height.saturating_sub(1));
         #[cfg(target_os = "linux")]
-        fix_overlay_size(&w, size);
+        fix_overlay_size(w, size);
         let _ = w.set_size(size);
     }
-    let _ = w.eval(safe_js(&mon));
-    let _ = w.eval("window.__roamieMoved&&__roamieMoved()");
+    let _ = w.eval(safe_js(mon));
+    let _ = w.eval(format!("window.__roamieMoved&&__roamieMoved({carrying})"));
+}
+
+/// Follow the destination monitor's transform while the window server applies its move and resize.
+fn orb_display_point(mon: &tauri::Monitor, (x, y): (f64, f64)) -> (f64, f64) {
+    let pos = mon.position();
+    let scale = mon.scale_factor();
+    if cfg!(target_os = "macos") {
+        (x - pos.x as f64 / scale, y - pos.y as f64 / scale)
+    } else {
+        ((x - pos.x as f64) / scale, (y - pos.y as f64) / scale)
+    }
+}
+
+fn orb_display_contains(mon: &tauri::Monitor, point: (f64, f64)) -> bool {
+    let (x, y) = orb_display_point(mon, point);
+    let size = mon.size().to_logical::<f64>(mon.scale_factor());
+    x >= 0.0 && x < size.width && y >= 0.0 && y < size.height
+}
+
+/// Both native window effects and sidecar attachment run on the main thread. A sample collected by the
+/// cursor worker can reach this queue after attachment, so claim it only for the carry that requested it.
+fn apply_orb_drag_sample(app: &AppHandle, id: usize, down: bool, point: Option<(f64, f64)>, at: f64) {
+    let mut drag = ORB_DRAG.lock().unwrap();
+    if !drag.active || drag.id != id { return; }
+    if !down { drag.active = false; }
+    if !down && point.is_some_and(|p| over_main_window(app, p)) {
+        to_overlays(app, &json!({ "kind": "orb_drop", "reattach": true }));
+        to_sidecar(app, &json!({ "type": "orb_set", "detached": false, "from": "drop" }));
+        return;
+    }
+
+    let destination = point.and_then(|point| {
+        let label = SIDEKICK_OVERLAY.lock().unwrap().clone()?;
+        let w = app.get_webview_window(&label)?;
+        let cached = drag.display.as_ref().filter(|(old, m)| *old == label && orb_display_contains(m, point));
+        let moved = cached.is_none();
+        if moved {
+            let mon = app.monitor_from_point(point.0, point.1).ok()??;
+            let first = drag.display.as_ref().is_none_or(|(old, _)| *old != label);
+            let already_there = first && w.current_monitor().ok().flatten().is_some_and(|now| same_monitor(&now, &mon));
+            if !already_there { move_sidekick_overlay(&w, &mon, true); }
+            drag.display = Some((label, mon));
+        }
+        let mon = &drag.display.as_ref()?.1;
+        let (x, y) = orb_display_point(mon, point);
+        Some((w, x, y, moved, mon.size().to_logical::<f64>(mon.scale_factor())))
+    });
+    if let Some((w, x, y, reset, size)) = destination {
+        if down {
+            let _ = w.eval(format!("window.__roamiePtr&&__roamiePtr({x:.1},{y:.1},{at:.1},{reset})"));
+        } else {
+            let height = if cfg!(target_os = "macos") { size.height } else { size.height - 1.0 };
+            let _ = w.eval(format!("window.__roamieOrbDrop&&__roamieOrbDrop({x},{y},false,[{:.0},{height:.0}])", size.width));
+        }
+    } else if !down {
+        // Without a release display there is no trustworthy desktop position to persist.
+        to_overlays(app, &json!({ "kind": "orb_drop", "reattach": true }));
+    }
 }
 
 /// Linux: the overlay's minimum and maximum size are its size. tao makes a window non-resizable only once it's up,
@@ -1596,6 +1671,8 @@ fn pump_cursor(app: AppHandle) {
     let mut last_raw = (f64::NAN, f64::NAN);
     let mut was_down = false;
     let mut tap = tap::Tap::new();
+    let drag_sample_pending = Arc::new(AtomicBool::new(false));
+    let mut last_drag_sample = None;
     thread::spawn(move || loop {
         // A steady 8 ms beat (sleep alone drifts and bunches samples up).
         next += Duration::from_millis(8);
@@ -1639,46 +1716,38 @@ fn pump_cursor(app: AppHandle) {
         } else {
             was_down = false;
         }
-        // The orb dragged out of the Hydra window: let go, it drops there; let go over the Hydra window, it goes back in.
-        if ORB_DRAG.load(Ordering::Relaxed) && !left_button_down() && ORB_DRAG.swap(false, Ordering::Relaxed) {
-            let release = cursor_global(&app);
-            if release.is_some_and(|point| over_main_window(&app, point)) {
-                to_overlays(&app, &json!({ "kind": "orb_drop", "reattach": true }));
-                to_sidecar(&app, &json!({ "type": "orb_set", "detached": false, "from": "drop" }));
+        // Each monitor query is a round trip to the main thread, so the main screen's scale is looked up rarely.
+        if n % 240 == 1 {
+            primary_scale = app.primary_monitor().ok().flatten().map_or(1.0, |m| m.scale_factor());
+        }
+        // While the sidebar carry owns the cursor, ordinary samples use the window's possibly stale origin.
+        if let Some(id) = orb_drag_id() {
+            if drag_sample_pending.load(Ordering::Acquire) { continue; }
+            let down = left_button_down();
+            let point = if down {
+                app.cursor_position().ok().map(|raw| cursor_from_raw(raw.x, raw.y, primary_scale))
             } else {
-                if let Some((x, y)) = release {
-                    // The cursor can have crossed to another display since the carry began.
-                    move_sidekick_to(&app, x, y);
-                }
-                for (label, w) in app.webview_windows() {
-                    if !is_overlay(&label) {
-                        continue;
-                    }
-                    // The release can precede the next animation frame. Use the native point directly.
-                    let args = release.and_then(|(x, y)| {
-                        let pos = w.inner_position().ok()?;
-                        let scale = w.scale_factor().ok()?;
-                        #[cfg(target_os = "macos")]
-                        let (x, y) = {
-                            let o = pos.to_logical::<f64>(scale);
-                            (x - o.x, y - o.y)
-                        };
-                        #[cfg(not(target_os = "macos"))]
-                        let (x, y) = ((x - pos.x as f64) / scale, (y - pos.y as f64) / scale);
-                        (x.is_finite() && y.is_finite()).then(|| format!("{x},{y}"))
-                    }).unwrap_or_default();
-                    let _ = w.eval(format!("window.__roamieOrbDrop&&__roamieOrbDrop({args})"));
-                }
+                cursor_global(&app)
+            };
+            if down && last_drag_sample == Some((id, point)) { continue; }
+            let at = start.elapsed().as_secs_f64() * 1000.0;
+            let app2 = app.clone();
+            let pending = drag_sample_pending.clone();
+            drag_sample_pending.store(true, Ordering::Release);
+            if app.run_on_main_thread(move || {
+                apply_orb_drag_sample(&app2, id, down, point, at);
+                pending.store(false, Ordering::Release);
+            }).is_ok() {
+                last_drag_sample = Some((id, point));
+            } else {
+                drag_sample_pending.store(false, Ordering::Release);
             }
+            continue;
         }
         // The voice helper draws the following sidekick itself: the page only needs the cursor for its own bookkeeping.
         // Except while typing: the field beside the cursor follows every sample.
         if BUDDY_ON.load(Ordering::Relaxed) && !TYPING.load(Ordering::Relaxed) && n % 4 != 1 {
             continue;
-        }
-        // Each monitor query is a round trip to the main thread, so the main screen's scale is looked up rarely.
-        if n % 240 == 1 {
-            primary_scale = app.primary_monitor().ok().flatten().map_or(1.0, |m| m.scale_factor());
         }
         let Ok(raw) = app.cursor_position() else { continue };
         // Cursor still: nothing new to send, so skip the per-window lookups (each is a main-thread round trip).
@@ -1973,7 +2042,9 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         Some("ui") => {
             if let Some(m) = msg.get("msg") {
                 if m.get("kind").and_then(Value::as_str) == Some("orb_mode") && m.get("detached").and_then(Value::as_bool) == Some(false) {
-                    ORB_DRAG.store(false, Ordering::Relaxed);
+                    let mut drag = ORB_DRAG.lock().unwrap();
+                    drag.active = false;
+                    drag.display = None;
                 }
                 to_overlays(app, m);
             }
@@ -2075,8 +2146,10 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         Some("pending") => to_voice(app, &json!({ "cmd": "pending", "on": msg.get("on").and_then(Value::as_bool) == Some(true) })),
         // The orb dragged out of the Hydra window: it rides the cursor (on the cursor's screen) until the button is up.
         Some("orb_drag") => {
-            follow_cursor(app);
-            ORB_DRAG.store(true, Ordering::Relaxed);
+            let mut drag = ORB_DRAG.lock().unwrap();
+            drag.id = drag.id.wrapping_add(1);
+            drag.active = true;
+            drag.display = None;
         }
         // Linux: the sidecar's screenshot and copy go through the shell (GTK, X11 and the desktop portal).
         #[cfg(target_os = "linux")]

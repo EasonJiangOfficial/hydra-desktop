@@ -171,7 +171,7 @@
     let SAFE = R.safe;
     const resize = (env) => { W = env.w; H = env.h; SAFE = env.safe ?? R.safe; };
     // The visible screen: overlay minus menu bar / Dock / taskbar.
-    const bounds = () => ({ l: SAFE.left, t: SAFE.top, r: W - SAFE.right, b: H - SAFE.bottom });
+    const bounds = (w = W, h = H) => ({ l: SAFE.left, t: SAFE.top, r: w - SAFE.right, b: h - SAFE.bottom });
 
     // Station: the sidekick keeps a home spot and idles around it. When the cursor works nearby it
     // scoots to the closest spot that's clear of the cursor; dropping it somewhere makes that home.
@@ -211,9 +211,9 @@
     // the cursor, never fleeing it and never leaving the screen. Default: the main screen's bottom-right corner, 24 px
     // in from the visible edges (clear of the Dock). Dragging it moves it; the spot is kept per screen size.
     const DOCKED = !!R.hydra;
-    const dockKey = () => `hydra.orb.${Math.round(W)}x${Math.round(H)}`;
-    const fitDock = (x, y) => {
-      const S = bounds(), r = m.radius ?? k.R;
+    const dockKey = (w = W, h = H) => `hydra.orb.${Math.round(w)}x${Math.round(h)}`;
+    const fitDock = (x, y, w, h) => {
+      const S = bounds(w, h), r = m.radius ?? k.R;
       return [clamp(x, S.l + r + 4, S.r - r - 4), clamp(y, S.t + r + 4, S.b - r - 4)];
     };
     const dockSpot = () => {
@@ -221,7 +221,7 @@
       try { const v = JSON.parse(localStorage.getItem(dockKey()) ?? 'null'); if (Array.isArray(v) && v.length === 2 && v.every(Number.isFinite)) return fitDock(...v); } catch {}
       return fitDock(S.r - 24 - k.R, S.b - 24 - k.R);
     };
-    const saveDock = (x, y) => { try { localStorage.setItem(dockKey(), JSON.stringify([Math.round(x), Math.round(y)])); } catch {} };
+    const saveDock = (x, y, w, h) => { try { localStorage.setItem(dockKey(w, h), JSON.stringify([Math.round(x), Math.round(y)])); } catch {} };
     // Pop up right beside the cursor, like a buddy at your elbow: to its right and a little below the tip
     // (the arrow's body points down-right), else its left, else above or below. Bubbles then open on the
     // side away from the cursor, so whatever it's pointing at stays visible.
@@ -1024,12 +1024,12 @@
       // Hydra: to its docked spot on this screen (the saved one, else the bottom-right corner).
       dock: () => { if (!DOCKED) return; const d = dockSpot(); api.place(d[0], d[1]); station.dockWH = `${W}x${H}`; },
       // A Hydra orb has no throw: the release point becomes its saved dock.
-      drop: (x, y) => {
-        const [px, py] = fitDock(x, y);
+      drop: (x, y, [w, h] = [W, H]) => {
+        const [px, py] = fitDock(x, y, w, h);
         m.dragging = m.flung = station.held = false;
         api.place(px, py);
-        station.dockWH = `${W}x${H}`;
-        saveDock(px, py);
+        station.dockWH = `${w}x${h}`;
+        saveDock(px, py, w, h);
         R.droppedAt = performance.now();
       },
       // Dragged out of the Hydra window (host.js orb drag): it rides the cursor while held (the mover follows the pointer
