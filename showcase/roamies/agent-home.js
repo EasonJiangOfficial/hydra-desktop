@@ -22,12 +22,12 @@
 
   const css = `
 .ah-col { position: fixed; left: 0; top: 0; z-index: 5; width: 300px; display: flex; flex-direction: column; gap: 8px; pointer-events: none; will-change: transform; }
-.ah, .ahs { --ink: #1D1D1F; --ink-2: #424245; --ink-3: #6E6E73; --accent: #1D1D1F; --tint: #F5F5F7; --line: #E5E5EA; --line-hi: #D2D2D7; --note: #B3261E;
+.ah, .ahs { --note: var(--danger);
   --ease: cubic-bezier(.2, .8, .2, 1);
-  pointer-events: auto; cursor: default; box-sizing: border-box; padding: 0; background: #FFFFFF; color: var(--ink);
+  pointer-events: auto; cursor: default; box-sizing: border-box; padding: 0; background: var(--panel); color: var(--ink);
   border: 1px solid var(--line-hi); border-radius: 12px; overflow: hidden;
   font: 400 12px/1.45 system-ui, -apple-system, "Helvetica Neue", sans-serif; }
-.ah-in, .ahs-in { background: #FFFFFF; color: var(--ink); }
+.ah-in, .ahs-in { background: var(--panel); color: var(--ink); }
 /* Panels unfold on the way in and only dissolve on the way out: the entrance is a one-way keyframe, the exit
    is just the opacity transition (260 ms). */
 .ah { transform-origin: top right; opacity: 0; transition: opacity .26s ease-out; }
@@ -62,8 +62,8 @@
 /* Stop asks first, in the same spot (like the panel's X buttons): pressed, it turns into Confirm for 4 s. */
 .ah-x { min-width: 26px; width: auto; }
 .ah-x > .yes { display: none; }
-.ah-x[aria-pressed="true"] { padding: 0 10px; background: var(--ink); color: #FFFFFF; font: 500 12px/1.25 system-ui, -apple-system, "Helvetica Neue", sans-serif; }
-.ah-x[aria-pressed="true"]:hover { background: var(--ink-2); color: #FFFFFF; }
+.ah-x[aria-pressed="true"] { padding: 0 10px; background: var(--ink); color: var(--accent-ink); font: 500 12px/1.25 system-ui, -apple-system, "Helvetica Neue", sans-serif; }
+.ah-x[aria-pressed="true"]:hover { background: var(--ink-2); color: var(--accent-ink); }
 .ah-x[aria-pressed="true"] > .no { display: none; }
 .ah-x[aria-pressed="true"] > .yes { display: inline; }
 /* Waiting for a yes: the question and two buttons, under the row's text. */
@@ -79,14 +79,14 @@
 .ah-btns { display: flex; gap: 8px; }
 .ah-chip, .ahs-chip { all: unset; box-sizing: border-box; height: 26px; padding: 0 11px; display: inline-grid; place-items: center; cursor: pointer;
   font: 500 12px/1.25 system-ui, -apple-system, "Helvetica Neue", sans-serif; white-space: nowrap; border-radius: 8px;
-  background: #FFFFFF; color: var(--ink); box-shadow: inset 0 0 0 1px var(--line-hi); transition: background-color .2s var(--ease), color .2s var(--ease); }
+  background: var(--panel); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line-hi); transition: background-color .2s var(--ease), color .2s var(--ease); }
 .ah-chip:hover, .ahs-chip:hover { background: var(--tint); color: var(--ink); }
 .ah-chip:active, .ahs-chip:active { background: var(--line); color: var(--ink); }
-.ah-chip.yes { background: var(--ink); color: #FFFFFF; box-shadow: none; }
-.ah-chip.yes:hover { background: var(--ink-2); color: #FFFFFF; }
-.ah-chip.yes:active { background: var(--ink-2); color: #FFFFFF; }
+.ah-chip.yes { background: var(--ink); color: var(--accent-ink); box-shadow: none; }
+.ah-chip.yes:hover { background: var(--ink-2); color: var(--accent-ink); }
+.ah-chip.yes:active { background: var(--ink-2); color: var(--accent-ink); }
 .ah-chip:focus-visible, .ahs-chip:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
-.ah-chip:disabled, .ahs-chip:disabled { background: #FFFFFF; color: var(--ink-3); box-shadow: inset 0 0 0 1px var(--line); cursor: default; }
+.ah-chip:disabled, .ahs-chip:disabled { background: var(--panel); color: var(--ink-3); box-shadow: inset 0 0 0 1px var(--line); cursor: default; }
 /* The made shelf: what one agent made, until it's closed. */
 .ahs { opacity: 0; transition: opacity .26s ease-out; }
 .ahs.on { opacity: 1; transition-duration: .22s; animation: ahs-in .22s var(--ease); }

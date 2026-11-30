@@ -10,9 +10,11 @@
   const tools = new Set();
   let thinking = false, hearing = false, mic = 0, errorAt = null, press = null, notch = null;
 
-  function createView(rim, followAppearance = false) {
+  function createView(rim, appearance = 'light') {
     if (!shared) return null;
-    const appearanceTone = () => !rim || (followAppearance && appearanceMQ?.matches) ? 'white' : 'ink';
+    const isDark = () => appearance === 'system' ? appearanceMQ?.matches
+      : appearance === 'surface' && document.documentElement?.dataset.theme === 'dark';
+    const appearanceTone = () => !rim || isDark() ? 'white' : 'ink';
     let tone = appearanceTone(), orb = shared.createOrb({ tone, rim });
     const input = { status: 'asleep', phase: null, level: 0, bands: null, wokeAt: null, errorAt: null,
       pointer: null, press: null, reduced: false };

@@ -13,14 +13,15 @@ assert.equal(createHash('sha256').update(bundle).digest('hex'), manifest.files['
 
 function boot({ reduced = false, dark = false, generated = true } = {}) {
   const notes = [], media = { matches: reduced }, appearance = { matches: dark }, Roamie = {};
+  const surface = { theme: 'light' };
   const clock = { now: () => 0, timeOrigin: 100_000 };
   const matchMedia = (query) => query === '(prefers-color-scheme: dark)' ? appearance : media;
-  const sandbox = vm.createContext({ window: { Roamie }, performance: clock, matchMedia, console: { warn: (message) => notes.push(message) } });
+  const sandbox = vm.createContext({ window: { Roamie }, document: { documentElement: { dataset: surface } }, performance: clock, matchMedia, console: { warn: (message) => notes.push(message) } });
   if (generated) vm.runInContext(bundle.toString(), sandbox);
   vm.runInContext(read('roamies/hydra.js').toString(), sandbox);
   let now = 0;
   clock.now = () => now;
-  return { Roamie, H: Roamie.hydra, notes, media, appearance, time: (value) => { now = value; } };
+  return { Roamie, H: Roamie.hydra, notes, media, appearance, surface, time: (value) => { now = value; } };
 }
 
 function recording() {
@@ -124,8 +125,8 @@ function linkTone(orb) {
 }
 
 {
-  const { H, appearance, time } = boot({ reduced: true, dark: true });
-  const floating = H.createView(true, true), panel = H.createView(true), notch = H.createView(false);
+  const { H, appearance, surface, time } = boot({ reduced: true, dark: true });
+  const floating = H.createView(true, 'system'), panel = H.createView(true, 'surface'), notch = H.createView(false);
   for (const view of [floating, panel, notch]) view.step({}, 24, 2);
   assert.match(linkTone(floating), /^rgba\(255,255,255,/, 'a dark startup uses the approved white tone');
   assert.match(linkTone(panel), /^rgba\(29,29,31,/, 'the panel keeps the ink tone');
@@ -136,6 +137,13 @@ function linkTone(orb) {
   floating.step({}, 24, 2);
   assert.match(linkTone(floating), /^rgba\(29,29,31,/, 'light appearance repaints the live overlay in ink');
   assert.deepEqual([...floating.placed.x, ...floating.placed.y], darkPlacement, 'tone does not alter the fixed 48 px pose');
+  const panelPlacement = [...panel.placed.x, ...panel.placed.y];
+  surface.theme = 'dark';
+  panel.step({}, 24, 2);
+  assert.match(linkTone(panel), /^rgba\(255,255,255,/, 'a dark panel switches to white independently from the wallpaper');
+  assert.deepEqual([...panel.placed.x, ...panel.placed.y], panelPlacement, 'theme does not move the panel orb');
+  assert.match(linkTone(floating), /^rgba\(29,29,31,/, 'changing the panel does not recolor the transparent desktop orb');
+  assert.match(linkTone(notch), /^rgba\(255,255,255,/, 'changing the panel does not recolor the notch');
   appearance.matches = true;
   H.agentEvent({ type: 'start' });
   H.agentEvent({ type: 'tool', id: 'active' });
@@ -157,7 +165,7 @@ function linkTone(orb) {
 
 {
   const { H, Roamie, time, appearance } = boot();
-  const floating = H.createView(true, true);
+  const floating = H.createView(true, 'system');
   Roamie.asleep = true;
   floating.step({}, 24, 2);
   time(30);

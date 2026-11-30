@@ -158,6 +158,13 @@ On `/settings`, render the `button[data-hydra-desktop-settings]` only when `wind
 A trusted activation opens the bundled This Mac sheet attached to the main macOS window. Closing it returns focus to
 the Settings page. The hosted page gets no commands, settings values, credentials or Phone View status from the sheet.
 
+Hydra's Appearance setting exposes two optional macOS bridge members. A valid `window.hydraDesktop.appearance`
+supplies the native startup value (`"light"` or `"dark"`) when the page has no saved appearance. The hosted app calls
+`window.hydraDesktop.setAppearance(mode)` with its applied value at boot and after a change. The existing
+first-party navigation bridge accepts only these two values. Mac windows then share a local mirror for startup,
+including offline launch. Clients without those members keep their own appearance. The detached orb follows
+the system appearance because its canvas is transparent and sits on the wallpaper.
+
 Phone View uses the same Mac preference for the sheet and the tray. Turning it off stops the current view before
 saving. A local revocation marker can keep it off if the settings file is read-only. Starting from a saved opt-in
 requires an intact primary settings file, no revocation marker, and a successful write and readback. When neither

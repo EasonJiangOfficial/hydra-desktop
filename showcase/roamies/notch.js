@@ -72,8 +72,9 @@
    text keeps its final width, so it doesn't re-wrap while the card grows. */
 .nc.drop .nc-body { --cw: var(--w); top: 0; left: calc(50% - var(--cw) / 2); right: auto; width: var(--cw); padding: 14px 20px 16px;
   height: var(--row); overflow: hidden; box-sizing: border-box; opacity: 0;
-  background: #FFFFFF; border-radius: 12px; pointer-events: none; box-shadow: inset 0 0 0 1px #D2D2D7;
-  --ink: #1D1D1F; --ink-2: #424245; --ink-3: #6E6E73; --accent: #1D1D1F; --on-accent: #FFFFFF; --line: #D2D2D7; --thumb: #D2D2D7;
+  background: var(--panel); border-radius: 12px; pointer-events: none; box-shadow: inset 0 0 0 1px var(--line-hi);
+  --ink: var(--surface-ink); --ink-2: var(--surface-ink-2); --ink-3: var(--surface-ink-3);
+  --accent: var(--surface-accent); --on-accent: var(--accent-ink); --line: var(--line-hi); --thumb: var(--line-hi);
   transition: opacity .12s ease .2s, --cw .32s cubic-bezier(.4, 0, .2, 1), height .3s cubic-bezier(.4, 0, .2, 1), top .32s cubic-bezier(.4, 0, .2, 1); }
 .nc.drop.full .nc-body { --cw: var(--bw, 440px); top: calc(var(--row) + 8px); height: var(--bh, auto); opacity: 1; pointer-events: auto;
   transition: opacity .1s ease, --cw .44s cubic-bezier(.22, 1, .36, 1), height .4s cubic-bezier(.22, 1, .36, 1), top .52s cubic-bezier(.2, .8, .2, 1); }
