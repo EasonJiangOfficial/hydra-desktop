@@ -764,9 +764,9 @@ enum SelfTest {
         if let all = Patches.paint(marker, shields: [], all: true), let j = Patches.jpeg(all, rect: CGRect(x: 0, y: 0, width: 400, height: 300), quality: 0.6, scale: 1), let (_, _, px) = pixels(j) {
             check(stride(from: 0, to: px.count, by: 4).allSatisfy { px[$0] < 30 && px[$0 + 2] < 30 }, "all black is all black")
         } else { check(false, "all black") }
-        let pixels: [UInt8] = [0, 0, 255, 255, 7, 7, 7, 7, 0, 255, 0, 255, 7, 7, 7, 7]
+        let paddedSource: [UInt8] = [0, 0, 255, 255, 7, 7, 7, 7, 0, 255, 0, 255, 7, 7, 7, 7]
         let packed: [UInt8] = [0, 0, 255, 255, 0, 255, 0, 255]
-        if let sample = pixels.withUnsafeBytes({ CapturePixels(base: $0.baseAddress!, width: 1, height: 2, stride: 8) }) {
+        if let sample = paddedSource.withUnsafeBytes({ CapturePixels(base: $0.baseAddress!, width: 1, height: 2, stride: 8) }) {
             check(packed.withUnsafeBytes { sample.matches(base: $0.baseAddress!, width: 1, height: 2, stride: 4) }, "stationary BGRA compares visible pixels across different row padding")
             var changed = packed
             changed[6] = 1
