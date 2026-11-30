@@ -28,10 +28,10 @@ function ordinarySelfContained(text) {
   const words = text.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
   if (/^(?:hi|hey|hello|good (?:morning|afternoon|evening)|thank you|thanks|say hello)[.!?]*$/u.test(words)) return true;
   if (/^(?:please )?tell me a joke[.!?]*$/u.test(words)) return true;
-  if (!/^(?:please )?explain (?:how|why|what) [a-z][a-z'-]*(?: [a-z][a-z'-]*)+[.!?]*$/u.test(words)) return false;
+  if (!/^(?:(?:please )?explain (?:how|why|what)|(?:how|why) (?:do|does)) [a-z][a-z'-]*(?: [a-z][a-z'-]*)+[.!?]*$/u.test(words)) return false;
   // Explanations that point back to this person, this conversation, or a
-  // current time are ambiguous. Let the model use the admitted read tools.
-  return !/\b(?:i|me|my|mine|we|us|our|ours|you|your|yours|it|its|they|them|their|the|this|that|these|those|here|there|above|earlier|today|tomorrow|yesterday|next)\b/u.test(words);
+  // current time or Hydra records are ambiguous. Keep the admitted read tools.
+  return !/\b(?:i|me|my|mine|we|us|our|ours|you|your|yours|it|its|they|them|their|the|this|that|these|those|here|there|above|earlier|today|tomorrow|yesterday|tonight|now|next|monday|tuesday|wednesday|thursday|friday|saturday|sunday|hydra|fitness|planning|calendar)\b/u.test(words);
 }
 
 function ordinaryHistory(history) {

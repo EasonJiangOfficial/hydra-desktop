@@ -839,26 +839,34 @@ test('unsupported planner mutation reports status before a current or older peer
 });
 
 test('paired, self-contained conversation streams before generation finishes', async (t) => {
-  for (const input of ['Hi', 'Explain how rainbows form', 'Explain how photosynthesis works', 'Tell me a joke']) {
+  for (const input of ['Hi', 'Explain how rainbows form', 'Explain how photosynthesis works', 'Tell me a joke',
+    'Why do leaves change color?', 'How does protein help build muscle?']) {
     await t.test(input, async () => {
       let feed;
       let streamed;
+      let discoveries = 0;
+      let advertised;
       const firstText = new Promise((resolve) => { streamed = resolve; });
       const encoder = new TextEncoder();
       const response = new ReadableStream({ start(controller) { feed = controller; } });
       const worker = createVpsQwen({ fetchImpl: async (url, options) => {
         if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
-        assert.equal(JSON.parse(options.body).tools, undefined);
+        advertised = JSON.parse(options.body).tools;
         return new Response(response);
       } });
       const run = worker.run({ ...chat, input: { text: input } }, {
         emit: (event) => { if (event.type === 'text') streamed(event.delta); },
-      }, { list: async () => assert.fail('Ordinary chat does not require tool discovery') });
+      }, { list: async () => {
+        discoveries++;
+        return [{ name: 'get_planning', description: 'Read owner planning.', inputSchema: { type: 'object' } }];
+      } });
       feed.enqueue(encoder.encode(JSON.stringify(chunk('Hello!', false)) + '\n'));
       const first = await Promise.race([firstText, delay(500).then(() => 'timed out')]);
       feed.enqueue(encoder.encode(JSON.stringify(chunk('', true)) + '\n'));
       feed.close();
       await run;
+      assert.equal(discoveries, 0);
+      assert.equal(advertised, undefined);
       assert.equal(first, 'Hello!');
     });
   }
@@ -869,6 +877,12 @@ test('ambiguous and personal questions keep the authorized app reads by default'
     { words: 'How many calories have I eaten today?', kind: 'get_nutrition_day' },
     { words: 'Show me today’s food log', kind: 'get_nutrition_day', spoken: true },
     { words: 'What do I have due tomorrow?', kind: 'get_planning' },
+    { words: "How does my calendar look tomorrow?", kind: 'get_planning' },
+    { words: "Why do those events conflict?", kind: 'get_planning' },
+    { words: "Why do appointments overlap Friday?", kind: 'get_planning' },
+    { words: "How does calendar availability look?", kind: 'get_planning' },
+    { words: 'Why do deadlines keep moving?', kind: 'get_planning',
+      history: [{ role: 'user', text: 'What is due soon?' }] },
     { words: 'Anything left before Friday?', kind: 'get_planning', spoken: true },
     { words: 'And yesterday?', kind: 'get_nutrition_day',
       history: [{ role: 'user', text: 'What did I log at lunch?' }, { role: 'assistant', text: 'You logged coffee.' }] },
