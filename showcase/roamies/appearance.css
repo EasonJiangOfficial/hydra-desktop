@@ -1,0 +1,48 @@
+/* Shared by Hydra's bundled opaque surfaces. The palette is the shipped setup guide's gray ramp. */
+:root {
+  --bg: #FFFFFF;
+  --panel: #FFFFFF;
+  --tint: #F5F5F7;
+  --ink: #1D1D1F;
+  --ink-2: #424245;
+  --ink-3: #6E6E73;
+  --accent: #1D1D1F;
+  --accent-hi: #424245;
+  --accent-lo: #000000;
+  --accent-ink: #FFFFFF;
+  --line: #E5E5EA;
+  --line-hi: #D2D2D7;
+  --line-hot: #A1A1A6;
+  --danger: #B3261E;
+  --danger-fill: #B3261E;
+  --danger-ink: #FFFFFF;
+  --hover: rgba(29, 29, 31, .05);
+  --hint: rgba(29, 29, 31, .08);
+  --glass: rgba(255, 255, 255, .97);
+  --surface-ink: var(--ink);
+  --surface-ink-2: var(--ink-2);
+  --surface-ink-3: var(--ink-3);
+  --surface-accent: var(--accent);
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --bg: #1D1D1F;
+  --panel: #1D1D1F;
+  --tint: #424245;
+  --ink: #FFFFFF;
+  --ink-2: #E5E5EA;
+  --ink-3: #A1A1A6;
+  --accent: #FFFFFF;
+  --accent-hi: #E5E5EA;
+  --accent-lo: #FFFFFF;
+  --accent-ink: #1D1D1F;
+  --line: #424245;
+  --line-hi: #6E6E73;
+  --line-hot: #A1A1A6;
+  --danger: color-mix(in srgb, var(--danger-fill) 42%, #FFFFFF);
+  --hover: var(--tint);
+  --hint: var(--tint);
+  --glass: rgba(29, 29, 31, .97);
+  color-scheme: dark;
+}

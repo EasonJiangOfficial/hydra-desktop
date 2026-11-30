@@ -5,6 +5,7 @@
 // window): it talks to the app only through `hydra-desktop://<command>` navigations, which are caught here.
 use percent_encoding::percent_decode_str;
 use serde_json::{json, Value};
+use std::sync::Mutex;
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
 #[cfg(target_os = "macos")]
@@ -18,6 +19,65 @@ pub(crate) mod notification_sound;
 #[cfg(target_os = "macos")]
 #[path = "desktop_settings.rs"]
 pub(crate) mod desktop_settings;
+
+#[path = "appearance.rs"]
+mod appearance;
+use appearance::Appearance;
+
+static APPEARANCE: Mutex<Option<Appearance>> = Mutex::new(None);
+
+fn appearance_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path().app_config_dir().ok().map(|dir| dir.join("appearance"))
+}
+
+fn current_appearance(app: &AppHandle) -> Appearance {
+    *APPEARANCE.lock().unwrap().get_or_insert_with(|| {
+        appearance_path(app).as_deref().map(Appearance::read).unwrap_or_default()
+    })
+}
+
+fn background(appearance: Appearance) -> tauri::window::Color {
+    match appearance {
+        Appearance::Light => tauri::window::Color(255, 255, 255, 255),
+        Appearance::Dark => tauri::window::Color(29, 29, 31, 255),
+    }
+}
+
+pub(crate) fn appearance_background(app: &AppHandle) -> tauri::window::Color {
+    background(current_appearance(app))
+}
+
+pub(crate) fn appearance_script(app: &AppHandle) -> String {
+    current_appearance(app).bundled_script()
+}
+
+#[cfg(target_os = "macos")]
+fn set_appearance(app: &AppHandle, mode: Appearance) {
+    {
+        let mut current = APPEARANCE.lock().unwrap();
+        if let Some(path) = appearance_path(app) {
+            if let Err(error) = mode.persist(&path) {
+                eprintln!("Hydra could not save appearance: {error}");
+            }
+        }
+        if *current == Some(mode) { return; }
+        *current = Some(mode);
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let mode = current_appearance(&handle);
+        for (label, window) in handle.webview_windows() {
+            let opaque = matches!(label.as_str(), MAIN_LABEL | crate::ONBOARDING_LABEL | desktop_settings::LABEL);
+            if opaque {
+                let _ = window.set_background_color(Some(background(mode)));
+            }
+            // The tray's corners and the detached desktop canvas stay transparent.
+            if opaque || label == crate::PANEL_LABEL || label.starts_with("overlay-") {
+                let _ = window.eval(mode.bundled_script());
+            }
+        }
+    });
+}
 
 pub const MAIN_LABEL: &str = "main";
 pub const HYDRA_ORIGIN: &str = "https://hydra-olive-one.vercel.app";
@@ -102,7 +162,7 @@ pub fn bridge_token() -> &'static str {
 /// What a bridge call does: tell the sidecar something, open a link in the default browser, or (version 3, answered
 /// through the push channel with the call's id) report setup or ask macOS for a permission.
 #[derive(Debug, PartialEq)]
-pub enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64, test_id: Option<String> }, OpenDesktopSettings, NotificationTest { id: u32, preview_ids: Vec<String>, pull: bool }, Page { path: String, document_id: Option<String> } }
+pub(crate) enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64, test_id: Option<String> }, OpenDesktopSettings, SetAppearance(Appearance), NotificationTest { id: u32, preview_ids: Vec<String>, pull: bool }, Page { path: String, document_id: Option<String> } }
 
 pub(super) fn is_settings_page(url: &Url) -> bool {
     is_hydra(url) && matches!(url.path(), "/settings" | "/settings/")
@@ -146,7 +206,7 @@ fn clean_chat_speech_call(url: &Url) -> bool {
 
 /// A `hydra-desktop://<cmd>?t=<token>[&u=<link>]` call, or None: no token or the wrong one (another frame), a page that
 /// isn't Hydra's own, an unknown call, or a link that isn't https, http or mailto.
-pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct> {
+pub(crate) fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct> {
     if !on_hydra || url.scheme() != BRIDGE_SCHEME { return None; }
     let param = |k: &str| url.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
     if param("t").as_deref() != Some(token) || token.is_empty() { return None; }
@@ -215,6 +275,12 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
             if !pull && preview_ids.is_empty() { return None; }
             Some(BridgeAct::NotificationTest { id: id().filter(|n| *n > 0)?, preview_ids, pull })
         }
+        "appearance" if url.path().is_empty() && url.fragment().is_none()
+            && url.username().is_empty() && url.password().is_none() && url.port().is_none()
+            && id().is_some_and(|id| id > 0)
+            && url.query_pairs().count() == 3
+            && ["t", "id", "mode"].iter().all(|key| url.query_pairs().filter(|(name, _)| name == *key).count() == 1) =>
+                Some(BridgeAct::SetAppearance(Appearance::parse(param("mode")?.as_str())?)),
         "desktop-settings" if url.path().is_empty() && url.fragment().is_none()
             && url.username().is_empty() && url.password().is_none() && url.port().is_none()
             && url.query_pairs().count() == 2 && id().is_some_and(|n| n > 0) => Some(BridgeAct::OpenDesktopSettings),
@@ -273,8 +339,14 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
 
 /// window.hydraDesktop, for the Hydra web app (only on Hydra's own origin, main frame only). Documented in
 /// docs/BRIDGE.md. It also sends a click on a link that leaves Hydra to the default browser.
-pub fn bridge_js(token: &str) -> String {
+#[cfg(test)]
+fn bridge_js(token: &str) -> String {
+    bridge_js_with_appearance(token, Appearance::Light)
+}
+
+fn bridge_js_with_appearance(token: &str, appearance: Appearance) -> String {
     BRIDGE_JS.replace("__HYDRA_TOKEN__", token)
+        .replace("__HYDRA_APPEARANCE__", appearance.name())
         .replace("__HYDRA_NOTIFICATION_WINDOW_MS__", &NOTIFICATION_TEST_WINDOW_MS.to_string())
         .replace("__HYDRA_DESKTOP_SETTINGS__", if cfg!(target_os = "macos") { "true" } else { "false" })
 }
@@ -286,6 +358,7 @@ const BRIDGE_JS: &str = r#"(() => {
   let snap = { state: 'Asleep', wake: 'off', micLevel: 0, outputLevel: 0, detached: false, muted: false, paused: false, deafened: false, reply: null, heard: null, chatSpeech: null, ui: null };
   let notificationSoundClick = null;
   let latestNotificationTest = null;
+  let appearance = '__HYDRA_APPEARANCE__';
   const hasDesktopSettings = __HYDRA_DESKTOP_SETTINGS__;
   const notificationTestId = (id) => typeof id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
   const testPreviewPrefix = 'hydra:notify-test-cue:'; // Exact shipped WebKit preview keys.
@@ -430,6 +503,14 @@ const BRIDGE_JS: &str = r#"(() => {
       } catch {}
       return { status: 'unavailable' };
     },
+    ...(hasDesktopSettings ? {
+      get appearance() { return appearance; },
+      setAppearance(mode) {
+        if (mode !== 'light' && mode !== 'dark') return;
+        appearance = mode;
+        call('appearance', '&mode=' + mode);
+      },
+    } : {}),
     refreshSettings: () => call('settings'),
     page: (path, windowUiVersion) => {
       if (path === '' || (typeof path === 'string' && path.length <= 500 && path === location.pathname)) {
@@ -518,8 +599,9 @@ pub fn open_main(app: &AppHandle) {
         .inner_size(1440.0, 900.0)
         .min_inner_size(900.0, 600.0)
         .center()
-        .background_color(tauri::window::Color(255, 255, 255, 255))
-        .initialization_script(bridge_js(bridge_token()))
+        .background_color(appearance_background(app))
+        .initialization_script(appearance_script(app))
+        .initialization_script(bridge_js_with_appearance(bridge_token(), current_appearance(app)))
         .on_navigation(move |url| match route(url) {
             Nav::Allow => true,
             Nav::Bridge(_) => {
@@ -544,6 +626,10 @@ pub fn open_main(app: &AppHandle) {
                     #[cfg(target_os = "macos")]
                     Some(BridgeAct::OpenDesktopSettings) if current.as_ref().is_some_and(is_settings_page) => desktop_settings::open(&nav_app),
                     Some(BridgeAct::OpenDesktopSettings) => {}
+                    #[cfg(target_os = "macos")]
+                    Some(BridgeAct::SetAppearance(mode)) => set_appearance(&nav_app, mode),
+                    #[cfg(not(target_os = "macos"))]
+                    Some(BridgeAct::SetAppearance(_)) => {}
                     #[cfg(target_os = "macos")]
                     Some(BridgeAct::NotificationTest { id, preview_ids, pull }) if !pull || current.as_ref().is_some_and(is_settings_page) => {
                         let cmd = if pull { "notificationsChanged" } else { "notificationPreview" };
@@ -1110,6 +1196,29 @@ mod tests {
             assert_eq!(call(query, true), None, "{query}");
         }
         assert!(clean_push(&json!({ "desktopSettings": { "phoneView": true, "providerKey": "fixture" } })).is_none());
+    }
+
+    #[test]
+    fn appearance_bridge_accepts_only_one_known_mode_from_the_first_party_window() {
+        let token = "session-token";
+        let parse = |url: &str, on_hydra: bool| {
+            bridge_action(&Url::parse(url).unwrap(), token, on_hydra)
+        };
+        for mode in [Appearance::Light, Appearance::Dark] {
+            let url = format!("hydra-desktop://appearance?t={token}&id=1&mode={}", mode.name());
+            assert_eq!(parse(&url, true), Some(BridgeAct::SetAppearance(mode)));
+            assert_eq!(parse(&url, false), None);
+        }
+        for url in [
+            "hydra-desktop://appearance?t=other&id=1&mode=dark",
+            "hydra-desktop://appearance?t=session-token&id=1&mode=system",
+            "hydra-desktop://appearance?t=session-token&id=0&mode=dark",
+            "hydra-desktop://appearance?t=session-token&id=1&mode=dark&mode=light",
+            "hydra-desktop://appearance?t=session-token&id=1&mode=dark#light",
+            "hydra-desktop://appearance/other?t=session-token&id=1&mode=dark",
+        ] {
+            assert_eq!(parse(url, true), None, "{url}");
+        }
     }
     fn url_escape(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
 

@@ -53,7 +53,8 @@
       const pickLook = () => (Roamie.hydra ? 'hydra' : 'classic');
       let look = pickLook(typeof location !== 'undefined' ? new URLSearchParams(location.search).get('look') : null);
       const jst = { dt: 0.016 };
-      const overlay = Roamie.hydra?.createView(true, o.id === 'sidekick');
+      // The desktop orb is on the wallpaper. Panel and setup orbs sit on Hydra's own canvas.
+      const overlay = Roamie.hydra?.createView(true, o.id === 'sidekick' ? 'system' : 'surface');
       const orbPointer = { x: 0, y: 0 };
       let orbX = 0, orbY = 0, orbVisible = false;
       // Each hand springs to its pose in the body's own space (o: its offset from the body), so it moves with the body

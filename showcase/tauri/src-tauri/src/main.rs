@@ -935,6 +935,7 @@ fn show_panel(app: &AppHandle, rect: Option<tauri::Rect>, toggle: bool) {
                 // No native shadow: macOS works it out from the drawn pixels and would trail the animation.
                 .transparent(true)
                 .shadow(false)
+                .initialization_script(hydra::appearance_script(app))
                 .visible(false);
             match b.build() {
                 Ok(w) => {
@@ -1091,7 +1092,8 @@ fn open_onboarding(app: &AppHandle, mode: Option<&str>) {
         // macOS: the first click acts even while another app is active, instead of only activating Roamies.
         .accept_first_mouse(true)
         .focused(true)
-        .background_color(tauri::window::Color(255, 255, 255, 255));
+        .background_color(hydra::appearance_background(app))
+        .initialization_script(hydra::appearance_script(app));
     #[cfg(target_os = "macos")]
     {
         b = b.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
@@ -1367,6 +1369,7 @@ fn build_overlays(app: &AppHandle) -> tauri::Result<()> {
             .focusable(false)
             .position(pos.x, pos.y)
             .inner_size(size.width, size.height)
+            .initialization_script(hydra::appearance_script(app))
             .initialization_script(init);
         // Linux: a fixed size from the start, so it's never resizable as it maps (fix_overlay_size, #78).
         #[cfg(target_os = "linux")]

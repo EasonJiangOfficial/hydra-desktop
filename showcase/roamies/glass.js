@@ -4,10 +4,19 @@
   const R = window.Roamie;
   if (!R || typeof document === 'undefined') return;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  // Monochrome: ink, two grays, white surfaces, a tint, hairlines; red only for lost, overdue or wrong.
-  const ACC = '#1D1D1F', HOT = '#1D1D1F', MID = '#6E6E73', DEEP = '#D2D2D7', EDGE = '#E5E5EA';
-  const GLASS = 'rgba(255,255,255,0.97)', TEXT = '#1D1D1F', DIM = '#6E6E73', CORAL = '#B3261E', NOTE = '#424245';
-  const TINT = '#F5F5F7', LINE = '#D2D2D7', GRAY = '#424245';
+  // Resolve the same palette as the HTML chrome, once per appearance change instead of per frame.
+  const tokens = {
+    ACC: '--accent', HOT: '--accent', MID: '--ink-3', DEEP: '--line-hi', EDGE: '--line',
+    GLASS: '--glass', TEXT: '--ink', DIM: '--ink-3', CORAL: '--danger', NOTE: '--ink-2',
+    TINT: '--tint', LINE: '--line-hi', GRAY: '--ink-2', PANEL: '--panel', ON_ACCENT: '--accent-ink',
+  };
+  let colors;
+  function updateColors() {
+    const style = getComputedStyle(document.documentElement);
+    colors = Object.fromEntries(Object.entries(tokens).map(([key, token]) => [key, style.getPropertyValue(token).trim()]));
+  }
+  updateColors();
+  new MutationObserver(updateColors).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   const SANS = 'system-ui, -apple-system, "Helvetica Neue", sans-serif', MONO = SANS;
   const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
   const rgba = (h, a) => `rgba(${hex(h).join(',')},${a})`;
@@ -50,8 +59,8 @@
   function chrome(c, x, y, w, h, o = {}) {
     const path = o.path || steppedPath(x, y, w, h, radius(o.corner), o.tail);
     c.save();
-    c.fillStyle = GLASS; c.fill(path);
-    c.strokeStyle = o.edge && o.edge !== ACC ? o.edge : LINE; c.lineWidth = 1; c.stroke(path);
+    c.fillStyle = colors.GLASS; c.fill(path);
+    c.strokeStyle = o.edge && o.edge !== colors.ACC ? o.edge : colors.LINE; c.lineWidth = 1; c.stroke(path);
     c.restore();
   }
 
@@ -64,7 +73,7 @@
     const full = c.measureText(str).width, x0 = o.anchor === 'middle' ? x - full / 2 : o.anchor === 'end' ? x - full : x;
     const n = Math.floor(str.length * clamp(u, 0, 1));
     if (n >= str.length) { c.fillStyle = color; c.fillText(str, x0, y); }
-    else if (n > 0) { const head = str.slice(0, Math.max(0, n - 2)); c.fillStyle = color; c.fillText(head, x0, y); c.fillStyle = TEXT; c.fillText(str.slice(head.length, n), x0 + c.measureText(head).width, y); }
+    else if (n > 0) { const head = str.slice(0, Math.max(0, n - 2)); c.fillStyle = color; c.fillText(head, x0, y); c.fillStyle = colors.TEXT; c.fillText(str.slice(head.length, n), x0 + c.measureText(head).width, y); }
     c.restore();
     return full;
   }
@@ -116,15 +125,16 @@
   const chipW = (label) => Math.round(textW(label, CHIP_F) + 22);
   function chip(c, x, y, w, h, label, o = {}) {
     c.save();
-    if (o.focus) { c.strokeStyle = TEXT; c.lineWidth = 2; c.stroke(steppedPath(x - 3, y - 3, w + 6, h + 6, 10)); }
+    if (o.focus) { c.strokeStyle = colors.TEXT; c.lineWidth = 2; c.stroke(steppedPath(x - 3, y - 3, w + 6, h + 6, 10)); }
     if (o.down) c.translate(0, 1);
     const face = steppedPath(x, y, w, h, 8);
-    if (o.filled) { c.fillStyle = o.hover ? '#424245' : TEXT; c.fill(face); }
-    else { c.fillStyle = o.hover ? TINT : '#FFFFFF'; c.fill(face); c.strokeStyle = LINE; c.lineWidth = 1; c.stroke(face); }
-    c.font = CHIP_F; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = o.filled ? '#FFFFFF' : TEXT;
+    if (o.filled) { c.fillStyle = o.hover ? colors.GRAY : colors.TEXT; c.fill(face); }
+    else { c.fillStyle = o.hover ? colors.TINT : colors.PANEL; c.fill(face); c.strokeStyle = colors.LINE; c.lineWidth = 1; c.stroke(face); }
+    c.font = CHIP_F; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = o.filled ? colors.ON_ACCENT : colors.TEXT;
     c.fillText(String(label ?? ''), x + w / 2, y + h / 2 + 0.5);
     c.restore();
   }
 
-  R.glass = { ACC, HOT, MID, DEEP, EDGE, GLASS, TEXT, DIM, CORAL, NOTE, TINT, LINE, GRAY, MONO, SANS, radius, rgba, stepped, steppedPath, chrome, textW, typed, wrapRows, ringPts, pen, chip, chipW, CHIP_H: 23 };
+  R.glass = { MONO, SANS, radius, rgba, stepped, steppedPath, chrome, textW, typed, wrapRows, ringPts, pen, chip, chipW, CHIP_H: 23 };
+  for (const key of Object.keys(tokens)) Object.defineProperty(R.glass, key, { enumerable: true, get: () => colors[key] });
 })();

@@ -3,13 +3,15 @@
 <head>
 <meta charset="utf-8">
 <title>Hydra</title>
+<link rel="stylesheet" href="../roamies/appearance.css">
 <style>
   /* Notice type, color, and button: the same rules as the web "taking long" page (public/sw.js notice). */
-  html, body { margin: 0; height: 100%; background: #fff; color: #1d1d1f; font: 16px/1.4 system-ui, -apple-system, sans-serif; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 16px/1.4 system-ui, -apple-system, sans-serif; }
   body { display: grid; place-content: center; justify-items: center; gap: 20px; text-align: center; }
   .launch-loader { position: relative; }
+  .launch-loader svg g { fill: currentColor; }
   h1 { margin: 0; font: 500 28px/1.2 ui-serif, Georgia, serif; }
-  button { font: inherit; height: 34px; padding: 0 14px; border: 1px solid #1d1d1f; border-radius: 8px; background: #1d1d1f; color: #fff; }
+  button { font: inherit; height: 34px; padding: 0 14px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent); color: var(--accent-ink); }
   #slow { display: grid; justify-items: center; gap: 20px; }
   #slow[hidden] { display: none; }
 </style>

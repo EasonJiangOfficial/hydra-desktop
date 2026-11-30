@@ -21,9 +21,9 @@
 
   const LINE = 18, LINES = 5;
   const css = `
-.ab { --ink: #1D1D1F; --ink-2: #424245; --ink-3: #6E6E73; --accent: #1D1D1F; --line-hi: #D2D2D7; --line: #D2D2D7;
+.ab {
   position: fixed; left: 0; top: 0; z-index: 6; width: 320px; max-width: calc(100vw - 16px); box-sizing: border-box; padding: 0;
-  background: #FFFFFF; color: var(--ink); border: 1px solid var(--line); border-radius: 12px; cursor: text; will-change: transform;
+  background: var(--panel); color: var(--ink); border: 1px solid var(--line-hi); border-radius: 12px; cursor: text; will-change: transform;
   opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .2s cubic-bezier(.2, .8, .2, 1), visibility 0s .2s; }
 .ab.on { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity .2s cubic-bezier(.2, .8, .2, 1); }
 .ab-in { display: flex; align-items: flex-start; gap: 8px; padding: 9px 12px; background: transparent; color: var(--ink); }
@@ -41,7 +41,7 @@
 .ab-in .ab-text::placeholder { color: var(--ink-3); opacity: 1; }
 /* 12.5px, as in the capsule: at 13.5px the dots under a final ي fall outside the 18px line and are cut off. */
 .ab-in .ab-text:dir(rtl) { font-size: 12.5px; font-family: system-ui, -apple-system, "Helvetica Neue", sans-serif; }
-.ab-in .ab-text::selection { background: #E5E5EA; color: #1D1D1F; }
+.ab-in .ab-text::selection { background: var(--line); color: var(--ink); }
 @media (prefers-reduced-motion: reduce) { .ab, .ab.on { transition: none; } }
 @media (forced-colors: active) { .ab { border: 2px solid CanvasText; } .ab-mark { background: CanvasText; } }
 `;
