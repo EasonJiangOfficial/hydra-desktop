@@ -13,17 +13,25 @@ enum Windows {
     }
 
     /// The front app's focused window: its file (AXDocument) or, in a browser, its address.
-    static func front() -> (pid: pid_t, doc: String)? {
-        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+    static func front() throws -> (pid: pid_t, doc: String) {
+        guard let app = NSWorkspace.shared.frontmostApplication else { throw Hit.MetadataError.unavailable }
         let ax = AXUIElementCreateApplication(app.processIdentifier)
-        guard let w = Hit.attr(ax, kAXFocusedWindowAttribute), let d = Hit.attr(w as! AXUIElement, kAXDocumentAttribute) as? String else { return (app.processIdentifier, "") }
-        return (app.processIdentifier, String(d.prefix(500)))
+        var document = ""
+        if let window = try Hit.readOptional(ax, kAXFocusedWindowAttribute, allowUnsupported: false) {
+            guard CFGetTypeID(window) == AXUIElementGetTypeID() else { throw Hit.MetadataError.unavailable }
+            if let raw = try Hit.readOptional(window as! AXUIElement, kAXDocumentAttribute) {
+                guard let value = raw as? String else { throw Hit.MetadataError.unavailable }
+                document = String(value.prefix(500))
+            }
+        }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else { throw Hit.MetadataError.unavailable }
+        return (app.processIdentifier, document)
     }
 
     /// skip: our own windows (the pill), never classified and never a shield.
     static func list(skip: Set<Int>) -> [[String: Any]]? {
-        guard let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
-        let fr = front()
+        guard let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+              let fr = try? front() else { return nil }
         var out: [[String: Any]] = [], seenFront = false
         for w in raw {
             let owner = w[kCGWindowOwnerName as String] as? String ?? ""
@@ -40,17 +48,19 @@ enum Windows {
                 out.append(["id": id, "pid": Int(pid), "app": owner, "overlay": true, "bounds": [b.minX, b.minY, b.width, b.height].map { Double($0) }, "layer": w[kCGWindowLayer as String] as? Int ?? 0])
                 continue
             }
-            var item: [String: Any] = ["id": id, "pid": Int(pid), "bundle": bundle(pid), "app": owner, "title": w[kCGWindowName as String] as? String ?? "",
+            let identifier = bundle(pid)
+            guard !owner.isEmpty || !identifier.isEmpty else { return nil }
+            var item: [String: Any] = ["id": id, "pid": Int(pid), "bundle": identifier, "app": owner, "title": w[kCGWindowName as String] as? String ?? "",
                                        "bounds": [b.minX, b.minY, b.width, b.height].map { Double($0) }, "layer": w[kCGWindowLayer as String] as? Int ?? 0]
             // The front app's first normal window is its focused one (the list is front to back).
-            if let fr, !seenFront, fr.pid == pid, (item["layer"] as? Int) == 0 {
+            if !seenFront, fr.pid == pid, (item["layer"] as? Int) == 0 {
                 seenFront = true
                 item["front"] = true
                 if !fr.doc.isEmpty { if fr.doc.hasPrefix("file:") { item["document"] = URL(string: fr.doc)?.path ?? fr.doc } else { item["url"] = fr.doc } }
             }
             out.append(item)
         }
-        if let fr, !seenFront { markFront(&out, pid: fr.pid) }
+        if !seenFront { markFront(&out, pid: fr.pid) }
         return out
     }
 

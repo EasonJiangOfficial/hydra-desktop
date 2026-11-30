@@ -112,8 +112,10 @@ export function shieldsFor(windows, { home, display, secretSeen = false, focus =
     const r = Array.isArray(w.bounds) && w.bounds.length === 4 && display ? clip(w.bounds, display) : null;
     if (r) rects.push(r);
   }
-  // A password field shown in plain text (its eye toggle, a "show password"): the field itself is hidden.
-  const shown = credFocus && focus.secure !== true && focus.secureInput !== true && Array.isArray(focus.rect) && display ? clip(focus.rect, display) : null;
+  // Secure keyboard entry does not hide pixels. If a plaintext credential cannot be located, hide the display.
+  const shown = credFocus && focus.secure !== true && display
+    ? Array.isArray(focus.rect) ? clip(focus.rect, display) : [0, 0, display.w, display.h]
+    : null;
   if (shown) rects.push(shown);
   // A capture window found before the vault in the list (front to back): checked again now that one is known.
   if (secret && !secretSeen) return shieldsFor(windows, { home, display, secretSeen: true, focus });
@@ -201,7 +203,7 @@ const autofillKey = ({ key, mods }) => {
 };
 const money = (label, app) => ({ do: 'ask', why: 'money', label: String(label).slice(0, 120), app: String(app ?? '').slice(0, 80) });
 // A3's credentialField with cardForm: the phone cannot see a field's form, so an expiry field counts as a card's.
-const credOf = (c) => c?.secure === true || /secure/i.test(String(c?.role ?? '')) || credentialField({ role: c?.role, label: c?.label ?? '', secure: c?.secure === true }, { cardForm: true });
+const credOf = (c) => c?.secure === true || /secure/i.test(String(c?.role ?? '')) || credentialField({ role: c?.role, subrole: c?.subrole, label: c?.label ?? '', secure: c?.secure === true }, { cardForm: true });
 
 /** Keys (with all their modifiers, "shift+cmd+v") as { key, mods }. */
 const parseKey = (k) => { const parts = String(k ?? '').toLowerCase().replace(/\s+/g, '').split('+'); return { key: parts.at(-1), mods: parts.slice(0, -1) }; };

@@ -15,6 +15,135 @@ let TERMINALS = try! NSRegularExpression(pattern: #"^(terminal|iterm2?|warp|ghos
 enum Hit {
     typealias LabelledElement = (label: String, element: AXUIElement)
 
+    enum MetadataError: Error { case unavailable }
+
+    /// An AX server failure is distinct from a supported read that reports no value for an optional attribute.
+    static func readOptional(_ element: AXUIElement, _ name: String, allowUnsupported: Bool = true) throws -> CFTypeRef? {
+        var value: CFTypeRef?
+        switch AXUIElementCopyAttributeValue(element, name as CFString, &value) {
+        case .success:
+            guard let value else { throw MetadataError.unavailable }
+            return value
+        case .noValue: return nil
+        case .attributeUnsupported where allowUnsupported: return nil
+        default: throw MetadataError.unavailable
+        }
+    }
+
+    struct CaptureFocus: Equatable {
+        let element: AXUIElement?
+        let pid: Int?
+        let role: String?
+        let subrole: String?
+        let label: String
+        let rect: [Double]?
+        let secureInput: Bool
+
+        var secure: Bool { role == "AXSecureTextField" || subrole == "AXSecureTextField" }
+
+        var event: [String: Any] {
+            var result: [String: Any] = ["secure": secure, "secureInput": secureInput, "label": label]
+            if let role { result["role"] = role }
+            if let subrole { result["subrole"] = subrole }
+            if let pid { result["pid"] = pid }
+            if let rect { result["rect"] = rect }
+            return result
+        }
+
+        static func sameElement(_ lhs: AXUIElement?, _ rhs: AXUIElement?) -> Bool {
+            if let lhs, let rhs { return CFEqual(lhs, rhs) }
+            return lhs == nil && rhs == nil
+        }
+
+        static func == (lhs: CaptureFocus, rhs: CaptureFocus) -> Bool {
+            sameElement(lhs.element, rhs.element) && lhs.pid == rhs.pid && lhs.role == rhs.role &&
+                lhs.subrole == rhs.subrole && lhs.label == rhs.label && lhs.rect == rhs.rect && lhs.secureInput == rhs.secureInput
+        }
+    }
+
+    private static let focusSystem = AXUIElementCreateSystemWide()
+    private static let focusAttributes = [
+        kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute,
+        kAXTitleAttribute, kAXDescriptionAttribute, "AXPlaceholderValue", kAXHelpAttribute,
+    ]
+
+    private static func focusedElement() throws -> AXUIElement? {
+        guard let raw = try readOptional(focusSystem, kAXFocusedUIElementAttribute, allowUnsupported: false) else { return nil }
+        guard CFGetTypeID(raw) == AXUIElementGetTypeID() else { throw MetadataError.unavailable }
+        return (raw as! AXUIElement)
+    }
+
+    private static func focusString(_ value: AnyObject?) throws -> String? {
+        guard let value else { return nil }
+        guard let text = value as? String else { throw MetadataError.unavailable }
+        return text.isEmpty ? nil : String(text.prefix(120))
+    }
+
+    /// Capture uses a fresh, typed AX read. The batch contains labels and geometry, but never an editable value.
+    static func captureFocus() throws -> CaptureFocus {
+        let secureInput = IsSecureEventInputEnabled()
+        let focused = try focusedElement()
+        let snapshot: CaptureFocus
+        if let focused {
+            var pid: pid_t = 0
+            var raw: CFArray?
+            guard AXUIElementGetPid(focused, &pid) == .success, pid > 0,
+                  AXUIElementCopyMultipleAttributeValues(focused, focusAttributes as CFArray, [], &raw) == .success,
+                  let values = raw as? [AnyObject], values.count == focusAttributes.count else { throw MetadataError.unavailable }
+            let attributes: [AnyObject?] = try values.map { value in
+                if value is NSNull { return nil }
+                if CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetType(value as! AXValue) == .axError {
+                    var error = AXError.failure
+                    guard AXValueGetValue(value as! AXValue, .axError, &error),
+                          error == .noValue || error == .attributeUnsupported else { throw MetadataError.unavailable }
+                    return nil
+                }
+                return value
+            }
+            guard let role = try focusString(attributes[0]), role != "AXUnknown" else { throw MetadataError.unavailable }
+            let subrole = try focusString(attributes[1])
+            let rect = try captureFocusRect(position: attributes[2], size: attributes[3])
+            let label = try captureFocusLabel(attributes[4...], role: role, focused: focused)
+            snapshot = CaptureFocus(element: focused, pid: Int(pid), role: role, subrole: subrole,
+                                    label: label, rect: rect, secureInput: secureInput)
+        } else {
+            snapshot = CaptureFocus(element: nil, pid: nil, role: nil, subrole: nil, label: "", rect: nil, secureInput: secureInput)
+        }
+        guard try CaptureFocus.sameElement(focused, focusedElement()), secureInput == IsSecureEventInputEnabled() else {
+            throw MetadataError.unavailable
+        }
+        return snapshot
+    }
+
+    private static func captureFocusRect(position: AnyObject?, size: AnyObject?) throws -> [Double]? {
+        guard let position, let size else { return nil }
+        guard CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else {
+            throw MetadataError.unavailable
+        }
+        var p = CGPoint.zero
+        var s = CGSize.zero
+        guard AXValueGetValue(position as! AXValue, .cgPoint, &p), AXValueGetValue(size as! AXValue, .cgSize, &s),
+              [p.x, p.y, s.width, s.height].allSatisfy(\.isFinite) else { throw MetadataError.unavailable }
+        if s.width <= 0 || s.height <= 0 { return nil }
+        return [p.x, p.y, s.width, s.height].map { Double($0) }
+    }
+
+    private static func captureFocusLabel(_ candidates: ArraySlice<AnyObject?>, role: String, focused: AXUIElement) throws -> String {
+        for value in candidates {
+            if let label = try focusString(value) { return label }
+        }
+        // As with the input label, only non-editable static text may supply its displayed name as an AX value.
+        if role == "AXStaticText" { return try focusString(readOptional(focused, kAXValueAttribute)) ?? "" }
+        if let raw = try readOptional(focused, kAXChildrenAttribute) {
+            guard let children = raw as? [AXUIElement] else { throw MetadataError.unavailable }
+            if children.count == 1, let child = children.first,
+               try focusString(readOptional(child, kAXRoleAttribute)) == "AXStaticText" {
+                return try focusString(readOptional(child, kAXValueAttribute)) ?? ""
+            }
+        }
+        return ""
+    }
+
     struct Control {
         let element: AXUIElement
         let role: String
@@ -149,6 +278,8 @@ enum Hit {
                   (Hit.attr(element, "AXFullScreen") as? Bool) != true else { return false }
             var origin = Self.newOrigin(at: point, offset: offset)
             guard let value = AXValueCreate(.cgPoint, &origin), permit(),
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPID,
+                  NSRunningApplication(processIdentifier: target.pid)?.launchDate == target.launched,
                   AXUIElementSetAttributeValue(element, kAXPositionAttribute as CFString, value) == .success,
                   let newFrame = Hit.rect(element) else { return false }
             frame = newFrame

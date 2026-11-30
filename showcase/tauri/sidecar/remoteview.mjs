@@ -244,6 +244,7 @@ export function createRemoteView({
       maxCredits: WINDOW, creditLimit: WINDOW, motionFps: NORMAL_FPS, motionSince: null, motionAt: null, rateRetryAt: 0, frameBytes: 0, screenKey: false,
       frameArea: 0, pressureAcks: 0, pressureAt: null, motionQuality: false, motionArea: 0, probingUntil: 0, probeAfter: 0,
       winGen: 0, winList: [], ids: [], shieldsCur: [], exclude: [], frontSecret: false, secretSeen: false, focusSent: null, dragFrom: null, dragged: false, linger: [], lingerTimer: null, shieldsDisplay: [], focus: {}, tail: '', moved: false, tails: new Map(),
+      captureFocusGen: null, captureFocus: null,
       sent: new Map(), busySent: null, beatOk: false, beating: false, warned: false,
       asks: new Map(), hits: new Map(), hitSeq: 0, queue: Promise.resolve(), lastPoint: null, control: false, taking: false,
       pendingMotion: null, motionRevision: 0, motionMode: null, motionReceipt: null, motionUncertain: false,
@@ -672,6 +673,19 @@ export function createRemoteView({
         if (me.ready) shields(me, me.winList); // before ready the helper holds every pixel (no shields for its gen)
         break;
       case 'focus': setFocus(me, e); break;
+      case 'captureFocus':
+        if (!Number.isSafeInteger(e.gen) || e.gen <= (me.captureFocusGen ?? 0) ||
+            typeof e.secure !== 'boolean' || typeof e.secureInput !== 'boolean' || typeof e.label !== 'string' ||
+            (e.role === undefined) !== (e.pid === undefined) ||
+            (e.role !== undefined && (typeof e.role !== 'string' || !e.role)) ||
+            (e.subrole !== undefined && (typeof e.subrole !== 'string' || !e.subrole || e.role === undefined)) ||
+            (e.pid !== undefined && (!Number.isSafeInteger(e.pid) || e.pid <= 0)) ||
+            (e.rect !== undefined && (!Array.isArray(e.rect) || e.rect.length !== 4 ||
+              !e.rect.every(Number.isFinite) || e.rect[2] <= 0 || e.rect[3] <= 0))) break;
+        me.captureFocusGen = e.gen;
+        me.captureFocus = e;
+        if (me.ready) shields(me, me.winList);
+        break;
       case 'locked':
         if (me.locked !== (e.locked === true)) invalidateMotion(me);
         me.locked = e.locked === true;
@@ -758,9 +772,9 @@ export function createRemoteView({
     // Back in a field typed in before: where its cursor is now is not known (a click or Tab put it there).
     const t = me.tails.get(key(me.focus));
     me.tail = t?.tail ?? ''; me.moved = !!t && (t.moved || (!same && t.tail !== ''));
-    // A credential field's state (secure or shown in plain text, where it is) moves the shields: they follow it.
+    // Legacy helpers report capture focus through this input and UI event as well.
     const credKey = JSON.stringify([me.focus.secure, me.focus.secureInput, me.focus.rect, me.focus.label, me.focus.role]);
-    if (me.ready && credKey !== me.credKey) { me.credKey = credKey; shields(me, me.winList); }
+    if (me.ready && me.captureFocus === null && credKey !== me.credKey) { me.credKey = credKey; shields(me, me.winList); }
     const r = me.focus.rect && clipTo(me.focus.rect, disp(me));
     const o = { t: 'focus', rect: r ? toFrame(me, r) : null, secure: me.focus.secure || me.focus.secureInput };
     // A live read before each key finds the same field again: the phone hears only a change.
@@ -771,7 +785,7 @@ export function createRemoteView({
    *  A shield stays LINGER_MS after its window is gone or moved. */
   function shields(me, list) {
     const d = disp(me), now = monotonic();
-    const sh = shieldsFor(list, { home, display: d, secretSeen: me.secretSeen, focus: me.focus });
+    const sh = shieldsFor(list, { home, display: d, secretSeen: me.secretSeen, focus: me.captureFocus ?? me.focus });
     if (sh.secret) me.secretSeen = true;
     const key = (r) => r.join(',');
     // Keep the linger at its physical location when the selected display or its origin changes.
@@ -805,7 +819,8 @@ export function createRemoteView({
     me.shieldsDisplay = rects;
     const nextStamp = JSON.stringify([rects, me.exclude]);
     if (nextStamp !== me.videoShieldStamp) { me.videoShieldStamp = nextStamp; advanceVideo(me); }
-    me.helper.send({ cmd: 'shields', gen: me.winGen, rects, exclude: me.exclude ?? [], ...(me.video ? { videoEpoch: me.video.epoch } : {}) });
+    me.helper.send({ cmd: 'shields', gen: me.winGen, rects, exclude: me.exclude ?? [],
+      ...(me.captureFocusGen === null ? {} : { focusGen: me.captureFocusGen }), ...(me.video ? { videoEpoch: me.video.epoch } : {}) });
     if (me.live) ctl(me, { t: 'shield', rects: rects.slice(0, 64).map((r) => toFrame(me, r)) });
   }
 
@@ -1174,7 +1189,8 @@ export function createRemoteView({
       me.sent.set(m.n, was);
       // The tail rides along (this input in it): the helper checks a paste's clipboard with it when the field's value
       // cannot be read, and, once the cursor moved, counts its digits then (remote/card.swift).
-      me.helper.send({ cmd: 'input', ...m, shieldsGen: me.winGen, ...(proof == null ? {} : { proof }), ...(approved ? { approved: true } : {}), ...(windowDrag ? { windowDrag: true } : {}), ...(me.tail ? { tail: me.tail } : {}), ...(me.moved && (m.t === 'text' || m.t === 'key') ? { moved: true } : {}) });
+      me.helper.send({ cmd: 'input', ...m, shieldsGen: me.winGen, ...(me.captureFocusGen === null ? {} : { focusGen: me.captureFocusGen }),
+        ...(proof == null ? {} : { proof }), ...(approved ? { approved: true } : {}), ...(windowDrag ? { windowDrag: true } : {}), ...(me.tail ? { tail: me.tail } : {}), ...(me.moved && (m.t === 'text' || m.t === 'key') ? { moved: true } : {}) });
     });
   }
 

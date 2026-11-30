@@ -79,6 +79,10 @@ final class Remote {
     var windowsGen = 0, shieldsGen = 0, windowsAt = 0.0, windowsKey = ""
     private var windowsObservedAt: UInt64 = 0
     private var windowsReadable = false
+    fileprivate var captureFocus: Hit.CaptureFocus?
+    fileprivate var focusGen = 0
+    private var focusShieldGen = 0
+    private var focusObservedAt: UInt64 = 0
     // Window id to owner pid, from the last list (for a key focus held by a password app's window).
     var windowPids: [Int: Int] = [:]
     // Display points, as the sidecar sends them: turned into frame pixels at paint time, so shields that came before
@@ -86,8 +90,8 @@ final class Remote {
     var shields: [CGRect] = []
     var shieldRevision = 0
     var shieldsAfter: UInt64 = 0
-    /// Window layout and mask changes can arrive independently, including a focus or linger change in the same layout.
-    var shieldStamp: (generation: Int, revision: Int) { (shieldsGen, shieldRevision) }
+    /// Window layout, focus and masks can change independently in the middle of an encode.
+    var shieldStamp: (generation: Int, revision: Int, focus: Int) { (shieldsGen, shieldRevision, focusGen) }
     var geomGen: UInt8 = 0, frameId: UInt32 = 0
     private var videoInput: (CGImage, RemoteVideoSource)?
     private var video: RemoteVideo?
@@ -171,8 +175,9 @@ final class Remote {
             pump()
         case "shields":
             let gen = (m["gen"] as? Int) ?? 0
-            guard gen == windowsGen, gen >= shieldsGen else { return }
+            guard gen == windowsGen, gen >= shieldsGen, captureFocus != nil, m["focusGen"] as? Int == focusGen else { return }
             shieldsGen = gen
+            focusShieldGen = focusGen
             if (video != nil || pendingVideo != nil), let epoch = m["videoEpoch"] as? UInt32, epoch > videoEpoch {
                 if video != nil { videoEpoch = epoch } else { pendingVideo?.epoch = epoch }
                 video?.invalidatePrediction()
@@ -239,6 +244,7 @@ final class Remote {
         if point == nil { invalidateFocusApprovals(for: identity?.control.element) }
         let now = continuousClock.now
         var proved = false
+        pollCaptureFocus()
         if let identity, inputDisplayMatches(shieldsGen), !Hit.locked() {
             if let verify = m["verify"] as? Int {
                 if var original = approvals.removeValue(forKey: verify), !original.verified,
@@ -347,6 +353,7 @@ final class Remote {
         switching = true
         cap.stop()
         credits = 0; pending = nil; frameGap = Pace.gap
+        captureFocus = nil
         discardCaptureSamples()
         refine = Refine()
     }
@@ -370,19 +377,20 @@ final class Remote {
             Out.event(geometry)
             pollWindows(force: true)
             captureCheck = CaptureCheck(display: id, bounds: displayFrame, size: size, shields: windowsGen)
+            pollCaptureFocus()
         }
     }
 
     func startWhenShielded() {
-        guard switching, !paused, !startingCapture, windowsReadable, let expected = captureCheck,
+        guard switching, !paused, !startingCapture, windowsReadable, focusReady, let expected = captureCheck,
               shieldsGen == windowsGen, shieldsGen >= expected.shields else { return }
         startingCapture = true
-        let attempt = captureRevision, installingShields = shieldsGen
+        let attempt = captureRevision, installingShields = shieldsGen, installingFocus = focusGen
         cap.start(expected) { [self] ok in
             guard attempt == captureRevision, leaseActive() else { return }
             startingCapture = false
             guard ok, displayMatches(expected) else { return displayFailed() }
-            if installingShields != windowsGen {
+            if installingShields != windowsGen || installingFocus != focusGen || !focusReady || !windowsReadable {
                 cap.stop()
                 startWhenShielded()
                 return
@@ -409,11 +417,14 @@ final class Remote {
     }
 
     func captureReady() -> Bool {
-        captureGeometryReady() && shieldsGen == windowsGen
+        captureGeometryReady() && shieldsGen == windowsGen && focusReady
     }
 
+    private var focusReady: Bool { captureFocus != nil && focusShieldGen == focusGen }
+
     func inputDisplayMatches(_ generation: Int?) -> Bool {
-        guard !paused, !switching, windowsReadable, let expected = captureCheck, generation == windowsGen, shieldsGen == windowsGen else { return false }
+        guard !paused, !switching, windowsReadable, focusReady, let expected = captureCheck,
+              generation == windowsGen, shieldsGen == windowsGen else { return false }
         return displayMatches(expected)
     }
 
@@ -438,6 +449,7 @@ final class Remote {
     }
 
     func pollFocus() {
+        if !paused { pollCaptureFocus() }
         let f = Hit.focus(observe: invalidateFocusApprovals)
         let key = Windows.key([f])
         if key != focusKey { focusKey = key; Out.event(["ev": "focus"].merging(f) { a, _ in a }) }
@@ -448,6 +460,21 @@ final class Remote {
         }
     }
 
+    /// Every publisher uses this live read. A change (or an unavailable AX result) invalidates samples including
+    /// ones already queued for encoding. Only the same generation's redaction decision can reopen the capture gate.
+    private func pollCaptureFocus() {
+        let current = try? Hit.captureFocus()
+        if current == captureFocus { return }
+        captureFocus = current
+        focusGen += 1
+        focusObservedAt = mach_absolute_time()
+        approvals.removeAll()
+        discardCaptureSamples()
+        if let current {
+            Out.event(["ev": "captureFocus", "gen": focusGen].merging(current.event) { key, _ in key })
+        }
+    }
+
     func invalidateFocusApprovals(for current: AXUIElement?) {
         approvals = approvals.filter { _, approval in
             approval.point != nil || current.map { CFEqual(approval.target.control.element, $0) } == true
@@ -455,7 +482,7 @@ final class Remote {
     }
 
     func arrived(_ img: CGImage, _ rects: [CGRect]?, displayed: UInt64) {
-        guard leaseActive(), displayed >= max(shieldsAfter, windowsObservedAt), captureGeometryReady() else { return }
+        guard leaseActive(), focusReady, displayed >= max(shieldsAfter, windowsObservedAt, focusObservedAt), captureGeometryReady() else { return }
         if shieldsGen != windowsGen {
             guard displayed >= (unshieldedFrame?.displayed ?? 0) else { return }
             unshieldedFrame = CapturedFrame(image: img, rects: rects, displayed: displayed, captureRevision: captureRevision, windowsGen: windowsGen)
@@ -509,7 +536,7 @@ final class Remote {
 
     private func pumpVideo(_ video: RemoteVideo) {
         let now = clock()
-        guard leaseActive(), captureReady(), let image = frame, frameDisplayedAt >= shieldsAfter,
+        guard leaseActive(), captureReady(), let image = frame, frameDisplayedAt >= max(shieldsAfter, windowsObservedAt, focusObservedAt),
               needKey || wholeDirty || !dirty.isEmpty else { return }
         let remaining = 1.0 / Double(RemoteVideo.fps) - (now - lastVideoAttempt)
         if remaining > 0 {
@@ -518,9 +545,9 @@ final class Remote {
             DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: retry)
             return
         }
-        let observed = windowsGen
-        pollWindows()
-        guard windowsGen == observed, captureReady() else { return }
+        let observed = windowsGen, focus = focusGen
+        pollWindows(); pollCaptureFocus()
+        guard windowsGen == observed, focus == focusGen, captureReady() else { return }
         let exact = videoInput.flatMap { $0.0 === image ? $0.1 : nil }
         guard let source = exact ?? RemoteVideoSource(image: image) else {
             stopVideo()
@@ -535,9 +562,9 @@ final class Remote {
         guard video.submit(source, masks: masks, gen: geomGen, epoch: epoch, id: id, complete: { [weak self, weak video] outcome in
             guard let self, let video, self.video === video, self.leaseActive() else { return }
             let current = self.captureRevision == capture
-            if current && !self.paused { self.pollWindows() }
+            if current && !self.paused { self.pollWindows(); self.pollCaptureFocus() }
             let allowed = current && self.captureReady() && self.shieldStamp == appliedShields &&
-                self.videoEpoch == epoch && displayed >= max(self.shieldsAfter, self.windowsObservedAt)
+                self.videoEpoch == epoch && displayed >= max(self.shieldsAfter, self.windowsObservedAt, self.focusObservedAt)
             if case .failure = outcome {
                 self.stopVideo()
                 Out.event(["ev": "videoError"])
@@ -574,10 +601,10 @@ final class Remote {
     private func refineVideo(_ video: RemoteVideo) {
         videoRefineItem = nil
         guard self.video === video, !videoRefining, leaseActive(), captureReady(),
-              clock() - lastChange >= Pace.refineAfter, let image = frame, frameDisplayedAt >= shieldsAfter else { return }
-        let observed = windowsGen
-        pollWindows()
-        guard observed == windowsGen, captureReady() else { return }
+              clock() - lastChange >= Pace.refineAfter, let image = frame, frameDisplayedAt >= max(shieldsAfter, windowsObservedAt, focusObservedAt) else { return }
+        let observed = windowsGen, focus = focusGen
+        pollWindows(); pollCaptureFocus()
+        guard observed == windowsGen, focus == focusGen, captureReady() else { return }
         let capture = captureRevision, masks = shieldPixels(shields, k: k), appliedShields = shieldStamp
         let displayed = frameDisplayedAt, changed = lastChange, epoch = videoEpoch
         let rect = CGRect(x: 0, y: 0, width: image.width, height: image.height)
@@ -593,9 +620,9 @@ final class Remote {
                 guard let self else { return }
                 self.videoRefining = false
                 guard let video, self.video === video, self.leaseActive(), self.captureRevision == capture else { return }
-                self.pollWindows()
+                self.pollWindows(); self.pollCaptureFocus()
                 guard self.captureReady(), self.shieldStamp == appliedShields, self.videoEpoch == epoch,
-                      displayed >= self.shieldsAfter, changed == self.lastChange, let jpeg, jpeg.count <= 250_000 else { return }
+                      displayed >= max(self.shieldsAfter, self.windowsObservedAt, self.focusObservedAt), changed == self.lastChange, let jpeg, jpeg.count <= 250_000 else { return }
                 self.frameId &+= 1
                 var bytes = Patches.header(gen: self.geomGen, flags: Patches.key | Patches.refine, frame: self.frameId, rect: rect)
                 bytes[0] = 2
@@ -623,7 +650,8 @@ final class Remote {
         if sends {
             let g = windowsGen
             pollWindows()
-            guard windowsReadable, windowsGen == g else { return }
+            pollCaptureFocus()
+            guard windowsReadable, windowsGen == g, focusReady else { return }
         }
         let whole = CGRect(x: 0, y: 0, width: img.width, height: img.height)
         var rects = [whole], flags = Patches.key, q = p.q, all = false
@@ -658,8 +686,9 @@ final class Remote {
             DispatchQueue.main.async {
                 guard let me = self, me.leaseActive() else { return }
                 let current = me.captureRevision == capture && me.videoSwitch == jpegEpoch
-                if current && !me.paused { me.pollWindows() }
-                let allowed = current && me.captureReady() && me.shieldStamp == appliedShields
+                if current && !me.paused { me.pollWindows(); me.pollCaptureFocus() }
+                let allowed = current && me.captureReady() && me.shieldStamp == appliedShields &&
+                    displayed >= max(me.shieldsAfter, me.windowsObservedAt, me.focusObservedAt)
                 if allowed, let msgs {
                     for m in msgs { Out.scr(m) }
                     if !all { me.finishWindowMove(displayed: displayed) }
@@ -699,6 +728,8 @@ final class Remote {
     }
 
     func canMoveWindow(_ target: Hit.Target, at point: CGPoint, generation: Int?) -> Bool {
+        pollWindows()
+        pollCaptureFocus()
         let display = displayFrame
         let local = CGPoint(x: point.x - display.minX, y: point.y - display.minY)
         return leaseValid() && inputDisplayMatches(generation) && !Hit.locked() &&
@@ -719,6 +750,7 @@ final class Remote {
         // The window list as it is now, not as the last 100 ms poll saw it: a cmd+tab to a password manager just
         // before this key moves the generation, and the key is refused 'changed' until the sidecar has its shields.
         if needsTarget { pollWindows() }
+        pollCaptureFocus()
         let approval = (m["proof"] as? Int).flatMap { approvals.removeValue(forKey: $0) }
         if t == "up" && !held { return Out.event(["ev": "done", "n": n]) }
         // Even an unproved release must clear a held press, without delivering a click or drop to a new target.
@@ -730,7 +762,7 @@ final class Remote {
         }
         // The window list changed after the sidecar checked this input (or a display switch is under way): its
         // shields may be stale.
-        if !inputDisplayMatches(generation) { return refuse(n, "changed") }
+        if m["focusGen"] as? Int != focusGen || !inputDisplayMatches(generation) { return refuse(n, "changed") }
         if Hit.locked() { return refuse(n, "locked") }
         let p = point(m)
         if let drag = windowDrag {
@@ -784,6 +816,7 @@ final class Remote {
         }
         if ["click", "down"].contains(t), pill?.quartzFrame.contains(p) == true { return Out.event(["ev": "done", "n": n, "dropped": true]) }
         guard let steps = Input.plan(m, frame: displayFrame, held: held) else { return refuse(n, "changed") }
+        var inputStarted = false
         let permit = { [self] in
             guard leaseValid() else { return false }
             if needsTarget { pollWindows() }
@@ -793,6 +826,8 @@ final class Remote {
             guard let current, approval.target.matches(current), continuousClock.now < approval.expires else { return false }
             if t == "up", !dragged, heldTarget?.matches(current) != true { return false }
             if pointTarget == nil && NSWorkspace.shared.frontmostApplication?.processIdentifier != current.pid { return false }
+            // A verified event can itself move focus. Its balancing release still uses the pinned target and lease.
+            if !inputStarted { pollCaptureFocus() }
             return inputDisplayMatches(generation) && !Hit.locked() && leaseValid()
         }
         if let target = approval?.target, target.windowDrag {
@@ -817,6 +852,10 @@ final class Remote {
                       let window = Hit.attr(AXUIElementCreateApplication(target.pid), kAXFocusedWindowAttribute) else { return false }
                 return CFEqual(window, target.window.element)
             }, emitted: { [self] step in
+                switch step {
+                case .mouse(.mouseMoved, _, _, _): break
+                default: inputStarted = true
+                }
                 if case let .text(text) = step { postedChars += text.unicodeScalars.count }
                 guard case let .mouse(kind, _, button, _) = step else { return }
                 if kind == .leftMouseDown || kind == .rightMouseDown {
@@ -961,25 +1000,33 @@ enum SelfTest {
             remote.leaseMs = 10_000
             remote.setLease(Date().timeIntervalSince1970 * 1_000 + 10_000)
             remote.windowsGen = 4
-            remote.handle(#"{"cmd":"shields","gen":4,"rects":[[100,50,120,80]]}"#)
+            remote.captureFocus = Hit.CaptureFocus(element: nil, pid: nil, role: nil, subrole: nil, label: "", rect: nil, secureInput: false)
+            remote.focusGen = 8
+            remote.handle(#"{"cmd":"shields","gen":4,"focusGen":8,"rects":[[100,50,120,80]]}"#)
             let encodedWithShield = remote.shieldStamp, capturedWithShield = mach_absolute_time()
             remote.frame = marker; remote.needKey = false
-            remote.handle(#"{"cmd":"shields","gen":3,"rects":[]}"#)
+            remote.handle(#"{"cmd":"shields","gen":3,"focusGen":8,"rects":[]}"#)
             check(remote.frame === marker && !remote.needKey && remote.shieldStamp == encodedWithShield,
                   "an older shield generation cannot change the cached frame")
-            remote.handle(#"{"cmd":"shields","gen":4,"rects":[[100,50,120,80]]}"#)
+            remote.handle(#"{"cmd":"shields","gen":4,"focusGen":7,"rects":[]}"#)
+            check(remote.frame === marker && !remote.needKey && remote.shieldStamp == encodedWithShield,
+                  "an older focus decision cannot remove the current shield")
+            remote.handle(#"{"cmd":"shields","gen":4,"rects":[]}"#)
+            check(remote.frame === marker && !remote.needKey && remote.shieldStamp == encodedWithShield,
+                  "a shield decision without the current focus cannot change the cached frame")
+            remote.handle(#"{"cmd":"shields","gen":4,"focusGen":8,"rects":[[100,50,120,80]]}"#)
             check(remote.frame === marker && !remote.needKey && remote.shieldStamp == encodedWithShield,
                   "an unchanged shield does not disrupt an idle frame")
-            remote.handle(#"{"cmd":"shields","gen":4,"rects":[]}"#)
+            remote.handle(#"{"cmd":"shields","gen":4,"focusGen":8,"rects":[]}"#)
             check(remote.frame == nil && remote.needKey, "removing the shield drops cached pixels and requests a key frame")
             check(remote.shieldStamp != encodedWithShield && capturedWithShield < remote.shieldsAfter,
                   "a same-generation change invalidates previously captured and encoded frames")
             remote.frame = marker; remote.needKey = false
-            remote.handle(#"{"cmd":"shields","gen":4,"rects":[[100,50,120,80]]}"#)
+            remote.handle(#"{"cmd":"shields","gen":4,"focusGen":8,"rects":[[100,50,120,80]]}"#)
             check(remote.frame == nil && remote.needKey, "adding a shield requests a key frame even without screen damage")
             remote.frame = marker; remote.needKey = false
             let filteredStamp = remote.shieldStamp
-            remote.handle(#"{"cmd":"shields","gen":4,"rects":[[100,50,120,80]],"exclude":[91]}"#)
+            remote.handle(#"{"cmd":"shields","gen":4,"focusGen":8,"rects":[[100,50,120,80]],"exclude":[91]}"#)
             check(remote.frame == nil && remote.needKey && remote.shieldStamp != filteredStamp, "a same-generation exclusion change also erases cached and in-flight pixels")
             for _ in 0..<6 { remote.handle(#"{"cmd":"next","fps":60}"#) }
             check(remote.credits == 4 && remote.frameGap == 1.0 / 60, "the helper honors 60 fps and caps the credit window at four")
