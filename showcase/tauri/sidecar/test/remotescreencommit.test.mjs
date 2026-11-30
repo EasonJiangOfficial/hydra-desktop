@@ -88,3 +88,15 @@ test('a legacy native helper continues delivering ordinary JPEG records', async 
   last(helper, 1);
   assert.equal(peer.scr.length, 1);
 });
+
+test('a wrong-geometry or unknown-kind certificate cannot advance the active frame or clear its staging', async (t) => {
+  const { helper, peer } = await session(t);
+  first(helper, 3);
+  const policy = helper.last('shields').screenPolicy;
+  helper.emit({ ev: 'screenCommit', frame: 20, gen: 1, kind: 2, policy });
+  helper.emit({ ev: 'screenAbort', frame: 21, gen: 0, kind: 9, policy });
+  last(helper, 3);
+  decision(helper, 'screenCommit', 3);
+  assert.deepEqual(peer.scr.map(b => [b.readUInt32BE(4), b.readUInt16BE(8)]), [[3, 0], [3, 10]]);
+  assert.equal(helper.count('next'), 2);
+});

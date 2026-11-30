@@ -59,7 +59,11 @@ export function spawnRemoteHelper(bin = process.env.ROAMIES_REMOTE, launch = spa
       try { ev({ ...JSON.parse(payload.subarray(0, -1).toString('utf8')), ev: decision === 1 ? 'screenCommit' : 'screenAbort' }); } catch { /* a broken decision */ }
       return;
     }
-    try { ev(JSON.parse(payload.toString('utf8'))); } catch { /* a broken line */ }
+    if (type !== 1) return;
+    try {
+      const event = JSON.parse(payload.toString('utf8'));
+      if (typeof event?.ev === 'string' && event.ev !== 'screenCommit' && event.ev !== 'screenAbort') ev(event);
+    } catch { /* a broken event */ }
   }));
   p.on('exit', (code) => exit(code));
   p.on('error', () => exit(-1));
@@ -431,6 +435,7 @@ export function createRemoteView({
   function startVideo(me) {
     if (!me.live || !displayReady(me) || !me.videoCapable || me.videoAttempted || me.waitingJpeg || !me.peer?.videoOpen?.()) return;
     me.videoAttempted = true;
+    me.stagedScreen = null;
     me.video = {};
     advanceVideo(me);
     me.inflight.clear(); me.lost.clear(); me.asked = 0;
@@ -440,6 +445,7 @@ export function createRemoteView({
   function stopVideo(me, retry = false) {
     if (me.ended || (!me.video && (!me.peer?.videoOpen?.() || me.waitingJpeg || me.videoAttempted))) return;
     me.video = null;
+    me.stagedScreen = null;
     me.videoAttempted = !retry;
     me.waitingJpeg = true;
     me.jpegReadySeen = false;
@@ -557,13 +563,14 @@ export function createRemoteView({
     staged.last = last;
   }
   function settleNativeScreen(me, e) {
-    if (!me.screenCommit || !Number.isInteger(e.frame) || e.frame <= me.screenDecision || e.frame > 0xffffffff ||
-        !Number.isInteger(e.gen) || e.gen < 0 || e.gen > 255 || (e.kind !== 2 && e.kind !== 3 && e.kind !== 4)) return;
-    me.screenDecision = e.frame;
+    if (!me.screenCommit || e.gen !== me.gen || (e.kind !== 2 && e.kind !== 3 && e.kind !== 4) ||
+        !Number.isInteger(e.frame) || e.frame <= me.screenDecision || e.frame > 0xffffffff) return;
     const staged = me.stagedScreen;
+    if (staged && (staged.frame !== e.frame || staged.kind !== e.kind)) return;
+    me.screenDecision = e.frame;
     me.stagedScreen = null;
     // A native abort retained its JPEG credit or reset its own video prediction.
-    if (e.ev === 'screenAbort' || !me.live || !displayReady(me) || e.gen !== me.gen) return;
+    if (e.ev === 'screenAbort' || !me.live || !displayReady(me)) return;
     if (e.kind === 2 ? (me.video || me.waitingJpeg || me.asked === 0) : !me.video) return;
     if (e.policy === me.screenPolicy && staged?.frame === e.frame && staged.kind === e.kind && staged.last && !staged.rejected) {
       for (const b of staged.packets) staged.forward(me, b);

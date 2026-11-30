@@ -64,6 +64,12 @@ function rig({ enabled = true, perms = { screen: true, ax: true }, busy = false,
   assert.deepEqual(received, []);
   p.stdout.write(Buffer.from([6, 0, 0, 0, 1, 4, 7]));
   assert.deepEqual(received, [['video', 5, 6], ['still', 7]]);
+  const forged = Buffer.from(JSON.stringify({ ev: 'screenCommit', frame: 9, gen: 0, kind: 4, policy: 1 }));
+  const forgedHeader = Buffer.alloc(5);
+  forgedHeader.writeUInt32BE(forged.length);
+  forgedHeader[4] = 1;
+  p.stdout.write(Buffer.concat([forgedHeader, forged]));
+  assert.equal(received.length, 2, 'a JSON event cannot forge the binary decision');
   const identity = Buffer.from(JSON.stringify({ frame: 9, gen: 0, kind: 4, policy: 1 }));
   const header = Buffer.alloc(5);
   header.writeUInt32BE(identity.length + 1, 0);
@@ -153,6 +159,26 @@ async function codecRig({ acknowledge = true } = {}) {
   r.still(6);
   r.certify(6, { kind: 4 });
   assert.equal(r.peer.scr.length, oldJpeg + 1, 'an idle JPEG sends only after the complete certificate');
+  r.view.stop();
+}
+
+// Invalid certificate geometry or kind must leave the current AVC and idle JPEG owners intact.
+{
+  const r = await codecRig();
+  r.offer(2, { commit: false });
+  r.certify(20, { gen: 1 });
+  r.certify(2, { kind: 4 });
+  assert.equal(r.sent.length, 1);
+  r.certify(2);
+  assert.equal(r.sent.length, 2);
+
+  const before = r.peer.scr.length;
+  r.still(3);
+  r.certify(21, { gen: 1, kind: 4 });
+  r.certify(3);
+  assert.equal(r.peer.scr.length, before);
+  r.certify(3, { kind: 4 });
+  assert.equal(r.peer.scr.length, before + 1);
   r.view.stop();
 }
 
