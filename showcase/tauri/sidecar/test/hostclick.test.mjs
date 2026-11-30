@@ -137,3 +137,40 @@ console.log('host click-through tests: passed');
   assert.equal(window.Roamie.orbDrag, true);
   assert.equal(carry.length, 1);
 }
+
+// The native shell sends the screen geometry before notifying a move.
+{
+  const screen = { ...ctx, window: {} };
+  vm.runInNewContext(fs.readFileSync(new URL('../../../roamies/core.js', import.meta.url), 'utf8'), screen);
+  window.Roamie.setSafe = (geometry) => {
+    screen.window.Roamie.setSafe(geometry);
+    window.Roamie.origin = screen.window.Roamie.origin;
+  };
+  const ink = fs.readFileSync(new URL('../../../roamies/ink.js', import.meta.url), 'utf8');
+  const start = ink.indexOf('  const parked = new Map();');
+  const end = ink.indexOf('  const parkedMarks = ', start);
+  assert.ok(start >= 0 && end > start);
+  const marks = [];
+  Object.assign(ctx, { R: window.Roamie, marks, touch: noop, syncClearAll: noop });
+  vm.runInNewContext(`${ink.slice(start, end)}\nRoamie.ink = { moved };`, ctx);
+
+  window.__roamieSafe({ ox: 0, oy: 0 });
+  window.__roamieMoved();
+  const first = { part: 'first screen', alive: true };
+  marks.push(first);
+  window.__roamieSafe({ ox: 1440, oy: -100 });
+  window.__roamieMoved(true);
+  assert.deepEqual(marks, [], 'moving a carried Orb parks ink on the old display');
+
+  const second = { part: 'second screen', alive: true };
+  marks.push(second);
+  window.__roamieSafe({ ox: 1440 });
+  window.__roamieMoved();
+  assert.deepEqual(marks, [], 'an incomplete geometry still uses the projected display origin');
+  window.__roamieSafe({});
+  window.__roamieMoved();
+  assert.deepEqual(marks, [first], 'an unchanged caller restores only the returning display ink');
+  window.__roamieSafe({ ox: 1440, oy: -100 });
+  window.__roamieMoved(true);
+  assert.deepEqual(marks, [second], 'returning across displays restores the second display ink exactly once');
+}

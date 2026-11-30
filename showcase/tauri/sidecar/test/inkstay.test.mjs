@@ -237,7 +237,7 @@ assert.match(ink, /function moved\(\) \{[\s\S]{0,700}parked\.set\(was,[\s\S]{0,2
 assert.match(ink, /\n    moved,\n/);
 assert.match(ink, /parts: \[\.\.\.new Set\(\[\.\.\.marks, \.\.\.parkedMarks\(\)\]\.filter/, 'a stop still names the put-away parts as up');
 assert.match(ink.slice(ink.indexOf('function clearEverything()'), ink.indexOf('function clearEverything()') + 600), /unparkAll\(\);/, 'Clear all takes them too');
-assert.match(host, /window\.__roamieMoved = \(\) => \{[\s\S]{0,300}Roamie\.ink\?\.moved\?\.\(\);/);
+// hostclick.test.mjs runs the overlay's move callback with the real screen origin and ink move handler.
 // Esc clears drawings only while one plays or was just drawn, not because the docked agent is visible.
 assert.match(host, /if \(Roamie\.ink\?\.holding\) \{ Roamie\.ink\.clear\(\{ all: true \}\); send\(\{ type: 'ink_cleared' \}\); return; \}/);
 assert.doesNotMatch(host, /if \(Roamie\.ink\?\.busy\) \{ Roamie\.ink\.clear/);
