@@ -2392,6 +2392,8 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
 dependencies = [
+ "bitflags 2.13.2",
+ "block2",
  "objc2",
  "objc2-foundation",
 ]
@@ -2852,7 +2854,9 @@ dependencies = [
  "global-hotkey",
  "gtk",
  "objc2",
+ "objc2-foundation",
  "objc2-service-management",
+ "objc2-user-notifications",
  "objc2-web-kit",
  "percent-encoding",
  "serde_json",

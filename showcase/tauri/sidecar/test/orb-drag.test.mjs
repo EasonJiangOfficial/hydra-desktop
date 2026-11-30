@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const core = readFileSync(new URL('../../../roamies/core.js', import.meta.url), 'utf8');
+const host = readFileSync(new URL('../../../roamies/host.js', import.meta.url), 'utf8');
 const noop = () => {};
 
 function fixture() {
@@ -120,6 +121,37 @@ for (const type of ['pointercancel', 'lostpointercapture']) {
 }
 
 {
+  let now = 100, nextFrame;
+  const window = {}, drawn = [];
+  const canvas = { style: {}, addEventListener: noop, getContext: () => ({
+    setTransform: noop, clearRect: noop, save: noop, restore: noop,
+  }) };
+  vm.runInNewContext(core, {
+    window, document: { addEventListener: noop }, performance: { now: () => now }, URLSearchParams, location: { search: '' },
+    matchMedia: () => ({ matches: false }), addEventListener: noop,
+    innerWidth: 1440, innerHeight: 900, devicePixelRatio: 1,
+    requestAnimationFrame: (frame) => { nextFrame = frame; },
+  });
+  const R = window.Roamie;
+  R.register({ id: 'sidekick', create(env) {
+    const mover = new R.Mover(env);
+    mover.dragging = true;
+    return {
+      mover, update: (dt, env) => mover.update(dt, env),
+      draw: () => drawn.push([mover.x, mover.y]),
+    };
+  } });
+  R.bootDesktop(canvas);
+  R.ptr(980, 350, 0);
+  now = 108;
+  R.ptr(1005, 350, 8);
+  now = 116;
+  R.ptr(150, 350, 16, true);
+  nextFrame(now);
+  assert.deepEqual(drawn, [[150, 350]], 'the held Orb draws directly in the destination coordinates on its first frame');
+}
+
+{
   const window = {}, overlay = new EventTarget();
   const ctx = { createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }) };
   const canvas = { style: {}, getContext: () => ctx, addEventListener: noop };
@@ -152,6 +184,58 @@ for (const type of ['pointercancel', 'lostpointercapture']) {
   agent.drop(980, 680);
   assert.equal(docks.get('hydra.orb.1020x700'), '[930,628]', 'resize updates the drop geometry before paint');
   assert.equal(docks.get('hydra.orb.1100x720'), '[950,644]');
+
+  sandbox.getAgent = () => agent;
+  sandbox.cursor = [500, 300];
+  sandbox.held = { q: [] };
+  vm.runInContext(host.match(/  window\.__roamieOrbDrop = \([^)]+\) => \{[\s\S]*?\n  \};/)[0], sandbox);
+  agent.carry(true, 520, 310);
+  R.orbDrag = true;
+  window.__roamieOrbDrop(undefined, undefined, true);
+  assert.equal(R.orbDrag, true, 'a return received during a screen move stays ordered');
+  const [returned] = sandbox.held.q;
+  sandbox.held = null;
+  window.__roamieOrbDrop(returned.x, returned.y, returned.reattach);
+  assert.equal(R.orbDrag, false);
+  assert.equal(R.tiles[0].creature.mover.dragging, false);
+  assert.equal(docks.get('hydra.orb.1020x700'), '[930,628]', 'returning to the main window preserves the desktop dock');
+  assert.equal(agent.pos.x, 930);
+  assert.equal(agent.pos.y, 628);
+
+  R.orbDrag = true;
+  agent.carry(true, 1000, 350);
+  sandbox.held = { q: [] };
+  window.__roamieOrbDrop(150, 350, false, [1440, 900]);
+  R.setSafe({ left: 0, right: 19, bottom: 43 });
+  const [crossed] = sandbox.held.q;
+  sandbox.held = null;
+  window.__roamieOrbDrop(crossed.x, crossed.y, crossed.reattach, crossed.size);
+  assert.equal(docks.get('hydra.orb.1440x900'), '[150,350]', 'the destination dock saves before the native viewport settles');
+  assert.equal(docks.get('hydra.orb.1020x700'), '[930,628]', 'crossing to a different size preserves the origin dock');
+
+  sandbox.innerWidth = 1440;
+  sandbox.innerHeight = 900;
+  sandbox.devicePixelRatio = 1;
+  overlay.dispatchEvent(new Event('resize'));
+
+  docks.set('hydra.orb.1440x900', '[300,280]');
+  const orbMode = host.match(/    if \(m\.kind === 'orb_mode'\) \{[\s\S]*?(?=\n    if \(m\.kind === 'wake_phrase'\))/)[0];
+  sandbox.pushOrb = noop;
+  vm.runInContext(`window.applyMode = (m) => { ${orbMode} }`, sandbox);
+  window.applyMode({ kind: 'orb_mode', detached: true });
+  agent.carry(true, 500, 400);
+  R.orbDrag = true;
+  window.applyMode({ kind: 'orb_mode', detached: false });
+  window.__roamieOrbDrop(600, 700);
+  assert.equal(docks.get('hydra.orb.1440x900'), '[300,280]', 'a stale outside release after explicit attach cannot save a dock');
+  assert.equal(R.orbDrag, false);
+  assert.equal(R.tiles[0].creature.mover.dragging, false);
+  assert.equal(agent.pos.x, 300);
+  assert.equal(agent.pos.y, 280);
+
+  window.applyMode({ kind: 'orb_mode', detached: true });
+  window.__roamieOrbDrop(600, 700);
+  assert.equal(docks.get('hydra.orb.1440x900'), '[300,280]', 'attaching then detaching does not restore a canceled carry');
 }
 
 console.log('floating orb drag tests: passed');

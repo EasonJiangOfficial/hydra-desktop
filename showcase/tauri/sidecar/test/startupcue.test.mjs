@@ -95,9 +95,13 @@ assert.match(st, /pub\(crate\) fn drop_reason\(done: bool, since_launch: Duratio
 assert.ok(!/quiet|marker/i.test(st), 'startup.rs has no quiet-launch rule');
 assert.match(st, /pub\(crate\) fn afplay_line\(ms: u128, wait: Result<Option<i32>, String>\) -> String/);
 assert.ok(!/via_helper/.test(st), 'one player: the app');
-// The voice helper is not a startup-sound player (its cue list is unchanged).
+// The voice helper admits only its named cues. The app handles startup itself.
 const swift = readFileSync(at('../../src-tauri/voice/main.swift'), 'utf8');
-assert.match(swift, /\["wake", "listen"\]\.contains\(n\)/);
+const helperCue = swift.slice(swift.indexOf('case "cue":'), swift.indexOf('case "pending":'));
+const allowed = helperCue.match(/if let n = msg\["name"\] as\? String, (\[[^\]]+\])\.contains\(n\)/)?.[1];
+assert.ok(allowed, 'the helper validates each incoming cue name before dispatch');
+assert.deepEqual(JSON.parse(allowed), ['wake', 'listen', 'notify'], 'the helper cannot play startup or arbitrary paths');
+assert.match(helperCue, /if n == "notify" \{ voice\.playNotificationCue\(\) \} else \{ Cue\.play\(n\) \}/);
 assert.ok(!/startup cue/.test(swift));
 assert.ok(!/startup/.test(readFileSync(at('../../../roamies/sfx.js'), 'utf8')), 'the overlay never plays it');
 

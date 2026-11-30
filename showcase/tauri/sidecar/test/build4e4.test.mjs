@@ -33,6 +33,7 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
     vm.runInNewContext(block, {
       asleep, why, wakeActions, Date, chatVoice: null, voiceInputEnabled: () => enabled, logLine() {}, voiceConfig() {}, menu() {}, interruptQuietly() {}, asksAsleep() {}, speech: { stop() {} },
       send: (m) => sent.push(m), ui: (m) => uis.push(m), pushWeb: (m) => web.push(m), speakLine: (t) => said.push(t),
+      notificationPull: null,
       refreshHydraTools: () => { toolRefreshes += 1; },
     });
     return JSON.parse(JSON.stringify({ sent, uis, web, said, toolRefreshes })); // out of the vm's realm
@@ -222,8 +223,7 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
   assert.deepEqual(run(true, 'web', { x: 'a', y: 1 }).uis, []);
   assert.deepEqual(run(false, 'drop', { x: 1, y: 1 }), { sent: [], uis: [], detached: false }, 'let go over the Hydra window: attached');
   assert.match(side, /m\.type === 'orb_set'\) setOrbMode\(!!m\.detached, m\.from \?\? 'web', m\.drag\);/);
-  assert.match(mainRs, /if ORB_DRAG\.load\(Ordering::Relaxed\) && !left_button_down\(\) \{/);
-  assert.match(mainRs, /let release = cursor_global\(&app\);[^]*?__roamieOrbDrop\(\{args\}\)[^]*?release\.is_some_and\(\|point\| over_main_window\(&app, point\)\)/);
+  assert.match(mainRs, /if let Some\(id\) = orb_drag_id\(\)[^]*?let down = left_button_down\(\);[^]*?apply_orb_drag_sample\(&app2, id, down, point, at\);/);
   const drop = host.match(/window\.__roamieOrbDrop = [^]*?\n  };/)[0];
   const release = ({ cursor = null, args = [], dragging = true } = {}) => {
     const calls = [], window = {}, Roamie = { orbDrag: dragging };
@@ -235,6 +235,7 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
     return calls;
   };
   assert.deepEqual(release({ cursor: [650, 400], args: [726, 460] }), [[726, 460]], 'native release wins over the previous sample');
+  assert.deepEqual(release({ args: [150, 350, false, [1440, 900]] }), [[150, 350, [1440, 900]]], 'the shell supplies the release display size even before a WebView resize');
   assert.deepEqual(release({ cursor: [650, 400] }), [[650, 400]], 'a legacy shell uses the latest pointer, even before the frame');
   assert.deepEqual(release({ cursor: [650, 400], args: [726] }), [[650, 400]], 'incomplete release arguments use the latest pointer');
   assert.deepEqual(release(), [false], 'with no cursor sample, release where the orb is');

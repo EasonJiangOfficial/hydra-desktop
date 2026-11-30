@@ -205,12 +205,20 @@ const askMac = (hydra, parent, o = {}) => askMacTool({ api: hydra.api('brain-1',
   const hydra = fakeHydra();
   const parent = heldParent(hydra);
   const seen = [];
-  const owner = setInterval(() => { for (const a of hydra.approvals.values()) if (a.status === 'pending') a.status = 'approved'; }, 5);
-  const mac = relayOn(hydra.api('mac-1', 'mac'), macRunner(seen), { waitFor: async (id) => { await until(() => hydra.approvals.get(id).status !== 'pending'); return hydra.approvals.get(id).status; } });
+  let clock = 0, beats = 0;
+  // Keep this sub-turn pending through a definite lease renewal. A fast user approval
+  // may otherwise finish between polls, which does not require a parent heartbeat.
+  const mac = relayOn(hydra.api('mac-1', 'mac'), macRunner(seen), { waitFor: async (id) => {
+    await until(() => beats > 0);
+    hydra.approvals.get(id).status = 'approved';
+    return 'approved';
+  } });
   mac.start();
-  let beats = 0;
-  const text = await askMac(hydra, parent, { beatMs: 1, alive: async () => { beats++; return true; } }).execute({ instruction: 'open Safari and tell me the front tab' });
-  clearInterval(owner);
+  const text = await askMac(hydra, parent, {
+    beatMs: 1, now: () => clock,
+    sleep: async (ms) => { clock += ms; await wait(ms); },
+    alive: async () => { beats++; return true; },
+  }).execute({ instruction: 'open Safari and tell me the front tab' });
   await mac.stop();
   assert.equal(text, 'Safari is open; the front tab is Hydra.');
   assert.equal(seen.length, 1, 'the Mac claimed the sub-turn once');

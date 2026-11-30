@@ -36,12 +36,12 @@
   // Linux ("x11" or "wayland", set by the shell): clicks are let through by region instead (below).
   const LINUX = !!window.ROAMIE_LINUX;
   const setHot = (h) => { if (!LINUX && h !== hot) { hot = h; invoke('set_hot', { hot: h }).catch(() => { hot = null; }); } };
-  window.__roamiePtr = (x, y, t) => {
+  window.__roamiePtr = (x, y, t, reset) => {
     if (!window.Roamie?.ptr) return;
     cursor = [x, y];
     Roamie.ink?.ptr(x, y);
     Roamie.askBar?.ptr(x, y);
-    const h = Roamie.ptr(x, y, t);
+    const h = Roamie.ptr(x, y, t, reset);
     setHot(h && !handsBusy && !Roamie.game);
   };
   // The shell only sends the cursor when it moves, but what's under a resting cursor can change (an Allow button
@@ -518,15 +518,16 @@
   };
   // Dragged out of the Hydra window (docs/BRIDGE.md detach { x, y, dragging }): the orb comes out under the cursor and
   // rides it; the shell calls this when the button is let go (main.rs ORB_DRAG), and it settles there.
-  window.__roamieOrbDrop = (x, y) => {
+  window.__roamieOrbDrop = (x, y, reattach, size) => {
     // A screen move can queue the drag start. Keep its release in that same order.
-    if (held) { held.q.push({ kind: 'orb_drop', x, y }); return; }
+    if (held) { held.q.push({ kind: 'orb_drop', x, y, reattach, size }); return; }
     if (!Roamie.orbDrag) return;
     Roamie.orbDrag = false;
     const a = getAgent();
+    if (reattach) { a?.cancelCarry(); return; }
     // Older shells send no coordinates. The last cursor message is still fresher than the last drawn frame.
     const point = Number.isFinite(x) && Number.isFinite(y) ? [x, y] : cursor;
-    if (point) a?.drop?.(...point);
+    if (point) a?.drop?.(...(size ? [...point, size] : point));
     else a?.carry?.(false);
     if (a && !a.visible && !Roamie.orbAttached) a.show();
   };
@@ -603,12 +604,12 @@
     dispatchEvent(new Event('resize')); // the screen's scale may differ even when its size doesn't
     for (const m of q) window.__roamieHost(m);
   };
-  window.__roamieMoved = () => {
+  window.__roamieMoved = (carrying = false) => {
     dropAutoListen();
     const a = getAgent();
     if (ask) finishAsk(null);
     endTalk(); listen?.close(); listen = null;
-    if (a?.visible) a.hide({ instant: true });
+    if (a?.visible && !carrying) a.hide({ instant: true });
     Roamie.notch?.close();
     Roamie.ink?.moved?.(); // drawings stay with the screen they were drawn on
     if (held) return;
@@ -632,7 +633,12 @@
     if (m.kind === 'notch') { if (Roamie.notch) { Roamie.notch.enabled = !!m.on; if (m.style) Roamie.notch.style = m.style; if (!m.on) Roamie.notch.close(); } return; }
     if (m.kind === 'sound') { if (Roamie.sfx) Roamie.sfx.enabled = m.on; return; }
     // Hydra asleep (5 minutes without talk, or the sleep word) or awake: the orb holds still and pale while asleep.
-    if (m.kind === 'orb_mode') { Roamie.orbAttached = !m.detached; pushOrb(true); return; }
+    if (m.kind === 'orb_mode') {
+      Roamie.orbAttached = !m.detached;
+      if (Roamie.orbAttached) window.__roamieOrbDrop(undefined, undefined, true);
+      pushOrb(true);
+      return;
+    }
     if (m.kind === 'wake_phrase') { wakePhrase = !!m.on; pushOrb(true); return; }
     // Its chimes play once: only in the overlay that holds Hydra (every overlay gets these messages).
     if (m.kind === 'power') { Roamie.asleep = !!m.asleep; if (m.asleep && m.sound && getAgent()) Roamie.sfx?.play('sleep');
@@ -645,12 +651,13 @@
     if (m.kind === 'woke') { Roamie.wokeAt = performance.now(); return; }
     // A spoken turn at work (E4): the orb's pending pulse keeps time with the helper's pending loop (it fades in at 0.6 s).
     if (m.kind === 'pending') { Roamie.pendingAt = m.on ? performance.now() + 600 : null; return; }
-    if (m.kind === 'orb_drop') { window.__roamieOrbDrop(m.x, m.y); return; }
+    if (m.kind === 'orb_drop') { window.__roamieOrbDrop(m.x, m.y, m.reattach, m.size); return; }
     if (m.kind === 'orb_drag') {
       const a = getAgent(), o = Roamie.origin ?? { x: 0, y: 0 };
-      if (!a) return;
+      if (!a || Roamie.orbAttached) return;
       Roamie.orbDrag = true;
       const [x, y] = cursor ?? [m.x - o.x, m.y - o.y];
+      if (!a.visible) a.show();
       a.carry?.(true, x, y);
       return;
     }

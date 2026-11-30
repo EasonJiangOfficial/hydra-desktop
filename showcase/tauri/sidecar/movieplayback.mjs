@@ -4,6 +4,8 @@ export const HYDRA_ORIGIN = 'https://hydra-olive-one.vercel.app';
 export const PLAY_MOVIE = 'ent_play_movie';
 export const MOVIE_PROMPT = 'For an explicit Hydra movie playback request, use hydra_ent_play_movie with the title, or current:true when asked to play the movie on the open detail page. Ask which movie if the result is ambiguous. If playback is unavailable, use hydra_ent_open_title and say where to press Play. Never send a player URL to the browser or claim the movie has started.';
 
+const LAYOUT_TABS = new Set(['businesses', 'general', 'notifications', 'agent', 'entertainment', 'fitness', 'connections']);
+
 export function moviePage(pathname) {
   if (typeof pathname !== 'string') return null;
   const match = /^\/(?:dev\/)?entertainment\/movie\/([1-9][0-9]{0,8})\/?$/.exec(pathname);
@@ -74,6 +76,12 @@ export function createMoviePlayerBridge(send, { timeout = 1500 } = {}) {
       const result = await request('movie_page', signal);
       const pathname = result?.pathname;
       const path = typeof pathname === 'string' && !/[?#]/.test(pathname) && internalHref.safeParse(pathname).success ? pathname : null;
+      if (path === '/settings' || path === '/settings/') {
+        const tab = result.layoutTab;
+        // An older shell reported only the pathname. Ask for the named tab instead of editing the wrong one.
+        if (!LAYOUT_TABS.has(tab)) return { path: null, movie: null };
+        return { path: tab === 'businesses' ? '/settings' : `/settings?tab=${tab}`, movie: null };
+      }
       return { path, movie: moviePage(path) };
     },
     async play(action, signal, page) {

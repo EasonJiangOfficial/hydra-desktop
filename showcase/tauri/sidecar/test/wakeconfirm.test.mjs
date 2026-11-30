@@ -92,7 +92,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     ...powerModule,
     createPower: (options) => powerModule.createPower({ ...options, ...clock }),
     Date: { now: clock.now }, setTimeout: clock.setTimer, clearTimeout: clock.clearTimer,
-    config, chatVoice: null,
+    config, chatVoice: null, notificationPull: null, vpsNativeInput: null,
     voiceApproval: createVoiceApprovalScope({ token: () => 'approval-' + sent.length, send: (token) => sent.push({ nativeApproval: token }) }),
     agentSettings: { current: {} }, servedNow: (field) => Object.hasOwn(state.agentSettings.current, field),
     VOICE_OK: true, MAC: mac, NEEDS_MODEL: false, viewGate: { owner: () => false, stop: noop },
@@ -389,6 +389,44 @@ test('a late named event from the retired helper cannot cut or reopen listening 
   r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'barge_name', take: 'old-take' });
   assert.equal(r.state.voiceBusy, false);
   assert.deepEqual(r.speechActions, []);
+});
+
+test('Deafen or recognizer failure after a named cut retires both native and embedded Chat fresh captures', () => {
+  for (const chat of [false, true]) for (const deafen of [false, true]) {
+    const r = sidecar({ busy: true, realSpoken: true, mac: true });
+    r.power.wake('phrase');
+    r.power.talked();
+    const playback = 'bluetooth-playback', take = 'fresh-take';
+    r.state.speech.playbackId = playback;
+    if (chat) {
+      r.state.chatVoice = createChatVoice({
+        speak: () => ({ id: playback, say() {} }), stopVoice: () => r.state.speech.stop(),
+        playbackId: () => r.state.speech.playbackId, canSpeak: () => true,
+        canListen: () => r.state.config.voiceDeafened !== true,
+        cancelTake() {}, send() {}, now: r.clock.now, makeScope: () => 'chat-token',
+      });
+      r.state.chatVoice.begin(88);
+      r.state.chatVoice.queue(88, 'native PCM reply');
+      r.state.chatVoice.setApproval(88, 'chat-approval');
+    }
+    r.onVoice({ type: 'voice_take_started', take });
+    const listening = { type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'barge_name', take, playback };
+    r.onVoice(listening);
+    r.onVoice(listening);
+    assert.equal(r.speechActions.filter((event) => event === 'stop').length, 1);
+    assert.equal(r.state.voiceBusy, true);
+
+    if (deafen) r.setDeafened(true);
+    else r.onVoice({ type: 'voice_state', state: 'idle', take, cancelled: true });
+    r.onVoice({ type: 'voice', text: 'Yes.', take });
+    r.onVoice(listening);
+    assert.equal(r.state.voiceBusy, false);
+    assert.equal(r.state.chatVoice?.snapshot().heard, undefined);
+    assert.deepEqual(r.spoken, []);
+    assert.deepEqual(r.additions, []);
+    assert.deepEqual(r.requests, []);
+    assert.equal(r.speechActions.filter((event) => event === 'stop').length, 1);
+  }
 });
 
 test('idle releases the take and unhushes before arming a waiting voiced ask', () => {

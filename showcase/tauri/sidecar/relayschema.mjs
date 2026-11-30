@@ -115,6 +115,7 @@ export const relayEventSchema = z.discriminatedUnion("type", [
       status: z.enum(["start", "done", "error"]),
       summary: z.string().max(LIMITS.toolSummary),
       callId: z.uuid().optional(),
+      macLocal: z.literal(true).optional(),
     })
     .strict(),
   z.object({ type: z.literal("ui"), action: uiActionSchema }).strict(),
@@ -196,10 +197,19 @@ export const relayApprovalSchema = z.object({
  * with this declared and hard "none" (a missing verdict asks, like a missing deletion). signedIn (models): the services this Mac is signed in to and
  * runs turns on, like ["chatgpt"]; ChatGPT models are pickable only while a live Mac reports "chatgpt".
  * modelRoute 1: honors the claim's immutable model and effort and reports its actual route.
+ * vpsQwen 1: a Linux brain can run the private Qwen route and report its pinned model.
+ * vpsQwenOnly 1: this brain can poll for Qwen while its other models are unavailable.
  * moviePlayback 1: the client understands typed movie playback actions.
  * Unknown keys and unknown sign-in names are dropped; anything unreadable is {}.
  */
 export const CAPABILITIES_HEADER = "x-hydra-capabilities";
+export const CHOOSE_MAC_MESSAGE = "Choose a Mac in Computer, then send the task there.";
+export const PORTABLE_NATIVE_TOOLS = Object.freeze(["about_roamies", "web_search"]);
+export const MAC_SCREEN_TOOLS = Object.freeze(["take_screenshot", "list_windows", "read_window", "act_in_app", "draw", "open", "manage_app"]);
+export const PHONE_MAC_TOOLS = Object.freeze([
+  ...MAC_SCREEN_TOOLS, "see_photo", "read_file", "list_files", "search_files", "write_file", "list_deleted", "restore_deleted",
+  "show_list", "send_agent", "save_skill", "update_job",
+]);
 export const RELAY_WORKER_FRESH_MS = 45_000;
 export const TURN_HEADER = "x-hydra-turn";
 export const TURN_CLAIM_HEADER = "x-hydra-turn-claim";
@@ -220,7 +230,10 @@ export const capabilitiesSchema = z.preprocess(
       modelRoute: z.literal(1).optional().catch(undefined),
       moviePlayback: z.literal(1).optional().catch(undefined),
       routineModels: z.literal(1).optional().catch(undefined),
+      phoneMacChoice: z.literal(1).optional().catch(undefined),
       ui: z.literal(1).optional().catch(undefined),
+      vpsQwen: z.literal(1).optional().catch(undefined),
+      vpsQwenOnly: z.literal(1).optional().catch(undefined),
       // Filtered entry by entry: an unknown name, a non-string or a long list beside "chatgpt" never drops it.
       signedIn: z
         .array(z.unknown())
