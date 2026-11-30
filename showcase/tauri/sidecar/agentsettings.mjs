@@ -163,9 +163,15 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
   async function read({ signal, timeout = 20_000 } = {}) {
     const at = generation, seq = ++sequence, edit = edits;
     signal = signal ? AbortSignal.any([signal, life.signal]) : life.signal;
+    const unavailable = () => {
+      if (signal.aborted || at !== generation || seq <= accepted || edit !== edits || saving || !vpsQwenAvailable) return;
+      accepted = seq;
+      vpsQwenAvailable = false;
+      onChange(current, current);
+    };
     try {
       const r = await api.req('/api/agent/state?settingsOnly=1', { timeout, signal });
-      if (!r.ok) { log('agent_settings', { status: r.status }); return false; }
+      if (!r.ok) { unavailable(); log('agent_settings', { status: r.status }); return false; }
       const body = await r.json();
       if (at !== generation || signal?.aborted) return false;
       if (seq > accepted && edit === edits && !saving) {
@@ -174,7 +180,10 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
         take(body, true);
       }
       return !saving && edit === edits && !!sharedModelProvider(settingsOf(body).model);
-    } catch (e) { if (!signal?.aborted && e?.code !== 'unpaired') log('agent_settings', { error: String(e?.message ?? e).slice(0, 120) }); }
+    } catch (e) {
+      unavailable();
+      if (!signal.aborted && e?.code !== 'unpaired') log('agent_settings', { error: String(e?.message ?? e).slice(0, 120) });
+    }
     return false;
   }
   function take(body, settingsRead = false) {

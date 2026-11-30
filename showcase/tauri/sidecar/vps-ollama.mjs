@@ -110,7 +110,7 @@ export function createVpsQwen({ fetchImpl = fetch, now = Date.now, turnLimitMs =
     } catch (error) {
       if (signal?.aborted) throw vpsQwenError('vps_qwen_stopped', 'Stopped.');
       if (limit.aborted) throw vpsQwenError('vps_qwen_timeout', 'Qwen3.5 4B timed out. Try a shorter request.');
-      if (error.code === 'vps_qwen_offline') { health = false; expires = now() + HEALTH_CACHE_MS; }
+      if (error?.code === 'vps_qwen_offline') { health = false; expires = now() + HEALTH_CACHE_MS; }
       throw error;
     }
   }

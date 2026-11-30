@@ -845,7 +845,7 @@ function migrateNativeDefault() {
 }
 
 function rememberNativeSharedBaseline(model) {
-  if (config.modelMode !== 'native' || config.lastSharedModel) return;
+  if (config.modelMode !== 'native' || config.lastSharedModel || model === VPS_QWEN_MODEL) return;
   config.lastSharedModel = model;
   saveConfig();
 }
@@ -874,7 +874,9 @@ function ensureModel() {
 /** Settle the shared default before routing a fresh local turn. An active turn keeps its own route. */
 function accountModel() {
   if (!agentSettings.modelServed || hydraRevoked) return null;
-  const selected = sharedVoiceModel({ ...config, ...defaultPick, ...(preferAccountModel && { modelMode: 'shared' }) }, agentSettings.current);
+  const state = agentSettings.current;
+  const firstVpsModel = state.model === VPS_QWEN_MODEL && !config.lastSharedModel;
+  const selected = sharedVoiceModel({ ...config, ...defaultPick, ...(preferAccountModel || firstVpsModel ? { modelMode: 'shared' } : {}) }, state);
   return selected;
 }
 
@@ -1511,7 +1513,7 @@ function enqueue(text, { interrupt = false, image = null, note = '', byVoice = f
       if (--queued === 0) {
         if (pendingNativeModel) settleNativeModel();
         power.busy(); // idle sleep counts from the end of the queued work, including a failed preparation
-        maybeCompact();
+        if (accountModel()?.model !== VPS_QWEN_MODEL) maybeCompact();
       }
     });
   return running;
@@ -1649,7 +1651,7 @@ const contextChanged = () => pushWeb({ contextRevision: ++contextRevision });
 function nativeContext() {
   if (!notePairing() || intro) return null;
   const { model } = menuModel();
-  if (!model) return null;
+  if (!model || model === VPS_QWEN_MODEL) return null;
   const usage = busy || session?.contextUsage?.model !== model ? null : session.contextUsage;
   const fold = session?.contextFold;
   return {
@@ -1958,6 +1960,8 @@ let lastReply = '', lastFailed = false;
 let vpsNativeInput = null;
 
 async function runVpsNativeTurn(text, { byVoice, listenAfter, pairBinding, signal }) {
+  const turn = nextTurn();
+  requestNo = turn;
   const gate = viewGate.turn();
   rvTurn?.done(); rvTurn = gate;
   controller = new AbortController();
@@ -2009,7 +2013,7 @@ async function runVpsNativeTurn(text, { byVoice, listenAfter, pairBinding, signa
     active.throwIfAborted();
     spoken?.flush(); voice?.end();
     const follow = byVoice && autoListenOn() && keepListening({ reply: lastReply, interrupt: false });
-    const listen = follow || (listenAfter && snoozeListenOn()) ? { turn: nextTurn(), speech: voice?.id ?? null } : null;
+    const listen = follow || (listenAfter && snoozeListenOn()) ? { turn, speech: voice?.id ?? null } : null;
     autoTurn = listen?.turn ?? null;
     ui({ kind: 'agent', e: { type: 'done', speech: voice?.id ?? null, ...(listen && { listen }) } });
   } catch (error) {
@@ -2091,6 +2095,7 @@ async function waitForModel(signal, current) {
 // About to be asked (talk keys down, the ask bubble open): Claude Code starts now instead of after the words
 // arrive. Queued like a request, so it never swaps the agent under one that's running.
 function warmUp() {
+  if (accountModel()?.model === VPS_QWEN_MODEL) return;
   const pair = notePairing(), signal = AbortSignal.any([pairingLife.signal, localTurnLife.signal]);
   const current = () => !signal.aborted && pair === notePairing();
   running = running.then(async () => {
@@ -2149,7 +2154,6 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   // What they said, word for word, for the handoffs below (a heavy model, a background agent). System lines aren't theirs.
   const own = ownTurn({ submitted: request?.submitted, news, intro: !!intro });
   turnWords = own ? String(text) : '';
-  nextMessageLearn(turnWords);
   skillsUsed.clear();
   // Retrying after a usage limit: the failed run is already out of the saved conversation (its words are this text), and
   // the next model is told.
@@ -2169,6 +2173,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     if (image) return say('Qwen3.5 4B supports text chat and voice transcripts.', 'concerned');
     return runVpsNativeTurn(turnWords, { byVoice, listenAfter, pairBinding: drawPair, signal: prepSignal });
   }
+  if (!settingsUnavailable && !prepSignal.aborted) nextMessageLearn(turnWords);
   const sharedTurn = own && config.modelMode === 'shared';
   const handoff = settingsUnavailable || prepSignal.aborted ? null : routeForTurn(turnWords, { pinDefault: sharedTurn, system: !own });
   if (retrying) retryInfo = null;
@@ -3281,7 +3286,7 @@ function panelState(settingsOnly = false) {
     // Wayland: shortcuts are commands bound in the desktop's settings (bind), and there's no Cursor size.
     wayland: WAYLAND, bind: HOTKEYS_OK ? null : BIND,
     status: busy ? { state: 'busy', text: doing ?? 'Thinking' } : loggingIn ? { state: 'busy', text: loginStatus || `Signing in to ${PROVIDER_LABELS[loggingIn]}` } : isVps && !vpsAvailable ? { state: 'off', text: 'Offline' } : current ? { state: 'ready', text: 'Ready' } : { state: 'off', text: 'Not signed in' },
-    busy, canNew: !busy && (!!session?.messages.length || (isVps && !!localSync.threadId)),
+    busy, canNew: !busy && (isVps ? !!localSync.threadId : !!session?.messages.length),
     // The type-to-ask shortcut, for the Ask button's tooltip (none on Wayland).
     askKeys: HOTKEYS_OK ? writeSymbols() || null : null,
     // The Shortcuts page: the talk pairs, and the other shortcuts as people on this computer say them.
@@ -3790,7 +3795,8 @@ async function onMenu(id, via, localTurnId) {
   else if (id === 'new') {
     endIntro();
     if (menuModel().model === VPS_QWEN_MODEL) localSync.forgetThread();
-    freshSession('new'); menu();
+    else freshSession('new');
+    menu();
     say('Fresh start. What are we doing?', 'happy');
   } else if (id.startsWith('forget:')) { await forgetFact(id.slice(7)); menu(); }
   else if (id === 'panel') send({ type: 'panel_show' });
@@ -4956,7 +4962,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'agent_dismiss') agents.dismiss(String(m.id));
 }).on('close', () => {
   // The app quit (or is restarting for an update): save a reply still running, let the last saves land, never hang.
-  if (busy) syncSession();
+  if (vpsNativeInput) controller?.abort();
+  else if (busy) syncSession();
   agents.stopAll();
   mcp.dispose();
   closeSpare();

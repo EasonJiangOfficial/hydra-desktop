@@ -40,6 +40,12 @@ curl --fail http://127.0.0.1:11435/api/version
 
 The API trusts clients that reach it. Keep both ends of the forwarding loopback-only and share access through existing VPS controls.
 
+## Enable Qwen in Hydra
+
+Deploy the Web relay schema and its queue migration before enabling the updated Hydra worker. Set `HYDRA_VPS_QWEN=1` in the existing `hydra-brain.service` environment on the VPS and restart that service through its normal deployment path. The worker advertises Qwen only after it finds the pinned model in Ollama. A paired worker can run Qwen while Claude is signed out. Ordinary Claude turns continue to use Claude-capable workers.
+
+The upgraded Mac, phone, and Web model pickers use the same account selection. Qwen accepts typed text and voice transcripts through the paired relay. Open a text-only conversation for Qwen and choose a different model for attachments or tool actions. Switching the local inference service off removes Qwen from the available choices. An existing Qwen selection stays visible as offline.
+
 ## Roll back
 
 ```sh
