@@ -1624,8 +1624,10 @@ test('a queued request with its area stays with the pairing that accepted it', a
 
 test('a native local completion sends its trusted MCP turn ID only after a normal provider stop', async () => {
   const calls = [], posts = [];
-  let refusal = false;
+  let refusal = false, standard = false;
   const f = fixture({ script: async function* ({ tools, signal }) {
+    if (standard) { yield* reply('Ordinary reply.'); return; }
+    yield { type: 'tool_call_start', name: 'hydra_create_artifact', toolCallId: 'file', args: { body: 'private report text' } };
     const create = tools.find((tool) => tool.name === 'hydra_create_artifact');
     await create.execute({}, { signal });
     if (refusal) {
@@ -1633,6 +1635,7 @@ test('a native local completion sends its trusted MCP turn ID only after a norma
       yield { type: 'agent_done', totalUsage: {} };
     } else yield* reply('Created the report.');
   } });
+  f.st.activity.start = () => false;
   f.st.hydraKey = 'synthetic-test-device-key';
   f.st.notePairing = () => 'synthetic-pair-binding';
   f.st.localSync = { record: (record) => posts.push(record) };
@@ -1651,6 +1654,10 @@ test('a native local completion sends its trusted MCP turn ID only after a norma
   await f.enqueue('Make another report as a PDF', { byVoice: true });
   assert.notEqual(calls[1].toolTurn.turnId, calls[0].toolTurn.turnId);
   assert.equal(posts[1].turnId, undefined);
+  assert.ok(!JSON.stringify(f.logs).includes('private report text'));
+  standard = true;
+  await f.enqueue('What is my name?', { byVoice: true });
+  assert.equal(posts[2].turnId, undefined);
 });
 
 test('local file receipt is signalled only for the current pairing and matching thread', async () => {

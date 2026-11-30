@@ -2511,7 +2511,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     rated = !stalled && !controller.signal.aborted && !!turnWords && learn.ok + learn.bad > 0;
     const rate = rated && learningOn();
     if (ending.line && cutOff) { endLine = ending.line; logLine('turn_note', { turn, how }); }
-    if (how === 'end' && answered && ['end_turn', 'stop_sequence'].includes(providerStopReason)) {
+    if (localMcpTurn.artifactStarted && how === 'end' && answered && ['end_turn', 'stop_sequence'].includes(providerStopReason)) {
       completedArtifactTurnId = localMcpTurn.receipt.turnId;
     }
     ui({ kind: 'agent', e: ending.line && cutOff ? { type: 'error', message: ending.line, speech: (ending.spoken && !voiceInterrupted() && sayAside(ending.line)) || (voice?.id ?? null) } : { type: 'done', speech: voice?.id ?? null, ...(listen ? { listen } : {}), ...(rate ? { rate } : {}) } });
