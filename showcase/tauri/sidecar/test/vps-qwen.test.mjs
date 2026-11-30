@@ -139,6 +139,35 @@ test('the server brain streams loopback Qwen for a pinned typed or spoken turn a
   assert.equal(calls.length, 3);
 });
 
+test('pinned Qwen receives an explicit no-write instruction for typed, spoken, and appended requests', async () => {
+  const instructions = [];
+  const fetchImpl = async (url, options) => {
+    if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+    const { messages, tools } = JSON.parse(options.body);
+    assert.equal(tools, undefined);
+    assert.equal(messages[0].role, 'system');
+    instructions.push(messages[0].content);
+    return new Response(JSON.stringify(chunk('I cannot update your lunch log from this chat.', true)) + '\n');
+  };
+  const run = createBrainTurn({
+    vpsQwen: createVpsQwen({ fetchImpl }),
+    hydraTools: { tools: () => assert.fail('Qwen entered the tool path') },
+  });
+  let round = 0;
+  const request = 'Add coffee to my lunch log.';
+  await run({ ...chat, input: { audioTranscript: request } }, {
+    emit() {},
+    done: async () => round++ === 0 ? ['Save it now.'] : [],
+  });
+  await run({ ...chat, surface: 'web', input: { text: request } }, { emit() {} });
+  assert.equal(instructions.length, 3);
+  for (const instruction of instructions) {
+    assert.match(instruction, /food and meal logs/);
+    assert.match(instruction, /say you cannot make that change from this chat/);
+    assert.match(instruction, /Never say or imply you completed an action/);
+  }
+});
+
 test('an incomplete stream, stopped reply, timeout, and offline model produce a specific terminal error', async (t) => {
   let behavior = 'broken', connected = true, clock = 10, start, closed;
   const base = await withServer(t, async (req, res) => {
@@ -200,7 +229,7 @@ test('the native client binds the pinned turn and additions to the ordinary pair
   };
   await streamVpsChat(call);
   await streamVpsChat({ ...call, byVoice: true });
-  assert.deepEqual(requests.map((request) => request.body), [
+  assert.deepEqual(requests.map(({ body: { foodLogRequestId, ...body } }) => body), [
     { input: { text: 'test text' }, surface: 'desktop', threadId, expectedModel: { model: pin.model, effort: pin.effort } },
     { input: { audioTranscript: 'test text' }, surface: 'desktop', threadId, expectedModel: { model: pin.model, effort: pin.effort } },
   ]);
@@ -216,6 +245,65 @@ test('the native client binds the pinned turn and additions to the ordinary pair
   const before = requests.length;
   await assert.rejects(streamVpsChat({ ...call, pairBinding: '' }), { code: 'vps_qwen_offline' });
   assert.equal(requests.length, before);
+});
+
+test('native pinned chat opts in and requires a distinct server food log receipt', async () => {
+  const entryId = randomUUID();
+  const saved = { type: 'food_log', entryId };
+  const text = { type: 'text', delta: 'Added coffee to your lunch log.' };
+  const done = { type: 'done' };
+  let events = [saved, text, done];
+  const requests = [];
+  const seen = [];
+  const api = hydraApi({
+    base: 'https://hydra.example',
+    getKey: async () => KEY,
+    fetchImpl: async (url, init) => {
+      requests.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+      return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), {
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    },
+  });
+  const session = {
+    api, text: 'Add coffee to my lunch log.', byVoice: true, pairBinding: await api.pairBinding(),
+    onThread() {}, onTurn() {}, onText: (value) => seen.push(value),
+  };
+  await streamVpsChat(session);
+  assert.deepEqual(seen.splice(0), [text.delta]);
+  for (const rejected of [
+    [text, done],
+    [{ ...saved, entryId: 'forged' }, text, done],
+    [saved, saved, text, done],
+    [saved, text, receipt, done],
+    [receipt, saved, text, done],
+    [saved, text],
+  ]) {
+    events = rejected;
+    await assert.rejects(streamVpsChat(session), { code: 'vps_qwen_failed' });
+    assert.deepEqual(seen, []);
+  }
+  for (const code of ['food_log_unavailable', 'food_log_busy']) {
+    events = [{ type: 'error', code, message: 'Hydra could not save your food log.' }, done];
+    await assert.rejects(streamVpsChat(session), { code, message: events[0].message });
+    assert.deepEqual(seen, []);
+  }
+  events = [saved, text, done];
+  await streamVpsChat({ ...session, byVoice: false });
+  assert.deepEqual(seen, [text.delta]);
+  assert.equal(requests.length, 10, 'a malformed or failed response never replays the request');
+  assert.equal(new Set(requests.map(({ body }) => body.foodLogRequestId)).size, requests.length);
+  for (const [i, request] of requests.entries()) {
+    const { foodLogRequestId, ...body } = request.body;
+    assert.match(foodLogRequestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    assert.equal(request.url, 'https://hydra.example/api/agent/turn/pinned');
+    assert.equal(request.headers['x-hydra-food-log'], '1');
+    assert.deepEqual(body, {
+      input: i === 9 ? { text: session.text } : { audioTranscript: session.text },
+      surface: 'desktop',
+      expectedModel: { model: pin.model, effort: pin.effort },
+    });
+  }
 });
 
 test('the actual paired Linux startup polls without Claude when enabled and keeps Claude-only startup gated', async (t) => {

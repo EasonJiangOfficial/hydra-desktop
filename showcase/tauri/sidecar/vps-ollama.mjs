@@ -6,7 +6,12 @@ const TAG = 'huihui_ai/qwen3.5-abliterated:4B';
 const HEALTH_TIMEOUT_MS = 1_500;
 const HEALTH_CACHE_MS = 5_000;
 const TURN_LIMIT_MS = 260_000;
-const SYSTEM = "You are Hydra's text chat model. Answer briefly in plain language. You cannot use tools or take actions.";
+const SYSTEM = [
+  "You are Hydra's text chat model. Answer briefly in plain language.",
+  "You cannot use tools or make changes in Hydra or other apps, including food and meal logs.",
+  "If the owner asks you to change something, say you cannot make that change from this chat.",
+  "Never say or imply you completed an action or saved a change.",
+].join(' ');
 const DOCUMENT_OUTPUT = '/api/agent/relay/document-output';
 const DOCUMENT_SIGNALS = new Map([['[HYDRA_PDF]', 'pdf'], ['[HYDRA_XLSX]', 'xlsx']]);
 const DOCUMENT_SYSTEM = `${SYSTEM} If the owner directly asks you to GIVE THEM a downloadable PDF or Excel workbook, reply with exactly ${[...DOCUMENT_SIGNALS.keys()].join(' or ')} for that format, in place of your usual text. Use a normal answer for questions, instructions about how to make a file, or files that are merely mentioned. Never say a saved file exists. The chat software will handle delivery.`;
