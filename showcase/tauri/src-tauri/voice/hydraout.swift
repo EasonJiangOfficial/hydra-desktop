@@ -346,7 +346,7 @@ enum OutTest {
         check("a cold clock permits known-safe PCM without throwing", !player.nameEchoBlocked(now: now), &bad)
         check("the current native audio buffer is sounding", rendersSound() == true, &bad)
         _ = gate.onset(now: now)
-        let heard = gate.heard("Hydra.", now: now, generic: false, nameEcho: player.nameEchoBlocked(now: now), standaloneName: true)
+        let heard = gate.heard("Hydra.", now: now, generic: false, nameEcho: player.nameEchoBlocked(now: now), confirmed: true, standaloneName: true)
         check("an isolated name over safe native PCM qualifies for a cut", heard == .named, &bad)
         if heard == .named { player.cutCurrent() }
         player.play(id: "reply", pcm: pcm, rate: HydraOut.rate, nameEcho: false)
@@ -354,12 +354,12 @@ enum OutTest {
         check("the cut drops every queued buffer and rejects late chunks with that ID", player.pending == 0 && !player.audible && player.replyID == nil, &bad)
         check("the player renders silence immediately after the cut", rendersSound() == false, &bad)
         check("the cut drops queued and late marks for the interrupted approval", played.isEmpty, &bad)
-        check("another reading of the same name cannot open a second take", gate.heard("Hydra.", now: now, generic: false, standaloneName: true) == .none, &bad)
+        check("another reading of the same name cannot open a second take", gate.heard("Hydra.", now: now, generic: false, confirmed: true, standaloneName: true) == .none, &bad)
 
         player.play(id: "next", pcm: pcm, rate: HydraOut.rate, nameEcho: true)
         _ = gate.onset(now: now)
         check("the next reply cannot hear itself as the wake name",
-              gate.heard("Hydra.", now: now, generic: false, nameEcho: player.nameEchoBlocked(now: now), standaloneName: true) == .none && player.pending == 1, &bad)
+              gate.heard("Hydra.", now: now, generic: false, nameEcho: player.nameEchoBlocked(now: now), confirmed: true, standaloneName: true) == .none && player.pending == 1, &bad)
     }
 
     static func bands() -> Int32 {

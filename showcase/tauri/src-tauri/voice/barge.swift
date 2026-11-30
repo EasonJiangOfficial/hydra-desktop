@@ -97,7 +97,8 @@ struct BargeGate {
     mutating func heard(_ text: String, now: Double, strict: Bool = false, generic: Bool = true, nameEcho: Bool = false, confirmed: Bool = false, standaloneName: Bool = false) -> Act {
         guard since != nil else { return .none }
         if standaloneName {
-            guard !nameEcho, WakeWord.standaloneInterruption(text, confirmed: confirmed) else { pending = nil; return .none }
+            // Even a punctuated provisional reading can change from "Hydra." to "Hydraulic."
+            guard confirmed, !nameEcho, WakeWord.standaloneInterruption(text) else { pending = nil; return .none }
             end()
             return .named
         }
@@ -161,13 +162,16 @@ extension BargeGate {
         }
         check("an uncancelled partial name stays tentative regardless of ASR lag",
               bare.heard("Hydra", now: 6.25, generic: false, standaloneName: true) == .none && bare.tick(now: 6.7) == .none)
+        check("provisional punctuation cannot confirm a name that becomes hydraulic",
+              bare.heard("Hydra.", now: 6.71, generic: false, standaloneName: true) == .none &&
+              bare.heard("Hydraulic.", now: 6.73, generic: false, confirmed: true, standaloneName: true) == .none)
         check("an explicit final bare reading cuts even without punctuation", bare.heard("Hydra", now: 6.75, generic: false, confirmed: true, standaloneName: true) == .named)
         _ = bare.onset(now: 6.8)
         let mixed = "Here's the summary. Hydra. Next item."
         check("a bare name with surrounding playback is still rejected when the playback says the name",
-              bare.heard(mixed, now: 6.9, generic: false, nameEcho: true, standaloneName: true) == .none)
+              bare.heard(mixed, now: 6.9, generic: false, nameEcho: true, confirmed: true, standaloneName: true) == .none)
         check("a bare name can be heard among completed sentences from known-safe playback",
-              bare.heard(mixed, now: 7, generic: false, standaloneName: true) == .named)
+              bare.heard(mixed, now: 7, generic: false, confirmed: true, standaloneName: true) == .named)
         _ = bare.onset(now: 7.1)
         check("the same start can interrupt with a follow-up in duplex mode", bare.heard("Hydra, open Finder", now: 7.2, generic: false) == .named)
     }

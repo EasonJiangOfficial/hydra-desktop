@@ -534,13 +534,11 @@ enum WakeWord {
     }
 
     /// The recogniser accumulates text. During uncancelled playback, a bare name may follow other completed sentences.
-    static func standaloneInterruption(_ text: String, confirmed: Bool) -> Bool {
-        let sentences = text.split(omittingEmptySubsequences: false) { ".?!…。？！".contains($0) }
-        let isName: (Substring) -> Bool = { sentence in
+    static func standaloneInterruption(_ text: String) -> Bool {
+        text.split { ".?!…。？！".contains($0) }.contains { sentence in
             let name = interruption(String(sentence))
             return name?.prefix == 1 && name?.rest.isEmpty == true
         }
-        return sentences.dropLast().contains(where: isName) || (confirmed && sentences.last.map(isName) == true)
     }
 
     /// What follows the first n words of the text: the wake phrase as first heard, once a later reading of it no
@@ -819,10 +817,10 @@ final class Voice {
         }
         if id != lastPlayId {
             lastPlayId = id
-            bluetoothPlayback = InputDevice.bluetoothOutput()
             log("Hydra's voice for this reply: \(hub.echoCancel ? "in the mic's engine (echo cancellation)" : "output only: \(why ?? "echo cancellation didn't start")")")
         }
         out.play(id: id, pcm: pcm, rate: rate, nameEcho: nameEcho ?? true)
+        updateBluetoothPlayback()
         listenOverSpeech()
     }
     private var lastPlayId = ""
@@ -879,6 +877,19 @@ final class Voice {
         BargeGate.Route(echoCancellation: hub.echoCancel && !bargeBroken, outputOnly: out.onOwnEngine, bluetoothOutput: bluetoothPlayback)
     }
 
+    private func updateBluetoothPlayback(outputChanged: Bool = false) {
+        let bluetooth = out.onOwnEngine && InputDevice.bluetoothOutput()
+        if phase == .barge, out.onOwnEngine, outputChanged || bluetooth != bluetoothPlayback {
+            endBarge("output changed")
+        }
+        bluetoothPlayback = bluetooth
+    }
+
+    func outputChanged() {
+        updateBluetoothPlayback(outputChanged: true)
+        listenOverSpeech()
+    }
+
     private func listenOverSpeech() {
         let now = uptime()
         guard phase == .idle || phase == .wake else { return }
@@ -918,6 +929,7 @@ final class Voice {
     }
 
     private func heardOverVoice(_ text: String, confirmed: Bool = false) {
+        guard authorized() else { endBarge("microphone or speech permission changed"); return }
         let now = uptime()
         guard let echo = currentBargeEcho(now: now) else { return }
         if text != best { best = text; heardAt = now }
@@ -935,8 +947,7 @@ final class Voice {
     // The sleep word said slowly after the name still sleeps, including when the name opened the take first.
     private var bargeWoke = false
     private func bargeTake(_ text: String, named: Bool = false) {
-        let n = BargeGate.realWords(text).count
-        log("talked over Hydra: \(n) word\(n == 1 ? "" : "s") heard, listening")
+        guard !asleep, authorized() else { endBarge("microphone or speech permission changed"); return }
         let interruptedReply = named ? out.replyID : nil
         let separatePlayback = named && bargeRoute == .bluetoothPlayback
         let captureDelay = separatePlayback ? max(0, out.outputLatency) + PlaybackEcho.lookAhead : 0
@@ -959,6 +970,8 @@ final class Voice {
         }
         gate.end()
         bargeReply = nil
+        let n = BargeGate.realWords(text).count
+        log("talked over Hydra: \(n) word\(n == 1 ? "" : "s") heard, listening")
         askTake = false
         nothingWait = Self.phraseWait
         phase = .handsFree
@@ -1199,8 +1212,8 @@ final class Voice {
             case .named: bargeTake(best, named: true)
             case .take: bargeTake(best)
             default:
-                if out.audible && !echo.route.allowsGeneric(bargeOn) && !best.isEmpty && now - max(heardAt, voiceAt) > Self.wakePause {
-                    // The recognisers accumulate partial text; after a pause begin a fresh utterance.
+                if echo.route == .duplex && out.audible && !echo.route.allowsGeneric(bargeOn) && !best.isEmpty && now - max(heardAt, voiceAt) > Self.wakePause {
+                    // Duplex matches at the start of the transcript. Bluetooth can retain completed sentences and wait for finals.
                     endBarge("a pause without the name")
                     listenOverSpeech()
                 }
@@ -2234,6 +2247,8 @@ let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { _ in voice.tick() }
 // The Mac's default input changing (headset in or out): barge-in gets another try with echo cancellation.
 var defaultInputAddr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
 AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &defaultInputAddr, DispatchQueue.main) { _, _ in voice.micChanged() }
+var defaultOutputAddr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &defaultOutputAddr, DispatchQueue.main) { _, _ in voice.outputChanged() }
 RunLoop.main.add(timer, forMode: .common)
 Thread.detachNewThread {
     while let line = readLine() {
