@@ -774,8 +774,9 @@ const localHistorySchema = z.object({
 
 const historyUnavailable = () => Object.assign(new Error('Hydra could not check this conversation. Try again when this Mac can reach Hydra.'), { code: 'local_history_unavailable' });
 
-export function createLocalSync({ api, pairing = () => undefined, onArtifacts = () => {}, log = () => {}, sleep = delay, retry = RETRY, quietMs = LOCAL_QUIET_MS, now = Date.now }) {
+export function createLocalSync({ api, pairing = () => undefined, onArtifacts = () => {}, log = () => {}, sleep = delay, retry = RETRY, quietMs = LOCAL_QUIET_MS, now = Date.now, backgroundTimeoutMs = 3_000 }) {
   let thread = null, threadPair, threadLocal = false, lastAt = 0, revision = 0, chain = Promise.resolve();
+  let readBarrier = chain;
   const snapshots = new WeakMap();
   const current = () => (threadPair === pairing() && thread && now() - lastAt < quietMs ? thread : null);
   const rememberThread = (id, pairBinding, locallyPosted = false) => {
@@ -791,7 +792,7 @@ export function createLocalSync({ api, pairing = () => undefined, onArtifacts = 
     const cancelled = Promise.withResolvers();
     const abort = () => cancelled.reject(active.reason);
     active.addEventListener('abort', abort, { once: true });
-    try { await Promise.race([chain, cancelled.promise]); }
+    try { await Promise.race([readBarrier, cancelled.promise]); }
     catch {
       signal?.throwIfAborted();
       throw historyUnavailable();
@@ -852,9 +853,10 @@ export function createLocalSync({ api, pairing = () => undefined, onArtifacts = 
       let r = null;
       try { r = await api.req('/api/agent/relay/local', { method: 'POST', body, timeout: 20_000, signal: t.signal, pairBinding: t.pairBinding }); }
       catch (e) { if (e?.code === 'unpaired' || e?.code === 'pair_changed') return { ok: false }; }
+      if (t.signal.aborted) return { ok: false };
       if (r?.ok) {
         const receipt = await r.json().catch(() => null);
-        if (t.pairBinding !== pairing()) return { ok: false };
+        if (t.signal.aborted || t.pairBinding !== pairing()) return { ok: false };
         const id = receipt?.threadId;
         if (bound && (!z.uuid().safeParse(id).success || (tid && tid !== id))) return { ok: false };
         if (started === revision) {
@@ -900,18 +902,23 @@ export function createLocalSync({ api, pairing = () => undefined, onArtifacts = 
     record({ user, assistant = '', turnId, pairBinding = pairing(), history, artifacts = true, signal } = {}) {
       const u = String(user ?? '').trim().slice(0, USER_MAX);
       if (!u) return Promise.resolve();
-      const t = { user: u, assistant: String(assistant ?? '').trim().slice(0, REPLY_MAX), at: new Date(now()).toISOString(), turnId, pairBinding, history, artifacts, signal };
+      const active = signal ?? AbortSignal.timeout(backgroundTimeoutMs);
+      const t = { user: u, assistant: String(assistant ?? '').trim().slice(0, REPLY_MAX), at: new Date(now()).toISOString(),
+        turnId, pairBinding, history, artifacts, signal: active };
       const p = chain.then(() => send(t)).catch((e) => {
         log('relay_local', { error: String(e?.message ?? e).slice(0, 120) });
         return { ok: false };
       });
       chain = p;
-      if (!signal) return p;
-      if (signal.aborted) return Promise.resolve({ ok: false });
+      if (active.aborted) return Promise.resolve({ ok: false });
       const cancelled = Promise.withResolvers();
       const abort = () => cancelled.resolve({ ok: false });
-      signal.addEventListener('abort', abort, { once: true });
-      return Promise.race([p, cancelled.promise]).finally(() => signal.removeEventListener('abort', abort));
+      active.addEventListener('abort', abort, { once: true });
+      const receipt = Promise.race([p, cancelled.promise]).finally(() => active.removeEventListener('abort', abort));
+      // A timed-out receipt must release readers. The writer queue still waits for transport settlement
+      // so an older accepted write cannot be overtaken by a later local write.
+      readBarrier = Promise.all([readBarrier, receipt]).then(() => undefined);
+      return receipt;
     },
   };
 }

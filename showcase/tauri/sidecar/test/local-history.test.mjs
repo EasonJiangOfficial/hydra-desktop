@@ -300,3 +300,86 @@ test('the shared Finder capability decoder is passive on the native deletion bui
   assert.equal(advertised.ownerFinderOpen, undefined);
   assert.equal(advertised.modelRoute, 1);
 });
+
+
+test('two healthy history reads can follow an expired background POST without bypassing write order', async () => {
+  const longPost = Promise.withResolvers();
+  const firstPostStarted = Promise.withResolvers();
+  const seen = [];
+  const sync = createLocalSync({ pairing: () => 'pair', backgroundTimeoutMs: 20, api: {
+    async req(path, opts) {
+      if (opts.method !== 'POST') { seen.push('GET'); return Response.json(snapshot()); }
+      seen.push(opts.body.user);
+      if (opts.body.user === 'Stopped turn') {
+        firstPostStarted.resolve();
+        return longPost.promise; // Even a transport that fails to settle on abort cannot block history reads.
+      }
+      return Response.json({ threadId: first });
+    },
+  } });
+  const timer = setTimeout(() => {}, 300);
+  try {
+    const stopped = sync.record({ user: 'Stopped turn', pairBinding: 'pair' });
+    await firstPostStarted.promise;
+    const original = await sync.readHistory({ pairBinding: 'pair', signal: AbortSignal.timeout(200) });
+    const next = await sync.readHistory({ pairBinding: 'pair', signal: AbortSignal.timeout(200) });
+    assert.deepEqual([original, next], [snapshot(), snapshot()]);
+    assert.deepEqual(await stopped, { ok: false });
+    const signal = AbortSignal.timeout(200);
+    const firstFollow = sync.record({ user: 'First follow-up', pairBinding: 'pair', history: original, turnId: first, signal });
+    const nextFollow = sync.record({ user: 'Second follow-up', pairBinding: 'pair', history: next, turnId: second, signal });
+    assert.deepEqual(seen, ['Stopped turn', 'GET', 'GET']);
+    longPost.resolve(Response.json({ threadId: second }));
+    assert.ok((await firstFollow).ok);
+    assert.ok((await nextFollow).ok);
+    assert.deepEqual(seen, ['Stopped turn', 'GET', 'GET', 'First follow-up', 'Second follow-up']);
+    assert.equal(sync.threadId, first, 'the expired receipt cannot select a different thread');
+  } finally {
+    longPost.resolve(Response.json({ threadId: second }));
+    clearTimeout(timer);
+  }
+});
+
+test('an empty native installation uses the eligible recent chat; New and expired destinations stay independent', async () => {
+  const empty = { threadId: null, historyRevision: 0, history: [] };
+  const revisionZero = snapshot(first, 0), afterDeletion = snapshot(first, 9);
+  let latest = revisionZero, macPair = 'current', now = 1_000;
+  const scopes = [];
+  const sync = createLocalSync({ pairing: () => macPair, now: () => now, quietMs: 300, api: {
+    async req(path, { pairBinding }) {
+      assert.equal(pairBinding, macPair);
+      scopes.push(new URL(path, 'http://fixture.invalid').searchParams.get('threadId'));
+      return Response.json(latest);
+    },
+  } });
+  const fn = () => {};
+  const scope = {
+    resumed: Promise.resolve(), notePairing: () => macPair, localSync: sync,
+    session: null, agent: null, ccResume: null, closeSpare: fn, dropLearn: fn, contextChanged: fn,
+    liveBlocks: new Map(), foldImages: null, pendingFold: null, lastInput: null, lastRequest: null,
+    freshSession: () => { scope.session = { id: 'initial', messages: [] }; },
+    saveSession: fn, matchesLocalHistory, replaceLocalHistory,
+  };
+  const check = sidekickFunction('async function checkLocalHistory(', '// The low-priority', scope);
+  assert.deepEqual(await check(macPair), revisionZero);
+  assert.equal(scope.session.sharedHistory.threadId, first);
+  assert.deepEqual(scope.session.messages, [], 'revision zero preserves the empty native conversation');
+
+  scope.session = null;
+  latest = afterDeletion;
+  assert.deepEqual(await check(macPair), afterDeletion);
+  assert.deepEqual(scope.session.messages, [{ role: 'user', content: 'Surviving message' }]);
+
+  latest = revisionZero;
+  scope.session = { id: 'fresh', messages: [], startsIndependent: true };
+  assert.deepEqual(await check(macPair), empty);
+
+  scope.session = { id: 'foreign', messages: [], sharedHistory: { pairBinding: 'old', threadId: second, historyRevision: 0 } };
+  assert.deepEqual(await check(macPair), empty);
+
+  scope.session = { id: 'quiet', messages: [], sharedHistory: { pairBinding: macPair, threadId: second, historyRevision: 2, lastAt: now } };
+  now += 300;
+  latest = empty; // The server supplies null when no shared thread was active in the last 30 minutes.
+  assert.deepEqual(await check(macPair), empty);
+  assert.deepEqual(scopes, [null, null, null, null, null]);
+});

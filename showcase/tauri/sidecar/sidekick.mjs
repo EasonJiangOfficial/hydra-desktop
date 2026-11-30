@@ -1727,7 +1727,8 @@ async function checkLocalHistory(pairBinding, signal) {
   const stamp = session?.sharedHistory;
   const history = pairBinding ? await localSync.readHistory({
     pairBinding, signal, threadId: stamp?.pairBinding === pairBinding ? stamp.threadId : undefined,
-    lastAt: stamp?.lastAt ?? session?.lastActiveAt, fresh: !!session?.startsIndependent, independentIfUnbound: true,
+    lastAt: stamp?.lastAt ?? session?.lastActiveAt, fresh: !!session?.startsIndependent,
+    independentIfUnbound: !!stamp || !!session?.messages.length,
     requireLocalOrigin: !stamp && !!session?.messages.length,
   }) : undefined;
   signal?.throwIfAborted();
@@ -1740,7 +1741,8 @@ async function checkLocalHistory(pairBinding, signal) {
     && history.historyRevision < stamp.historyRevision) throw new Error('Hydra returned an older conversation. Ask again.');
   if (matchesLocalHistory(stamp, history, pairBinding) && !session.needsHistoryRefresh) return history;
   // Keep an unstamped local transcript when its active, known destination has no deletions.
-  if (!stamp && session && history.threadId && history.historyRevision === 0 && !session.needsHistoryRefresh) {
+  if (!stamp && history.threadId && history.historyRevision === 0 && !session?.needsHistoryRefresh) {
+    if (!session) freshSession();
     session.sharedHistory = { pairBinding, threadId: history.threadId, historyRevision: 0, lastAt: session.lastActiveAt };
     saveSession(session);
     return history;
@@ -2411,6 +2413,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const shown = stripEmotes(`${c.push(lastReply)}${c.flush() ?? ''}`).trim();
     const receipt = !lastFailed && !controller.signal.aborted ? completedArtifactTurnId : undefined;
     const savedSession = session;
+    if (history && !signal && savedSession) {
+      savedSession.needsHistoryRefresh = true;
+      saveSession(savedSession);
+    }
     const sent = localSync.record({ user: turnWords, assistant: [shown, endLine].filter(Boolean).join('\n'), turnId: history ? request.turnId : receipt,
       ...(history && { artifacts: !!receipt, history, signal }), pairBinding: drawPair });
     if (!history) return sent;
@@ -2420,6 +2426,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       else {
         savedSession.sharedHistory = { ...savedSession.sharedHistory, threadId: result.threadId, lastAt: Date.now() };
         delete savedSession.startsIndependent;
+        delete savedSession.needsHistoryRefresh;
       }
       saveSession(savedSession);
       return result;
