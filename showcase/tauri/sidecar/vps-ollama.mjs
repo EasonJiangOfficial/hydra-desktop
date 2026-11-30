@@ -8,6 +8,7 @@ const HEALTH_CACHE_MS = 5_000;
 const TURN_LIMIT_MS = 260_000;
 const WARM_RESERVE_KIB = 2 * 1024 * 1024;
 const WARM_KEEP_ALIVE = '15s';
+const WARM_RELEASE_TIMEOUT_MS = 350;
 const SYSTEM = [
   "You are Hydra's text chat model. Answer briefly in plain language.",
   "You cannot use tools or make changes in Hydra or other apps, including food and meal logs.",
@@ -60,12 +61,26 @@ export function createVpsQwen({
     return probe;
   }
 
-  async function answer(messages, emit, signal) {
-    let keepAlive = 0;
-    if (allowWarmReuse) {
-      const headroom = await Promise.resolve().then(() => headroomKiB(signal)).catch(() => NaN);
-      if (Number.isFinite(headroom) && headroom >= WARM_RESERVE_KIB) keepAlive = WARM_KEEP_ALIVE;
+  async function hasWarmReserve(signal) {
+    const headroom = await Promise.resolve().then(() => headroomKiB(signal)).catch(() => NaN);
+    return Number.isFinite(headroom) && headroom >= WARM_RESERVE_KIB;
+  }
+
+  async function releaseWarmRunner(signal) {
+    try {
+      // An empty generate request with keep_alive 0 expires the loaded runner without starting inference.
+      const response = await fetchImpl(`${OLLAMA}/api/generate`, {
+        method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' }, signal,
+        body: JSON.stringify({ model: TAG, stream: false, keep_alive: 0 }),
+      });
+      await response.body?.cancel();
+    } catch {
+      // Ollama still applies the original short expiry if this cleanup misses.
     }
+  }
+
+  async function answer(messages, emit, signal) {
+    const keepAlive = allowWarmReuse && await hasWarmReserve(signal) ? WARM_KEEP_ALIVE : 0;
     signal.throwIfAborted();
     let response;
     try {
@@ -85,9 +100,10 @@ export function createVpsQwen({
       if (response.status === 404 || response.status === 503) throw offline();
       throw failed();
     }
-    if (!response.body) throw failed();
     let text = '';
+    let completed = false;
     try {
+      if (!response.body) throw failed();
       for await (const line of streamLines(response.body, signal)) {
         if (!line.trim()) continue;
         const event = JSON.parse(line);
@@ -98,11 +114,20 @@ export function createVpsQwen({
           if (text.length > 32_000) throw failed();
           emit({ type: 'text', delta });
         }
-        if (event.done && text.trim()) return text;
+        if (event.done && text.trim()) {
+          completed = true;
+          return text;
+        }
         if (event.done) throw failed();
       }
     } catch {
       signal.throwIfAborted();
+    } finally {
+      if (keepAlive) {
+        // The inference may have consumed the reserve. Cleanup also runs after a stopped stream.
+        const cleanup = AbortSignal.timeout(WARM_RELEASE_TIMEOUT_MS);
+        if (!completed || !await hasWarmReserve(cleanup) || signal.aborted) await releaseWarmRunner(cleanup);
+      }
     }
     throw failed();
   }
@@ -122,8 +147,8 @@ export function createVpsQwen({
       emit({ type: 'model', model: VPS_QWEN_MODEL, effort: VPS_QWEN_EFFORT });
       for (;;) {
         const text = await answer(messages, emit, active);
-        if (!done) return;
         active.throwIfAborted();
+        if (!done) return;
         // Relay additions wait in order until this request finishes, then become the next chat round.
         const more = await done();
         if (!more.length) return;

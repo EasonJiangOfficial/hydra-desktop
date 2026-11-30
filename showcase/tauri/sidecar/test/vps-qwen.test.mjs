@@ -308,3 +308,49 @@ test('Qwen warm reuse is opt-in and falls back to immediate unload when memory i
   await worker.run(chat, { emit() {} });
   assert.deepEqual(retention, [0, '15s', 0, 0]);
 });
+
+test('warm Qwen releases its runner after a reply when the load consumed the reserve', async () => {
+  const reserve = 2 * 1024 * 1024;
+  const requests = [];
+  let memory = reserve;
+  const worker = createVpsQwen({
+    allowWarmReuse: true,
+    headroomKiB: async () => memory,
+    fetchImpl: async (url, options) => {
+      if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+      const body = JSON.parse(options.body);
+      requests.push({ url, ...body });
+      if (url.endsWith('/api/generate')) return json({ done: true, done_reason: 'unload' });
+      memory = reserve - 1;
+      return new Response(JSON.stringify(chunk('Ready', true)) + '\n');
+    },
+  });
+  const emitted = [];
+  await worker.run(chat, { emit: (event) => emitted.push(event) });
+  assert.deepEqual(emitted, [receipt, { type: 'text', delta: 'Ready' }]);
+  assert.equal(requests[0].keep_alive, '15s');
+  assert.deepEqual(requests[1], { url: LOOPBACK + '/api/generate', model: TAG, keep_alive: 0, stream: false });
+});
+
+test('Stop releases a warm Qwen stream before the relay can take another turn', async () => {
+  const controller = new AbortController();
+  const requests = [];
+  const worker = createVpsQwen({
+    allowWarmReuse: true,
+    headroomKiB: async () => 2 * 1024 * 1024,
+    fetchImpl: async (url, options) => {
+      if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+      requests.push(JSON.parse(options.body).keep_alive);
+      if (url.endsWith('/api/generate')) {
+        assert.equal(options.signal.aborted, false);
+        return json({ done: true, done_reason: 'unload' });
+      }
+      return new Response(JSON.stringify(chunk('Partial')) + '\n');
+    },
+  });
+  await assert.rejects(worker.run(chat, {
+    signal: controller.signal,
+    emit: (event) => { if (event.type === 'text') controller.abort(); },
+  }), { code: 'vps_qwen_stopped' });
+  assert.deepEqual(requests, ['15s', 0]);
+});
