@@ -285,7 +285,7 @@ test('the native request schema retains a bound revision and requires the logica
   ]) assert.equal(localTurnSchema.safeParse({ ...words, ...bad }).success, false);
 });
 
-test('the shared Finder capability decoder is passive on the native deletion build', async () => {
+test('the shared Finder capability is advertised only by callers that opt in', async () => {
   assert.equal(capabilitiesSchema.parse('{"ownerFinderOpen":1}').ownerFinderOpen, 1);
   assert.equal(capabilitiesSchema.parse('{"ownerFinderOpen":true}').ownerFinderOpen, undefined);
   let advertised;
@@ -296,8 +296,11 @@ test('the shared Finder capability decoder is passive on the native deletion bui
       return new Response(null, { status: 204 });
     },
   });
-  await api.req('/api/agent/relay/next', { modelRoute: true, relayFiles: true, ownerFinderOpen: true });
+  await api.req('/api/agent/relay/next', { modelRoute: true, relayFiles: true });
   assert.equal(advertised.ownerFinderOpen, undefined);
+  assert.equal(advertised.modelRoute, 1);
+  await api.req('/api/agent/relay/next', { modelRoute: true, relayFiles: true, ownerFinderOpen: true });
+  assert.equal(advertised.ownerFinderOpen, 1);
   assert.equal(advertised.modelRoute, 1);
 });
 

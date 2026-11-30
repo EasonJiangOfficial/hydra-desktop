@@ -218,6 +218,7 @@ test('paired Ask and captured voice use the exact OpenAI API choice, report refu
     }
     assert.equal(route, '/api/agent/turn/pinned');
     assert.equal(options.pairBinding, 'native-test-pair');
+    assert.equal(options.foodLogReceipt, false);
     calls.push(options.body);
     if (result === 'unsupported') return Response.json({ error: 'openai_org_unsupported', message: 'OpenAI API chat accepts text and voice.' }, { status: 409 });
     const replay = result === 'allowance'
@@ -228,7 +229,7 @@ test('paired Ask and captured voice use the exact OpenAI API choice, report refu
         ...(result === 'unconfirmed' ? [{ type: 'error', code: 'openai_org_usage_unconfirmed', requestedModel: state.model,
           message: 'Hydra could not confirm the usage update.' }] : []),
         { type: 'done', openAIOrgUsage: { requestedModel: state.model, actualModel: returnedModel, status: 'completed' } }];
-    return new Response(replay.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } });
+    return new Response(replay.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream', ...(result === 'food-receipt' && { 'x-hydra-food-log': '1' }) } });
   } };
   const watch = createSettingsWatch({ api });
   Object.assign(f.st, { agentSettings: watch, hydraKey: 'fixture', hydraHttp: api,
@@ -257,19 +258,20 @@ test('paired Ask and captured voice use the exact OpenAI API choice, report refu
   assert.equal(new Set(calls.map(({ openAIOrgRequestId }) => openAIOrgRequestId)).size, 2);
   assert.ok(calls.every(({ openAIOrgRequestId }) => /^[0-9a-f-]{36}$/.test(openAIOrgRequestId)));
   assert.ok(f.sent.some((packet) => packet.type === 'menu' && packet.items.some((item) => item.label === 'GPT-5.4 · OpenAI API')));
-  for (const refusal of ['allowance', 'unsupported', 'wrong-billing', 'unconfirmed']) {
+  for (const refusal of ['allowance', 'unsupported', 'wrong-billing', 'unconfirmed', 'food-receipt']) {
     result = refusal;
     await f.enqueue('Synthetic refused question');
   }
   delete state.openAIOrg;
   await f.enqueue('Synthetic unattested question');
-  assert.equal(calls.length, 6, 'a missing settings attestation cannot produce a model turn');
+  assert.equal(calls.length, 7, 'a missing settings attestation cannot produce a model turn');
   assert.equal(f.runs.length, 0);
   assert.deepEqual(eventsOf(f.ui, 'text').map(({ text }) => text), ['An API reply.', 'An API reply.']);
   assert.deepEqual(eventsOf(f.ui, 'error').map(({ message }) => message), [
     'Token allowance reached.', 'OpenAI API chat accepts text and voice.',
     'Hydra could not verify the OpenAI API reply. Check the conversation before sending again.',
     'Hydra could not confirm the usage update.',
+    'Hydra could not verify the OpenAI API reply. Check the conversation before sending again.',
   ]);
   assert.match(f.sent.findLast(({ msg }) => msg?.kind === 'say')?.msg.text, /could not check your selected model/);
   watch.stop();
