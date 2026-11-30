@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { attemptsMealWrite, MEAL_NOT_SAVED, MEAL_UNAVAILABLE } from './meal-request.mjs';
+import { MEAL_NOT_SAVED, MEAL_UNAVAILABLE, qwenPersonalAction, REMINDER_UNAVAILABLE } from './meal-request.mjs';
 import { VPS_QWEN_EFFORT, VPS_QWEN_MODEL, streamLines, vpsQwenError } from './vps-model.mjs';
 
 const OLLAMA = 'http://127.0.0.1:11434';
@@ -22,6 +22,15 @@ const MAX_READS = 2;
 const READ_RESULT_LIMIT = 2_400;
 const READ_FAILURE = 'Hydra could not complete this read.';
 const MEAL_FAILURE = "Hydra couldn't confirm a saved meal entry. Check Fitness before trying again.";
+// Ordinary chat does not need a catalogue. Offer the bounded read tools for
+// questions about owner records and scoped Planning/Fitness requests.
+function qwenReadsRequested(text) {
+  const query = text.normalize('NFKC');
+  return /\b(?:hydra planning|my (?:plans?|planner|planning|tasks?|goals?|reminders?|nutrition|calories|food log|meal log))\b/iu.test(query)
+    || /\b(?:did|have) i (?:eat|drink|log|record|finish|complete)\b/iu.test(query)
+    || /\b(?:breakfast|lunch|dinner|snacks?)\b.*\bfitness\b/iu.test(query)
+    || /\bwhat(?:'s| is| are) (?:on|in) (?:my )?(?:plan|planner|fitness|food log|meal log)\b/iu.test(query);
+}
 const SYSTEM = [
   "You are Hydra's text chat model. Answer briefly in plain language.",
   "You cannot use tools or make changes in Hydra or other apps, including food and meal logs.",
@@ -305,13 +314,21 @@ export function createVpsQwen({
     foreground++;
     try {
       active.throwIfAborted();
+      const personalAction = qwenPersonalAction(said);
+      if (personalAction === 'reminder') throw vpsQwenError('vps_qwen_unsupported', REMINDER_UNAVAILABLE);
       await adoptPreload(active, Math.min(WARM_SELECTION_MS, Math.floor(budgetMs / 4)));
       active.throwIfAborted();
       if (!await available()) throw offline();
       active.throwIfAborted();
-      const tools = toolRunner ? advertisedTools(await toolRunner.list(active).catch(() => [])) : [];
+      const readTools = async () => (toolRunner
+        ? advertisedTools(await toolRunner.list(active, 'read').catch(() => [])).filter(({ function: { name } }) => name !== MEAL_TOOL)
+        : []);
+      let tools = personalAction === 'meal' && toolRunner
+        ? advertisedTools(await toolRunner.list(active, 'meal').catch(() => [])).filter(({ function: { name } }) => name === MEAL_TOOL)
+        : qwenReadsRequested(said) ? await readTools() : [];
       const hasMeal = tools.some((tool) => tool.function.name === MEAL_TOOL);
-      let mealRequest = hasMeal || attemptsMealWrite(said);
+      let mealRequest = hasMeal || personalAction === 'meal';
+      let reminderRequest = false;
       if (mealRequest && !hasMeal) throw vpsQwenError('vps_qwen_unsupported', MEAL_UNAVAILABLE);
       active.throwIfAborted();
       const messages = [{ role: 'system', content: hasMeal ? MEAL_SYSTEM : tools.length ? READ_SYSTEM : SYSTEM },
@@ -320,10 +337,12 @@ export function createVpsQwen({
       let reads = 0, mealUsed = false;
       for (;;) {
         const availableTools = tools.filter(({ function: { name } }) => name === MEAL_TOOL ? !mealUsed : reads < MAX_READS);
-        const deferText = tools.length > 0 || mealRequest;
-        const { text, call } = await answer(messages, emit, active, availableTools, deferText);
+        const deferText = tools.length > 0 || mealRequest || reminderRequest;
+        const { text, call } = reminderRequest
+          ? { text: REMINDER_UNAVAILABLE }
+          : await answer(messages, emit, active, availableTools, deferText);
         active.throwIfAborted();
-        let response = mealRequest ? MEAL_NOT_SAVED : text;
+        let response = mealRequest && !reminderRequest ? MEAL_NOT_SAVED : text;
         if (call) {
           const { name, arguments: input } = call.function;
           if (name === MEAL_TOOL) {
@@ -356,7 +375,14 @@ export function createVpsQwen({
         if (!more.length) return;
         // The catalog only authorized the original signed utterance. Add-ons cannot substitute a new write.
         mealUsed = true;
-        mealRequest = more.some(attemptsMealWrite);
+        const additions = more.map(qwenPersonalAction);
+        mealRequest = additions.includes('meal');
+        reminderRequest = additions.includes('reminder');
+        if (!mealRequest && !reminderRequest && !tools.length && more.some(qwenReadsRequested)) {
+          tools = await readTools();
+          active.throwIfAborted();
+          if (tools.length) messages[0] = { role: 'system', content: READ_SYSTEM };
+        }
         messages.push({ role: 'assistant', content: response }, ...more.map((content) => ({ role: 'user', content })));
       }
     } catch (error) {

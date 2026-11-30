@@ -293,15 +293,14 @@ export function createBrainTurn({ hydraTools, api = null, executable, findClaude
         }
       };
       return vpsQwen.run(turn, h, {
-        list: async (active) => {
-          const [catalog, write] = await Promise.all([
-            mcpCall(api, 'tools/list', {}, active, claim).catch(() => null),
-            meal('catalog', active).catch(() => null),
-          ]);
-          mealAdvertised = write?.tool?.name === MEAL_TOOL;
-          const reads = catalog?._meta?.['hydra/qwenReads'] === 1 && Array.isArray(catalog.tools)
-            ? catalog.tools.filter((tool) => tool?.name !== MEAL_TOOL) : [];
-          return [...reads, ...(mealAdvertised ? [write.tool] : [])];
+        list: async (active, kind) => {
+          if (kind === 'meal') {
+            const catalog = await meal('catalog', active).catch(() => null);
+            mealAdvertised = catalog?.tool?.name === MEAL_TOOL;
+            return mealAdvertised ? [catalog.tool] : [];
+          }
+          const catalog = await mcpCall(api, 'tools/list', {}, active, claim).catch(() => null);
+          return catalog?._meta?.['hydra/qwenReads'] === 1 && Array.isArray(catalog.tools) ? catalog.tools : [];
         },
         read: async (name, input, active) => {
           await beforeTool(active);

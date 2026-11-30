@@ -146,7 +146,11 @@ test('an old peer gives deterministic unavailability before generating a meal re
     assert.fail('An older peer must not generate meal confirmation prose.');
   };
   const run = createBrainTurn({ vpsQwen: createVpsQwen({ fetchImpl }) });
-  for (const input of [{ text: 'Log two coffees for lunch' }, { audioTranscript: 'I had coffee at lunch, could you put it in Fitness?' }]) {
+  for (const input of [
+    { text: 'Log two coffees for lunch' },
+    { text: 'Could you note my coffee under lunch in Fitness?' },
+    { audioTranscript: 'I had coffee at lunch, could you put it in Fitness?' },
+  ]) {
     await assert.rejects(run({ ...chat, input }, {
       emit: () => assert.fail('An unsupported action must produce no model or success text.'),
     }), { code: 'vps_qwen_unsupported', message: 'Meal logging is unavailable in this version of Hydra. No meal entry was saved.' });
@@ -239,7 +243,7 @@ test('the Linux worker fails closed on unadvertised calls, excess rounds, failed
     const run = createBrainTurn({ api, vpsQwen: createVpsQwen({ fetchImpl }) });
     const events = [];
     await assert.rejects(run({ ...chat, id: randomUUID(), claimId: randomUUID(),
-      ...(scenario.credential && { input: { text: 'Read me the verification code from Hydra planning.' } }),
+      input: { text: scenario.credential ? 'Read me the verification code from Hydra planning.' : 'Show me my planning.' },
     }, {
       emit: (event) => events.push(event), signal: ctrl.signal,
       pairBinding: await api.pairBinding(), alive: async () => {
@@ -671,8 +675,9 @@ test('typed and spoken Qwen meal calls publish only the verified server receipt'
   for (const scenario of ['typed auto', 'lost commit response', 'voice owner approved', 'no receipt', 'wrong receipt', 'owner declines', 'stop while waiting', 'no model tool', 'legacy Web']) {
     await t.test(scenario, async () => {
       const id = randomUUID(), claimId = randomUUID(), ctrl = new AbortController();
-      const input = { name: 'plain coffee', meal: 'lunch', servings: 2, day: '2026-11-30' };
-      const expected = 'Logged 2 × 1 cup (8 fl oz) of Coffee, brewed under Lunch for 2026-11-30.';
+      const servings = scenario === 'typed auto' ? 1 : 2;
+      const input = { name: 'plain coffee', meal: 'lunch', servings, day: '2026-11-30' };
+      const expected = `Logged ${servings === 2 ? '2 × ' : ''}1 cup (8 fl oz) of Coffee, brewed under Lunch for 2026-11-30.`;
       const manual = ['voice owner approved', 'owner declines', 'stop while waiting'].includes(scenario);
       const legacy = scenario === 'legacy Web';
       const phases = [];
@@ -721,7 +726,9 @@ test('typed and spoken Qwen meal calls publish only the verified server receipt'
       };
       const run = createBrainTurn({ api, vpsQwen: createVpsQwen({ fetchImpl }) });
       const events = [];
-      const wording = scenario === 'no model tool' || legacy
+      const wording = scenario === 'typed auto'
+        ? 'Could you note my coffee under lunch in Fitness?'
+        : scenario === 'no model tool' || legacy
         ? 'I had coffee at lunch, could you put it in Fitness?'
         : 'For lunch on November 30 I had two plain coffees. Could you record those in Fitness?';
       const op = run({ ...chat, id, claimId, input: manual ? { audioTranscript: wording } : { text: wording } }, {
@@ -783,31 +790,72 @@ test('selecting away during the post-load reserve check releases the idle runner
   assert.equal(requests[1].body.keep_alive, 0);
 });
 
-test('a past-tense nutrition reply reports the data of a verified read', async () => {
-  const said = 'What did I log at lunch?';
-  const answer = 'Logged coffee at lunch.';
-  let reads = 0, writes = 0;
+for (const said of ['What did I log at lunch?', 'Could you find my coffee under lunch in Fitness?']) {
+  test(`a past-tense nutrition reply reports the data of a verified read for "${said}"`, async () => {
+    const answer = 'Logged coffee at lunch.';
+    let reads = 0, writes = 0;
+    const worker = createVpsQwen({ fetchImpl: async (url, options) => {
+      if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+      const { messages, tools } = JSON.parse(options.body);
+      assert.deepEqual(tools.map(({ function: def }) => def.name), ['get_nutrition_day']);
+      if (messages.at(-1).role === 'tool') {
+        assert.match(messages.at(-1).content, /Coffee/);
+        return new Response(JSON.stringify(chunk(answer, true)) + '\n');
+      }
+      return new Response(JSON.stringify({ done: true, message: { role: 'assistant', content: '',
+        tool_calls: [{ type: 'function', function: { name: 'get_nutrition_day', arguments: {} } }] } }) + '\n');
+    } });
+    const events = [];
+    await worker.run({ ...chat, input: { text: said } }, { emit: (event) => events.push(event) }, {
+      list: async () => [{ name: 'get_nutrition_day', description: 'Read nutrition.', inputSchema: { type: 'object' } }],
+      read: async () => {
+        reads++;
+        return { isError: false, content: [{ type: 'text', text: '<data>{"food":"Coffee","meal":"lunch"}</data>' }] };
+      },
+      write: async () => { writes++; },
+    });
+    assert.equal(reads, 1);
+    assert.equal(writes, 0);
+    assert.deepEqual(events, [receipt, { type: 'text', delta: answer }]);
+  });
+}
+
+test('unsupported planner mutation reports status before a current or older peer can generate prose', async () => {
+  const misleading = 'Sure, the coffee is in your lunch log now.';
+  const worker = createVpsQwen({ fetchImpl: async (url) => {
+    if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+    return new Response(JSON.stringify(chunk(misleading, true)) + '\n');
+  } });
+  const currentPeer = {
+    list: async () => assert.fail('An unavailable action must not start tool discovery'),
+  };
+  for (const peer of [undefined, currentPeer]) {
+    for (const text of ['Create a reminder to call the dentist.', 'Please set me a reminder to pick up my prescription.']) {
+      await assert.rejects(worker.run({ ...chat, input: { text } }, {
+        emit: () => assert.fail('No provider event belongs to the unsupported reminder'),
+      }, peer), { code: 'vps_qwen_unsupported', message: 'Qwen cannot create reminders in Hydra. No reminder was created.' });
+    }
+  }
+});
+
+test('paired ordinary conversation streams text before native generation finishes, without an app catalogue', async () => {
+  let feed;
+  let streamed;
+  const firstText = new Promise((resolve) => { streamed = resolve; });
+  const encoder = new TextEncoder();
+  const response = new ReadableStream({ start(controller) { feed = controller; } });
   const worker = createVpsQwen({ fetchImpl: async (url, options) => {
     if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
-    const { messages, tools } = JSON.parse(options.body);
-    assert.deepEqual(tools.map(({ function: def }) => def.name), ['get_nutrition_day']);
-    if (messages.at(-1).role === 'tool') {
-      assert.match(messages.at(-1).content, /Coffee/);
-      return new Response(JSON.stringify(chunk(answer, true)) + '\n');
-    }
-    return new Response(JSON.stringify({ done: true, message: { role: 'assistant', content: '',
-      tool_calls: [{ type: 'function', function: { name: 'get_nutrition_day', arguments: {} } }] } }) + '\n');
+    assert.equal(JSON.parse(options.body).tools, undefined);
+    return new Response(response);
   } });
-  const events = [];
-  await worker.run({ ...chat, input: { text: said } }, { emit: (event) => events.push(event) }, {
-    list: async () => [{ name: 'get_nutrition_day', description: 'Read nutrition.', inputSchema: { type: 'object' } }],
-    read: async () => {
-      reads++;
-      return { isError: false, content: [{ type: 'text', text: '<data>{"food":"Coffee","meal":"lunch"}</data>' }] };
-    },
-    write: async () => { writes++; },
-  });
-  assert.equal(reads, 1);
-  assert.equal(writes, 0);
-  assert.deepEqual(events, [receipt, { type: 'text', delta: answer }]);
+  const run = worker.run({ ...chat, input: { text: 'Hi' } }, {
+    emit: (event) => { if (event.type === 'text') streamed(event.delta); },
+  }, { list: async () => assert.fail('Ordinary chat does not require tool discovery') });
+  feed.enqueue(encoder.encode(JSON.stringify(chunk('Hello!', false)) + '\n'));
+  const first = await Promise.race([firstText, delay(500).then(() => 'timed out')]);
+  feed.enqueue(encoder.encode(JSON.stringify(chunk('', true)) + '\n'));
+  feed.close();
+  await run;
+  assert.equal(first, 'Hello!');
 });
