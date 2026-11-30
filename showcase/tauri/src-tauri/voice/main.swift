@@ -1730,7 +1730,8 @@ final class Voice {
             return fail("no_input", ["reason": "failed"])
         }
         rec = r
-        feed.set(r, preroll: phase == .wake)
+        // The mic keeps buffering while Hydra speaks. Resume wake on live input when that playback can still be in the buffer.
+        feed.set(r, preroll: phase == .wake && wakeAt - spokeAt >= Feed.keep)
     }
 
     /// The recogniser's side of the mic, on the tap's thread: the orb's spectrum while a take listens, the quiet-mic
