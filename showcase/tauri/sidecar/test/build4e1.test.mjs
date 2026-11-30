@@ -21,6 +21,7 @@ import { spokenText, SystemVoice } from '../sysvoice.mjs';
 import { createPower, heardSleepWord, SLEEP_AFTER_MS } from '../power.mjs';
 import { createTools, oneYesNoAtATime } from '../tools.mjs';
 import { createWindowSequence } from '../hydramcp.mjs';
+import { VPS_QWEN_MODEL } from '../vps-model.mjs';
 
 const side = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
 const panel = readFileSync(new URL('../../../panel/panel.js', import.meta.url), 'utf8');
@@ -57,7 +58,7 @@ function fakeClock() {
   assert.doesNotMatch(side, /interruptQuietly\('new request'\)/, 'nor does a request sent while it works');
   assert.deepEqual([...side.matchAll(/interruptQuietly\('(\w+)'\)/g)].map((m) => m[1]), ['sleep'], 'only sleep cancels quietly');
   const fromSource = (name) => side.match(new RegExp(`^function ${name}\\([\\s\\S]*?^}`, 'm'))[0];
-  const additions = [], queuedPrompts = [], stopIds = [];
+  const additions = [], vpsInputs = [], queuedPrompts = [], stopIds = [];
   const life = new AbortController();
   let pairing = 'pair-a', idleRestarts = 0;
   const newPairingPrompt = Promise.withResolvers();
@@ -72,7 +73,7 @@ function fakeClock() {
       queuedPrompts.push([text, pair, signal.aborted]);
       return text === 'new pairing' ? newPairingPrompt.promise : retiredPairingPrompt.promise;
     },
-    addOnTo, agent: { addInput: (text) => { additions.push(text); return true; } },
+    accountModel: () => null, VPS_QWEN_MODEL, vpsNativeInput: null, addOnTo, agent: { addInput: (text) => { additions.push(text); return true; } },
     turnWords: 'first', turnIntent: 'first', logLine: () => {}, turnProgress: null, maybeCompact: () => {},
   };
   const { enqueue, cancelLocalTurns, working } = runInNewContext([
@@ -83,6 +84,12 @@ function fakeClock() {
   assert.equal(additions.length, 1);
   assert.match(additions[0], /same pairing$/);
   assert.deepEqual(queuedPrompts, []);
+  state.vpsNativeInput = (text) => { vpsInputs.push(text); return true; };
+  await enqueue('same pairing VPS', { interrupt: true });
+  assert.deepEqual(vpsInputs, ['same pairing VPS']);
+  assert.equal(additions.length, 1, 'a VPS add-on never reaches the local provider');
+  assert.deepEqual(queuedPrompts, []);
+  state.vpsNativeInput = null;
   pairing = 'pair-b';
   const first = enqueue('new pairing', { interrupt: true, pairingSignal: new AbortController().signal });
   pairing = 'pair-a';

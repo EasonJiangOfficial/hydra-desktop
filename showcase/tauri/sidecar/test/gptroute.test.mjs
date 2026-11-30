@@ -33,6 +33,8 @@ import * as voiceTurn from '../voiceturn.mjs';
 import { createViewGate } from '../viewgate.mjs';
 import { oneYesNoAtATime } from '../tools.mjs';
 import { createHydraPage, createWindowUi } from '../webpage.mjs';
+import { appendVpsChat, streamVpsChat } from '../vps-chat.mjs';
+import { VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from '../vps-model.mjs';
 
 assert.ok(fs.realpathSync(os.homedir()).startsWith(fs.realpathSync(os.tmpdir()) + path.sep), 'run with a temp HOME');
 const model = 'gpt-6.2-sol';
@@ -61,6 +63,7 @@ function sidekick(stubs) {
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
   const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
+  signatures.push('async function runVpsNativeTurn');
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
   const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};')].join('\n');
@@ -140,6 +143,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
   let speechId = 0;
   const st = {
     ...voiceTurn, SpeechText, CueFilter, ReplyStream, EchoFilter, FinalText, agentEvents, stallWatch,
+    appendVpsChat, streamVpsChat, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError, vpsNativeInput: null,
     openAIResponseSummary, responseFailureDiagnostic, responseFailureFields,
     brainFor, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
     relayMoviePlayback, relayLayoutUi, relayMcpHooks, createWindowSequence, pushWindowUi: noop,
@@ -188,6 +192,51 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
   return { ...real, logs, ui, sent, spoken, runs, lifecycle, stopSignals, time, viewGate, st };
 }
 const request = 'What is on Thursday?';
+
+test('native model picker saves Qwen and the next ordinary typed and voice turns use paired VPS chat', async () => {
+  const f = fixture({ script: async function* () { yield* reply('Unexpected local provider.'); } });
+  const state = { model, effortLive: 'low', effortRoutine: 'medium' }, writes = [], calls = [];
+  const threadId = randomUUID(), turnId = randomUUID();
+  const api = { req: async (route, options) => {
+    if (route.startsWith('/api/agent/state')) {
+      if (options.method === 'PATCH') { writes.push(options.body); Object.assign(state, options.body); }
+      return Response.json({ settings: state, vpsQwenAvailable: true }, { headers: { 'x-hydra-settings-only': '1' } });
+    }
+    assert.equal(route, '/api/agent/turn/pinned');
+    assert.equal(options.pairBinding, 'native-test-pair');
+    calls.push(options.body);
+    const events = [
+      { type: 'thread', threadId }, { type: 'turn', turnId },
+      { type: 'model', model: VPS_QWEN_MODEL, effort: 'low' },
+      { type: 'text', delta: 'Private response.' }, { type: 'done' },
+    ];
+    return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } });
+  } };
+  const localSync = {
+    threadId: null, rememberThread(id) { this.threadId = id; },
+    record: () => assert.fail('native VPS routed a duplicate local thread write'),
+  };
+  const providerLabels = { ...labels, [VPS_QWEN_PROVIDER]: 'VPS' };
+  const watch = createSettingsWatch({ api });
+  Object.assign(f.st, { agentSettings: watch, hydraKey: 'fixture', hydraHttp: api, localSync,
+    notePairing: () => 'native-test-pair', PROVIDER_LABELS: providerLabels, menu: f.trayMenu, loggingIn: null,
+  });
+  await watch.refresh({ fresh: true });
+  await f.onMenu(`model:${VPS_QWEN_PROVIDER}:${VPS_QWEN_MODEL}`);
+  assert.deepEqual(writes, [{ model: VPS_QWEN_MODEL }]);
+  assert.ok(f.sent.some((packet) => packet.type === 'menu' && packet.items.some((item) => item.label === 'Qwen3.5 4B · VPS')));
+  await f.enqueue('You typed a question');
+  await f.enqueue('You spoke a question', { byVoice: true });
+  assert.deepEqual(calls, [
+    { input: { text: 'You typed a question' }, surface: 'desktop', expectedModel: { model: VPS_QWEN_MODEL, effort: 'low' } },
+    { input: { audioTranscript: 'You spoke a question' }, surface: 'desktop', threadId, expectedModel: { model: VPS_QWEN_MODEL, effort: 'low' } },
+  ]);
+  assert.equal(f.runs.length, 0);
+  assert.deepEqual(eventsOf(f.ui, 'text').map((event) => event.text), ['Private response.', 'Private response.']);
+  assert.equal(f.st.config.modelMode, 'shared');
+  assert.equal(f.st.config.lastSharedModel, VPS_QWEN_MODEL);
+  watch.stop();
+});
 
 test('the normal Mac voice turn reads the Hydra page, executes contextual playback, and sends one shell request', async () => {
   const page = '/entertainment/movie/42', action = { kind: 'playMovie', id: 42, current: true };
@@ -1066,20 +1115,23 @@ test('a linked native voice turn picks the current shared selection before speak
 });
 
 test('a native-only pick only yields to a new shared selection and a shared route refuses a failed refresh', async () => {
-  let current = { model: 'claude-opus-5-5', effortLive: 'low' };
-  const { f, voiceClaude } = await linkedVoiceFixture({
-    config: { modelMode: 'native', lastSharedModel: current.model, provider: 'gemini', model: 'gemini-3.8-flash' },
-    settings: () => current,
-  });
-  await f.prompt(request);
-  assert.deepEqual(f.runs.map(({ provider, model }) => [provider, model]), [['gemini', 'gemini-3.8-flash']]);
-  current = { model: 'claude-haiku-5-5', effortLive: 'medium' };
-  await f.prompt(request);
-  assert.deepEqual(voiceClaude.map(({ model, thinking }) => [model, thinking]), [['claude-haiku-5-5', 'medium']]);
-  current = null;
-  await f.prompt(request);
-  assert.equal(voiceClaude.length, 1);
-  assert.match(f.sent.findLast(({ msg }) => msg?.kind === 'say')?.msg.text, /could not check your selected model/);
+  for (const baseline of ['claude-opus-5-5', VPS_QWEN_MODEL]) {
+    let current = { model: baseline, effortLive: 'low' };
+    const { f, voiceClaude } = await linkedVoiceFixture({
+      config: { modelMode: 'native', lastSharedModel: current.model, provider: 'gemini', model: 'gemini-3.8-flash' },
+      settings: () => current,
+    });
+    await f.prompt(request);
+    assert.deepEqual(f.runs.map(({ provider, model }) => [provider, model]), [['gemini', 'gemini-3.8-flash']]);
+    current = { model: 'claude-haiku-5-5', effortLive: 'medium' };
+    await f.prompt(request);
+    assert.deepEqual(voiceClaude.map(({ model, thinking }) => [model, thinking]), [['claude-haiku-5-5', 'medium']]);
+    current = null;
+    await f.prompt(request);
+    assert.equal(voiceClaude.length, 1);
+    assert.match(f.sent.findLast(({ msg }) => msg?.kind === 'say')?.msg.text, /could not check your selected model/);
+    f.st.agentSettings.stop();
+  }
 });
 
 test('shared selection changes during credential preparation affect the next native turn only', async () => {
@@ -1177,6 +1229,55 @@ test('a parenthesized owner addition stays with the held turn across a settings 
   assert.equal(f.runs.length, 1);
   assert.equal(voiceClaude.length, 0);
   assert.equal(f.st.turnWords, `${request}\n(And tomorrow?)`);
+});
+
+test('a legacy Mac uses an already selected Qwen account for Ask and voice', async () => {
+  const settings = { model: VPS_QWEN_MODEL, effortLive: 'low', routineModel: 'claude-opus-5-5' };
+  for (const failedFirstRefresh of [false, true]) {
+    let online = true;
+    const { f, voiceClaude } = await linkedVoiceFixture({
+      config: { provider: 'gemini', model: 'gemini-3.8-flash' },
+      settings: () => online ? Response.json({ settings, vpsQwenAvailable: true }, { headers: { 'x-hydra-settings-only': '1' } }) : null,
+    });
+    const calls = [], localRecords = [], threadId = randomUUID(), turnId = randomUUID();
+    f.st.hydraHttp = { req: async (route, options) => {
+      assert.equal(route, '/api/agent/turn/pinned');
+      assert.equal(options.pairBinding, 'synthetic-pairing');
+      calls.push(options.body);
+      const events = [
+        { type: 'thread', threadId }, { type: 'turn', turnId },
+        { type: 'model', model: VPS_QWEN_MODEL, effort: 'low' }, { type: 'text', delta: 'Private reply.' }, { type: 'done' },
+      ];
+      return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } });
+    } };
+    f.st.localSync = { threadId: null, rememberThread(id) { this.threadId = id; }, record: (...args) => localRecords.push(args) };
+    f.st.speech.prewarm = noop;
+    f.st.ask = async () => request;
+
+    if (failedFirstRefresh) {
+      online = false;
+      await f.typeToAsk();
+      await f.st.running;
+      assert.equal(f.runs.length, 0, 'an unconfirmed refresh must not fall back from known Qwen to a paid model');
+      assert.equal(calls.length, 0);
+      assert.match(f.sent.findLast(({ msg }) => msg?.kind === 'say')?.msg.text, /could not check your selected model/);
+      online = true;
+    }
+    await f.typeToAsk();
+    await f.st.running;
+    await f.onSpoken('A spoken follow-up.', null);
+    await f.st.running;
+    assert.deepEqual(f.runs.map(({ provider }) => provider), [], 'legacy Gemini must not consume the request');
+    assert.deepEqual(voiceClaude, []);
+    assert.deepEqual(localRecords, [], 'the pinned server turn owns its thread');
+    assert.deepEqual(calls.map(({ input, expectedModel }) => [input, expectedModel]), [
+      [{ text: request }, { model: VPS_QWEN_MODEL, effort: 'low' }],
+      [{ audioTranscript: 'A spoken follow-up.' }, { model: VPS_QWEN_MODEL, effort: 'low' }],
+    ]);
+    assert.deepEqual(eventsOf(f.ui, 'text').map(({ text }) => text), ['Private reply.', 'Private reply.']);
+    assert.equal(f.st.config.modelMode, 'shared');
+    f.st.agentSettings.stop();
+  }
 });
 
 test('legacy native defaults survive a stable shared choice and still work through an unavailable settings request', async () => {

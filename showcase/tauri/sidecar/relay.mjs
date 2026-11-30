@@ -420,7 +420,7 @@ function readFailed(file) {
   } catch { return []; }
 }
 
-export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitSecs = 25, heartbeatMs = 20_000, flushMs = 150, backoff = BACKOFF, retry = RETRY, minPollMs = 1000, slots = SLOTS, onAuth = () => {}, onReconnect = () => {}, waitFor = (id, signal) => waitApproval(api, id, { signal }), liveCapMs = 280_000, capWindowMs = 40_000, capBeatMs = 5000, inputBeatMs = 5000, failedMs = FAILED_MS, now = Date.now, stateFile = null, modelRoute = false }) {
+export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitSecs = 25, heartbeatMs = 20_000, flushMs = 150, backoff = BACKOFF, retry = RETRY, minPollMs = 1000, slots = SLOTS, onAuth = () => {}, onReconnect = () => {}, waitFor = (id, signal) => waitApproval(api, id, { signal }), liveCapMs = 280_000, capWindowMs = 40_000, capBeatMs = 5000, inputBeatMs = 5000, failedMs = FAILED_MS, now = Date.now, stateFile = null, modelRoute = false, vpsQwenAvailable, qwenOnly }) {
   let ctrl = null, loopP = null;
   const current = new Map(); // slot -> turn id
   // turn id -> when this Mac stopped it (unreachable or a bad event); kept in stateFile across restarts.
@@ -452,8 +452,12 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
       const t0 = Date.now();
       try {
         const pairBinding = await api.pairBinding?.();
+        const vpsQwen = await vpsQwenAvailable?.();
+        if (signal.aborted) break;
         const r = await api.req(`/api/agent/relay/next?wait=${waitSecs}&slot=${slot}`, {
           signal, timeout: (waitSecs + 15) * 1000, relayFiles: true, modelRoute,
+          ...(vpsQwen === true && { vpsQwen }),
+          ...(qwenOnly?.() && { vpsQwenOnly: true }),
           ...(pairBinding !== undefined && { pairBinding }),
         });
         if (signal.aborted) break;
@@ -709,7 +713,7 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
     } catch (e) {
       if (!closed) {
         const files = !!turn.input?.attachmentIds?.length;
-        const safe = ['attachment_unavailable', 'attachment_model_unsupported', 'mac_signed_out', 'mac_model_route_invalid', 'mac_model_unavailable', 'mac_chatgpt_limit', 'mac_chatgpt_auth_unavailable'].includes(e?.code);
+        const safe = ['attachment_unavailable', 'attachment_model_unsupported', 'mac_signed_out', 'mac_model_route_invalid', 'mac_model_unavailable', 'mac_chatgpt_limit', 'mac_chatgpt_auth_unavailable', 'vps_qwen_unsupported'].includes(e?.code);
         if (files && !safe) emit({ type: 'error', code: 'attachment_model_failed', message: turnCtrl.signal.aborted ? 'Stopped.' : "Hydra couldn't finish this file message." });
         else emit({ type: 'error', message: String(e?.message ?? e).slice(0, 500) || 'The Mac could not finish.', ...(e?.code ? { code: String(e.code) } : {}) });
       }
@@ -755,10 +759,16 @@ export const LOCAL_QUIET_MS = 30 * 60_000;
 const USER_MAX = localTurnSchema.shape?.user?.maxLength ?? 8000;
 const REPLY_MAX = localTurnSchema.shape?.assistant?.maxLength ?? 32_000;
 export function createLocalSync({ api, pairing = () => undefined, log = () => {}, sleep = delay, retry = RETRY, quietMs = LOCAL_QUIET_MS, now = Date.now }) {
-  let thread = null, threadPair, lastAt = 0, chain = Promise.resolve();
+  let thread = null, threadPair, lastAt = 0, revision = 0, chain = Promise.resolve();
   const current = () => (threadPair === pairing() && thread && now() - lastAt < quietMs ? thread : null);
+  const rememberThread = (id, pairBinding) => {
+    if (pairBinding === pairing() && z.uuid().safeParse(id).success) {
+      thread = id; threadPair = pairBinding; lastAt = now(); revision++;
+    }
+  };
   async function send(t) {
     const tid = current();
+    const started = revision;
     let body = { user: t.user, assistant: t.assistant, ...(tid ? { threadId: tid } : {}), at: t.at };
     if (!localTurnSchema.safeParse(body).success) { log('relay_local', { dropped: 'invalid' }); return; }
     for (let i = 0; ; i++) {
@@ -769,14 +779,16 @@ export function createLocalSync({ api, pairing = () => undefined, log = () => {}
       if (r?.ok) {
         const id = (await r.json().catch(() => null))?.threadId;
         if (t.pairBinding !== pairing()) return;
-        if (z.uuid().safeParse(id).success) { thread = id; threadPair = t.pairBinding; }
-        lastAt = now();
+        if (started === revision) {
+          rememberThread(id, t.pairBinding);
+          lastAt = now();
+        }
         log('relay_local', { ok: true });
         return;
       }
       // 404 on a thread: it is gone (deleted on the web). Forget it and send once more without it (Hydra picks one).
       if (r?.status === 404 && body.threadId) {
-        if (thread === body.threadId) thread = null;
+        if (thread === body.threadId && revision === started) thread = null;
         const { threadId: _gone, ...rest } = body;
         body = rest;
         log('relay_local', { thread: 'gone' });
@@ -790,6 +802,8 @@ export function createLocalSync({ api, pairing = () => undefined, log = () => {}
   return {
     /** The thread this Mac's turns go to now, or null (none yet, or 30 quiet minutes passed). */
     get threadId() { return current(); },
+    rememberThread,
+    forgetThread() { thread = null; revision++; },
     /** One finished turn and its pairing. Returns a promise for tests; callers never wait on it. */
     record({ user, assistant = '', pairBinding = pairing() } = {}) {
       const u = String(user ?? '').trim().slice(0, USER_MAX);
