@@ -988,7 +988,7 @@ async function ackPair(q) {
 // byte for byte (including `idle`, `here`, and partial/unknown input outcomes). The hash was taken from the WEB file with shasum -a 256
 // (never from this copy). When the web repo sits next to this one (RV_WEB_SCHEMA), the copy is compared with it too.
 {
-  const WEB_SHA256 = '3af2bac08380773ac43b4784594d36c9149db596fe59aa9dc9feb681102fa300';
+  const WEB_SHA256 = '1375267717338035a9575ef1d889873cbc5ebd8855e0f7f555bf5caffc2d0d0d';
   if (process.env.RV_WEB_SCHEMA && fs.existsSync(process.env.RV_WEB_SCHEMA)) {
     assert.ok(fs.readFileSync(process.env.RV_WEB_SCHEMA).equals(fs.readFileSync(new URL('../remoteschema.mjs', import.meta.url))), 'remoteschema.mjs differs from the web head\'s remote-schema.ts');
   }

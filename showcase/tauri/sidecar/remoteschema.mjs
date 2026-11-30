@@ -11,12 +11,23 @@ import { z } from "zod";
  *   scr: binary. A SCR_HEADER-byte header, then JPEG bytes (at most CHUNK_MAX per message):
  *        u8 ver=1, u8 geomGen, u16 flags, u32 frameId, u16 x, u16 y, u16 w, u16 h (big endian).
  *        flags: SCR_FLAGS. A frame has 1 to MAX_PATCHES patches; the phone acks a frame after its last patch is drawn.
+ * An optional `vid` channel carries one Annex B H.264 access unit per unordered, short-lived message.
+ * Its 12-byte header has u8 version, u8 geometry, u8 key (0 or 1), u8 reserved (0), u32 frame, u32 epoch.
+ * A crisp idle refresh travels on reliable `scr` as version 2 JPEG chunks. Its header extends the regular
+ * 16-byte screen header with a u32 stream epoch, and its flags always include key and refine.
  * Coordinates of input are 0 to 1 of the viewed display. Scroll dx, dy are display points the finger moved: the Mac
  * scrolls so the content follows the finger.
  */
 
 export const REMOTE_VERSION = 1;
 export const SCR_HEADER = 16;
+export const VID_VERSION = 1;
+export const VID_HEADER = 12;
+export const VID_MAX = 60_000;
+export const VID_TTL = 90;
+export const VID_REFINE_VERSION = 2;
+export const VID_REFINE_HEADER = 20;
+export const VID_REFINE_MAX = 250_000;
 export const SCR_FLAGS = { lastChunk: 1, lastPatch: 2, key: 4, refine: 8 };
 export const CHUNK_MAX = 48000;
 export const MAX_PATCHES = 12;
@@ -42,6 +53,8 @@ const uuid = z.string().uuid();
 const sdp = z.string().min(1).max(20000);
 const count = z.number().int().min(0).max(1e12);
 const unit = z.number().min(0).max(1);
+const u32 = z.number().int().min(0).max(0xffffffff);
+const geom = z.number().int().min(0).max(255);
 const px = z.number().int().min(0).max(65535);
 const rect = z.tuple([px, px, px, px]);
 
@@ -103,8 +116,11 @@ export const macMessageSchema = z.discriminatedUnion("t", [
     locked: z.boolean(),
     agent: z.object(agentState),
     pointerCancel: z.literal(true).optional(),
+    video: z.literal(VID_VERSION).optional(),
   }),
   z.object({ t: z.literal("geom"), gen: z.number().int().min(0).max(255), display: z.number().int(), w: px, h: px }),
+  z.object({ t: z.literal("videoEpoch"), epoch: u32, gen: geom }),
+  z.object({ t: z.literal("videoOff"), after: u32 }),
   z.object({ t: z.literal("shield"), rects: z.array(rect).max(64) }),
   z.object({ t: z.literal("focus"), rect: rect.nullable(), secure: z.boolean() }),
   z.object({
@@ -135,6 +151,10 @@ export const macMessageSchema = z.discriminatedUnion("t", [
 const n = count;
 export const phoneMessageSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("hello"), v: z.literal(REMOTE_VERSION), w: px, h: px, dpr: z.number().min(0.5).max(5) }),
+  z.object({ t: z.literal("videoStart"), v: z.literal(VID_VERSION) }),
+  z.object({ t: z.literal("videoStop") }),
+  z.object({ t: z.literal("videoDraw"), epoch: u32, f: u32 }),
+  z.object({ t: z.literal("jpegReady") }),
   z.object({ t: z.literal("ack"), f: count, ms: z.number().min(0).max(60000) }),
   z.object({ t: z.literal("pause") }),
   z.object({ t: z.literal("resume") }),

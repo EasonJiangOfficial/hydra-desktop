@@ -34,6 +34,10 @@ struct CapturePixels {
         self.image = image
     }
 
+    var videoSource: RemoteVideoSource {
+        RemoteVideoSource(bytes: bytes, width: image.width, height: image.height, stride: image.bytesPerRow)
+    }
+
     func matches(base: UnsafeRawPointer, width: Int, height: Int, stride: Int) -> Bool {
         guard width == image.width, height == image.height, stride >= width * 4,
               let old = CFDataGetBytePtr(bytes) else { return false }
@@ -52,7 +56,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     var exclude: Set<Int> = []
     var maxLong = 1920
     /// On the main queue: (frame, changed rects in frame pixels, display time). Rects nil: the whole frame changed.
-    var onFrame: ((CGImage, [CGRect]?, UInt64) -> Void)?
+    var onFrame: ((CapturePixels, [CGRect]?, UInt64) -> Void)?
     var onStop: ((String) -> Void)?
     private var revision = 0
     private var updatingFilter = false
@@ -167,20 +171,20 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(pb) else { return }
         let width = CVPixelBufferGetWidth(pb), height = CVPixelBufferGetHeight(pb), stride = CVPixelBufferGetBytesPerRow(pb)
-        let img: CGImage, dirty: [CGRect]?
+        let pixels: CapturePixels, dirty: [CGRect]?
         if let lastPixels, lastPixels.matches(base: base, width: width, height: height, stride: stride) {
-            img = lastPixels.image
+            pixels = lastPixels
             dirty = []
         } else {
-            guard let pixels = CapturePixels(base: base, width: width, height: height, stride: stride) else { return }
-            lastPixels = pixels
-            img = pixels.image
+            guard let fresh = CapturePixels(base: base, width: width, height: height, stride: stride) else { return }
+            lastPixels = fresh
+            pixels = fresh
             let reported = (att[.dirtyRects] as? [NSDictionary])?.compactMap { CGRect(dictionaryRepresentation: $0) }
             dirty = reported?.isEmpty == true ? nil : reported
         }
         DispatchQueue.main.async {
             guard self.stream === stream, let framesAfter = self.framesAfter, displayed >= framesAfter else { return }
-            self.onFrame?(img, dirty, displayed)
+            self.onFrame?(pixels, dirty, displayed)
         }
     }
 }

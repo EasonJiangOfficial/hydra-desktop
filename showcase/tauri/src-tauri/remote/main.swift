@@ -11,12 +11,14 @@ import IOKit.pwr_mgt
 
 enum Out {
     static let q = DispatchQueue(label: "remote.out")
-    static func frame(_ type: UInt8, _ payload: Data) {
+    private static let videoSlots = DispatchSemaphore(value: 2)
+    static func frame(_ type: UInt8, _ payload: Data, onWritten: (() -> Void)? = nil) {
         var d = Data(count: 5)
         let n = UInt32(payload.count)
         d[0] = UInt8(n >> 24); d[1] = UInt8((n >> 16) & 0xff); d[2] = UInt8((n >> 8) & 0xff); d[3] = UInt8(n & 0xff); d[4] = type
         d.append(payload)
         q.async {
+            defer { onWritten?() }
             d.withUnsafeBytes { b in
                 var off = 0
                 while off < b.count {
@@ -31,6 +33,11 @@ enum Out {
         if let d = try? JSONSerialization.data(withJSONObject: o) { frame(1, d) }
     }
     static func scr(_ d: Data) { frame(2, d) }
+    static func vid(_ d: Data) -> Bool {
+        guard videoSlots.wait(timeout: .now()) == .success else { return false }
+        frame(3, d, onWritten: { videoSlots.signal() })
+        return true
+    }
     static func flush() { q.sync {} }
 }
 
@@ -82,6 +89,14 @@ final class Remote {
     /// Window layout and mask changes can arrive independently, including a focus or linger change in the same layout.
     var shieldStamp: (generation: Int, revision: Int) { (shieldsGen, shieldRevision) }
     var geomGen: UInt8 = 0, frameId: UInt32 = 0
+    private var videoInput: (CGImage, RemoteVideoSource)?
+    private var video: RemoteVideo?
+    private var videoEpoch: UInt32 = 0
+    private var pendingVideoEpoch: UInt32?
+    private var videoSwitch = 0
+    private var lastVideoAttempt = -1.0
+    private var videoRefineItem: DispatchWorkItem?
+    private var videoRefining = false
     var held = false, paused = false, started = false, encoding = false
     var heldButton: CGMouseButton = .left
     var heldTarget: Hit.Target?
@@ -141,7 +156,14 @@ final class Remote {
         case "start": start(m)
         case "lease":
             if let until = m["until"] as? Double { setLease(until) }
+        case "video":
+            if m["enabled"] as? Bool == true, let epoch = m["epoch"] as? UInt32, epoch > videoEpoch {
+                startVideo(epoch: epoch)
+            } else if m["enabled"] as? Bool == false {
+                stopVideo()
+            }
         case "next":
+            guard video == nil else { return }
             credits = min(Pace.maximumCredits, credits + 1)
             frameGap = Pace.frameGap(m["fps"] as? Int)
             pending = ((m["q"] as? Double) ?? 0.6, (m["scale"] as? Double) ?? 1, (pending?.key ?? false) || ((m["key"] as? Bool) ?? false))
@@ -150,6 +172,11 @@ final class Remote {
             let gen = (m["gen"] as? Int) ?? 0
             guard gen == windowsGen, gen >= shieldsGen else { return }
             shieldsGen = gen
+            if (video != nil || pendingVideoEpoch != nil), let epoch = m["videoEpoch"] as? UInt32, epoch > videoEpoch {
+                if video != nil { videoEpoch = epoch } else { pendingVideoEpoch = epoch }
+                video?.invalidatePrediction()
+                frame = nil; dirty = []; wholeDirty = false; needKey = true
+            }
             let rects = ((m["rects"] as? [[Double]]) ?? []).filter { $0.count == 4 }.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }
             let exclude = Set(((m["exclude"] as? [Int]) ?? []) + [pill?.windowID ?? -1])
             let shieldsUnchanged = rects == shields && exclude == cap.exclude
@@ -259,7 +286,11 @@ final class Remote {
         Out.event(["ev": "pill", "at": clock()])
         IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), "Hydra Phone View" as CFString, &wake)
         cap.exclude = [p.windowID]
-        cap.onFrame = { [weak self] img, rects, displayed in self?.arrived(img, rects, displayed: displayed) }
+        cap.onFrame = { [weak self] pixels, rects, displayed in
+            guard let self else { return }
+            if self.video != nil { self.videoInput = (pixels.image, pixels.videoSource) }
+            self.arrived(pixels.image, rects, displayed: displayed)
+        }
         cap.onStop = { [weak self] why in Out.event(["ev": "error", "why": String(why.prefix(200))]); self?.finish(by: "capture") }
         pollWindows()
         Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -308,6 +339,7 @@ final class Remote {
     }
 
     func resetCapture() {
+        stopVideo()
         approvals.removeAll()
         cancelPress()
         captureRevision += 1; captureCheck = nil; startingCapture = false
@@ -330,6 +362,9 @@ final class Remote {
             Out.event(["ev": "displays", "list": displays()])
             var geometry: [String: Any] = ["ev": first ? "ready" : "geom", "gen": Int(geomGen), "display": Int(id), "w": size.width, "h": size.height]
             if first { geometry["motion"] = ["fps": Int(Pace.maximumFPS), "credits": Pace.maximumCredits] }
+            #if arch(arm64)
+            if first, Int(size.width) % 2 == 0, Int(size.height) % 2 == 0 { geometry["video"] = Int(RemoteVideo.version) }
+            #endif
             if let resumeID { geometry["resume"] = resumeID; self.resumeID = nil }
             Out.event(geometry)
             pollWindows(force: true)
@@ -352,6 +387,7 @@ final class Remote {
                 return
             }
             switching = false; needKey = true
+            if let epoch = pendingVideoEpoch { startVideo(epoch: epoch) }
         }
     }
 
@@ -435,8 +471,138 @@ final class Remote {
         pump()
     }
 
+    private func startVideo(epoch: UInt32) {
+        guard video == nil else { return }
+        if switching {
+            pendingVideoEpoch = epoch
+            return
+        }
+        pendingVideoEpoch = nil
+        guard captureReady() else { Out.event(["ev": "videoError"]); return }
+        do {
+            video = try RemoteVideo(width: Int(cap.size.width), height: Int(cap.size.height))
+        } catch {
+            Out.event(["ev": "videoError"])
+            return
+        }
+        videoSwitch += 1
+        videoEpoch = epoch
+        lastVideoAttempt = -1
+        credits = 0; pending = nil
+        dirty = []; wholeDirty = false; refine = Refine(); needKey = true
+        pump()
+    }
+
+    private func stopVideo() {
+        pendingVideoEpoch = nil
+        videoRefineItem?.cancel(); videoRefineItem = nil
+        guard let video else { return }
+        video.stop(); self.video = nil; videoInput = nil
+        videoSwitch += 1
+        credits = 0; pending = nil
+        // The next JPEG key can repaint a still screen from the same fenced capture.
+        dirty = []; wholeDirty = false; refine = Refine(); needKey = true
+    }
+
+    private func pumpVideo(_ video: RemoteVideo) {
+        let now = clock()
+        guard leaseActive(), captureReady(), let image = frame, frameDisplayedAt >= shieldsAfter,
+              needKey || wholeDirty || !dirty.isEmpty else { return }
+        let remaining = 1.0 / Double(RemoteVideo.fps) - (now - lastVideoAttempt)
+        if remaining > 0 {
+            let retry = DispatchWorkItem { [weak self] in self?.pump() }
+            pumpItem = retry
+            DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: retry)
+            return
+        }
+        let observed = windowsGen
+        pollWindows()
+        guard windowsGen == observed, captureReady() else { return }
+        let exact = videoInput.flatMap { $0.0 === image ? $0.1 : nil }
+        guard let source = exact ?? RemoteVideoSource(image: image) else {
+            stopVideo()
+            Out.event(["ev": "videoError"])
+            return
+        }
+        let capture = captureRevision, appliedShields = shieldStamp, epoch = videoEpoch
+        let displayed = frameDisplayedAt
+        let id = frameId &+ 1
+        let masks = shieldPixels(shields, k: k)
+        guard video.submit(source, masks: masks, gen: geomGen, epoch: epoch, id: id, complete: { [weak self, weak video] outcome in
+            guard let self, let video, self.video === video, self.leaseActive() else { return }
+            let current = self.captureRevision == capture
+            if current && !self.paused { self.pollWindows() }
+            let allowed = current && self.captureReady() && self.shieldStamp == appliedShields &&
+                self.videoEpoch == epoch && displayed >= max(self.shieldsAfter, self.windowsObservedAt)
+            if case .failure = outcome {
+                self.stopVideo()
+                Out.event(["ev": "videoError"])
+                return
+            }
+            if allowed, case let .success(bytes?) = outcome, Out.vid(bytes) {
+                self.finishWindowMove(displayed: displayed)
+                self.scheduleVideoRefine(video)
+            } else {
+                video.invalidatePrediction()
+                self.needKey = true
+            }
+            self.pump()
+        }) else { return }
+        frameId = id
+        lastVideoAttempt = now
+        dirty = []; wholeDirty = false; needKey = false
+    }
+
+    private func scheduleVideoRefine(_ video: RemoteVideo) {
+        videoRefineItem?.cancel()
+        let item = DispatchWorkItem { [weak self, weak video] in
+            if let self, let video { self.refineVideo(video) }
+        }
+        videoRefineItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + Pace.refineAfter, execute: item)
+    }
+
+    private func refineVideo(_ video: RemoteVideo) {
+        videoRefineItem = nil
+        guard self.video === video, !videoRefining, leaseActive(), captureReady(),
+              clock() - lastChange >= Pace.refineAfter, let image = frame, frameDisplayedAt >= shieldsAfter else { return }
+        let observed = windowsGen
+        pollWindows()
+        guard observed == windowsGen, captureReady() else { return }
+        let capture = captureRevision, masks = shieldPixels(shields, k: k), appliedShields = shieldStamp
+        let displayed = frameDisplayedAt, changed = lastChange, epoch = videoEpoch
+        let rect = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        videoRefining = true
+        enc.async { [weak self, weak video] in
+            let jpeg = Patches.paint(image, shields: masks).flatMap { painted -> Data? in
+                if let full = Patches.jpeg(painted, rect: rect, quality: Pace.refineQ, scale: 1), full.count <= 250_000 {
+                    return full
+                }
+                return Patches.jpeg(painted, rect: rect, quality: Pace.refineQ, scale: 0.75)
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.videoRefining = false
+                guard let video, self.video === video, self.leaseActive(), self.captureRevision == capture else { return }
+                self.pollWindows()
+                guard self.captureReady(), self.shieldStamp == appliedShields, self.videoEpoch == epoch,
+                      displayed >= self.shieldsAfter, changed == self.lastChange, let jpeg, jpeg.count <= 250_000 else { return }
+                self.frameId &+= 1
+                var bytes = Patches.header(gen: self.geomGen, flags: Patches.key | Patches.refine, frame: self.frameId, rect: rect)
+                bytes[0] = 2
+                var networkEpoch = epoch.bigEndian
+                Swift.withUnsafeBytes(of: &networkEpoch) { bytes.append(contentsOf: $0) }
+                bytes.append(jpeg)
+                Out.frame(4, bytes)
+                // The idle JPEG uses the next frame id. Start a fresh video chain when motion returns.
+                video.invalidatePrediction()
+            }
+        }
+    }
+
     func pump() {
         pumpItem?.cancel(); pumpItem = nil
+        if let video { pumpVideo(video); return }
         guard leaseActive(), captureReady(), !encoding, credits > 0, let p = pending, let img = frame else { return }
         let now = clock()
         let decide = { [self] in Pace.next(now: now, lastSent: lastSent, lastChange: lastChange, windowsGen: windowsGen, shieldsGen: shieldsGen, windowsAt: windowsAt,
@@ -472,7 +638,7 @@ final class Remote {
         if act != .black { needKey = false }
         frameId &+= 1
         let kk = k, id = frameId, gen = geomGen, sh = shieldPixels(shields, k: kk), scale = Pace.outputScale(p.scale, for: act)
-        let capture = captureRevision, appliedShields = shieldStamp
+        let capture = captureRevision, appliedShields = shieldStamp, jpegEpoch = videoSwitch
         let displayed = frameDisplayedAt
         encoding = true
         let fl = flags
@@ -482,7 +648,7 @@ final class Remote {
             }
             DispatchQueue.main.async {
                 guard let me = self, me.leaseActive() else { return }
-                let current = me.captureRevision == capture
+                let current = me.captureRevision == capture && me.videoSwitch == jpegEpoch
                 if current && !me.paused { me.pollWindows() }
                 let allowed = current && me.captureReady() && me.shieldStamp == appliedShields
                 if allowed, let msgs {
@@ -682,6 +848,7 @@ final class Remote {
         guard !finishing else { return }
         finishing = true
         discardCaptureSamples()
+        stopVideo()
         leaseWatchdog?.invalidate()
         cancelPress()
         cap.stop()
