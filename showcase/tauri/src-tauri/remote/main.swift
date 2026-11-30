@@ -757,6 +757,7 @@ enum SelfTest {
         check(pace(10.034, lastSent: 10, dirty: true) == .patches, "a changed frame can go after 34 ms")
         let fastGap = Pace.frameGap(60)
         check(pace(10.02, lastSent: 10, dirty: true, gap: fastGap) == .patches, "60 fps can send a new dirty frame after 20 ms")
+        check(pace(10.024, lastSent: 10, dirty: true, gap: Pace.frameGap(45)) == .patches, "45 fps can send a new dirty frame after 24 ms")
         check(pace(11, lastSent: 10.9, lastChange: 10, refined: true, gap: fastGap) == .wait(-1), "60 fps stays idle after the settled refine")
         check(Pace.frameGap(nil) == Pace.gap && Pace.frameGap(120) == Pace.gap, "missing or unsupported rates default to 30 fps")
         if case .wait = pace(10.5, lastSent: 10, wg: 2, sg: 1, wAt: 10, dirty: true) {} else { check(false, "no pixels before shields") }

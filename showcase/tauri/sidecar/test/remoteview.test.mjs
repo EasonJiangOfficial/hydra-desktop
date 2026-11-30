@@ -1,6 +1,6 @@
 // The phone view's Mac side (RV plan D2 and D3, T-D2-3 to T-D2-9) against a fake helper, a fake peer, a fake Hydra
 // and a clock the test moves: the poll only with Phone View on and both permissions; the pill before any frame; the
-// pull chain (2 frames in flight at most, the send buffer, quality steps); pause when not viewed; idle and hidden
+// pull chain (legacy and fast credit limits, send buffer, quality steps); pause when not viewed; idle and hidden
 // auto-ends; beats; shields and their 500 ms linger; input rules with secure-field, card and money asks; agent
 // captions and the cursor; take over, hand back, stop; End on the pill; the log never holds typed text. Run: npm test
 import assert from 'node:assert/strict';
@@ -263,8 +263,12 @@ const ordinary = { chunks: [1_000], rect: { w: 40, h: 32 } };
   await r.live();
   const h = r.helper;
   assert.equal(h.count('next'), 2, 'new helper still starts with two credits');
-  for (let i = 0; i < 13; i++) {
+  for (let i = 0; i < 18; i++) {
     await r.ackNext(17);
+  }
+  assert.equal(h.last('next').fps, 45, 'fast acknowledgements pass through the middle rate');
+  for (let i = 0; i < 28; i++) {
+    await r.ackNext(12);
     assert.ok(h.count('next') - r.acked <= 4, 'paced burst stays within four credits');
   }
   assert.equal(h.last('next').fps, 60, 'sustained fast draw acknowledgements request 60 fps');
@@ -279,6 +283,8 @@ const ordinary = { chunks: [1_000], rect: { w: 40, h: 32 } };
   await r.ackAll();
   assert.equal(h.last('next').fps, 30, 'a delayed phone returns to 30 fps');
   assert.equal(h.count('next') - r.acked, 2, 'a delayed phone gets two credits again');
+  for (let i = 0; i < 25; i++) await r.ackNext(17);
+  assert.equal(h.last('next').fps, 30, 'short improvements do not immediately reopen the higher rate');
   r.peer.phone({ t: 'pause' }); await flush();
   r.peer.buffered = 300_000;
   r.peer.phone({ t: 'resume' }); await flush();

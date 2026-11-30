@@ -12,8 +12,9 @@ import { checkInput, movesCursor, shieldsFor, cardTail, editTail, focusHidden, k
 const POLL = '/api/agent/remote/mac';
 const STEPS = [[0.6, 1], [0.4, 0.75], [0.3, 0.5]]; // [quality, scale]
 const WINDOW = 2, SEND_MAX = 256 * 1024, MAX_LONG = 1920;
-const NORMAL_FPS = 30, FAST_FPS = 60, FAST_CREDITS = 4;
-const FAST_ACK_MS = 58, DOWN_ACK_MS = 78, SLOW_ACK_MS = 105, FAST_STABLE_MS = 130, MOTION_GAP_MS = 110;
+const NORMAL_FPS = 30, FPS_STEP = 15, FAST_FPS = 60, FAST_CREDITS = 4;
+const WARM_ACK_MS = 58, FAST_ACK_MS = 40, DOWN_ACK_MS = 78, SLOW_ACK_MS = 105;
+const RATE_STABLE_MS = 240, RATE_RETRY_MS = 1_500, MOTION_GAP_MS = 110;
 // Two credits at 30 fps and four at 60 fps cover about 67 ms. Sustained pressure can step down quality before the legacy
 // slow-link thresholds. Small source regions have more headroom, and a failed upgrade gets time to settle.
 const MOTION_ACK_MS = 70, LIGHT_ACK_MS = 120, STALLED_MOTION_ACK_MS = 155, FAST_MOTION_ACK_MS = 47;
@@ -216,7 +217,7 @@ export function createRemoteView({
       id: sess.id, pairBinding, helper, peer: null, cancel: new AbortController(), live: false, answered: false, ended: false, open: false, phoneHello: false, ready: false,
       display: null, displays: [], frame: { w: 0, h: 0 }, gen: 0, displayRevision: 0, switchingDisplay: null, locked: false,
       step: 0, asked: 0, inflight: new Map(), lost: new Map(), ewma: null, lowSince: null, paused: false, resuming: null, holdTimer: null,
-      maxCredits: WINDOW, creditLimit: WINDOW, motionFps: NORMAL_FPS, motionSince: null, motionAt: null, frameBytes: 0, screenKey: false,
+      maxCredits: WINDOW, creditLimit: WINDOW, motionFps: NORMAL_FPS, motionSince: null, motionAt: null, rateRetryAt: 0, frameBytes: 0, screenKey: false,
       frameArea: 0, pressureAcks: 0, pressureAt: null, motionQuality: false, motionArea: 0, probingUntil: 0, probeAfter: 0,
       winGen: 0, winList: [], ids: [], shieldsCur: [], exclude: [], frontSecret: false, secretSeen: false, focusSent: null, dragFrom: null, dragged: false, linger: [], lingerTimer: null, shieldsDisplay: [], focus: {}, tail: '', moved: false, tails: new Map(),
       sent: new Map(), busySent: null, beatOk: false, beating: false, warned: false,
@@ -313,7 +314,7 @@ export function createRemoteView({
       const lostMs = Math.min(10_000, Math.max(FRAME_LOST_MS, 3 * (me.ewma ?? 0)));
       for (const [id, frame] of me.inflight) if (now - frame.at > lostMs) { me.inflight.delete(id); me.lost.set(id, frame); lost = true; }
       while (me.lost.size > 64) me.lost.delete(me.lost.keys().next().value);
-      if (lost) { resetFramePace(me); pump(me, true); }
+      if (lost) { resetFramePace(me, monotonic() + RATE_RETRY_MS); pump(me, true); }
       // The phone's busy follows what the input rule uses (a Mac tool's 3 s after, a turn with no Mac tool yet).
       if (busy !== me.busySent) agentMsg(me, { t: 'agent', busy, paused: gate.owner(), ...(me.control ? { control: true } : {}) });
       // A task the owner watched has just ended: the idle clock starts again from here, not from his last touch.
@@ -409,33 +410,40 @@ export function createRemoteView({
       me.stats.frames += 1;
     }
   }
-  function resetFramePace(me) {
+  function resetFramePace(me, retryAt = 0) {
     me.motionFps = NORMAL_FPS;
     me.creditLimit = WINDOW;
     me.motionSince = me.motionAt = null;
+    me.rateRetryAt = retryAt;
   }
   function updateFramePace(me, sent) {
     if (me.maxCredits === WINDOW || !displayReady(me)) return;
-    const ackMs = monotonic() - sent.mono;
+    const now = monotonic(), ackMs = now - sent.mono;
     const buffered = me.peer.bufferedAmount?.() ?? 0;
     // Budget against the most recent complete JPEG, including every patch. Never revoke issued credits.
     const budget = Math.max(WINDOW, Math.min(me.maxCredits, Math.floor(SEND_MAX / sent.bytes)));
-    if (ackMs > SLOW_ACK_MS || buffered >= SEND_MAX / 2 || (me.motionAt != null && sent.mono - me.motionAt > MOTION_GAP_MS)) {
-      resetFramePace(me);
-    }
+    if (me.motionAt != null && sent.mono - me.motionAt > MOTION_GAP_MS) resetFramePace(me, me.rateRetryAt);
     if (sent.refine) return;
     me.motionAt = sent.mono;
-    if (ackMs <= FAST_ACK_MS && buffered < SEND_MAX / 4 && budget >= 3) {
+    const stalled = ackMs > SLOW_ACK_MS || buffered >= SEND_MAX / 2;
+    if (stalled || ackMs > DOWN_ACK_MS || budget < 3) {
+      if (me.motionFps > NORMAL_FPS) me.rateRetryAt = now + RATE_RETRY_MS;
+      me.motionFps = stalled || budget < 3 ? NORMAL_FPS : Math.max(NORMAL_FPS, me.motionFps - FPS_STEP);
+      me.motionSince = null;
+    } else if (me.motionFps < FAST_FPS && now >= me.rateRetryAt &&
+               ackMs <= (me.motionFps === NORMAL_FPS ? WARM_ACK_MS : FAST_ACK_MS) && buffered < SEND_MAX / 4) {
       me.motionSince ??= sent.mono;
-      if (sent.mono - me.motionSince >= FAST_STABLE_MS) me.motionFps = FAST_FPS;
+      if (sent.mono - me.motionSince >= RATE_STABLE_MS) {
+        me.motionFps += FPS_STEP;
+        me.motionSince = sent.mono;
+      }
     } else {
       me.motionSince = null;
     }
-    if (ackMs > DOWN_ACK_MS || budget < 3) me.motionFps = NORMAL_FPS;
     // Leave room for one frame to be built while previous frames travel and decode. Slow or backlogged links
     // keep the original two-frame limit so they can catch up without preserving extra stale screen updates.
     const needed = Math.ceil((ackMs + 14) * me.motionFps / 1000);
-    me.creditLimit = ackMs > SLOW_ACK_MS || buffered >= SEND_MAX / 2 ? WINDOW : Math.max(WINDOW, Math.min(budget, needed));
+    me.creditLimit = stalled ? WINDOW : Math.max(WINDOW, Math.min(budget, needed));
   }
   function onAck(me, f) {
     const current = me.inflight.get(f);

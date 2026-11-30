@@ -103,7 +103,8 @@ enum Pace {
     static let gap = 1.0 / 30, refineAfter = 0.4, refineQ = 0.85, blackAfter = 1.0
 
     static func frameGap(_ fps: Int?) -> Double {
-        fps == Int(maximumFPS) ? 1.0 / Double(maximumFPS) : gap
+        guard let fps, fps == 45 || fps == Int(maximumFPS) else { return gap }
+        return 1.0 / Double(fps)
     }
     enum Act: Equatable { case wait(Double), black, key, patches, refine }
     static func outputScale(_ requested: Double, for act: Act) -> Double {
