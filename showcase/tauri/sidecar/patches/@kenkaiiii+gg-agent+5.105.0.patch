@@ -9,10 +9,11 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.js b/node_modules/@kenk
    redactValue,
    sliceHead,
    sliceTail
-@@ -692,6 +693,26 @@
+@@ -691,6 +692,26 @@
+     cacheRead,
      low: ratio < CACHE_HEALTH_LOW_RATIO
    };
- }
++}
 +// The credential request may be waiting on IPC or OAuth. Return promptly on Stop or expiry.
 +async function waitForResponsesCredentials(resolve, signal) {
 +  signal.throwIfAborted();
@@ -32,26 +33,37 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.js b/node_modules/@kenk
 +  failure.name = "ProviderError";
 +  failure.openAIResponsesFailure = { source: "transport", reason: network ? "provider_error" : null, code: network ? "network_failure" : "stream_interrupted" };
 +  return failure;
-+}
+ }
  async function* agentLoop(messages, options) {
    const maxTurns = options.maxTurns ?? DEFAULT_MAX_TURNS;
-   let effectiveMaxTurns = maxTurns;
-@@ -710,6 +731,10 @@
+@@ -710,6 +731,11 @@
    let toolPairingRepaired = false;
    let thinkingBlocksStripped = false;
    let overloadRetries = 0;
 +  let responsesRetryFailure = null;
 +  let responsesRetryUntil = 0;
 +  let responsesRetries = 0;
++  let capacityRetryAccountId;
 +  let ranTools = false;
    let emptyResponseRetries = 0;
    let stallRetries = 0;
    let splitToolCallHintAdded = false;
-@@ -831,6 +856,19 @@
+@@ -749,6 +775,9 @@
+   });
+   const OVERLOAD_BASE_DELAY_MS = 2e3;
+   const OVERLOAD_MAX_DELAY_MS = 3e4;
++  // Reserve enough time for the retried inference to start before any outer turn timeout.
++  const CAPACITY_MAX_DELAY_MS = 6e4;
++  const CAPACITY_REPLY_RESERVE_MS = 45e3;
+   const STREAM_IDLE_TIMEOUT_MS = 9e4;
+   const STREAM_TOOL_INPUT_IDLE_TIMEOUT_MS = 3e5;
+   const STREAM_HARD_TIMEOUT_MS = 9e4;
+@@ -831,6 +860,20 @@
        repairToolPairingAdjacent(messages);
        let response;
        const streamController = new AbortController();
 +      let responsesAttempt = usesOpenAIResponses(options.provider, options.accountId, options.baseUrl);
++      let liveAccountId = options.accountId;
 +      let responsesRetryExpired = false;
 +      let responsesOutputStarted = false;
 +      let responsesRetryTimer = responsesRetryFailure && setTimeout(() => {
@@ -67,7 +79,7 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.js b/node_modules/@kenk
        let idleTimer = null;
        let hardTimer = null;
        let idleTimedOut = false;
-@@ -882,6 +920,7 @@
+@@ -882,6 +925,7 @@
          streamController.abort();
        }, hardTimeoutMs);
        try {
@@ -75,8 +87,11 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.js b/node_modules/@kenk
          diag("stream_call", { nonStreaming: useNonStreamingFallback });
          providerCalls++;
          if (useNonStreamingFallback) nonStreamingCalls++;
-@@ -901,16 +940,25 @@
-         let liveAccountId = options.accountId;
+@@ -898,19 +942,29 @@
+         streamCallStart = Date.now();
+         providerAttemptStartedAt = streamCallStart;
+         let liveApiKey = options.apiKey;
+-        let liveAccountId = options.accountId;
          if (options.resolveCredentials) {
            try {
 -            const fresh = await options.resolveCredentials();
@@ -102,11 +117,21 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.js b/node_modules/@kenk
 -        const hedgeAfterMs = baseFirstEventTimeoutMs === STREAM_FIRST_EVENT_TIMEOUT_MS && !useNonStreamingFallback ? firstEventHedgeDelayMs({
 +        responsesAttempt = usesOpenAIResponses(options.provider, liveAccountId, options.baseUrl);
 +        if (responsesAttempt) streamController.signal.throwIfAborted();
++        if (responsesRetryFailure && capacityRetryAccountId && (liveAccountId !== capacityRetryAccountId ||
++            options.responsesCapacityTimeLeft() < CAPACITY_REPLY_RESERVE_MS)) throw responsesRetryFailure;
 +        const hedgeAfterMs = !responsesRetryFailure && baseFirstEventTimeoutMs === STREAM_FIRST_EVENT_TIMEOUT_MS && !useNonStreamingFallback ? firstEventHedgeDelayMs({
            priorUsage: latestProviderUsage,
            msSincePriorResponse: Date.now() - latestProviderUsageAt,
            newPromptTokens: Math.ceil(
-@@ -1052,11 +1100,17 @@
+@@ -962,6 +1016,7 @@
+             baseUrl: options.baseUrl,
+             signal,
+             accountId: liveAccountId,
++            singleResponsesDispatch: Boolean(responsesRetryFailure && capacityRetryAccountId),
+             transportSessionId: options.transportSessionId,
+             cacheRetention: options.cacheRetention,
+             // A hedge duplicates an already-observed request; observe it once.
+@@ -1052,11 +1107,17 @@
                streamController.abort();
                break;
              }
@@ -124,7 +149,7 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.js b/node_modules/@kenk
              yield {
                type: "server_tool_call",
                id: event.id,
-@@ -1064,6 +1118,7 @@
+@@ -1064,6 +1125,7 @@
                input: event.input
              };
            } else if (event.type === "server_toolresult") {
@@ -132,7 +157,7 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.js b/node_modules/@kenk
              yield {
                type: "server_tool_result",
                toolUseId: event.toolUseId,
-@@ -1092,6 +1147,7 @@
+@@ -1092,6 +1154,7 @@
                });
                streamController.abort();
              }
@@ -140,7 +165,7 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.js b/node_modules/@kenk
              yield {
                type: "toolcall_delta",
                chars: chunkChars
-@@ -1101,6 +1157,7 @@
+@@ -1101,6 +1164,7 @@
            resetIdleTimer();
          }
          if (streamRuleHit && streamRuleMonitor) {
@@ -148,7 +173,7 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.js b/node_modules/@kenk
            const attempt = streamRuleMonitor.recordTrigger(streamRuleHit.rules);
            const ruleNames = streamRuleHit.rules.map((rule) => rule.name);
            const priorPrompt = latestProviderUsage ? latestProviderUsage.inputTokens + (latestProviderUsage.cacheRead ?? 0) + (latestProviderUsage.cacheWrite ?? 0) : 0;
-@@ -1156,10 +1213,16 @@
+@@ -1156,10 +1220,16 @@
          });
          response = await result.response;
          if (firstProviderEventAt === void 0) firstProviderEventAt = Date.now();
@@ -167,7 +192,7 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.js b/node_modules/@kenk
            events: streamEventCount,
            totalMs: Date.now() - streamCallStart,
            idleTimedOut,
-@@ -1168,6 +1231,30 @@
+@@ -1168,6 +1238,41 @@
            provider: options.provider,
            model: options.model
          });
@@ -179,11 +204,22 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.js b/node_modules/@kenk
 +          if (noReplay) responsesFailure.noReplay = true;
 +          const now = performance.now();
 +          responsesRetryUntil ||= now + OVERLOAD_MAX_DELAY_MS;
-+          const delayMs = Math.max(OVERLOAD_BASE_DELAY_MS * 2 ** responsesRetries, retryAfterMs ?? 0);
-+          if (reason && !noReplay && !responsesRetryExpired && now + delayMs < responsesRetryUntil) {
++          const advisedCapacityMs = err.responseCapacityRetryAfterMs;
++          const longCapacity = advisedCapacityMs >= OVERLOAD_MAX_DELAY_MS;
++          const capacityRetry = longCapacity && advisedCapacityMs <= CAPACITY_MAX_DELAY_MS &&
++            liveAccountId && responsesRetries === 0 && !err.responseCapacityReasoningRepaired &&
++            options.responsesCapacityTimeLeft?.() >= advisedCapacityMs + CAPACITY_REPLY_RESERVE_MS;
++          const delayMs = Math.max(OVERLOAD_BASE_DELAY_MS * 2 ** responsesRetries, advisedCapacityMs ?? retryAfterMs ?? 0);
++          if (reason && !noReplay && !responsesRetryExpired && !capacityRetryAccountId &&
++              (capacityRetry || (!longCapacity && now + delayMs < responsesRetryUntil))) {
++            if (capacityRetry) {
++              capacityRetryAccountId = liveAccountId;
++              responsesRetryUntil = now + delayMs + CAPACITY_REPLY_RESERVE_MS;
++            }
 +            responsesRetryFailure = err;
 +            const retry = {
-+              type: "retry", reason, attempt: ++responsesRetries, maxAttempts: 3, delayMs,
++              type: "retry", reason, attempt: ++responsesRetries, maxAttempts: capacityRetry ? 1 : 3, delayMs,
++              ...(capacityRetry ? { advisedCapacity: true } : {}),
 +              responseFailure: { source, ...(status === void 0 ? {} : { status }), ...(retryAfterMs === void 0 ? {} : { retryAfterMs }) }
 +            };
 +            diag("retry", retry);
@@ -198,7 +234,7 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.js b/node_modules/@kenk
          if (isUsageLimitError(err)) {
            diag("usage_limit_reached", {
              provider: options.provider,
-@@ -1492,8 +1579,12 @@
+@@ -1492,8 +1597,12 @@
          }
          if (idleTimer) clearTimeout(idleTimer);
          if (hardTimer) clearTimeout(hardTimer);
@@ -211,16 +247,16 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.js b/node_modules/@kenk
        overloadRetries = 0;
        stallRetries = 0;
        splitToolCallHintAdded = false;
-@@ -1505,7 +1596,7 @@
+@@ -1505,7 +1614,7 @@
          (p) => p.type === "text" || p.type === "tool_call" || p.type === "server_tool_call"
        );
        if (!hasActionableContent) {
 -        if (emptyResponseRetries < MAX_EMPTY_RESPONSE_RETRIES) {
-+        if (!(responsesAttempt && (responsesOutputStarted || ranTools)) && emptyResponseRetries < MAX_EMPTY_RESPONSE_RETRIES) {
++        if (!capacityRetryAccountId && !(responsesAttempt && (responsesOutputStarted || ranTools)) && emptyResponseRetries < MAX_EMPTY_RESPONSE_RETRIES) {
            emptyResponseRetries++;
            diag("retry", {
              reason: "empty_response",
-@@ -1706,6 +1797,7 @@
+@@ -1706,6 +1815,7 @@
          (toolCall) => toolMap.get(toolCall.name)?.executionMode === "sequential"
        );
        let executionResult;
@@ -258,22 +294,34 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.cjs b/node_modules/@ken
  async function* agentLoop(messages, options) {
    const maxTurns = options.maxTurns ?? DEFAULT_MAX_TURNS;
    let effectiveMaxTurns = maxTurns;
-@@ -749,6 +769,10 @@
+@@ -749,6 +769,11 @@
    let toolPairingRepaired = false;
    let thinkingBlocksStripped = false;
    let overloadRetries = 0;
 +  let responsesRetryFailure = null;
 +  let responsesRetryUntil = 0;
 +  let responsesRetries = 0;
++  let capacityRetryAccountId;
 +  let ranTools = false;
    let emptyResponseRetries = 0;
    let stallRetries = 0;
    let splitToolCallHintAdded = false;
-@@ -870,6 +894,19 @@
+@@ -788,6 +813,9 @@
+   });
+   const OVERLOAD_BASE_DELAY_MS = 2e3;
+   const OVERLOAD_MAX_DELAY_MS = 3e4;
++  // Reserve enough time for the retried inference to start before any outer turn timeout.
++  const CAPACITY_MAX_DELAY_MS = 6e4;
++  const CAPACITY_REPLY_RESERVE_MS = 45e3;
+   const STREAM_IDLE_TIMEOUT_MS = 9e4;
+   const STREAM_TOOL_INPUT_IDLE_TIMEOUT_MS = 3e5;
+   const STREAM_HARD_TIMEOUT_MS = 9e4;
+@@ -870,6 +898,20 @@
        repairToolPairingAdjacent(messages);
        let response;
        const streamController = new AbortController();
 +      let responsesAttempt = (0, import_gg_ai2.usesOpenAIResponses)(options.provider, options.accountId, options.baseUrl);
++      let liveAccountId = options.accountId;
 +      let responsesRetryExpired = false;
 +      let responsesOutputStarted = false;
 +      let responsesRetryTimer = responsesRetryFailure && setTimeout(() => {
@@ -289,7 +337,7 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.cjs b/node_modules/@ken
        let idleTimer = null;
        let hardTimer = null;
        let idleTimedOut = false;
-@@ -921,6 +958,7 @@
+@@ -921,6 +963,7 @@
          streamController.abort();
        }, hardTimeoutMs);
        try {
@@ -297,8 +345,11 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.cjs b/node_modules/@ken
          diag("stream_call", { nonStreaming: useNonStreamingFallback });
          providerCalls++;
          if (useNonStreamingFallback) nonStreamingCalls++;
-@@ -940,16 +978,25 @@
-         let liveAccountId = options.accountId;
+@@ -937,19 +980,29 @@
+         streamCallStart = Date.now();
+         providerAttemptStartedAt = streamCallStart;
+         let liveApiKey = options.apiKey;
+-        let liveAccountId = options.accountId;
          if (options.resolveCredentials) {
            try {
 -            const fresh = await options.resolveCredentials();
@@ -324,11 +375,21 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.cjs b/node_modules/@ken
 -        const hedgeAfterMs = baseFirstEventTimeoutMs === STREAM_FIRST_EVENT_TIMEOUT_MS && !useNonStreamingFallback ? firstEventHedgeDelayMs({
 +        responsesAttempt = (0, import_gg_ai2.usesOpenAIResponses)(options.provider, liveAccountId, options.baseUrl);
 +        if (responsesAttempt) streamController.signal.throwIfAborted();
++        if (responsesRetryFailure && capacityRetryAccountId && (liveAccountId !== capacityRetryAccountId ||
++            options.responsesCapacityTimeLeft() < CAPACITY_REPLY_RESERVE_MS)) throw responsesRetryFailure;
 +        const hedgeAfterMs = !responsesRetryFailure && baseFirstEventTimeoutMs === STREAM_FIRST_EVENT_TIMEOUT_MS && !useNonStreamingFallback ? firstEventHedgeDelayMs({
            priorUsage: latestProviderUsage,
            msSincePriorResponse: Date.now() - latestProviderUsageAt,
            newPromptTokens: Math.ceil(
-@@ -1091,11 +1138,17 @@
+@@ -1001,6 +1054,7 @@
+             baseUrl: options.baseUrl,
+             signal,
+             accountId: liveAccountId,
++            singleResponsesDispatch: Boolean(responsesRetryFailure && capacityRetryAccountId),
+             transportSessionId: options.transportSessionId,
+             cacheRetention: options.cacheRetention,
+             // A hedge duplicates an already-observed request; observe it once.
+@@ -1091,11 +1145,17 @@
                streamController.abort();
                break;
              }
@@ -346,7 +407,7 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.cjs b/node_modules/@ken
              yield {
                type: "server_tool_call",
                id: event.id,
-@@ -1103,6 +1156,7 @@
+@@ -1103,6 +1163,7 @@
                input: event.input
              };
            } else if (event.type === "server_toolresult") {
@@ -354,7 +415,7 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.cjs b/node_modules/@ken
              yield {
                type: "server_tool_result",
                toolUseId: event.toolUseId,
-@@ -1131,6 +1185,7 @@
+@@ -1131,6 +1192,7 @@
                });
                streamController.abort();
              }
@@ -362,7 +423,7 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.cjs b/node_modules/@ken
              yield {
                type: "toolcall_delta",
                chars: chunkChars
-@@ -1140,6 +1195,7 @@
+@@ -1140,6 +1202,7 @@
            resetIdleTimer();
          }
          if (streamRuleHit && streamRuleMonitor) {
@@ -370,7 +431,7 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.cjs b/node_modules/@ken
            const attempt = streamRuleMonitor.recordTrigger(streamRuleHit.rules);
            const ruleNames = streamRuleHit.rules.map((rule) => rule.name);
            const priorPrompt = latestProviderUsage ? latestProviderUsage.inputTokens + (latestProviderUsage.cacheRead ?? 0) + (latestProviderUsage.cacheWrite ?? 0) : 0;
-@@ -1195,10 +1251,16 @@
+@@ -1195,10 +1258,16 @@
          });
          response = await result.response;
          if (firstProviderEventAt === void 0) firstProviderEventAt = Date.now();
@@ -389,7 +450,7 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.cjs b/node_modules/@ken
            events: streamEventCount,
            totalMs: Date.now() - streamCallStart,
            idleTimedOut,
-@@ -1207,6 +1269,30 @@
+@@ -1207,6 +1276,41 @@
            provider: options.provider,
            model: options.model
          });
@@ -401,11 +462,22 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.cjs b/node_modules/@ken
 +          if (noReplay) responsesFailure.noReplay = true;
 +          const now = performance.now();
 +          responsesRetryUntil ||= now + OVERLOAD_MAX_DELAY_MS;
-+          const delayMs = Math.max(OVERLOAD_BASE_DELAY_MS * 2 ** responsesRetries, retryAfterMs ?? 0);
-+          if (reason && !noReplay && !responsesRetryExpired && now + delayMs < responsesRetryUntil) {
++          const advisedCapacityMs = err.responseCapacityRetryAfterMs;
++          const longCapacity = advisedCapacityMs >= OVERLOAD_MAX_DELAY_MS;
++          const capacityRetry = longCapacity && advisedCapacityMs <= CAPACITY_MAX_DELAY_MS &&
++            liveAccountId && responsesRetries === 0 && !err.responseCapacityReasoningRepaired &&
++            options.responsesCapacityTimeLeft?.() >= advisedCapacityMs + CAPACITY_REPLY_RESERVE_MS;
++          const delayMs = Math.max(OVERLOAD_BASE_DELAY_MS * 2 ** responsesRetries, advisedCapacityMs ?? retryAfterMs ?? 0);
++          if (reason && !noReplay && !responsesRetryExpired && !capacityRetryAccountId &&
++              (capacityRetry || (!longCapacity && now + delayMs < responsesRetryUntil))) {
++            if (capacityRetry) {
++              capacityRetryAccountId = liveAccountId;
++              responsesRetryUntil = now + delayMs + CAPACITY_REPLY_RESERVE_MS;
++            }
 +            responsesRetryFailure = err;
 +            const retry = {
-+              type: "retry", reason, attempt: ++responsesRetries, maxAttempts: 3, delayMs,
++              type: "retry", reason, attempt: ++responsesRetries, maxAttempts: capacityRetry ? 1 : 3, delayMs,
++              ...(capacityRetry ? { advisedCapacity: true } : {}),
 +              responseFailure: { source, ...(status === void 0 ? {} : { status }), ...(retryAfterMs === void 0 ? {} : { retryAfterMs }) }
 +            };
 +            diag("retry", retry);
@@ -420,7 +492,7 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.cjs b/node_modules/@ken
          if (isUsageLimitError(err)) {
            diag("usage_limit_reached", {
              provider: options.provider,
-@@ -1531,8 +1617,12 @@
+@@ -1531,8 +1635,12 @@
          }
          if (idleTimer) clearTimeout(idleTimer);
          if (hardTimer) clearTimeout(hardTimer);
@@ -433,16 +505,16 @@ diff --git a/node_modules/@kenkaiiii/gg-agent/dist/index.cjs b/node_modules/@ken
        overloadRetries = 0;
        stallRetries = 0;
        splitToolCallHintAdded = false;
-@@ -1544,7 +1634,7 @@
+@@ -1544,7 +1652,7 @@
          (p) => p.type === "text" || p.type === "tool_call" || p.type === "server_tool_call"
        );
        if (!hasActionableContent) {
 -        if (emptyResponseRetries < MAX_EMPTY_RESPONSE_RETRIES) {
-+        if (!(responsesAttempt && (responsesOutputStarted || ranTools)) && emptyResponseRetries < MAX_EMPTY_RESPONSE_RETRIES) {
++        if (!capacityRetryAccountId && !(responsesAttempt && (responsesOutputStarted || ranTools)) && emptyResponseRetries < MAX_EMPTY_RESPONSE_RETRIES) {
            emptyResponseRetries++;
            diag("retry", {
              reason: "empty_response",
-@@ -1745,6 +1835,7 @@
+@@ -1745,6 +1853,7 @@
          (toolCall) => toolMap.get(toolCall.name)?.executionMode === "sequential"
        );
        let executionResult;

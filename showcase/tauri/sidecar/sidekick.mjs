@@ -1525,6 +1525,7 @@ function makeAgent(cc, plan) {
     },
     // gg-agent retains the initial key if refresh fails. Seed a plan run only with its own credentials.
     ...(plan ? { apiKey: plan.accessToken, accountId: plan.accountId } : {}),
+    ...(provider === 'openai' && { responsesCapacityTimeLeft: () => STALL_MS }),
     baseUrl: credsBaseUrl,
   });
 }
@@ -4759,6 +4760,10 @@ async function relayTurn(turn, h) {
         ...(routine && provider === 'xai'
           ? { resolveCredentials: async () => { signal.throwIfAborted(); return { apiKey: credentials?.accessToken }; } }
           : { apiKey: credentials.accessToken, accountId: credentials.accountId, baseUrl: credentials.baseUrl }),
+        ...(!routine && provider === 'openai' && h.deadline != null && {
+          // Leave time for the relay to settle and for the Web poll to read the final events.
+          responsesCapacityTimeLeft: () => h.deadline - Date.now() - 20_000,
+        }),
       })
       : new ClaudeCodeAgent({
         model: runModel, system: system(), tools: onlyFiles ? [] : list, maxTurns: 24, thinking,

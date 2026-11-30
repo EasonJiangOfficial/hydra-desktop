@@ -108,6 +108,7 @@ const RETRY = [500, 1000, 2000, 4000, 8000, 16_000];
 export const SLOTS = ['live', 'routine'];
 export const TEXT_MAX = LIMITS.textDelta;
 export const BAD_EVENT = { type: 'error', code: 'mac_bad_event', message: 'Hydra hit a problem on your Mac.' };
+const SAFE_ATTACHMENT_CAPACITY = Symbol('mapped attachment capacity error');
 export const MAC_FAILED = { type: 'error', code: 'mac_failed', message: 'Hydra could not finish this on your Mac.' };
 export const FAILED_MS = 10 * 60_000;
 /** How many times one turn takes more words at its end (the done hold) before it stops and says so. */
@@ -379,10 +380,14 @@ export async function relaySession({ agent, text, h, modelRetries, contextRoute,
       let failure = retryEnd ?? e;
       if (!retryEnd && response.source) {
         const { code, text } = explain('reply', e, { who: modelRetries?.provider ?? 'OpenAI' });
-        failure = Object.assign(new Error(text), { code });
+        const safeCapacity = code === 'E27' && response.code === 'server_is_overloaded' && Number.isFinite(e.responseCapacityRetryAfterMs);
+        failure = Object.assign(new Error(text), { code, ...(safeCapacity && { [SAFE_ATTACHMENT_CAPACITY]: true }) });
       }
       if (signal?.aborted || ((!carried || answered()) && !left().length)) throw failure;
-      throw Object.assign(new Error(`${String(failure?.message ?? failure).slice(0, 400)} What you added while I worked was not answered. Say it again.`), failure?.code ? { code: failure.code } : {});
+      throw Object.assign(new Error(`${String(failure?.message ?? failure).slice(0, 400)} What you added while I worked was not answered. Say it again.`), {
+        ...(failure?.code && { code: failure.code }),
+        ...(failure?.[SAFE_ATTACHMENT_CAPACITY] && { [SAFE_ATTACHMENT_CAPACITY]: true }),
+      });
     } finally {
       if (runCtrl) agent.setSignal(signal);
       closeModelTool();
@@ -713,7 +718,7 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
     } catch (e) {
       if (!closed) {
         const files = !!turn.input?.attachmentIds?.length;
-        const safe = ['attachment_unavailable', 'attachment_model_unsupported', 'mac_signed_out', 'mac_model_route_invalid', 'mac_model_unavailable', 'mac_chatgpt_limit', 'mac_chatgpt_auth_unavailable', 'vps_qwen_unsupported'].includes(e?.code);
+        const safe = e?.[SAFE_ATTACHMENT_CAPACITY] || ['attachment_unavailable', 'attachment_model_unsupported', 'mac_signed_out', 'mac_model_route_invalid', 'mac_model_unavailable', 'mac_chatgpt_limit', 'mac_chatgpt_auth_unavailable', 'vps_qwen_unsupported'].includes(e?.code);
         if (files && !safe) emit({ type: 'error', code: 'attachment_model_failed', message: turnCtrl.signal.aborted ? 'Stopped.' : "Hydra couldn't finish this file message." });
         else emit({ type: 'error', message: String(e?.message ?? e).slice(0, 500) || 'The Mac could not finish.', ...(e?.code ? { code: String(e.code) } : {}) });
       }

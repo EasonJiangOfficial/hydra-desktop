@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { agentEvents } from '../agentstream.mjs';
 import { explain, openAIResponseSummary, responseFailureFields } from '../errors.mjs';
 import { limitFrom } from '../limits.mjs';
+import { retryGate } from '../voiceturn.mjs';
 
 const model = 'gpt-6.2-sol';
 const thinking = 'high';
@@ -55,9 +56,9 @@ async function withResponses(responses, check) {
   }
 }
 
-function run(baseUrl, { tools = [], cancelOnRetry = true, priorMessages, resolveCredentials, onVisible, onRetry, signal } = {}) {
+function run(baseUrl, { tools = [], cancelOnRetry = true, priorMessages, resolveCredentials, onVisible, onRetry, signal, responsesCapacityTimeLeft = () => 120_000 } = {}) {
   const stop = new AbortController();
-  const agent = new Agent({ model, provider: 'openai', thinking, apiKey: planToken, accountId: 'synthetic-plan', baseUrl,
+  const agent = new Agent({ model, provider: 'openai', thinking, responsesCapacityTimeLeft, apiKey: planToken, accountId: 'synthetic-plan', baseUrl,
     signal: signal ? AbortSignal.any([stop.signal, signal]) : stop.signal, tools, priorMessages, resolveCredentials });
   const attempts = [], visible = [];
   const done = (async () => {
@@ -287,6 +288,159 @@ for (const type of ['error', 'response.failed']) {
     assert.equal(requests.length, 1);
   }));
 }
+
+for (const type of ['error', 'response.failed']) {
+  const overload = (advice) => sse([upstreamError(type, {
+    code: 'server_is_overloaded', headers: { 'Retry-After': advice },
+  })]);
+
+  for (const advice of [30, 60]) {
+    test(`ChatGPT plan ${type} retries advised ${advice}s capacity once with time for a reply`, (t) => {
+      const timers = [];
+      const arm = globalThis.setTimeout;
+      t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+        timers.push(ms);
+        return arm(fn, ms === advice * 1000 ? 0 : ms, ...args);
+      });
+      return withResponses([overload(advice), succeeded], async ({ baseUrl, requests }) => {
+        const gate = retryGate();
+        const { attempts, done, visible } = run(baseUrl, { cancelOnRetry: false });
+        const outcome = await done.then(() => 'done', (error) => error.openAIResponsesFailure?.code);
+        assert.equal(outcome, 'done');
+        assert.equal(requests.length, 2);
+        assert.deepEqual(visible, ['Synthetic reply.']);
+        assert.equal(attempts.length, 1);
+        assert.equal(attempts[0].delayMs, advice * 1000);
+        assert.equal(gate.on(attempts[0]), 'announce');
+        assert.deepEqual(attempts[0].responseFailure, { source: 'stream', status: 200, retryAfterMs: 30_000 });
+        assert.ok(timers.includes(advice * 1000));
+        assert.ok(timers.some((ms) => ms > advice * 1000 + 40_000 && ms <= advice * 1000 + 45_000));
+      });
+    });
+  }
+
+  test(`ChatGPT plan ${type} leaves advice above 60s terminal and keeps the true minimum`, () =>
+    withResponses([overload(60.001), succeeded], async ({ baseUrl, requests }) => {
+      const { attempts, done } = run(baseUrl);
+      await assert.rejects(done, (failure) => {
+        assert.equal(failure.responseCapacityRetryAfterMs, 60_001);
+        const display = explain('reply', failure, { who: 'OpenAI' });
+        assert.equal(display.code, 'E27');
+        assert.equal(display.text, 'OpenAI is busy. Try again in 61 seconds.');
+        assert.deepEqual(responseFailureFields(failure.openAIResponsesFailure), {
+          source: 'stream', status: 200, retryAfterMs: 30_000, code: 'server_is_overloaded',
+        });
+        return true;
+      });
+      assert.deepEqual(attempts, []);
+      assert.equal(requests.length, 1);
+    }));
+
+  test(`ChatGPT plan ${type} refuses a retry without time for the reply`, () =>
+    withResponses([overload('30'), succeeded], async ({ baseUrl, requests }) => {
+      const { attempts, done } = run(baseUrl, { responsesCapacityTimeLeft: () => 74_999 });
+      await assert.rejects(done, { responseCapacityRetryAfterMs: 30_000 });
+      assert.deepEqual(attempts, []);
+      assert.equal(requests.length, 1);
+    }));
+
+  test(`ChatGPT plan ${type} never retries advised capacity after text`, () =>
+    withResponses([sse([...textStart('Synthetic partial reply.'), upstreamError(type, {
+      code: 'server_is_overloaded', headers: { 'retry-after': '30' },
+    })]), succeeded], async ({ baseUrl, requests }) => {
+      const { attempts, done, visible } = run(baseUrl);
+      await assert.rejects(done, (error) => error.openAIResponsesFailure.noReplay === true);
+      assert.deepEqual(attempts, []);
+      assert.deepEqual(visible, ['Synthetic partial reply.']);
+      assert.equal(requests.length, 1);
+    }));
+
+  test(`ChatGPT plan ${type} Stop cancels a 30s capacity wait before re-dispatch`, () =>
+    withResponses([overload('30'), succeeded], async ({ baseUrl, requests }) => {
+      const { attempts, done } = run(baseUrl);
+      await done;
+      assert.equal(attempts[0].delayMs, 30_000);
+      assert.equal(requests.length, 1);
+    }));
+}
+
+test('ChatGPT plan long capacity retry never crosses accounts or sends a third request', async (t) => {
+  const arm = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => arm(fn, ms === 30_000 ? 0 : ms, ...args));
+  const capacity = sse([upstreamError('response.failed', {
+    code: 'server_is_overloaded', headers: { 'Retry-After': '30' },
+  })]);
+  await withResponses([capacity, succeeded], async ({ baseUrl, requests }) => {
+    let resolutions = 0;
+    const { attempts, done } = run(baseUrl, {
+      cancelOnRetry: false,
+      resolveCredentials: () => ({ apiKey: planToken, accountId: ++resolutions === 1 ? 'synthetic-plan' : 'another-plan' }),
+    });
+    await assert.rejects(done, { responseCapacityRetryAfterMs: 30_000 });
+    assert.equal(resolutions, 2);
+    assert.equal(attempts.length, 1);
+    assert.equal(requests.length, 1);
+  });
+  await withResponses([capacity, capacity, succeeded], async ({ baseUrl, requests }) => {
+    const { attempts, done } = run(baseUrl, { cancelOnRetry: false });
+    await assert.rejects(done, { responseCapacityRetryAfterMs: 30_000 });
+    assert.equal(attempts.length, 1);
+    assert.equal(requests.length, 2);
+  });
+});
+
+test('long ChatGPT capacity recovery and encrypted history repair cannot each resend', async (t) => {
+  const arm = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => arm(fn, ms === 30_000 ? 0 : ms, ...args));
+  const capacity = sse([upstreamError('response.failed', {
+    code: 'server_is_overloaded', headers: { 'Retry-After': '30' },
+  })]);
+  const history = jsonFailure(400, 'Synthetic private ciphertext metadata', 'invalid_encrypted_content');
+  const priorMessages = [{ role: 'user', content: 'Synthetic previous request.' }, {
+    role: 'assistant', content: [{ type: 'raw', data: { id: 'rs_fixture', type: 'reasoning', encrypted_content: 'synthetic-history', summary: [] } }],
+  }];
+  await withResponses([capacity, history, succeeded], async ({ baseUrl, requests, encrypted }) => {
+    const { attempts, done } = run(baseUrl, { cancelOnRetry: false, priorMessages });
+    const outcome = await done.then(() => 'unexpected success', (error) => {
+      const display = explain('reply', error, { who: 'OpenAI' });
+      assert.doesNotMatch(display.raw, /Synthetic private|synthetic-history/);
+      return error.statusCode;
+    });
+    assert.equal(outcome, 400);
+    assert.deepEqual(encrypted, [true, true]);
+    assert.equal(attempts.length, 1);
+    assert.equal(requests.length, 2);
+  });
+  await withResponses([history, capacity, succeeded], async ({ baseUrl, requests, encrypted }) => {
+    const { attempts, done } = run(baseUrl, { cancelOnRetry: false, priorMessages });
+    await assert.rejects(done, { responseCapacityRetryAfterMs: 30_000 });
+    assert.deepEqual(encrypted, [true, false]);
+    assert.deepEqual(attempts, []);
+    assert.equal(requests.length, 2);
+  });
+});
+
+test('a long capacity resend cannot trigger an empty-response resend', async (t) => {
+  const arm = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => arm(fn, ms === 30_000 ? 0 : ms, ...args));
+  const capacity = sse([upstreamError('response.failed', {
+    code: 'server_is_overloaded', headers: { 'Retry-After': '30' },
+  })]);
+  const empty = sse([completed([])]);
+  await withResponses([capacity, empty, succeeded], async ({ baseUrl, requests }) => {
+    const { done, attempts, visible } = run(baseUrl, { cancelOnRetry: false });
+    await done;
+    assert.equal(requests.length, 2);
+    assert.equal(attempts.length, 1);
+    assert.deepEqual(visible, []);
+  });
+  await withResponses([empty, succeeded], async ({ baseUrl, requests }) => {
+    const { done, visible } = run(baseUrl, { cancelOnRetry: false });
+    await done;
+    assert.equal(requests.length, 2);
+    assert.deepEqual(visible, ['Synthetic reply.']);
+  });
+});
 
 test('ChatGPT plan slow_down is a rate limit and Stop prevents re-dispatch', () => withResponses([sse([
   upstreamError('response.failed', { code: 'slow_down', headers: { 'Retry-After': '7' }, message: 'Synthetic private rate limit detail' }),
