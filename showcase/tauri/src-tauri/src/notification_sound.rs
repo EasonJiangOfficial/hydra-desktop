@@ -203,12 +203,12 @@ pub(crate) fn play_background(app: &AppHandle, volume: u64) {
     });
 }
 
-pub(crate) fn play_bundled_one_shot(wav: &Path, volume: f64) {
+pub(crate) fn play_bundled_one_shot(wav: &Path, volume: f64) -> bool {
     let deadline = Deadline {
         monotonic: Instant::now() + PLAYBACK_WAIT,
         wall: SystemTime::now() + PLAYBACK_WAIT,
     };
-    spawn_player(wav, volume, deadline);
+    spawn_player(wav, volume, deadline)
 }
 
 fn finish(app: &AppHandle, id: u32, status: &str) {

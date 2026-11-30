@@ -573,6 +573,7 @@ const notificationPull = MAC ? createNotificationPull({
   api: hydraHttp, pairing: notePairing, awake: () => !power.asleep,
   voiceBusy: nativeNotificationVoiceBusy,
   completionCovered: appSounds.covered,
+  completionPending: appSounds.pending,
   rememberCompletionCue: appSounds.remember,
   sound: () => !!config.sound && volumeNow() > 0,
   canSpeak: () => !power.asleep && !voiceMuted && VOICE_ON(),
@@ -5200,6 +5201,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     const cue = appSounds.request(m, { sound: config.sound, volume: volumeNow(), voiceBusy: nativeNotificationVoiceBusy() });
     if (cue) send(cue);
   }
+  else if (m.type === 'app_sound_result' && MAC) appSounds.result(m);
   else if (m.type === 'bridge_req') onBridge(m).catch((e) => console.error('bridge', e.message));
   else if (m.type === 'voice_barge_available') { bargeUnavailable = false; panel(); }
   else if (m.type === 'voice_barge_unavailable') { bargeUnavailable = true; logLine('barge', { unavailable: true }); panel(); }

@@ -76,13 +76,14 @@ const rs = readFileSync(at('../../src-tauri/src/main.rs'), 'utf8');
 const arm = rs.slice(rs.search(/Some\("cue"\) if msg\.get\("name"\)\.and_then\(Value::as_str\) == Some\("startup"\) => \{/), rs.indexOf('Some("cue") => to_voice'));
 assert.ok(arm.length > 0, 'the startup cue has its own arm, before any other cue');
 assert.match(arm, /startup::drop_reason\(done, since\)/, 'through the launch latch');
-assert.match(arm, /"\/usr\/bin\/afplay"/, 'the app plays the bundled file');
+assert.match(arm, /app_sounds::startup\(app, v, since\)/, 'the app queues the sound alongside manual confirmations');
 assert.ok(!/to_voice|via_helper/.test(arm), 'never handed to the voice helper, so it never waits for it');
-// The app's log line says what afplay did, after it ran (played, or why not); a missing resource dir is logged too.
-assert.ok(!/played by the app/.test(arm), 'no "played" line before afplay has run');
-assert.match(arm, /thread::spawn\(move \|\| eprintln!\("\{\}", startup::afplay_line\(ms, c\.wait\(\)\.map\(\|s\| s\.code\(\)\)\.map_err\(\|e\| e\.to_string\(\)\)\)\)\)/);
-assert.match(arm, /Err\(e\) => eprintln!\("startup cue: not played \(no resource dir: \{e\}\)"\)/);
-assert.match(arm, /join\("sounds"\)\.join\("startup\.wav"\)/);
+const appSounds = readFileSync(at('../../src-tauri/src/app_sounds.rs'), 'utf8');
+const player = readFileSync(at('../../src-tauri/src/notification_sound.rs'), 'utf8');
+assert.match(appSounds, /join\("sounds"\)\.join\("startup\.wav"\)/);
+assert.match(appSounds, /play_bundled_one_shot/);
+assert.match(appSounds, /startup::afplay_line\(ms, result\)/, 'logs the result after the player');
+assert.match(player, /"\/usr\/bin\/afplay"/, 'the app plays the bundled file');
 assert.ok(!/ROAMIES_SPAWN_AFTER_MS/.test(readFileSync(at('../../src-tauri/src/sidecar.rs'), 'utf8')), 'no fallback clock');
 assert.match(rs, /static STARTUP_CUE_DONE: AtomicBool/);
 // Open at Login and the setup guide's relaunch are startups: every launch gets the one tone, nothing makes one quiet.

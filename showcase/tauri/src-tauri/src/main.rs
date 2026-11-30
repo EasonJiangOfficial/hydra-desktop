@@ -2183,6 +2183,7 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         // the launch logo. Accepted: the helper does not know about this tone, so a take opened by a clap or the wake
         // phrase in its 1.2 s plays over it (the Mac's sound is never muted; voice processing ducks it the least it
         // can); the helper is rarely up that early.
+        #[cfg(target_os = "macos")]
         Some("cue") if msg.get("name").and_then(Value::as_str) == Some("startup") => {
             let since = LAUNCHED.get().map(Instant::elapsed).unwrap_or(Duration::MAX);
             let done = STARTUP_CUE_DONE.swap(true, Ordering::SeqCst);
@@ -2190,17 +2191,7 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
                 eprintln!("startup cue: dropped ({why})");
             } else {
                 let v = msg.get("v").and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 1.0);
-                match app.path().resource_dir() {
-                    Err(e) => eprintln!("startup cue: not played (no resource dir: {e})"),
-                    Ok(dir) => {
-                        let ms = since.as_millis();
-                        let wav = dir.join("sounds").join("startup.wav");
-                        match Command::new("/usr/bin/afplay").arg("-v").arg(v.to_string()).arg(wav).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-                            Ok(mut c) => drop(thread::spawn(move || eprintln!("{}", startup::afplay_line(ms, c.wait().map(|s| s.code()).map_err(|e| e.to_string()))))),
-                            Err(e) => eprintln!("startup cue: not played (afplay: {e})"),
-                        }
-                    }
-                }
+                app_sounds::startup(app, v, since);
             }
         }
         Some("cue") => to_voice(app, &json!({ "cmd": "cue", "name": msg.get("name").and_then(Value::as_str).unwrap_or("") })),

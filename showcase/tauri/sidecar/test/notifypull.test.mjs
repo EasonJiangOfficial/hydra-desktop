@@ -380,11 +380,14 @@ test('unknown WebKit storage is conservative only with an actual unresolved lega
 
 test('a manual completion covers only the matching delivery cue and preserves its banner', async () => {
   const appSounds = createAppSounds(() => EPOCH);
-  const h = harness({}, { completionCovered: appSounds.covered, rememberCompletionCue: appSounds.remember });
+  const h = harness({}, {
+    completionCovered: appSounds.covered, completionPending: appSounds.pending, rememberCompletionCue: appSounds.remember,
+  });
   const entity = uuid(100);
   const direct = { kind: 'workout', entity, deadline: EPOCH + 1000 };
   const prefs = { sound: true, volume: 37, voiceBusy: false };
-  assert.ok(appSounds.request(direct, prefs));
+  const request = appSounds.request(direct, prefs);
+  assert.ok(request);
   const duplicate = row(1, { kind: 'fitness_strength', href: '/fitness/progress?workout=' + entity });
   const separate = row(2, { kind: 'goal', href: '/planning?goal=' + uuid(101) });
   h.replies.push(response([duplicate]), response([separate]));
@@ -392,8 +395,28 @@ test('a manual completion covers only the matching delivery cue and preserves it
   await settled();
   assert.equal(h.banners[0][0].id, duplicate.id);
   assert.deepEqual(h.cues, []);
+  appSounds.result({ id: request.id, played: true });
+  await h.advance(100);
+  assert.deepEqual(h.cues, []);
   await h.pull.testSent();
-  assert.deepEqual(h.cues, [0]);
+  assert.deepEqual(h.cues, [100]);
   assert.ok(appSounds.covered(notificationCompletionKey(separate)));
   assert.equal(appSounds.request({ ...direct, kind: 'goal', entity: uuid(101) }, prefs), null);
+});
+
+test('a failed native completion releases its matching inbox cue without a new pull', async () => {
+  const appSounds = createAppSounds(() => EPOCH);
+  const h = harness({}, {
+    completionCovered: appSounds.covered, completionPending: appSounds.pending, rememberCompletionCue: appSounds.remember,
+  });
+  const entity = uuid(100);
+  const request = appSounds.request({ kind: 'goal', entity, deadline: EPOCH + 1000 }, { sound: true, volume: 37 });
+  h.replies.push(response([row(1, { kind: 'goal', href: '/planning?goal=' + entity })]));
+  h.pull.start();
+  await settled();
+  assert.deepEqual(h.cues, []);
+  appSounds.result({ id: request.id, played: false });
+  await h.advance(100);
+  assert.deepEqual(h.cues, [100]);
+  assert.equal(h.pulls.length, 1);
 });

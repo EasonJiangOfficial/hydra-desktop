@@ -103,7 +103,7 @@ function bannersFor(rows) {
 
 export function createNotificationPull({
   api, pairing, awake, voiceBusy, sound, canSpeak, banner, cue, speak,
-  completionCovered = () => false, rememberCompletionCue = () => {},
+  completionCovered = () => false, completionPending = () => false, rememberCompletionCue = () => {},
   previewed = () => false, knownTest = () => false, unidentifiedPreview = () => false,
   testReceipts = async () => ({ known: true, covered: [] }), authLost = () => {}, log = () => {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout,
 }) {
@@ -139,17 +139,24 @@ export function createNotificationPull({
       audioTimer = setTimer(flushAudio, 100);
       return;
     }
-    if (pendingCue.size) {
-      for (const { completion } of pendingCue.values()) rememberCompletionCue(completion);
-      pendingCue.clear();
+    let ring = false;
+    for (const [id, { completion }] of pendingCue) {
+      if (completionPending(completion)) continue;
+      pendingCue.delete(id);
+      rememberCompletionCue(completion);
+      ring = true;
+    }
+    if (ring) {
       lastCueAt = at;
       cue();
       nextSpeechAt = at + CUE_LENGTH_MS;
     }
     if (speech.length && at < nextSpeechAt) {
-      audioTimer = setTimer(flushAudio, nextSpeechAt - at);
+      const delay = nextSpeechAt - at;
+      audioTimer = setTimer(flushAudio, pendingCue.size ? Math.min(100, delay) : delay);
       return;
     }
+    if (pendingCue.size) audioTimer = setTimer(flushAudio, 100);
     if (speech.length) {
       const lines = speech.map(({ line }) => line);
       speech = [];
