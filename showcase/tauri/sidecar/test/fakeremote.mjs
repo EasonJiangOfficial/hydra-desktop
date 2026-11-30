@@ -80,7 +80,13 @@ export function fakeHelper({ auto = true, displays = [{ id: 1, name: 'Built-in',
     onEvent: (f) => { ev = f; }, onScr: (f) => { scr = f; }, onExit: (f) => { exit = f; },
     kill() { h.killed = true; h.alive = false; },
     emit: (e) => { if (e?.ev === 'focus') { const { ev: _, ...f } = e; h.focus = f; } if (e?.ev === 'geom') gen = e.gen; ev(e); },
-    frame(flags = 3, generation = gen) { frame += 1; scr(scrMsg({ frame, flags, gen: generation })); return frame; },
+    frame(flags = 3, generation = gen, chunks = [100], rect = {}) {
+      frame += 1;
+      for (const [i, bytes] of chunks.entries()) {
+        scr(scrMsg({ frame, flags: i === chunks.length - 1 ? flags : flags & ~3, gen: generation, bytes, ...rect }));
+      }
+      return frame;
+    },
     count: (cmd) => h.cmds.filter((c) => c.cmd === cmd).length,
     last: (cmd) => h.cmds.filter((c) => c.cmd === cmd).at(-1),
   };

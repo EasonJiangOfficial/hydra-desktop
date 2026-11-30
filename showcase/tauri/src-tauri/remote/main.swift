@@ -427,7 +427,7 @@ final class Remote {
         lastSent = now; dirty = []; wholeDirty = false
         if act != .black { needKey = false }
         frameId &+= 1
-        let kk = k, id = frameId, gen = geomGen, sh = shieldPixels(shields, k: kk), scale = p.scale
+        let kk = k, id = frameId, gen = geomGen, sh = shieldPixels(shields, k: kk), scale = Pace.outputScale(p.scale, for: act)
         let capture = captureRevision, appliedShields = shieldStamp
         let displayed = frameDisplayedAt
         encoding = true
@@ -763,6 +763,12 @@ enum SelfTest {
         check(pace(11.01, lastSent: 10, wg: 2, sg: 1, wAt: 10, dirty: true) == .black, "black after 1 s with no shields")
         check(pace(11, lastSent: 10, key: true) == .key, "a key frame when asked")
         check(pace(11, lastSent: 10.9, lastChange: 10.5) == .refine, "refine after 400 ms still")
+        let detail = image(48, 24, rgb: (0.2, 0.3, 0.4))
+        let detailRect = CGRect(x: 0, y: 0, width: 48, height: 24)
+        for (act, width) in [(Pace.Act.patches, 24), (.refine, 48)] {
+            let jpeg = Patches.jpeg(detail, rect: detailRect, quality: Pace.refineQ, scale: Pace.outputScale(0.5, for: act))
+            check(jpeg.flatMap(pixels)?.0 == width, "only the settled refinement restores full JPEG width")
+        }
         if case .wait = pace(11, lastSent: 10.9, lastChange: 10.8) {} else { check(false, "no refine before 400 ms") }
         check(pace(11, lastSent: 10.9, lastChange: 10, refined: true) == .wait(-1), "one refine only")
         check(pace(11, lastSent: 10.9, lastChange: 10, q: 0.85) == .wait(-1), "no refine of a fine frame")

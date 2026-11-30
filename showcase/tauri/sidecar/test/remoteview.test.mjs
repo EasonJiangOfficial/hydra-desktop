@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { createRemoteView, frameReader } from '../remoteview.mjs';
 import { createViewGate } from '../viewgate.mjs';
-import { macMessageSchema, macPostSchema } from '../remoteschema.mjs';
+import { CHUNK_MAX, macMessageSchema, macPostSchema } from '../remoteschema.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { fakeApi, fakeClock, fakeHelper, fakePeer, flush, SESSION } from './fakeremote.mjs';
@@ -105,6 +105,97 @@ const contract = (peer) => { for (const m of peer.sent) assert.ok(macMessageSche
   const all = Buffer.concat([f(1, Buffer.from('{"ev":"ready"}')), f(2, Buffer.alloc(70_000)), f(1, Buffer.from('{"ev":"done","n":3}'))]);
   for (let i = 0; i < all.length; i += 997) read(all.subarray(i, i + 997));
   assert.deepEqual(got, [[1, { ev: 'ready' }], [2, 70_000], [1, { ev: 'done', n: 3 }]]);
+}
+
+async function qualityRig() {
+  const r = rig({ auto: false });
+  await r.live();
+  const times = [];
+  const send = ({ chunks, rect, flags = 3 }) => {
+    r.helper.frame(flags, 0, chunks, rect);
+    times.push(r.clock.now());
+  };
+  const ack = async (ms) => {
+    const sent = times.shift();
+    await r.ackNext(Math.max(0, ms - (r.clock.now() - sent)));
+  };
+  const stream = async (count, sample, ms) => {
+    for (let i = 0; i < count; i += 1) {
+      while (times.length < 2) send(sample);
+      await ack(ms);
+    }
+  };
+  return { r, next: () => [r.helper.last('next').q, r.helper.last('next').scale], send, ack, stream, stop: async () => { r.view.stop(); await flush(); } };
+}
+const full = { chunks: [CHUNK_MAX, 32_000], rect: { w: 1000, h: 800 } };
+const middle = { chunks: [44_000], rect: { w: 600, h: 500 } };
+const reduced = { chunks: [40_000], rect: full.rect };
+const ordinary = { chunks: [1_000], rect: { w: 40, h: 32 } };
+
+{
+  const q = await qualityRig();
+  await q.stream(40, { chunks: [24_000], rect: { w: 450, h: 280 } }, 90);
+  assert.deepEqual(q.next(), [0.6, 1], 'a light source region keeps full resolution through moderate ACK delays');
+  await q.stop();
+}
+
+{
+  const q = await qualityRig();
+  await q.stream(40, middle, 130);
+  assert.deepEqual(q.next(), [0.4, 0.75], 'saturated medium frames can downshift below one transport chunk');
+  await q.stop();
+}
+
+{
+  const q = await qualityRig();
+  const region = { w: 440, h: 340 };
+  await q.stream(40, { chunks: [44_000], rect: region }, 130);
+  assert.deepEqual(q.next(), [0.4, 0.75], 'a single region can itself be the congested workload');
+  await q.stream(170, { chunks: [16_000], rect: region }, 55);
+  assert.deepEqual(q.next(), [0.4, 0.75], 'the same source region does not lighten when its JPEG shrinks');
+  await q.stream(170, ordinary, 55);
+  assert.deepEqual(q.next(), [0.6, 1], 'a smaller source region releases the pressure hold');
+  await q.stop();
+}
+
+{
+  const q = await qualityRig();
+  for (let i = 0; i < 4; i += 1) {
+    await q.r.clock.advance(950);
+    q.send({ ...full, flags: i === 0 ? 7 : 15 });
+    await q.ack(180);
+  }
+  assert.deepEqual(q.next(), [0.6, 1], 'a key and isolated still refinements never fill both credits');
+  await q.stop();
+}
+
+{
+  const q = await qualityRig();
+  await q.stream(2, full, 180);
+  assert.deepEqual(q.next(), [0.4, 0.75], 'the first motion downshift preserves the middle preset');
+  await q.stream(1, full, 180);
+  assert.deepEqual(q.next(), [0.4, 0.75], 'one late ACK cannot skip the middle preset');
+  await q.stream(1, full, 180);
+  assert.deepEqual(q.next(), [0.3, 0.5], 'continued saturation justifies the last preset');
+  await q.stream(200, ordinary, 55);
+  assert.deepEqual(q.next(), [0.6, 1], 'genuinely light damage restores full detail even with 55 ms ACKs');
+  await q.stop();
+}
+
+{
+  const q = await qualityRig();
+  await q.stream(10, full, 105);
+  assert.deepEqual(q.next(), [0.4, 0.75], 'sustained motion can fill both frame credits');
+  await q.stream(130, reduced, 38);
+  assert.deepEqual(q.next(), [0.6, 1], 'a stable improvement permits an upgrade probe');
+  await q.stream(10, full, 105);
+  assert.deepEqual(q.next(), [0.4, 0.75], 'probe steps down when full scale again blocks the window');
+  const helpersBefore = q.r.helper.count('next');
+  await q.stream(450, reduced, 38);
+  assert.equal(q.r.helper.cmds.filter((cmd) => cmd.cmd === 'next').slice(helpersBefore).filter((cmd) => cmd.scale === 1).length, 0, 'failed probes cannot oscillate every two seconds');
+  await q.stream(200, ordinary, 55);
+  assert.deepEqual(q.next(), [0.6, 1], 'genuinely lighter damage can bypass the failed heavy-workload probe cooldown');
+  await q.stop();
 }
 
 // ---- T-D2-7 no poll unless Phone View is on and both permissions hold ----

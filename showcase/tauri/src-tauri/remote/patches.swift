@@ -106,6 +106,10 @@ enum Pace {
         fps == Int(maximumFPS) ? 1.0 / Double(maximumFPS) : gap
     }
     enum Act: Equatable { case wait(Double), black, key, patches, refine }
+    static func outputScale(_ requested: Double, for act: Act) -> Double {
+        // Give stopped text its original resolution in the one existing refinement pass.
+        act == .refine ? 1 : requested
+    }
     /// windowsGen > shieldsGen: the window list changed and the sidecar has not said what to hide yet, so no pixels
     /// go; after 1 s the whole frame goes black. Otherwise a key frame when asked, the changed patches, or one refine
     /// pass at 0.85 when the screen has been still 400 ms.

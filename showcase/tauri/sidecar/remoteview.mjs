@@ -14,6 +14,10 @@ const STEPS = [[0.6, 1], [0.4, 0.75], [0.3, 0.5]]; // [quality, scale]
 const WINDOW = 2, SEND_MAX = 256 * 1024, MAX_LONG = 1920;
 const NORMAL_FPS = 30, FAST_FPS = 60, FAST_CREDITS = 4;
 const FAST_ACK_MS = 58, DOWN_ACK_MS = 78, SLOW_ACK_MS = 105, FAST_STABLE_MS = 130, MOTION_GAP_MS = 110;
+// Two credits at 30 fps and four at 60 fps cover about 67 ms. Sustained pressure can step down quality before the legacy
+// slow-link thresholds. Small source regions have more headroom, and a failed upgrade gets time to settle.
+const MOTION_ACK_MS = 70, LIGHT_ACK_MS = 120, STALLED_MOTION_ACK_MS = 155, FAST_MOTION_ACK_MS = 47;
+const QUALITY_STABLE_MS = 2_000, QUALITY_PROBE_BACKOFF_MS = 30_000;
 const BEAT_MS = BEAT_S * 1_000, LEASE_MS = SWEEP_S * 1_000, LINGER_MS = 500, HIDDEN_MS = 60_000, LOST_MS = 15_000;
 // A frame the phone never acknowledged (it dropped it: its hello or geom came after the frame on another stream).
 const FRAME_LOST_MS = 2_000;
@@ -213,6 +217,7 @@ export function createRemoteView({
       display: null, displays: [], frame: { w: 0, h: 0 }, gen: 0, displayRevision: 0, switchingDisplay: null, locked: false,
       step: 0, asked: 0, inflight: new Map(), lost: new Map(), ewma: null, lowSince: null, paused: false, resuming: null, holdTimer: null,
       maxCredits: WINDOW, creditLimit: WINDOW, motionFps: NORMAL_FPS, motionSince: null, motionAt: null, frameBytes: 0, screenKey: false,
+      frameArea: 0, pressureAcks: 0, pressureAt: null, motionQuality: false, motionArea: 0, probingUntil: 0, probeAfter: 0,
       winGen: 0, winList: [], ids: [], shieldsCur: [], exclude: [], frontSecret: false, secretSeen: false, focusSent: null, dragFrom: null, dragged: false, linger: [], lingerTimer: null, shieldsDisplay: [], focus: {}, tail: '', moved: false, tails: new Map(),
       sent: new Map(), busySent: null, beatOk: false, beating: false, warned: false,
       asks: new Map(), hits: new Map(), hitSeq: 0, queue: Promise.resolve(), lastPoint: null, control: false, taking: false,
@@ -394,10 +399,13 @@ export function createRemoteView({
     me.stats.bytes += b.length;
     me.frameBytes += b.length;
     const flags = b.readUInt16BE(2);
-    if ((flags & (SCR_FLAGS.lastChunk | SCR_FLAGS.lastPatch)) === (SCR_FLAGS.lastChunk | SCR_FLAGS.lastPatch)) {
+    if (!(flags & SCR_FLAGS.lastChunk)) return;
+    // The header describes the unscaled source rectangle, even at the smallest JPEG preset.
+    me.frameArea += b.readUInt16BE(12) * b.readUInt16BE(14);
+    if (flags & SCR_FLAGS.lastPatch) {
       me.asked = Math.max(0, me.asked - 1);
-      me.inflight.set(b.readUInt32BE(4), { at: clock.now(), mono: monotonic(), bytes: me.frameBytes, refine: !!(flags & SCR_FLAGS.refine) });
-      me.frameBytes = 0;
+      me.inflight.set(b.readUInt32BE(4), { at: clock.now(), mono: monotonic(), bytes: me.frameBytes, area: me.frameArea, refine: !!(flags & SCR_FLAGS.refine) });
+      me.frameBytes = me.frameArea = 0;
       me.stats.frames += 1;
     }
   }
@@ -433,17 +441,56 @@ export function createRemoteView({
     const current = me.inflight.get(f);
     const sent = current ?? me.lost.get(f);
     if (sent == null) return;
+    const ready = displayReady(me);
+    const full = current && ready && me.inflight.size >= me.creditLimit;
     for (const id of [...me.inflight.keys()]) if (id <= f) me.inflight.delete(id);
     for (const id of [...me.lost.keys()]) if (id <= f) me.lost.delete(id);
     if (sent != null) {
-      const now = clock.now(), rtt = now - sent.at;
+      const now = monotonic(), rtt = now - sent.mono;
       me.ewma = me.ewma == null ? rtt : me.ewma * 0.7 + rtt * 0.3;
-      const down = me.ewma > 500 ? 2 : me.ewma > 250 ? 1 : 0;
-      if (down > me.step) { me.step = down; me.lowSince = null; }
-      else if (me.ewma < 120) {
-        if (me.lowSince == null) me.lowSince = now;
-        else if (now - me.lowSince >= 2_000 && me.step > 0) { me.step -= 1; me.lowSince = now; }
-      } else me.lowSince = null;
+      const light = sent.area > 0 && 4 * sent.area <= me.frame.w * me.frame.h;
+      if (full && !sent.refine && me.ewma > (light ? LIGHT_ACK_MS : MOTION_ACK_MS)) {
+        me.pressureAcks = me.pressureAt != null && sent.mono - me.pressureAt <= 2 * STALLED_MOTION_ACK_MS
+          ? Math.min(2, me.pressureAcks + 1) : 1;
+        me.pressureAt = sent.mono;
+      } else {
+        me.pressureAcks = 0;
+        me.pressureAt = null;
+      }
+      const slow = me.ewma > 500 ? 2 : me.ewma > 250 ? 1 : 0;
+      const motion = me.pressureAcks >= 2
+        ? (me.step > 0 && me.ewma > STALLED_MOTION_ACK_MS ? 2 : 1)
+        : 0;
+      const down = Math.max(slow, motion);
+      if (down > me.step) {
+        const failedProbe = now < me.probingUntil;
+        if (failedProbe) me.probeAfter = now + QUALITY_PROBE_BACKOFF_MS;
+        me.probingUntil = 0;
+        me.step = down;
+        if (motion > slow || failedProbe) {
+          me.motionQuality = true;
+          me.motionArea = sent.area;
+        }
+        me.pressureAcks = 0; // Confirm sustained pressure again before dropping the last preset.
+        me.lowSince = null;
+      } else {
+        // A smaller JPEG after a downshift is expected. A smaller source region is a changed workload.
+        const lighter = light && 2 * sent.area <= me.motionArea;
+        const probe = me.motionQuality && !lighter;
+        const recovery = probe ? 'probe' : me.motionQuality ? 'light' : 'legacy';
+        if (me.step > 0 && current && ready && !sent.refine &&
+            me.ewma < (probe ? FAST_MOTION_ACK_MS : LIGHT_ACK_MS) && (!probe || now >= me.probeAfter)) {
+          if (me.lowSince?.mode !== recovery) me.lowSince = { mode: recovery, at: now };
+          else if (now - me.lowSince.at >= QUALITY_STABLE_MS) {
+            me.probingUntil = me.motionQuality ? now + QUALITY_STABLE_MS : 0;
+            me.step -= 1;
+            if (me.step === 0) me.motionQuality = false;
+            me.lowSince = { mode: recovery, at: now };
+          }
+        } else {
+          me.lowSince = null;
+        }
+      }
     }
     if (current) updateFramePace(me, current);
     pump(me);
@@ -477,6 +524,7 @@ export function createRemoteView({
         me.inflight.clear(); me.lost.clear(); me.asked = 0;
         me.frameBytes = 0;
         resetFramePace(me);
+        me.frameArea = 0; me.pressureAcks = 0; me.pressureAt = null; me.lowSince = null;
         me.dragFrom = null; me.lastPoint = null; me.dragged = false; me.windowDrag = false; me.pressRequest = null;
         if (me.live) ctl(me, { t: 'geom', gen: me.gen, display: e.display, w: px(e.w), h: px(e.h) });
         shields(me, me.winList);
