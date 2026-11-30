@@ -213,6 +213,7 @@ export function createRemoteView({
       winGen: 0, winList: [], ids: [], shieldsCur: [], exclude: [], frontSecret: false, secretSeen: false, focusSent: null, dragFrom: null, dragged: false, linger: [], lingerTimer: null, shieldsDisplay: [], focus: {}, tail: '', moved: false, tails: new Map(),
       sent: new Map(), busySent: null, beatOk: false, beating: false, warned: false,
       asks: new Map(), hits: new Map(), hitSeq: 0, queue: Promise.resolve(), lastPoint: null, control: false, taking: false,
+      pendingMotion: null, motionRevision: 0, motionMode: null, motionReceipt: null, motionUncertain: false,
       start: clock.now(), touch: clock.now(), timers: [],
       stats: { clicks: 0, chars: 0, keys: 0, scrolls: 0, refused: 0, asks: 0, frames: 0, bytes: 0 },
     };
@@ -289,7 +290,7 @@ export function createRemoteView({
     const displays = (me.displays.length ? me.displays : [d]).map((x) => ({ id: x.id, name: String(x.name ?? 'Display').slice(0, 120), w: px(x.w), h: px(x.h), main: !!x.main }));
     const agent = agentNow();
     me.busySent = agent.busy;
-    ctl(me, { t: 'hello', v: 1, mac: { name: String(macName).slice(0, 120) }, displays, display: d.id, locked: me.locked, agent });
+    ctl(me, { t: 'hello', v: 1, mac: { name: String(macName).slice(0, 120) }, displays, display: d.id, locked: me.locked, agent, pointerCancel: true });
     ctl(me, { t: 'geom', gen: me.gen, display: d.id, w: px(me.frame.w), h: px(me.frame.h) });
     if (me.shieldsDisplay.length) ctl(me, { t: 'shield', rects: me.shieldsDisplay.slice(0, 64).map((r) => toFrame(me, r)) });
     gate.tap({ agent: (st) => { if (s === me) agentOut(me, st); } });
@@ -369,7 +370,7 @@ export function createRemoteView({
   /** "Still there?" 30 s before the idle end (remote-schema.ts `idle`; the phone answers `here`). */
   const idleWarn = (me, ms) => ctl(me, { t: 'idle', ms: Math.max(0, Math.round(ms)) });
   /** An agent message: what the phone was last told, for the tick to correct. */
-  const agentMsg = (me, o) => { me.busySent = !!o.busy; ctl(me, o); };
+  const agentMsg = (me, o) => { refreshMotionMode(me, !!o.busy || agentNow().busy); me.busySent = !!o.busy; ctl(me, o); };
 
   // ---------- the pull chain ----------
   function pump(me, key = false) {
@@ -436,7 +437,7 @@ export function createRemoteView({
         if (e.resume === me.resuming) me.resuming = null;
         me.display = e.display; me.frame = { w: e.w, h: e.h }; me.gen = e.gen;
         me.inflight.clear(); me.lost.clear(); me.asked = 0;
-        me.dragFrom = null; me.lastPoint = null; me.dragged = false;
+        me.dragFrom = null; me.lastPoint = null; me.dragged = false; me.windowDrag = false; me.pressRequest = null;
         if (me.live) ctl(me, { t: 'geom', gen: me.gen, display: e.display, w: px(e.w), h: px(e.h) });
         shields(me, me.winList);
         if (me.resuming !== null) break;
@@ -453,6 +454,7 @@ export function createRemoteView({
         break;
       case 'focus': setFocus(me, e); break;
       case 'locked':
+        if (me.locked !== (e.locked === true)) invalidateMotion(me);
         me.locked = e.locked === true;
         if (me.locked) { me.displayRevision += 1; me.asks.clear(); }
         if (me.live) ctl(me, { t: 'locked', locked: me.locked });
@@ -460,6 +462,10 @@ export function createRemoteView({
       case 'hit': { const w = me.hits.get(e.id); if (w) { me.hits.delete(e.id); w(e); } break; }
       case 'done': {
         const was = me.sent.get(e.n); me.sent.delete(e.n);
+        if (was?.press && was.press === me.dragFrom && !was.late) {
+          me.motionReceipt = e.dragged === true && e.partial !== true && e.dropped !== true
+            ? { press: was.press, input: was.m } : null;
+        }
         if (was && e.partial === true) inputReceipt(me, was, 'partial', e.postedChars);
         else if (was && e.dropped !== true) {
           if (was.m.t === 'text') me.stats.chars += [...was.m.s].length;
@@ -474,7 +480,20 @@ export function createRemoteView({
         // retry runs before any later input (a down retried after its up would hold the Mac's button down).
         const was = me.sent.get(e.n);
         me.sent.delete(e.n);
+        if (e.windowDragLost === true && was?.windowDrag && !was.late) {
+          me.deadPress = true;
+          me.dragFrom = null;
+          me.lastPoint = null;
+          me.dragged = false;
+          me.windowDrag = false;
+          me.motionReceipt = null;
+          invalidateMotion(me);
+          was.done('refused');
+          if (!was.reported) refused(me, e.n, 'changed');
+          break;
+        }
         if (e.why === 'changed' && was && !was.proof && !was.retried && !was.late) { was.done('retry'); break; }
+        if (was?.press && was.press === me.dragFrom && !was.late) me.motionReceipt = null;
         // A press the helper refused: its drag and its up are dropped, as for one the sidecar refused.
         if (was?.m.t === 'down' && !was.late) me.deadPress = true;
         was?.done('refused');
@@ -528,28 +547,117 @@ export function createRemoteView({
   /** The hidden windows: to the helper (display points, plus the capture exclusions) and the phone (frame pixels).
    *  A shield stays LINGER_MS after its window is gone or moved. */
   function shields(me, list) {
-    const d = disp(me), now = clock.now();
+    const d = disp(me), now = monotonic();
     const sh = shieldsFor(list, { home, display: d, secretSeen: me.secretSeen, focus: me.focus });
     if (sh.secret) me.secretSeen = true;
     const key = (r) => r.join(',');
-    const fresh = new Set(sh.rects.map(key));
+    // Keep the linger at its physical location when the selected display or its origin changes.
+    const rects = sh.rects.map(([x, y, w, h]) => [x + d.x, y + d.y, w, h]);
+    const fresh = new Set(rects.map(key));
     for (const r of me.shieldsCur ?? []) if (!fresh.has(key(r))) me.linger.push({ r, until: now + LINGER_MS });
     me.linger = me.linger.filter((l) => l.until > now && !fresh.has(key(l.r)));
-    me.shieldsCur = sh.rects; me.exclude = sh.exclude; me.ids = sh.ids; me.frontSecret = sh.frontSecret;
+    me.shieldsCur = rects; me.exclude = sh.exclude; me.ids = sh.ids; me.frontSecret = sh.frontSecret;
     sendShields(me);
-    if (me.linger.length) {
-      clock.clearTimeout(me.lingerTimer);
-      me.lingerTimer = later(me, () => { if (me.ended) return; const t = clock.now(); me.linger = me.linger.filter((l) => l.until > t); sendShields(me); }, Math.min(...me.linger.map((l) => l.until)) - now);
-    }
+    scheduleLinger(me);
+  }
+  function scheduleLinger(me) {
+    clock.clearTimeout(me.lingerTimer);
+    me.lingerTimer = null;
+    if (!me.linger.length) return;
+    const next = Math.min(...me.linger.map((l) => l.until));
+    me.lingerTimer = clock.setTimeout(() => {
+      if (me.ended) return;
+      const now = monotonic();
+      const count = me.linger.length;
+      me.linger = me.linger.filter((l) => l.until > now);
+      if (me.linger.length !== count) sendShields(me);
+      scheduleLinger(me);
+    }, Math.max(1, next - monotonic()));
   }
   function sendShields(me) {
-    const rects = [...me.shieldsCur, ...me.linger.map((l) => l.r)];
+    const d = disp(me);
+    const rects = [...me.shieldsCur, ...me.linger.map((l) => l.r)].map((r) => clipTo(r, d)).filter(Boolean);
+    if (rects.length !== me.shieldsDisplay.length ||
+        rects.some((r, i) => r.some((v, j) => v !== me.shieldsDisplay[i][j]))) invalidateMotion(me);
     me.shieldsDisplay = rects;
     me.helper.send({ cmd: 'shields', gen: me.winGen, rects, exclude: me.exclude ?? [] });
     if (me.live) ctl(me, { t: 'shield', rects: rects.slice(0, 64).map((r) => toFrame(me, r)) });
   }
 
   // ---------- the phone ----------
+  function cancelPress(me) {
+    if (!leaseActive(me)) return;
+    me.deadPress = true;
+    me.dragFrom = null;
+    me.lastPoint = null;
+    me.dragged = false;
+    me.windowDrag = false;
+    if (me.pressRequest != null) {
+      for (const [id, a] of me.asks) {
+        if (a.m.t !== 'down' || a.m.n !== me.pressRequest) continue;
+        me.asks.delete(id);
+        ctl(me, { t: 'ask-cancelled', id });
+      }
+    }
+    me.pressRequest = null;
+    me.helper.send({ cmd: 'cancelPress' });
+  }
+
+  function queuePressCancel(me) {
+    // The helper balances the held event at an inert point, after commands that are already in flight.
+    if (me.pendingMotion) me.pendingMotion.canceled = true;
+    invalidateMotion(me);
+    me.queue = me.queue.then(() => cancelPress(me)).catch(() => {});
+  }
+
+  function invalidateMotion(me) {
+    me.pendingMotion = null;
+    me.motionRevision += 1;
+  }
+
+  function refreshMotionMode(me, busy = agentNow().busy) {
+    const mode = [busy, gate.owner(), me.control, me.taking].join(',');
+    if (mode === me.motionMode) return;
+    me.motionMode = mode;
+    invalidateMotion(me);
+  }
+
+  const allowsMotion = (me, m) => checkInput(m, ctxFor(me, null, m)).do === 'allow';
+  function queueInput(me, m) {
+    const displayRevision = me.displayRevision, press = me.dragFrom;
+    refreshMotionMode(me);
+    const mayReplace = m.t === 'move' && press && me.motionReceipt?.press === press &&
+      me.open && !me.motionUncertain && !me.deadPress && allowsMotion(me, m);
+    const pending = me.pendingMotion;
+    if (mayReplace && pending?.press === press && pending.displayRevision === displayRevision &&
+        pending.motionRevision === me.motionRevision && pending.input.n !== m.n && allowsMotion(me, pending.input)) {
+      pending.input = m;
+      pending.replaced = true;
+      return;
+    }
+    const slot = mayReplace ? { press, displayRevision, motionRevision: me.motionRevision, input: m } : null;
+    me.pendingMotion = slot;
+    me.queue = me.queue.then(() => slot ? runMotion(me, slot) : input(me, m, displayRevision)).catch(() => {});
+  }
+
+  async function runMotion(me, slot) {
+    if (me.pendingMotion === slot) me.pendingMotion = null;
+    if (slot.canceled) return;
+    if (!slot.replaced) return input(me, slot.input, slot.displayRevision);
+    // Every displaced point passed the same guard at receipt. A guard change invalidates the sample, so
+    // the helper balances the press without dropping it on an older point. The check also fences retries.
+    const current = () => {
+      refreshMotionMode(me);
+      return me.open && me.dragFrom === slot.press && me.motionReceipt?.press === slot.press && !me.motionUncertain &&
+        me.motionRevision === slot.motionRevision && allowsMotion(me, slot.input);
+    };
+    try {
+      await input(me, slot.input, slot.displayRevision, false, current);
+    } finally {
+      if (me.dragFrom === slot.press && me.motionReceipt?.input !== slot.input) cancelPress(me);
+    }
+  }
+
   function switchDisplay(me, id) {
     if (me.switchingDisplay !== null || me.resuming !== null) { me.queuedDisplay = id; return; }
     if (id === me.display) return;
@@ -563,13 +671,17 @@ export function createRemoteView({
     const p = phoneMessageSchema.safeParse(raw);
     if (!p.success) return;
     const m = p.data;
+    if (m.t !== 'move' && m.t !== 'ack' && m.t !== 'cancel') me.pendingMotion = null;
     switch (m.t) {
       case 'hello': me.phoneHello = true; tryLive(me); break;
       case 'ack': onAck(me, m.f); break;
+      case 'cancel':
+        if (me.live) queuePressCancel(me);
+        break;
       case 'pause':
         if (me.paused) break;
         me.paused = true; me.resuming = null; me.displayRevision += 1; me.asks.clear(); me.helper.send({ cmd: 'pause' });
-        me.dragFrom = null; me.lastPoint = null; me.dragged = false;
+        me.dragFrom = null; me.lastPoint = null; me.dragged = false; me.windowDrag = false; me.pressRequest = null;
         me.hiddenTimer = later(me, () => end(me, 'hidden'), HIDDEN_MS);
         break;
       case 'resume':
@@ -584,6 +696,7 @@ export function createRemoteView({
       case 'answer': me.queue = me.queue.then(() => answer(me, m)).catch(() => {}); break;
       case 'takeover':
         if (gate.owner()) break;
+        invalidateMotion(me);
         me.helper.send({ cmd: 'state', text: CONTROL });
         // Asked: until it resolves the phone says "Taking over" (a Stop on the Mac before then must end that too).
         me.taking = true;
@@ -597,11 +710,13 @@ export function createRemoteView({
         log('remote_view', { event: 'takeover' });
         break;
       case 'handback':
+        invalidateMotion(me);
         me.control = false; me.taking = false; gate.handback();
         me.helper.send({ cmd: 'state', text: PILL });
         log('remote_view', { event: 'handback' });
         break;
       case 'stop':
+        invalidateMotion(me);
         me.control = false; me.taking = false; onStop();
         me.helper.send({ cmd: 'state', text: PILL });
         log('remote_view', { event: 'stop' });
@@ -615,15 +730,19 @@ export function createRemoteView({
           me.touch = clock.now();
           if (!me.live) break;
           if (!displayReady(me)) return refused(me, m.n, 'changed');
-          const displayRevision = me.displayRevision;
-          me.queue = me.queue.then(() => input(me, m, displayRevision)).catch(() => {});
+          queueInput(me, m);
         }
     }
   }
   function onPeerState(me, st) {
     if (!leaseActive(me)) return;
     if (st === 'open') { me.open = true; clock.clearTimeout(me.lostTimer); tryLive(me); }
-    else if (st === 'closed') { me.open = false; clock.clearTimeout(me.lostTimer); me.lostTimer = later(me, () => end(me, 'error', { by: 'channel' }), LOST_MS); }
+    else if (st === 'closed') {
+      me.open = false;
+      if (me.live) queuePressCancel(me);
+      clock.clearTimeout(me.lostTimer);
+      me.lostTimer = later(me, () => end(me, 'error', { by: 'channel' }), LOST_MS);
+    }
   }
 
   // Busy: a turn runs (model thinking included: gate.busy), or a Mac tool ran in the last 3 s.
@@ -656,7 +775,7 @@ export function createRemoteView({
     me.hits.set(id, (e) => { clock.clearTimeout(t); resolve(e); });
     me.helper.send({ cmd, id, ...extra });
   });
-  const hitTest = (me, m, verify) => ask(me, 'hit', { x: m.x, y: m.y, ...(verify == null ? {} : { verify }) });
+  const hitTest = (me, m, verify) => ask(me, 'hit', { x: m.x, y: m.y, ...(m.t === 'down' ? { windowDrag: true } : {}), ...(verify == null ? {} : { verify }) });
   /** Return, Space or a newline submits or presses what has focus now, not what the 200 ms poll last saw (a Tab just
    *  before moves it): the focus is read live first. false: no answer. */
   const submits = (m) => (m.t === 'key' && ['return', 'enter', 'space'].includes(String(m.k).toLowerCase().split('+').at(-1))) || (m.t === 'text' && /[\r\n]/.test(m.s));
@@ -686,13 +805,20 @@ export function createRemoteView({
     ctl(me, { t: 'refused', n: Number.isInteger(n) && n >= 0 ? n : 0, why });
     log('remote_view', { event: 'refused', why });
   }
-  async function input(me, m, displayRevision, retried = false) {
+  async function input(me, m, displayRevision, retried = false, motionCurrent) {
     if (!me.live || !leaseActive(me)) return;
     const unchangedDisplay = () => displayReady(me) && me.displayRevision === displayRevision;
-    if (!unchangedDisplay()) return refused(me, m.n, 'changed');
+    if (!unchangedDisplay() || (motionCurrent && !motionCurrent())) return refused(me, m.n, 'changed');
+    if (m.t === 'up') me.pressRequest = null;
     // The rest of a press that was refused or is waiting for a yes: never a drag or a button up on its own.
-    if (me.deadPress && (m.t === 'move' || m.t === 'up')) { if (m.t === 'up') me.deadPress = false; return; }
-    if (m.t === 'down') me.deadPress = true;
+    if (me.deadPress && (m.t === 'move' || m.t === 'up')) {
+      if (m.t === 'up') { me.deadPress = false; me.windowDrag = false; }
+      return;
+    }
+    if (m.t === 'down') { me.deadPress = true; me.windowDrag = false; me.pressRequest = m.n; }
+    // A proved native title-bar press moves its window by AXPosition. Up only clears that hold. If the
+    // helper refused the down, a proofless up still cannot click or drop onto anything.
+    if (m.t === 'up' && me.windowDrag) return act(me, m, true);
     // A key or text goes where focus is now, not where the 200 ms poll last saw it (a Tab or a click just before
     // moves it): read live first, the window's buttons too when it submits.
     let target;
@@ -739,7 +865,8 @@ export function createRemoteView({
       else if (leaseActive(me)) refused(me, m.n, 'changed');
       return;
     }
-    if (await act(me, sent, retried, target?.id) === 'retry' && !me.ended) return input(me, sent, displayRevision, true);
+    if (m.t === 'down') me.windowDrag = target?.windowDrag === true;
+    if (await act(me, sent, retried, target?.id) === 'retry' && !me.ended) return input(me, sent, displayRevision, true, motionCurrent);
   }
   async function answer(me, m) {
     const a = me.asks.get(m.id);
@@ -782,16 +909,22 @@ export function createRemoteView({
     if (m.t === 'down') { me.dragFrom = { x: m.x, y: m.y }; me.dragged = false; }
     if (m.t === 'move' && me.dragFrom) me.dragged = true;
     if (m.t === 'down' || m.t === 'move') me.lastPoint = { x: m.x, y: m.y };
-    if (m.t === 'up') { me.lastPoint = null; me.dragFrom = null; me.dragged = false; }
+    if (m.t === 'up') { me.lastPoint = null; me.dragFrom = null; me.dragged = false; me.windowDrag = false; }
     if (me.sent.size > 64) me.sent.delete(me.sent.keys().next().value);
     return new Promise((resolve) => {
-      const was = { m, retried, proof, late: false, done: (r) => { clock.clearTimeout(t); resolve(r); } };
+      const windowDrag = m.t === 'move' && me.windowDrag;
+      const was = { m, retried, proof, windowDrag, press: m.t === 'move' ? me.dragFrom : null, late: false, done: (r) => { clock.clearTimeout(t); resolve(r); } };
       // No answer in time (a helper stuck in an AX call): the queue goes on; a late 'changed' is not retried then.
-      const t = later(me, () => { was.late = true; inputReceipt(me, was, 'unknown'); resolve('late'); }, INPUT_MS);
+      const t = later(me, () => {
+        was.late = true;
+        me.motionUncertain = true;
+        inputReceipt(me, was, 'unknown');
+        resolve('late');
+      }, INPUT_MS);
       me.sent.set(m.n, was);
       // The tail rides along (this input in it): the helper checks a paste's clipboard with it when the field's value
       // cannot be read, and, once the cursor moved, counts its digits then (remote/card.swift).
-      me.helper.send({ cmd: 'input', ...m, shieldsGen: me.winGen, ...(proof == null ? {} : { proof }), ...(approved ? { approved: true } : {}), ...(me.tail ? { tail: me.tail } : {}), ...(me.moved && (m.t === 'text' || m.t === 'key') ? { moved: true } : {}) });
+      me.helper.send({ cmd: 'input', ...m, shieldsGen: me.winGen, ...(proof == null ? {} : { proof }), ...(approved ? { approved: true } : {}), ...(windowDrag ? { windowDrag: true } : {}), ...(me.tail ? { tail: me.tail } : {}), ...(me.moved && (m.t === 'text' || m.t === 'key') ? { moved: true } : {}) });
     });
   }
 
@@ -811,6 +944,9 @@ export function createRemoteView({
     me.ended = true;
     me.cancel.abort();
     clock.clearTimeout(me.leaseTimer);
+    clock.clearTimeout(me.lingerTimer);
+    me.lingerTimer = null;
+    me.linger = [];
     for (const t of me.timers) clock.clearTimeout(t);
     for (const t of me.intervals ?? []) clock.clearInterval(t);
     for (const w of me.hits.values()) w(null);

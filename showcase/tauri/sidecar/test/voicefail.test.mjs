@@ -84,11 +84,10 @@ assert.match(side, /if \(e\.isError\) noteToolFailure\(\{ isError: true, result:
 assert.match(side, /stalled = true; progress\.pause\(\)/, 'a stall stops the progress lines at once');
 assert.match(side, /keepListening\(\{ reply: byVoice \|\| interruptedAfter \? lastReply : '', interrupt: !!interruptedAfter \}\)/, 'a statement or an interrupt leaves the mic open');
 assert.doesNotMatch(side, /listensAfter\(lastReply, !!config\.listenEvery\)/, 'the mic does not wait for After every reply');
-assert.match(swift, /if phase == \.barge \{ bargeTake\(best\); return \}/, 'an interrupt already in progress stays a take');
-assert.match(barge, /realWords\(text\)\.count >= 1/, 'any real word during speech is the take');
-assert.doesNotMatch(barge, /WakeWord\.match\(text\) != nil/, 'a wake phrase is not the gate while Hydra speaks');
+assert.match(swift, /if phase == \.barge \{ endBarge\("a take opened"\) \}/, 'an explicit take supersedes unconfirmed background recognition');
+assert.match(barge, /guard generic, Self\.enough\(text\)/, 'the optional generic barge-in still accepts other real words');
 assert.match(swift, /func listenOverSpeech\(\)/, 'the recogniser is already on while Hydra speaks');
-assert.match(swift, /Hydra speaking: the mic is open, any words are the take/, 'words are heard without a wake phrase or a clap');
+assert.match(swift, /showListening\("handsfree", uptime\(\), via: "barge_name", playback: interruptedReply, approval: bargeApproval\)/, 'the name opens the existing hands-free state');
 assert.match(swift, /if phase == \.handsFree \|\| phase == \.holding \|\| phase == \.armed \|\| phase == \.finishing \{ return \}/, 'an open take is not replaced');
 assert.doesNotMatch(host, /state === 'listening'\) \{\n      hearing = true;\n      dropAutoListen\(\);/, 'an interrupt does not cancel the follow-up mic');
 

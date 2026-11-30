@@ -20,3 +20,7 @@ export function cleanWakeName(raw) {
 }
 
 export const wakeName = (config) => config?.wakeName || DEFAULT_WAKE_NAME;
+
+// Conservative script variants of what the on-device recogniser may transcribe as the spoken name.
+export const speechMentionsHydra = (text) => /(?:^|[^\p{L}])(?:hydra|hidra|hydro|heidra|hy[\s-]+dra)s?(?=$|[^\p{L}])/u
+  .test(String(text ?? '').normalize('NFKC').toLowerCase());

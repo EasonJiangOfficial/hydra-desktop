@@ -57,9 +57,79 @@ const contract = (peer) => { for (const m of peer.sent) assert.ok(macMessageSche
   // A display switch: the shields are cut again for the new display on geom.
   h.emit({ ev: 'displays', list: [{ id: 1, name: 'Built-in', x: 0, y: 0, w: 1000, h: 800, main: true }, { id: 2, name: 'Studio', x: 1000, y: 0, w: 1000, h: 800, main: false }] });
   r.peer.phone({ t: 'display', id: 2 });
-  h.emit({ ev: 'geom', gen: 1, display: 2, w: 1000, h: 800 }); await r.clock.advance(600);
-  assert.deepEqual(h.last('shields').rects, [], 'the vault is not on display 2 (after the 500 ms linger)');
+  h.emit({ ev: 'geom', gen: 1, display: 2, w: 1000, h: 800 });
+  assert.deepEqual(h.last('shields').rects, [], 'the shield from display 1 never paints display 2');
+  assert.deepEqual(r.peer.of('shield').at(-1).rects, [], 'the phone gets no Hidden rectangle for display 2');
   contract(r.peer);
+  r.view.stop();
+}
+
+// The linger follows its physical area if the owner returns to that display before it expires.
+{
+  const r = rig({ windows: [VAULT] });
+  await r.live();
+  const h = r.helper;
+  h.emit({ ev: 'displays', list: [
+    { id: 1, name: 'Built-in', x: 0, y: 0, w: 1000, h: 800, main: true },
+    { id: 2, name: 'Studio', x: -1000, y: -200, w: 1000, h: 800, main: false },
+  ] });
+  h.emit({ ev: 'windows', gen: 2, list: [] });
+  await r.clock.advance(100);
+  r.peer.phone({ t: 'display', id: 2 });
+  h.emit({ ev: 'geom', gen: 1, display: 2, w: 1000, h: 800 });
+  assert.deepEqual(h.last('shields').rects, [], 'the old display does not obscure a new one with a negative origin');
+  r.peer.phone({ t: 'display', id: 1 });
+  h.emit({ ev: 'geom', gen: 2, display: 1, w: 1000, h: 800 });
+  assert.deepEqual(h.last('shields').rects, [[100, 100, 600, 400]], 'returning within the linger still masks the vault’s old position');
+  await r.clock.advance(399);
+  assert.deepEqual(h.last('shields').rects, [[100, 100, 600, 400]], 'the shield stays through 499 ms');
+  await r.clock.advance(1);
+  assert.deepEqual(h.last('shields').rects, [], 'switches never reset the 500 ms timer');
+  assert.deepEqual(r.peer.of('shield').at(-1).rects, [], 'the phone removes the released shield');
+  r.view.stop();
+}
+
+// Window bounds do not prove occlusion. Keep covering notifications even under a foreground window.
+{
+  const finder = { id: 1, app: 'Finder', title: 'Public folder', front: true, layer: 0, bounds: [50, 50, 850, 600] };
+  const notice = { id: 2, app: 'Notification Center', title: '', layer: 0, bounds: [655, 55, 210, 210] };
+  const r = rig({ windows: [finder, notice] });
+  await r.live();
+  await r.clock.advance(60_000);
+  assert.ok(r.api.op('beat').length >= 3, 'the connection remains live');
+  assert.deepEqual(r.helper.last('shields').rects, [notice.bounds], 'a foreground window does not remove the pixel mask');
+  assert.deepEqual(r.peer.of('shield').at(-1).rects, [notice.bounds], 'the phone retains the matching shield');
+  r.helper.emit({ ev: 'windows', gen: 2, list: [finder] });
+  await r.clock.advance(500);
+  assert.deepEqual(r.peer.of('shield').at(-1).rects, [], 'the phone clears the shield after the notification window is gone');
+  r.view.stop();
+}
+
+// Each shield gets its own expiry even if the desktop stays still afterwards.
+{
+  const finder = { id: 1, app: 'Finder', title: 'Public folder', front: true, layer: 0, bounds: [50, 50, 850, 600] };
+  const first = { id: 2, app: 'Notification Center', bounds: [655, 55, 210, 210] };
+  const second = { id: 3, app: 'Notification Center', bounds: [655, 280, 210, 210] };
+  const r = rig({ windows: [finder, first, second] });
+  await r.live();
+  const h = r.helper;
+  const checkShields = (rects, reason) => {
+    assert.deepEqual(h.last('shields').rects, rects, `native: ${reason}`);
+    assert.deepEqual(r.peer.of('shield').at(-1).rects, rects, `phone: ${reason}`);
+  };
+  h.emit({ ev: 'windows', gen: 2, list: [finder, second] });
+  await r.clock.advance(100);
+  h.emit({ ev: 'windows', gen: 3, list: [finder] });
+  await r.clock.advance(399);
+  checkShields([first.bounds, second.bounds], 'both shields still linger at 499 ms');
+  await r.clock.advance(1);
+  checkShields([second.bounds], 'only the first shield expires at 500 ms');
+  await r.clock.advance(99);
+  checkShields([second.bounds], 'the second shield still lingers at 599 ms');
+  await r.clock.advance(1);
+  checkShields([], 'the last shield expires at 600 ms on a quiet Finder desktop');
+  await r.clock.advance(60_000);
+  checkShields([], 'the quiet desktop stays clear through normal heartbeats');
   r.view.stop();
 }
 
@@ -81,10 +151,17 @@ assert.deepEqual(checkInput({ t: 'up', n: 1, x: 0.5, y: 0.5 }, { display: { w: 1
 {
   const r = rig();
   await r.live();
-  const first = r.peer;
+  const first = r.peer, firstHelper = r.helper;
+  firstHelper.emit({ ev: 'windows', gen: 1, list: [VAULT] });
+  firstHelper.emit({ ev: 'windows', gen: 2, list: [] });
+  const sent = first.of('shield').length, installed = firstHelper.count('shields');
   await r.live({ ...SESSION, id: '7c5f0a52-6a3b-4b5e-9f2e-1d1d1d1d1d1d' }, false);
   assert.deepEqual(first.of('bye'), [{ t: 'bye', reason: 'replaced' }], 'the old viewer gets bye replaced');
   assert.equal(first.closed, true);
+  await r.clock.advance(600);
+  assert.equal(first.of('shield').length, sent, 'a replaced phone receives no timer update');
+  assert.equal(firstHelper.count('shields'), installed, 'a replaced capture receives no timer update');
+  assert.deepEqual(r.helper.last('shields').rects, [], 'the new capture has its own shield history');
   contract(first);
   r.view.stop();
 }

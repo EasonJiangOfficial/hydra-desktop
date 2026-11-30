@@ -118,6 +118,26 @@ fn parse_call_id(v: &str) -> Option<u32> {
     v.parse().ok()
 }
 
+fn valid_chat_approval_scope(scope: &str) -> bool {
+    (1..=128).contains(&scope.len()) && scope.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte))
+}
+
+fn clean_chat_speech_call(url: &Url) -> bool {
+    if !url.path().is_empty() || url.fragment().is_some() || !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
+        return false;
+    }
+    let arg = match url.host_str() {
+        Some("chat-speech") => "text",
+        Some("chat-speech-stop") => "listen",
+        Some("chat-speech-approval") => "scope",
+        _ => return false,
+    };
+    let keys = ["id", "t", "turn", arg];
+    url.query_pairs().count() == keys.len()
+        && keys.iter().all(|key| url.query_pairs().filter(|(name, _)| name.as_ref() == *key).count() == 1)
+        && call_id(url).is_some_and(|id| id > 0)
+}
+
 /// A `hydra-desktop://<cmd>?t=<token>[&u=<link>]` call, or None: no token or the wrong one (another frame), a page that
 /// isn't Hydra's own, an unknown call, or a link that isn't https, http or mailto.
 pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct> {
@@ -194,6 +214,22 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
             let turn = parse_call_id(param("turn")?.as_str()).filter(|n| *n > 0)?;
             Some(BridgeAct::Sidecar(json!({ "type": "local_chat_turn", "id": turn, "active": false })))
         }
+        "chat-speech" if clean_chat_speech_call(url) => {
+            let id = parse_call_id(param("turn")?.as_str()).filter(|n| *n > 0)?;
+            let text = param("text").filter(|text| !text.trim().is_empty() && text.chars().count() <= 1_000)?;
+            Some(BridgeAct::Sidecar(json!({ "type": "local_chat_speech", "id": id, "text": text })))
+        }
+        "chat-speech-stop" if clean_chat_speech_call(url) => {
+            let id = parse_call_id(param("turn")?.as_str()).filter(|n| *n > 0)?;
+            let listen = match param("listen").as_deref()? { "1" => true, "0" => false, _ => return None };
+            Some(BridgeAct::Sidecar(json!({ "type": "local_chat_speech_stop", "id": id, "listen": listen })))
+        }
+        "chat-speech-approval" if clean_chat_speech_call(url) => {
+            let id = parse_call_id(param("turn")?.as_str()).filter(|n| *n > 0)?;
+            let scope = param("scope")?;
+            if !scope.is_empty() && !valid_chat_approval_scope(&scope) { return None; }
+            Some(BridgeAct::Sidecar(json!({ "type": "local_chat_speech_approval", "id": id, "scope": (!scope.is_empty()).then_some(scope) })))
+        }
         // Build 4 E4: an awake orb tap opens a take (asleep it wakes Hydra, mid-take it ends the take).
         "listen" => Some(BridgeAct::Sidecar(json!({ "type": "orb_listen", "from": "web" }))),
         // Dragged out of the window (drag=1 with the pointer's screen point x, y in points): the desktop orb comes out under
@@ -227,7 +263,7 @@ const BRIDGE_JS: &str = r#"(() => {
   const T = '__HYDRA_TOKEN__';
   const documentId = globalThis.crypto?.randomUUID?.().replaceAll('-', '') ?? null;
   let reportedPath = '', softAnchor = null;
-  let snap = { state: 'Asleep', wake: 'off', micLevel: 0, outputLevel: 0, detached: false, muted: false, paused: false, deafened: false, reply: null, heard: null, ui: null };
+  let snap = { state: 'Asleep', wake: 'off', micLevel: 0, outputLevel: 0, detached: false, muted: false, paused: false, deafened: false, reply: null, heard: null, chatSpeech: null, ui: null };
   let notificationSoundClick = null;
   const hasDesktopSettings = __HYDRA_DESKTOP_SETTINGS__;
   let settingsFocus = null;
@@ -297,6 +333,21 @@ const BRIDGE_JS: &str = r#"(() => {
     sleep: () => call('sleep'),
     beginChatTurn: () => { const id = ++n; call('chat-start', '', id); return id; },
     endChatTurn: (id) => { if (Number.isInteger(id) && id > 0 && id <= 999999999) call('chat-end', '&turn=' + id); },
+    ...(hasDesktopSettings ? {
+      chatSpeechVersion: 1,
+      queueChatSpeech: (id, text) => {
+        if (!Number.isInteger(id) || id <= 0 || id > 999999999 || typeof text !== 'string' || !text.trim() || Array.from(text).length > 1000) return;
+        try { call('chat-speech', '&turn=' + id + '&text=' + encodeURIComponent(text)); } catch {}
+      },
+      stopChatSpeech: (id, listen) => {
+        if (Number.isInteger(id) && id > 0 && id <= 999999999 && typeof listen === 'boolean') call('chat-speech-stop', '&turn=' + id + '&listen=' + (listen ? 1 : 0));
+      },
+      setChatSpeechApproval: (id, scope) => {
+        if (!Number.isInteger(id) || id <= 0 || id > 999999999) return;
+        if (scope !== null && (typeof scope !== 'string' || !/^[a-z0-9_.:-]{1,128}$/i.test(scope))) return;
+        call('chat-speech-approval', '&turn=' + id + '&scope=' + encodeURIComponent(scope ?? ''));
+      },
+    } : {}),
     detach: (o) => call('detach', o && o.dragging && Number.isFinite(+o.x) && Number.isFinite(+o.y) ? '&drag=1&x=' + Math.round(+o.x) + '&y=' + Math.round(+o.y) : ''),
     listen: () => call('listen'),
     attach: () => call('attach'),
@@ -676,6 +727,34 @@ pub fn clean_push(msg: &Value) -> Option<Value> {
         },
         None => {}
     }
+    if let Some(chat) = msg.get("chatSpeech") {
+        if chat.is_null() {
+            out.insert("chatSpeech".into(), Value::Null);
+        } else if let Some(id) = chat.get("id").and_then(Value::as_u64).filter(|id| (1..=999_999_999).contains(id)) {
+            let mut view = json!({ "id": id });
+            for key in ["playing", "interrupted", "unavailable"] {
+                if let Some(value) = chat.get(key).and_then(Value::as_bool) { view[key] = json!(value); }
+            }
+            if let Some(at) = chat.get("interruptedAt").and_then(Value::as_u64).filter(|at| (1..=9_007_199_254_740_991).contains(at)) {
+                view["interruptedAt"] = json!(at);
+            }
+            match chat.get("approvalScope") {
+                Some(Value::Null) => view["approvalScope"] = Value::Null,
+                Some(Value::String(scope)) if valid_chat_approval_scope(scope) => view["approvalScope"] = json!(scope),
+                _ => {}
+            }
+            if let Some(heard) = chat.get("heard") {
+                let take = heard.get("take").and_then(Value::as_str)
+                    .filter(|take| take.len() == 36 && take.bytes().enumerate().all(|(i, b)| {
+                        if [8, 13, 18, 23].contains(&i) { b == b'-' } else { b.is_ascii_hexdigit() }
+                    }));
+                if let (Some(take), Some(words)) = (take, heard.get("text").and_then(text).filter(|words| !words.trim().is_empty())) {
+                    view["heard"] = json!({ "take": take, "text": words });
+                }
+            }
+            out.insert("chatSpeech".into(), view);
+        }
+    }
     // A UI action (the server's UiAction shape); the page checks every path again before acting on it.
     if let Some(a) = msg.get("ui").and_then(Value::as_object) {
         let s = |k: &str| a.get(k).and_then(Value::as_str).filter(|v| v.len() <= 2000);
@@ -946,6 +1025,41 @@ mod tests {
     fn url_escape(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
 
     #[test]
+    fn chat_speech_is_bound_to_one_authenticated_request_and_cleans_only_its_state() {
+        let token = "abcdef123456";
+        let action = |cmd, query: &str, in_hydra| {
+            let url: Url = format!("hydra-desktop://{cmd}?{query}").parse().unwrap();
+            bridge_action(&url, token, in_hydra)
+        };
+        let queue = "t=abcdef123456&id=17&turn=7&text=Open%20Finder.";
+        assert_eq!(action("chat-speech", queue, true), Some(BridgeAct::Sidecar(json!({
+            "type": "local_chat_speech", "id": 7, "text": "Open Finder."
+        }))));
+        assert_eq!(action("chat-speech", queue, false), None);
+        assert_eq!(action("chat-speech", &queue.replace(token, "wrong"), true), None);
+        for bad in [
+            "t=abcdef123456&id=17&turn=0&text=words",
+            "t=abcdef123456&id=17&turn=7&turn=8&text=words",
+            "t=abcdef123456&id=17&turn=7&text=%20",
+            "t=abcdef123456&id=17&turn=7&text=words&listen=1",
+        ] {
+            assert_eq!(action("chat-speech", bad, true), None, "{bad}");
+        }
+        assert_eq!(action("chat-speech-stop", "t=abcdef123456&id=18&turn=7&listen=1", true), Some(BridgeAct::Sidecar(json!({
+            "type": "local_chat_speech_stop", "id": 7, "listen": true
+        }))));
+        assert_eq!(action("chat-speech-stop", "t=abcdef123456&id=18&turn=7&listen=true", true), None);
+        let take = "8E5CA3A6-B582-49F4-901A-0F5C9631E666";
+        assert_eq!(clean_push(&json!({"chatSpeech": {
+            "id": 7, "playing": false, "interrupted": true, "binding": "private",
+            "heard": { "take": take, "text": "Open Finder.", "area": "private" }
+        }})), Some(json!({"chatSpeech": {
+            "id": 7, "playing": false, "interrupted": true, "heard": { "take": take, "text": "Open Finder." }
+        }})));
+        assert_eq!(clean_push(&json!({ "chatSpeech": { "id": 0 } })), None);
+    }
+
+    #[test]
     fn chat_activity_only_carries_a_valid_turn_id_from_hydra() {
         let t = "0123456789abcdef0123456789abcdef";
         let start: Url = format!("hydra-desktop://chat-start?t={t}&id=7").parse().unwrap();
@@ -1054,7 +1168,7 @@ mod tests {
         }
         let js = bridge_js(t);
         for f in ["stop: () => call('stop')", "pause: () => call('pause')", "resume: () => call('resume')", "setMuted: (muted)", "setDeafened: (deafened)", "setup: () => ask('setup')",
-            "pair: (code)", "signInClaude: ()", "requestPermission: (kind)", "unpair: ()", "if (m && m.res)", "muted: false, paused: false, deafened: false, reply: null, heard: null, ui: null",
+            "pair: (code)", "signInClaude: ()", "requestPermission: (kind)", "unpair: ()", "if (m && m.res)", "muted: false, paused: false, deafened: false, reply: null, heard: null, chatSpeech: null, ui: null",
             "location.href = url", "'&id=' + id", "if (m.ack === sending) next()", "setTimeout(next, 500)"] {
             assert!(js.contains(f), "the page script has {f}");
         }

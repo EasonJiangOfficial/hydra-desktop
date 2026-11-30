@@ -67,7 +67,7 @@ export class SystemVoice {
       const out = await this.render(text, file);
       if (this.done) return;
       // One steady loudness for every sentence (W5 contract 6), whichever voice made it.
-      if (out?.pcm?.length) this.onAudio?.(levelPcm(out.pcm), out.rate);
+      if (out?.pcm?.length) this.onAudio?.(levelPcm(out.pcm), out.rate, text);
       said?.();
     } catch (e) {
       if (!this.done) { this.done = true; this.onError?.({ reason: 'error', message: `The Mac's voice failed: ${e.message}` }); }

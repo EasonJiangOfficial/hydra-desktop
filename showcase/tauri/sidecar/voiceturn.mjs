@@ -224,6 +224,15 @@ export function spokenAnswer(text, question = '') {
   const no = w.some((x) => NO_STRONG.has(x)) && fits(NO_WORDS);
   return yes && !no ? 'yes' : no && !yes ? 'no' : null;
 }
+const APPROVAL_ONLY = new Set(['approve', 'approved', 'confirm', 'decline', 'declined', 'do not']);
+
+/** A standalone answer without an action to perform. A yes/no lead-in to a command remains a request. */
+export function isStandaloneApprovalAnswer(text) {
+  const words = wordsOf(String(text ?? '').normalize('NFKC'));
+  const phrase = words.join(' ');
+  if (APPROVAL_ONLY.has(phrase) || YES_PHRASES.has(phrase)) return true;
+  return !ACK.has(phrase) && !words.some((word) => VERB_WORDS.has(word)) && spokenAnswer(phrase) !== null;
+}
 const short = (q) => String(q ?? '').trim().replace(/\bhttps?:\/\//g, '').replace(/\/(?=[?\s]|$)/g, '');
 const TARGET_WORDS = { '_': 'underscore', '#': 'hash', '*': 'asterisk', '`': 'backtick', '[': 'left bracket', ']': 'right bracket', '>': 'greater than', '<': 'less than' };
 const sayTarget = (text) => text.replace(/[_#*`\[\]<>]/g, (mark) => ` ${TARGET_WORDS[mark]} `).replace(/ +/g, ' ').trim();
@@ -335,19 +344,44 @@ export function trackAsk({ id, route, question, approvalTarget, choices = false,
   };
 }
 
-/** The open yes/no a take's words answer, or null: one Hydra said aloud, still open, whose question had finished
- *  playing when the take started (a take that began before that, or while it was held, never heard it: "okay thanks"
- *  then meant something else), and the words a clear yes or no to it. asks: [[id, { a }]] as sidekick's yesNoOpen.
- *  Returns { id, w, said }. */
-export function askForTake(asks, { text, takeAt }) {
-  if (!Number.isFinite(takeAt)) return null;
+function canAnswerVoiceAsk(w, takeAt) {
+  const from = w?.a?.heardAt;
+  return Number.isFinite(takeAt) && w?.a?.voiced && w.a.open && Number.isFinite(from) && takeAt >= from;
+}
+
+/** Bind only the sole voiced approval the take could have heard when capture started. */
+export function bindAskForTake(asks, takeAt) {
+  let bound = null;
   for (const [id, w] of asks) {
-    const from = w?.a?.heardAt;
-    if (!w?.a?.voiced || !w.a.open || !Number.isFinite(from) || !(takeAt >= from)) continue;
-    const said = spokenAnswer(text, w.a.question);
-    return said ? { id, w, said } : null;
+    if (!canAnswerVoiceAsk(w, takeAt)) continue;
+    if (bound) return null;
+    bound = { id, w };
   }
-  return null;
+  return bound;
+}
+
+/** The helper receives a new opaque token each time the exposed native approval changes. */
+export function createVoiceApprovalScope({ token, send }) {
+  let current = null;
+  return {
+    update(binding) {
+      if (binding?.w === current?.binding.w && binding?.id === current?.binding.id) return;
+      current = binding ? { token: token(), binding } : null;
+      send(current?.token ?? null);
+    },
+    read(ack) { return ack && ack === current?.token ? current.binding : null; },
+    resend() { send(current?.token ?? null); },
+  };
+}
+
+/** A final voice answer can only apply to the same still-open approval, including across reused IDs. */
+export function askForTake(asks, { text, takeAt, binding = bindAskForTake(asks, takeAt) }) {
+  if (!binding) return null;
+  const { id, w } = binding;
+  const current = typeof asks.get === 'function' ? asks.get(id) : new Map(asks).get(id);
+  if (current !== w || !canAnswerVoiceAsk(w, takeAt)) return null;
+  const said = spokenAnswer(text, w.a.question);
+  return said ? { id, w, said } : null;
 }
 
 /** One short sentence for a tool or task that timed out or failed. A bare timeout is "That timed out.";

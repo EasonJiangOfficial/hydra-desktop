@@ -1,7 +1,7 @@
 // Tenth review R10-13, R10-14, R10-15, R10-17: the voice side of a turn, tested by behavior (voiceturn.mjs,
 // agentsettings.mjs) with a fake clock, fake voice and fake agent. Run: npm test
 import assert from 'node:assert/strict';
-import { FILLER_MS, addOnTo, createSpokenTrack, startProgress } from '../voiceturn.mjs';
+import { FILLER_MS, addOnTo, createSpokenTrack, isStandaloneApprovalAnswer, startProgress } from '../voiceturn.mjs';
 import { createSettingsWatch, hydraModelPick, wakePhraseFor } from '../agentsettings.mjs';
 import { INPUT_PREFIX } from '../relay.mjs';
 
@@ -93,3 +93,11 @@ import { INPUT_PREFIX } from '../relay.mjs';
   assert.equal(hydraModelPick({ provider: null, model: null, want, canRun: () => false }), null, 'not signed in with Claude');
 }
 console.log('voice turn: passed');
+
+// Whole approval responses stay out of the model when they have no witnessed approval.
+for (const answer of ['yes', 'Ｙｅｓ！', '“Yes, please.”', 'do it', 'go ahead', 'approved', 'decline', 'no thanks', 'Don’t.', 'stop']) {
+  assert.equal(isStandaloneApprovalAnswer(answer), true, answer);
+}
+for (const command of ['okay', 'maybe', 'Yes, list all.', 'yes, open Finder', 'no, close the tab', 'approve my draft']) {
+  assert.equal(isStandaloneApprovalAnswer(command), false, command);
+}

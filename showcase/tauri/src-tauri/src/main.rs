@@ -2015,7 +2015,9 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         // wait: seconds the mic waits for words (auto-listen's setting, #44).
         // via: what opened it ('orb' chimes, 'wake' opens silently after the wake chime; voice/cue.swift).
         // afterVoice: the take opens once Hydra's voice has said its line (an ask's "Say yes or no.").
-        Some("listen") => to_voice(app, &json!({ "cmd": "listen", "wait": msg.get("wait").cloned().unwrap_or(Value::Null), "via": msg.get("via").cloned().unwrap_or(Value::Null), "afterVoice": msg.get("afterVoice").and_then(Value::as_bool) == Some(true) })),
+        Some("listen") => to_voice(app, &json!({ "cmd": "listen", "wait": msg.get("wait").cloned().unwrap_or(Value::Null), "via": msg.get("via").cloned().unwrap_or(Value::Null), "capture": msg.get("capture"), "afterVoice": msg.get("afterVoice").and_then(Value::as_bool) == Some(true) })),
+        Some("voice_approval_scope") => to_voice(app, &json!({ "cmd": "approval_scope", "lane": msg.get("lane"), "token": msg.get("token") })),
+        Some("chat_listen_cancel") => to_voice(app, &json!({ "cmd": "cancel_chat", "take": msg.get("take"), "capture": msg.get("capture") })),
         // Hydra's cues, played by the voice helper (voice/cue.swift): the wake chime, and the
         // soft loop while a spoken turn works.
         // The startup sound goes through the once-per-launch latch, with its level (v, 0..1) in the message. The app

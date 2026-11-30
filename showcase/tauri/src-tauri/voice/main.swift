@@ -506,6 +506,25 @@ enum WakeWord {
     /// What was said after the phrase ("" if nothing yet), or nil when the phrase isn't there.
     static func match(_ text: String) -> String? { scan(text).rest }
 
+    private static let interruptGreetings: Set<String> = ["hey", "hi", "hello"]
+    private static let interruptFillers: Set<String> = ["um", "uh", "erm", "er", "hm", "hmm"]
+
+    /// Exact name at the start of an utterance, with an optional greeting. Keep the rest as spoken.
+    static func interruption(_ text: String) -> (rest: String, prefix: Int)? {
+        let words = tokens(text)
+        var i = 0
+        while i < min(2, words.count), interruptFillers.contains(words[i].word) { i += 1 }
+        if i < words.count, interruptGreetings.contains(words[i].word) { i += 1 }
+        guard i < words.count, defaultNames.contains(words[i].word.precomposedStringWithCompatibilityMapping) else { return nil }
+        let rest = String(text[words[i].range.upperBound...].drop(while: { !$0.isLetter && !$0.isNumber }))
+        return (rest.trimmingCharacters(in: .whitespacesAndNewlines), i + 1)
+    }
+
+    static func interruptionGreeting(_ text: String) -> Bool {
+        let words = tokens(text).map(\.word)
+        return words.count == 1 && interruptGreetings.contains(words[0])
+    }
+
     /// What follows the first n words of the text: the wake phrase as first heard, once a later reading of it no
     /// longer matches ("Hey Hydra" revised to "Hey high drama"), so it still isn't sent as part of the request.
     static func dropping(_ n: Int, from text: String) -> String {
@@ -601,6 +620,12 @@ enum SleepWord {
             return !strict || (got[..<i] + got[j...]).allSatisfy { around.contains($0) }
         }
     }
+}
+
+/// Tokens prove what the sidecar had exposed before this recognizer began consuming audio.
+private struct VoiceApprovalScopes {
+    var native: String?
+    var chat: String?
 }
 
 final class Voice {
@@ -746,28 +771,29 @@ final class Voice {
     }
     // Barge-in: while Hydra speaks, the owner talking over it (or a double clap) stops the speech and starts a take.
     // The speech stops because a take starting does that already (the sidecar on voice_state listening).
-    /// Off until the sidecar says on: the echo cancellation it needs turns other apps' sound down (hydraout.swift).
+    /// Open-ended speech interruption is opt-in. Named interruption uses the playback echo reference.
     static let bargeDefault = false
     private(set) var bargeOn = Voice.bargeDefault
     /// Hydra is speaking: the overlay says so, or its voice is playing here (hydraout.swift).
     private var shellSpeaking = false
     var speaking: Bool { shellSpeaking || out.busy }
     let out = HydraOut()
-    let barge = BargeTap()
     /// The cursor visualizer (the pill) only for a take from the talk keys (W5 contract 4).
     static func cursorShows(via: String) -> Bool { via == "keys" }
     /// Wake listening waits while Hydra's own voice plays (it mustn't wake itself); while it thinks, the phrase adds on.
     static func wakeHeld(hold: Bool, speaking: Bool) -> Bool { hold && speaking }
     /// A chunk of Hydra's voice: it plays in the mic's engine when that runs with echo cancellation (the echo
     /// reference), opening the mic for it when it can; else on an output-only engine.
-    func play(id: String, pcm: Data, rate: Double) {
+    func play(id: String, pcm: Data, rate: Double, nameEcho: Bool?) {
+        guard out.accepts(id) else { return }
+        if phase == .barge, bargeReply != id { endBarge("new playback") }
         var mac14 = false
         if #available(macOS 14, *) { mac14 = true }
         // Second verify pass: the owner's log had 79 replies "output only (no echo reference)" and not one try at echo
         // cancellation, so talking over Hydra could never stop it there. Each reply now logs, once, why it plays where it does.
         let now = uptime()
-        let why = Self.echoAtPlay(macOS14: mac14, busy: out.busy, bargeWanted: bargeWanted, bargeBroken: bargeBroken, asleep: asleep, phase: "\(phase)",
-                                  test: dryRun || LiveTest.url != nil, echoNow: hub.echoCancel, micAllowed: micAllowed, echoFails: hub.echoFails, echoAllowed: hub.echoAllowed(now: now))
+        let why = Self.echoAtPlay(macOS14: mac14, busy: out.busy, bargeWanted: bargeOn || nameEcho != nil, bargeBroken: bargeBroken, asleep: asleep, phase: "\(phase)",
+                                  test: dryRun || LiveTest.url != nil, echoNow: hub.echoCancel, micAllowed: out.volume > 0 && authorized(), echoFails: hub.echoFails, echoAllowed: hub.echoAllowed(now: now))
         if why == nil, !hub.echoCancel, #available(macOS 14, *) {
             let opens = hub.opens
             hub.open(device: InputDevice.forListening(), echoCancel: true)
@@ -777,7 +803,8 @@ final class Voice {
             lastPlayId = id
             log("Hydra's voice for this reply: \(hub.echoCancel ? "in the mic's engine (echo cancellation: talking over it can stop it)" : "output only, talking over it can't stop it: \(why ?? "echo cancellation didn't start")")")
         }
-        out.play(id: id, pcm: pcm, rate: rate)
+        out.play(id: id, pcm: pcm, rate: rate, nameEcho: nameEcho ?? true)
+        listenOverSpeech()
     }
     private var lastPlayId = ""
     /// Why a reply's first chunk won't open the mic with echo cancellation (its voice then plays output only, and talking
@@ -786,7 +813,7 @@ final class Voice {
                            echoNow: Bool, micAllowed: Bool, echoFails: Int, echoAllowed: Bool) -> String? {
         if echoNow { return nil }
         if !macOS14 { return "macOS 13 or older has no echo cancellation for it" }
-        if !bargeWanted { return "interrupting by talking is off (the panel)" }
+        if !bargeWanted { return "this output has no local speech reference" }
         if bargeBroken { return "this mic has no echo cancellation (tried again when the mic changes)" }
         if asleep { return "asleep" }
         if phase != "idle" && phase != "wake" { return "a take was open (\(phase))" }
@@ -800,7 +827,6 @@ final class Voice {
     private var bargeBroken = false, bargeWanted = Voice.bargeDefault
     func setBarge(_ on: Bool) { bargeWanted = on; bargeOn = on && !bargeBroken }
     func setSpeaking(_ on: Bool) { shellSpeaking = on }
-    private var bargeCan: Bool { bargeOn && !asleep && (phase == .idle || phase == .wake) && !dryRun && LiveTest.url == nil }
     private var micAllowed: Bool { LiveTest.url != nil || !dryRun && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
     /// Echo cancellation on the mic only while Hydra speaks with interrupting on (its voice is then the reference), and
     /// 3 s after. Not all the time: its noise suppression and level control would work on every clap and wake word too.
@@ -822,76 +848,109 @@ final class Voice {
     static func micWanted(allowed: Bool, take: Bool, wake: Bool, clap: Bool, barging: Bool, playingInMic: Bool) -> Bool {
         allowed && (take || wake || clap || barging || playingInMic)
     }
-    /// Someone may be talking over Hydra. Energy alone never stops it. While Hydra speaks the recogniser is already
-    /// on (listenOverSpeech): any real word is the take. A wake phrase and a double clap are not the gate.
+    /// Use local recognition only when native output can supply its echo reference.
     private var gate = BargeGate()
-    /// The mic is already open for the reply. Start the recogniser at once so the owner's words are heard.
-    /// No wake phrase. No clap. Without echo cancellation Hydra would hear itself, so this waits for that only.
+    private var bargeReply: String?
+    private var bargeApproval = VoiceApprovalScopes()
+    private var bargeRetryAt = 0.0
+    private var bargeHadEchoRisk = false
+
     private func listenOverSpeech() {
-        guard bargeOn, !asleep, speaking, !dryRun, LiveTest.url == nil else { return }
+        let now = uptime()
         guard phase == .idle || phase == .wake else { return }
-        guard hub.echoCancel else { return }
+        guard !asleep, !bargeBroken, !dryRun, LiveTest.url == nil, hub.running, hub.echoCancel, out.audibleReference,
+              now >= bargeRetryAt else { return }
+        let blocked = out.nameEchoBlocked(now: now)
+        guard bargeOn || !blocked else { return }
         if phase == .wake { stopWake() }
-        guard phase == .idle else { return }
-        _ = gate.onset(now: uptime())
-        hub.remove("barge")
+        guard authorized() else { return }
+        bargeReply = out.replyID
+        bargeApproval = approvalScopes
+        bargeHadEchoRisk = blocked
+        _ = gate.onset(now: now)
         phase = .barge
-        best = ""; woke = false; bargeWoke = false; heardAt = uptime()
-        guard let r = makeRecognizer() else { gate.end(); phase = .idle; return }
-        rec = r; feed.set(r, preroll: true)
-        log("Hydra speaking: the mic is open, any words are the take")
+        best = ""; woke = false; bargeWoke = false; heardAt = now
+        guard let r = makeRecognizer() else {
+            bargeRetryAt = now + 5
+            endBarge("on-device recognition unavailable")
+            return
+        }
+        rec = r; feed.set(r)
     }
-    private func talkedOver() {
-        guard Trigger.decide(.voice, asleep: asleep, speaking: speaking, clapTalk: clapTalk, phrase: wakeOn, barge: bargeOn) == .take, phase == .idle || phase == .wake else { return }
-        guard gate.onset(now: uptime()) == .check else { return }
-        if phase == .wake { stopWake() }
-        hub.remove("barge")
-        phase = .barge
-        best = ""; woke = false; heardAt = uptime()
-        guard let r = makeRecognizer() else { gate.end(); phase = .idle; return }
-        rec = r; feed.set(r, preroll: true)
-        log("talk over Hydra: listening for words, Hydra goes on")
+
+    private var bargeStillValid: Bool {
+        !asleep && !bargeBroken && hub.running && hub.echoCancel && !out.paused && out.volume > 0 && bargeReply == out.replyID
     }
-    /// The check's recogniser heard something: enough of it stops Hydra and starts the take with those words; the sleep
-    /// word puts Hydra to sleep, as it does when wake listening hears it (wake listening is held while Hydra speaks).
-    private func heardOverVoice(_ text: String) {
-        best = text; heardAt = uptime()
-        switch gate.heard(text, now: uptime(), strict: wakeHold) {
+
+    private func currentBargeEcho(now: Double) -> Bool? {
+        guard bargeStillValid else { endBarge("playback or mic changed"); return nil }
+        let blocked = out.nameEchoBlocked(now: now)
+        if (blocked && !bargeOn) || (!blocked && bargeHadEchoRisk) {
+            // A late recogniser result from the risky clip must not trigger during the first safe clip.
+            endBarge("playback echo window changed")
+            listenOverSpeech()
+            return nil
+        }
+        bargeHadEchoRisk = blocked
+        return blocked
+    }
+
+    private func heardOverVoice(_ text: String, confirmed: Bool = false) {
+        let now = uptime()
+        guard let nameEcho = currentBargeEcho(now: now) else { return }
+        if text != best { best = text; heardAt = now }
+        switch gate.heard(text, now: now, strict: wakeHold, generic: bargeOn, nameEcho: nameEcho, confirmed: confirmed) {
         case .take: bargeTake(text)
-        case .sleep: sleptOverVoice(text)
+        case .named: bargeTake(text, named: true)
+        case .sleep:
+            endBarge("the sleep word")
+            wakeLog("heard the sleep word over Hydra's voice")
+            emit(["type": "sleep_word"])
         default: break
         }
     }
-    private func sleptOverVoice(_ text: String) {
-        endBarge("the sleep word")
-        wakeLog("heard the sleep word over Hydra's voice\(wakeHold ? " (exact, while Hydra answers)" : ""): \"\(text.prefix(120))\"")
-        emit(["type": "sleep_word"])
-    }
-    // A take opened over Hydra's voice on the wake phrase: the sleep word in it (said slowly, after the name) still sleeps.
+    // The sleep word said slowly after the name still sleeps, including when the name opened the take first.
     private var bargeWoke = false
-    private func bargeTake(_ text: String) {
+    private func bargeTake(_ text: String, named: Bool = false) {
         let n = BargeGate.realWords(text).count
         log("talked over Hydra: \(n) word\(n == 1 ? "" : "s") heard, listening")
-        // The wake phrase said over it: what follows it is the take, as when it wakes.
-        if let rest = WakeWord.match(text) { woke = true; bargeWoke = true; wakeWords = max(0, WakeWord.tokens(text).count - WakeWord.tokens(rest).count); best = rest }
+        let interruptedReply = named ? out.replyID : nil
+        if named {
+            guard let name = WakeWord.interruption(text), interruptedReply != nil else { endBarge("the wake name or reply changed"); return }
+            // Reject queued chunks of this ID before the sidecar closes its TTS stream.
+            out.cutCurrent()
+            afterVoiceGen += 1
+            woke = true; bargeWoke = true; wakeWords = name.prefix; best = name.rest
+        } else if let rest = WakeWord.match(text) {
+            woke = true; bargeWoke = true; wakeWords = max(0, WakeWord.tokens(text).count - WakeWord.tokens(rest).count); best = rest
+        }
+        gate.end()
+        bargeReply = nil
+        askTake = false
         nothingWait = Self.phraseWait
         phase = .handsFree
         chordAt = uptime()
-        emit(["type": "trigger", "via": "barge"])
-        showListening("handsfree", uptime(), via: "barge")
+        if named {
+            showListening("handsfree", uptime(), via: "barge_name", playback: interruptedReply, approval: bargeApproval)
+        } else {
+            emit(["type": "trigger", "via": "barge"])
+            showListening("handsfree", uptime(), via: "barge", approval: bargeApproval)
+        }
     }
-    /// The check is over with no take: its recogniser goes, and Hydra was never stopped.
     private func endBarge(_ why: String) {
         guard phase == .barge else { return }
         gate.end()
-        let n = BargeGate.realWords(best).count
+        bargeReply = nil
         feed.set(nil); rec?.cancel(); rec = nil
         phase = .idle; best = ""
-        log("talk over Hydra: \(why), \(n) real word\(n == 1 ? "" : "s"): Hydra goes on")
+        log("talk over Hydra: \(why)")
+    }
+    func stopPlayback() {
+        endBarge("playback stopped")
+        out.stop()
     }
     /// A hands-free take, as the talk keys start one; mode tells the overlay what started it.
     private func startTake(via: String, wait: Double? = nil) {
-        hub.remove("barge")
         emit(["type": "trigger", "via": via])
         listenNow(wait: wait, via: via)
     }
@@ -983,7 +1042,6 @@ final class Voice {
         }
         claps.onClap = { [weak self] in self?.clapHeard(speakingAtCandidate: $0) }
         claps.onTransient = { [weak self] p, r in self?.clapTransient(p, r) }
-        barge.onTalk = { [weak self] in self?.talkedOver() }
         if LiveTest.url != nil { hub.fileMode = true; LiveTest.sink = { [weak self] b in self?.hub.deliver(b) } }
     }
 
@@ -1084,7 +1142,7 @@ final class Voice {
         }()
 
         syncMic(now)
-        if speaking { listenOverSpeech() }
+        listenOverSpeech()
 
         switch phase {
         case .idle:
@@ -1092,7 +1150,7 @@ final class Voice {
             else if wakeAllowed(now) { startWake(now) }
         case .wake:
             if chord && !prevChord && !blocked { stopWake(); arm(now); return }
-            if !wakeOn || Self.wakeHeld(hold: wakeHold, speaking: speaking) { stopWake(); return } // Hydra's own voice playing: the mic stays open but unheard
+            if !wakeOn || speaking { stopWake(); return } // Hydra's own voice playing: the mic stays open but unheard
             if let t = tentative, now - t.at >= 0.35 { heardWhileWaiting(t.text, confirmed: true); if phase != .wake { return } }
             let paused = !wakeText.isEmpty && now - heardAt > Self.wakePause && now - voiceAt > Self.wakePause / 2
             // The 30 s refresh waits for a quiet moment, so it can't split "Hey" from "Roamies".
@@ -1100,13 +1158,19 @@ final class Voice {
             if paused || (now - wakeAt > Self.wakeRecycle && quiet) || now - wakeAt > Self.wakeRecycle * 2 { recycleWake(now) }
         case .barge:
             if chord && !prevChord && !blocked { endBarge("the talk keys"); arm(now); return }
-            if asleep || !bargeOn { endBarge("interrupting is off"); return }
-            switch gate.tick(now: now) {
+            guard let nameEcho = currentBargeEcho(now: now) else { return }
+            switch gate.tick(now: now, nameEcho: nameEcho) {
             case .drop:
-                if speaking { gate.rearm(now: now) }
-                else { endBarge("too few words in \(Int(BargeGate.window)) s") }
+                if out.audibleReference { gate.rearm(now: now) }
+                else { endBarge("playback ended") }
+            case .named: bargeTake(best, named: true)
             case .take: bargeTake(best)
-            default: break
+            default:
+                if out.audibleReference && !bargeOn && !best.isEmpty && now - max(heardAt, voiceAt) > Self.wakePause {
+                    // The recognisers accumulate partial text; after a pause begin a fresh utterance.
+                    endBarge("a pause without the name")
+                    listenOverSpeech()
+                }
             }
         case .armed:
             // Only the first moment decides shortcut vs. talk: ⌃⌥ plus a key pressed since, ⇧ or ⌘ is a shortcut.
@@ -1132,8 +1196,6 @@ final class Voice {
     /// The one mic each frame: who listens (barge-in while Hydra speaks, the clap detector while it's on, the
     /// recogniser's feed during wake listening and takes), and whether it's open (mic.swift).
     private func syncMic(_ now: Double) {
-        let barging = bargeCan && speaking && hub.echoCancel
-        if barging != hub.has("barge") { if barging { barge.reset(); hub.add("barge", barge.feed) } else { hub.remove("barge") } }
         if let until = calibrateUntil, now > until { finishCalibration(nil) }
         let clapEnabled = clapOn || bargeOn && speaking
         let clapWanted = clapEnabled || calibrateUntil != nil || clapMeter
@@ -1144,7 +1206,7 @@ final class Voice {
         if clapWanted != hub.has("clap") { if clapWanted { hub.add("clap", claps.feed) } else { hub.remove("clap"); claps.reset() } }
         let take = phase == .armed || phase == .holding || phase == .handsFree || phase == .finishing
         if speaking { spokeAt = now }
-        let wanted = Self.micWanted(allowed: micAllowed, take: take, wake: phase == .wake, clap: clapWanted, barging: bargeCan && speaking || phase == .barge, playingInMic: out.busy && hub.echoCancel)
+        let wanted = Self.micWanted(allowed: micAllowed, take: take, wake: phase == .wake, clap: clapWanted, barging: phase == .barge, playingInMic: out.busy && hub.echoCancel)
         hub.tick(now: now, wanted: wanted, device: InputDevice.forListening(), echo: echoWanted)
         if clapMeter, hub.running, now - meterAt >= 0.1, let m = claps.meter() {
             meterAt = now
@@ -1156,6 +1218,7 @@ final class Voice {
     func micReopened() {
         claps.reset()
         if phase == .wake { recycleWake(uptime(), preroll: false) }
+        if phase == .barge { endBarge("mic changed") }
     }
 
     private func end(_ why: String) { log("session end: \(why) after \(String(format: "%.1f", uptime() - listenAt))s, mic boost \(String(format: "%.1f", autoGain.gain))x") }
@@ -1201,15 +1264,32 @@ final class Voice {
     /// "ask"). Any other take (the owner's keys, a clap, the phrase) clears it, as does the owner taking this one over.
     private var askTake = false
     private var currentTake: String?
-    private func beginTake() {
+    private var currentTakeAt = 0
+    private var currentChatCapture: String?
+    private var approvalScopes = VoiceApprovalScopes()
+    private var currentApproval = VoiceApprovalScopes()
+    func setApprovalScope(lane: String, token: String?) {
+        switch lane {
+        case "native": approvalScopes.native = token
+        case "chat": approvalScopes.chat = token
+        default: break
+        }
+    }
+
+    private func beginTake(approval: VoiceApprovalScopes? = nil) {
         let id = UUID().uuidString
         currentTake = id
-        emit(["type": "take_started", "take": id])
+        currentTakeAt = Int(Date().timeIntervalSince1970 * 1000)
+        currentChatCapture = nil
+        currentApproval = approval ?? approvalScopes
+        var state: [String: Any] = ["type": "take_started", "take": id, "capturedAt": currentTakeAt]
+        if let token = currentApproval.native { state["nativeApproval"] = token }
+        emit(state)
     }
     /// Whether a cancel closes the take open now: an ask's cancel (onlyAsk) only the take an ask opened.
     static func cancels(onlyAsk: Bool, askTake: Bool) -> Bool { !onlyAsk || askTake }
-    private func showListening(_ mode: String, _ now: Double, via: String, armed: Bool = false) {
-        if !armed || currentTake == nil { beginTake() }
+    private func showListening(_ mode: String, _ now: Double, via: String, armed: Bool = false, playback: String? = nil, capture: String? = nil, approval: VoiceApprovalScopes? = nil) {
+        if !armed || currentTake == nil { beginTake(approval: approval) }
         listenAt = now; heardAt = now; voiceAt = now
         takeBands = true
         if !dryRun && rec == nil {
@@ -1218,7 +1298,7 @@ final class Voice {
                 self.startAudio()
             }
         }
-        quietEmpty = via == "wake"
+        quietEmpty = via == "wake" || via == "barge_name" || via == "chat_speech"
         takeVia = via
         // The listen chime (cue.swift) only for the owner's own triggers; never the pending loop while he talks.
         Cue.pending(false)
@@ -1227,11 +1307,15 @@ final class Voice {
         let cursor = Self.cursorShows(via: via) && !wave.off
         if cursor { wave.show() } else { wave.hide() }
         // wave: the cursor shows the listening, so the app shows no listening bubble.
-        emit(["type": "state", "state": "listening", "mode": mode, "wave": cursor, "ask": askTake, "take": currentTake ?? ""])
+        var state: [String: Any] = ["type": "state", "state": "listening", "mode": mode, "wave": cursor, "ask": askTake, "take": currentTake ?? "", "via": via, "capturedAt": currentTakeAt]
+        if let playback { state["playback"] = playback }
+        if let capture { currentChatCapture = capture; state["capture"] = capture }
+        if let token = currentApproval.chat { state["chatApproval"] = token }
+        emit(state)
         if !best.isEmpty { emit(["type": "partial", "text": best, "take": currentTake ?? ""]) }
     }
 
-    private func finish() {
+    private func finish(recognizerDone: Bool = false) {
         guard phase == .armed || phase == .holding || phase == .handsFree else { return }
         let shown = phase != .armed
         reportEmpty = shown && !failed && !quietEmpty
@@ -1241,6 +1325,7 @@ final class Voice {
         wave.setHidden(true)
         ink.capture { [weak self] in self?.wave.setHidden(false) }
         if shown { emit(["type": "state", "state": "processing", "take": currentTake ?? ""]) }
+        if recognizerDone { finalize(); return }
         guard let r = rec, !failed else { stopAudio(); endedVia = "failed"; finalize(); return }
         // Keep the mic open a moment after release so a word said while letting go isn't clipped.
         let tail = Timer(timeInterval: 0.3, repeats: false) { [weak self] _ in
@@ -1259,6 +1344,7 @@ final class Voice {
         guard phase == .finishing else { return }
         let take = currentTake ?? ""
         currentTake = nil
+        currentChatCapture = nil
         // An error or final result can land before the tail timer fires; its stop must still happen.
         stopAudio()
         finishTimer?.invalidate(); finishTimer = nil
@@ -1297,6 +1383,7 @@ final class Voice {
     private func cancel() {
         let take = currentTake ?? ""
         currentTake = nil
+        currentChatCapture = nil
         stopAudio()
         rec?.cancel(); rec = nil
         finishTimer?.invalidate(); finishTimer = nil
@@ -1311,7 +1398,14 @@ final class Voice {
     /// The shell saw ⌃⌥S: that ⌃⌥ was a shortcut, not a request to talk.
     /// Start listening hands-free without a key press (after an area snap). Ends on a pause or a tap.
     /// via: what opened it (the cue plays for an orb tap, not for auto-listen or the take after a wake).
-    func listenNow(wait: Double? = nil, via: String = "listen", ask: Bool = false) {
+    func listenNow(wait: Double? = nil, via: String = "listen", ask: Bool = false, capture: String? = nil) {
+        if let capture {
+            if phase == .wake { stopWake() }
+            guard !asleep, authorized(), [.idle, .barge].contains(phase) else {
+                emit(["type": "chat_listen_unavailable", "capture": capture])
+                return
+            }
+        }
         if phase == .wake { stopWake() }
         // A clap, or the wake a clap asked the sidecar for, replaces the one-word take the talk-over check opened.
         // Leaving that take open made this return, and the clap did nothing.
@@ -1319,17 +1413,20 @@ final class Voice {
             if phase == .handsFree { yieldBargeTake() }
             endBarge("a double clap")
         }
-        // The owner is already talking over Hydra, or a take is open. Keep it. Do not drop it and ask for the wake phrase.
-        if phase == .barge { bargeTake(best); return }
+        // An explicit listen wins over a background check that has not confirmed the owner's speech.
+        if phase == .barge { endBarge("a take opened") }
         if phase == .handsFree || phase == .holding || phase == .armed || phase == .finishing { return }
-        endBarge("a take opened")
         guard phase == .idle else { return }
         arm(uptime())
         askTake = ask
         nothingWait = min(15, max(3, wait ?? 8))
         phase = .handsFree
         blocked = true // the snap shortcut's keys may still be held: don't read them as a tap
-        showListening("handsfree", uptime(), via: via, armed: true)
+        showListening("handsfree", uptime(), via: via, armed: true, capture: capture)
+    }
+
+    func cancelChat(take: String?, capture: String?) {
+        if take != nil && take == currentTake || capture != nil && capture == currentChatCapture { cancel() }
     }
 
     func externalCancel(onlyAsk: Bool = false) {
@@ -1386,7 +1483,7 @@ final class Voice {
     // Never asks for permission: wake listening starts only once talking has been allowed.
     private func wakeAllowed(_ now: Double) -> Bool {
         // Asleep too: the phrase wakes it (W5 contract 4). Held only while Hydra's own voice plays.
-        wakeOn && !Self.wakeHeld(hold: wakeHold, speaking: speaking) && !dryRun && now >= wakeCooldownUntil && now >= wakeRetryAt && authorized(wake: true)
+        wakeOn && !speaking && !dryRun && now >= wakeCooldownUntil && now >= wakeRetryAt && authorized(wake: true)
     }
 
     private func startWake(_ now: Double) {
@@ -1445,7 +1542,7 @@ final class Voice {
     /// Hydra" before "The hydraulic press"): it waits for the next reading, or 0.35 s without one (tick).
     private var tentative: (text: String, at: Double)?
     private func heardWhileWaiting(_ text: String, confirmed: Bool = false) {
-        guard text != wakeText || confirmed else { return }
+        guard !speaking, text != wakeText || confirmed else { return }
         let now = uptime()
         if !confirmed { wakeText = text; heardAt = now }
         tentative = nil
@@ -1471,7 +1568,7 @@ final class Voice {
         askTake = false
         chordAt = now
         best = rest
-        showListening("wake", now, via: "phrase")
+        showListening("wake", now, via: "phrase", approval: VoiceApprovalScopes())
     }
 
     /// The recogniser's other readings while wake listening: one that has the sleep word or the phrase, ended (not a word
@@ -1523,7 +1620,20 @@ final class Voice {
             onText: { [weak self] text in guard let self, self.rec === mine else { return }; self.onText(text) },
             onDone: { [weak self] in
                 guard let self, self.rec === mine else { return }
-                if self.phase == .wake { self.recycleWake(uptime()) } else if self.phase == .barge { self.endBarge("the recogniser ended") } else if self.phase == .finishing { self.finalize() }
+                if self.phase == .wake { self.recycleWake(uptime()) }
+                if self.phase == .barge {
+                    self.heardOverVoice(self.best, confirmed: true)
+                    self.endBarge("the recogniser ended")
+                }
+                if self.phase == .finishing { self.finalize() }
+                else if self.phase == .handsFree, self.takeVia == "barge_name" {
+                    // The legacy engine can finish precisely on the name. Keep the take open for the next sentence.
+                    if !self.best.isEmpty { self.finish(recognizerDone: true); return }
+                    self.woke = false
+                    self.feed.set(nil)
+                    self.rec = self.makeRecognizer()
+                    self.feed.set(self.rec)
+                }
             },
             onError: { [weak self] err in guard let self, self.rec === mine else { return }; self.onError(err) },
             onAlternatives: phase == .wake ? { [weak self] alts in guard let self, self.rec === mine, self.phase == .wake else { return }; self.heardAlternatives(alts) } : nil
@@ -1602,9 +1712,10 @@ final class Voice {
             wakeLog("heard the sleep word over Hydra's voice: \"\(raw.prefix(120))\""); emit(["type": "sleep_word"]); cancel(); return
         }
         // A take started by the wake phrase: the phrase itself isn't part of what was said.
-        let text = woke ? (WakeWord.match(raw) ?? WakeWord.dropping(wakeWords, from: raw)) : raw
+        let wakeRest = takeVia == "barge_name" ? WakeWord.interruption(raw)?.rest : WakeWord.match(raw)
+        let text = woke ? (wakeRest ?? WakeWord.dropping(wakeWords, from: raw)) : raw
         // Speech already running while the chime plays does not confirm the take. Words after the chime do.
-        if Self.chimeCovers(quietEmpty: quietEmpty, via: takeVia, now: uptime(), cueUntil: Cue.until) { return }
+        if Self.chimeCovers(quietEmpty: quietEmpty && takeVia != "barge_name", via: takeVia, now: uptime(), cueUntil: Cue.until) { return }
         guard text != best else { return }
         best = text
         heardAt = uptime()
@@ -1617,7 +1728,11 @@ final class Voice {
         let ns = error as NSError
         let benign = ns.domain == "kAFAssistantErrorDomain" && [203, 216, 301, 1110].contains(ns.code)
         // The check over Hydra's voice never bothers the user: it just ends, and Hydra goes on.
-        if phase == .barge { endBarge(benign ? "the recogniser ended" : "recognition: \(msg)"); return }
+        if phase == .barge {
+            if !benign { bargeRetryAt = uptime() + 5 }
+            endBarge(benign ? "the recogniser ended" : "recognition: \(msg)")
+            return
+        }
         // Wake listening never bothers the user: start fresh, or rest a while after a real failure.
         if phase == .wake {
             if benign { recycleWake(uptime()) } else { wakeLog("recognition: \(msg)"); stopWake(); wakeRetryAt = uptime() + 30 }
@@ -2070,10 +2185,26 @@ Thread.detachNewThread {
         guard let data = line.data(using: .utf8), let msg = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
         switch msg["cmd"] as? String {
         case "cancel": let onlyAsk = msg["only"] as? String == "ask"; DispatchQueue.main.async { voice.externalCancel(onlyAsk: onlyAsk) }
+        case "approval_scope":
+            if let lane = msg["lane"] as? String {
+                let token = (msg["token"] as? String).flatMap { UUID(uuidString: $0) != nil ? $0 : nil }
+                DispatchQueue.main.async { voice.setApprovalScope(lane: lane, token: token) }
+            }
+        case "cancel_chat":
+            let take = msg["take"] as? String, capture = msg["capture"] as? String
+            DispatchQueue.main.async { voice.cancelChat(take: take, capture: capture) }
         case "listen":
             let wait = msg["wait"] as? Double, via = (msg["via"] as? String).flatMap { ["orb", "wake"].contains($0) ? $0 : nil } ?? "listen"
             let after = msg["afterVoice"] as? Bool == true, ask = msg["via"] as? String == "ask"
-            DispatchQueue.main.async { if after { voice.listenAfterVoice(wait: wait, via: via) } else { voice.listenNow(wait: wait, via: via, ask: ask) } }
+            if msg["via"] as? String == "chat_speech" {
+                guard let capture = msg["capture"] as? String, UUID(uuidString: capture) != nil else { continue }
+                DispatchQueue.main.async { voice.listenNow(wait: wait, via: "chat_speech", capture: capture) }
+            } else {
+                DispatchQueue.main.async {
+                    if after { voice.listenAfterVoice(wait: wait, via: via) }
+                    else { voice.listenNow(wait: wait, via: via, ask: ask) }
+                }
+            }
         case "finish": DispatchQueue.main.async { voice.externalFinish() }
         // Hydra's cues (cue.swift): the wake chime, and the soft loop while it works.
         case "cue": if let n = msg["name"] as? String, ["wake", "listen"].contains(n) { DispatchQueue.main.async { Cue.play(n) } }
@@ -2106,8 +2237,11 @@ Thread.detachNewThread {
         // Hydra's voice, played here (W5 contract 6): 16-bit mono PCM chunks of a reply, stop, pause, volume.
         case "play":
             let id = msg["id"] as? String ?? "", rate = msg["rate"] as? Double ?? HydraOut.rate
-            if let b64 = msg["pcm"] as? String, let pcm = Data(base64Encoded: b64) { DispatchQueue.main.async { voice.play(id: id, pcm: pcm, rate: rate) } }
-        case "play_stop": DispatchQueue.main.async { voice.out.stop() }
+            let nameEcho = msg["nameEcho"] as? Bool
+            if let b64 = msg["pcm"] as? String, let pcm = Data(base64Encoded: b64) {
+                DispatchQueue.main.async { voice.play(id: id, pcm: pcm, rate: rate, nameEcho: nameEcho) }
+            }
+        case "play_stop": DispatchQueue.main.async { voice.stopPlayback() }
         // After an ask's question (W5): "played" comes back once all of it has played.
         case "play_mark": if let id = msg["id"] as? String, let m = msg["mark"] as? String { DispatchQueue.main.async { voice.out.mark(id: id, mark: m) } }
         case "play_pause": let on = msg["on"] as? Bool == true; DispatchQueue.main.async { voice.out.pause(on) }

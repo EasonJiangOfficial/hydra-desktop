@@ -174,7 +174,7 @@ export class GeminiVoice {
   drain() {
     while (this.state !== 'done' && this.head < this.jobs.length) {
       const j = this.jobs[this.head];
-      for (const pcm of j.chunks.splice(0)) { this.heard = true; this.onAudio?.(pcm); }
+      for (const pcm of j.chunks.splice(0)) { this.heard = true; this.onAudio?.(pcm, undefined, j.text); }
       if (j.state !== 'done') return;
       this.head++;
     }

@@ -53,6 +53,9 @@ const outside = new Proxy(function () {}, {
   apply: () => outside,
 });
 function sidekick(stubs) {
+  stubs.chatVoice ??= null;
+  stubs.namedInterruptedVoices ??= new WeakSet();
+  stubs.isStandaloneApprovalAnswer ??= voiceTurn.isStandaloneApprovalAnswer;
   const scope = new Proxy(stubs, {
     has: (_, key) => typeof key === 'string' && (key in stubs || !(key in globalThis)),
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
@@ -526,6 +529,40 @@ test('embedded Chat only wakes and holds for the current activity marker, with a
   assert.equal(f.st.voiceMuted, true);
   assert.equal(f.st.config.voiceDeafened, true);
   assert.equal(f.sent.some(({ type, msg }) => type === 'listen' || msg?.kind === 'voice_pause' || msg?.kind === 'volume'), false);
+});
+
+test('Mac Chat speech v1 sends bounded scoped calls and preserves the latest matching snapshot', () => {
+  const shell = fs.readFileSync(new URL('../../src-tauri/src/hydra.rs', import.meta.url), 'utf8');
+  const template = shell.match(/const BRIDGE_JS: &str = r#"([^]*?)"#;/)?.[1];
+  for (const mac of [true, false]) {
+    const navigations = [];
+    const window = { dispatchEvent: noop };
+    window.top = window;
+    const location = { origin: 'https://hydra-olive-one.vercel.app', set href(value) { navigations.push(new URL(value)); } };
+    vm.runInNewContext(template.replace('__HYDRA_DESKTOP_SETTINGS__', String(mac)), {
+      window, location, document: { addEventListener: noop }, CustomEvent: class {}, setTimeout: noop, clearTimeout: noop,
+    });
+    const bridge = window.hydraDesktop;
+    if (!mac) { assert.equal(bridge.chatSpeechVersion, undefined); continue; }
+    assert.equal(bridge.chatSpeechVersion, 1);
+    const id = bridge.beginChatTurn();
+    bridge.queueChatSpeech(id, 'Résumé & next?');
+    bridge.queueChatSpeech(id, 'x'.repeat(1001));
+    bridge.setChatSpeechApproval(id, 'tool.current:11');
+    bridge.setChatSpeechApproval(id, 'bad value');
+    bridge.stopChatSpeech(id, true);
+    bridge.endChatTurn(id);
+    for (let i = 0; i < 5; i++) window.__hydraDesktopPush({ ack: Number(navigations[i].searchParams.get('id')) });
+    assert.deepEqual(navigations.map(({ hostname }) => hostname), ['chat-start', 'chat-speech', 'chat-speech-approval', 'chat-speech-stop', 'chat-end']);
+    assert.equal(navigations[1].searchParams.get('text'), 'Résumé & next?');
+    assert.equal(navigations[2].searchParams.get('scope'), 'tool.current:11');
+    assert.equal(navigations[3].searchParams.get('listen'), '1');
+    assert.deepEqual(navigations.slice(1).map((u) => u.searchParams.get('turn')), new Array(4).fill(String(id)));
+    const chatSpeech = { id, interrupted: true, heard: { take: 'scope', text: 'Next.' } };
+    window.__hydraDesktopPush({ chatSpeech });
+    window.__hydraDesktopPush({ micLevel: 0 });
+    assert.equal(bridge.snapshot().chatSpeech, chatSpeech);
+  }
 });
 
 test('the embedded bridge serializes Chat start and end through the existing acknowledgement queue', () => {

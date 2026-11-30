@@ -72,7 +72,7 @@ function askRig({ paused = false } = {}) {
   const c = fakeClock(), sent = [];
   let marks = 0;
   const V = { id: 's1', progress: () => `s1q${++marks}` };
-  const st = { power: { asleep: false }, hushed: paused, voiceInputEnabled: () => true, yesNoOpen: new Map(), turnVoice: V, voiceBusy: false, askTake: null, send: (m) => sent.push(m),
+  const st = { power: { asleep: false }, syncVoiceApproval() {}, hushed: paused, voiceInputEnabled: () => true, yesNoOpen: new Map(), turnVoice: V, voiceBusy: false, askTake: null, send: (m) => sent.push(m),
     nativeSpeech: () => {}, pushWeb: () => {}, Date: { now: c.now }, setTimeout: (f, ms) => c.setTimer(f, ms), clearTimeout: (h) => h && c.clearTimer(h) };
   Object.assign(st, piece('function askPlayed(mark) {', 'function showAsk(', ['askPlayed', 'askArm', 'askTakeEnd', 'asksAsleep'], st));
   Object.assign(st, piece('function hush(on) {', 'function addOn(', ['hush'], st));

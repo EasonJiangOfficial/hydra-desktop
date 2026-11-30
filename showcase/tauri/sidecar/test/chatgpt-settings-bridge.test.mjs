@@ -7,14 +7,14 @@ const source = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8')
 const copy = (value) => JSON.parse(JSON.stringify(value));
 const call = (f, id) => f({ cmd: 'signInChatGPT', id });
 
-function bridgeFixture({ initial = false, finish = async () => true, refresh } = {}) {
+function bridgeFixture({ initial = false, finish = async () => true, refresh, failure } = {}) {
   const events = [];
   const app = source.slice(source.indexOf('let bridgeChatGPTSignIn ='), source.indexOf('async function pairHere('));
   const oauthOn = new Map([['openai', initial]]);
   const bridge = vm.runInNewContext(app + '\nonBridge', {
     oauthOn,
     async refreshAuth() { events.push('refresh'); await refresh?.(); },
-    async oauthLogin(provider) { events.push(provider); oauthOn.set(provider, await finish()); },
+    async oauthLogin(provider) { events.push(provider); oauthOn.set(provider, await finish()); return failure; },
     pushWeb({ res }) { events.push(copy(res)); },
   });
   return { bridge, events };
@@ -51,4 +51,16 @@ test('provider failure only returns the fixed sign-in error', async () => {
   const { bridge, events } = bridgeFixture({ refresh: () => { throw new Error('fixture private transport details'); } });
   await call(bridge, 7);
   assert.deepEqual(events, ['refresh', { id: 7, result: { ok: false, error: 'ChatGPT sign-in did not finish.' } }]);
+});
+
+test('the safe callback guidance reaches the Models row and sharing still works on retry', async () => {
+  let tries = 0;
+  const failure = { ok: false, error: 'Local ChatGPT sign-in listener failed. Try again.' };
+  const { bridge, events } = bridgeFixture({ finish: async () => ++tries > 1, failure });
+  await Promise.all([call(bridge, 7), call(bridge, 8)]);
+  assert.equal(tries, 1);
+  assert.deepEqual(events.slice(-2), [{ id: 7, result: failure }, { id: 8, result: failure }]);
+  await call(bridge, 9);
+  assert.equal(tries, 2);
+  assert.deepEqual(events.at(-1), { id: 9, result: { ok: true } });
 });

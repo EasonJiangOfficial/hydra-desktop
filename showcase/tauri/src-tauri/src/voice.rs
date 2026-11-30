@@ -318,7 +318,11 @@ pub(crate) fn play_cmd(msg: &Value) -> Option<Value> {
     }
     let pcm = msg.get("pcm").and_then(Value::as_str).filter(|p| !p.is_empty() && p.len() <= 16_000_000)?;
     let rate = msg.get("rate").and_then(Value::as_f64).filter(|r| (8000.0..=96000.0).contains(r)).unwrap_or(44100.0);
-    Some(json!({ "cmd": "play", "id": id, "pcm": pcm, "rate": rate }))
+    let mut out = json!({ "cmd": "play", "id": id, "pcm": pcm, "rate": rate });
+    if let Some(echo) = msg.get("nameEcho").and_then(Value::as_bool) {
+        out["nameEcho"] = json!(echo);
+    }
+    Some(out)
 }
 
 /// The orb's spectrum from the helper (24 bands, 0..1) for the Hydra window: cleaned, or None.
@@ -362,12 +366,13 @@ fn handle_voice(app: &AppHandle, msg: Value) {
         return;
     }
     match kind {
-        Some("take_started") => to_sidecar(app, &json!({ "type": "voice_take_started", "take": msg.get("take"), "onboarding": onboarding })),
+        Some("take_started") => to_sidecar(app, &json!({ "type": "voice_take_started", "take": msg.get("take"), "capturedAt": msg.get("capturedAt"), "nativeApproval": msg.get("nativeApproval"), "onboarding": onboarding })),
         Some("state") => {
             // mode: what opened a take (hold, handsfree, wake): a phrase take while Hydra thinks adds to the turn.
             // ask: the take an ask opened (listen via ask), so only that one is closed when the ask ends.
-            to_sidecar(app, &json!({ "type": "voice_state", "state": msg.get("state"), "mode": msg.get("mode"), "ask": msg.get("ask"), "take": msg.get("take"), "wave": msg.get("wave"), "cancelled": msg.get("cancelled"), "onboarding": onboarding }));
+            to_sidecar(app, &json!({ "type": "voice_state", "state": msg.get("state"), "mode": msg.get("mode"), "ask": msg.get("ask"), "via": msg.get("via"), "playback": msg.get("playback"), "capture": msg.get("capture"), "capturedAt": msg.get("capturedAt"), "chatApproval": msg.get("chatApproval"), "take": msg.get("take"), "wave": msg.get("wave"), "cancelled": msg.get("cancelled"), "onboarding": onboarding }));
         }
+        Some("chat_listen_unavailable") => to_sidecar(app, &json!({ "type": "voice_chat_listen_unavailable", "capture": msg.get("capture") })),
         // The orb's spectrum (W5 contract 5), straight to the Hydra window (at most 30 a second, from the helper).
         Some("bands") => { if let Some(p) = bands_push(&msg) { hydra::push(app, &p); } }
         // An ask's question has played to its end (its mark): only then does its take open (principle 1).
@@ -435,6 +440,14 @@ mod tests {
     #[test]
     fn hydras_voice_goes_to_the_helper() {
         assert_eq!(play_cmd(&json!({ "kind": "speech", "id": "s1", "pcm": "AAAB", "rate": 22050 })), Some(json!({ "cmd": "play", "id": "s1", "pcm": "AAAB", "rate": 22050.0 })));
+        for echo in [true, false] {
+            assert_eq!(
+                play_cmd(&json!({ "kind": "speech", "id": "s1", "pcm": "AAAB", "nameEcho": echo })),
+                Some(json!({ "cmd": "play", "id": "s1", "pcm": "AAAB", "rate": 44100.0, "nameEcho": echo })),
+            );
+        }
+        let invalid = play_cmd(&json!({ "kind": "speech", "id": "s1", "pcm": "AAAB", "nameEcho": "true" })).unwrap();
+        assert!(!invalid.as_object().unwrap().contains_key("nameEcho"));
         assert_eq!(play_cmd(&json!({ "kind": "speech", "id": "s1", "pcm": "AAAB" })).unwrap()["rate"], json!(44100.0), "Fish's rate by default");
         assert_eq!(play_cmd(&json!({ "kind": "speech", "stop": true })), Some(json!({ "cmd": "play_stop" })));
         assert_eq!(play_cmd(&json!({ "paused": true })), Some(json!({ "cmd": "play_pause", "on": true })));

@@ -679,11 +679,161 @@ const contract = (peer) => { for (const m of peer.sent) assert.ok(macMessageSche
   assert.equal(r.helper.count('start'), 1);
   r.view.stop();
 }
+// An ordinary app can report the window itself for a blank title bar. It may prove a window move only.
+{
+  const r = rig();
+  await r.live();
+  const h = r.helper;
+  let window = { x: 200, y: 160 }, offset = null;
+  const send = h.send;
+  h.send = (m) => {
+    const x = Math.round(m.x * 1000), y = Math.round(m.y * 800);
+    if (m.cmd === 'hit') {
+      const windowDrag = m.windowDrag === true && x >= window.x && y >= window.y && y < window.y + 20;
+      h.hits.all = { role: 'AXWindow', label: 'Untitled', app: 'TextEdit', ...(windowDrag ? { windowDrag: true } : { identity: null }) };
+    }
+    send(m);
+    if (m.cmd !== 'input') return;
+    if (m.t === 'down' && h.hits.all.windowDrag) offset = { x: x - window.x, y: y - window.y };
+    if (m.t === 'move' && offset) window = { x: x - offset.x, y: y - offset.y };
+    if (m.t === 'up') offset = null;
+  };
+  r.peer.phone({ t: 'click', n: 1, x: 0.25, y: 0.21, b: 'l', c: 1 });
+  r.peer.phone({ t: 'scroll', n: 2, x: 0.25, y: 0.21, dx: 0, dy: 16 });
+  r.peer.phone({ t: 'down', n: 3, x: 0.25, y: 0.35 });
+  r.peer.phone({ t: 'up', n: 4, x: 0.25, y: 0.35 });
+  await flush();
+  assert.deepEqual(r.peer.of('refused').map((m) => m.n), [1, 2, 3]);
+  assert.equal(h.count('input'), 0, 'neither ambiguous clicks nor the window body receive new authority');
+  r.peer.phone({ t: 'down', n: 5, x: 0.25, y: 0.21 });
+  r.peer.phone({ t: 'move', n: 6, x: 0.45, y: 0.31 });
+  r.peer.phone({ t: 'up', n: 7, x: 0.45, y: 0.31 });
+  await flush();
+  assert.deepEqual(window, { x: 400, y: 240 });
+  assert.equal(offset, null);
+  assert.equal(h.last('input').t, 'up');
+  assert.equal(h.last('input').proof, undefined, 'this release only clears the native window hold');
+  assert.deepEqual(r.peer.of('refused').map((m) => m.n), [1, 2, 3]);
+  h.emit({ ev: 'windows', gen: 1, list: [{ id: 7, pid: 122, app: '1Password', title: 'Vault', bounds: [500, 220, 200, 100] }] });
+  r.peer.phone({ t: 'down', n: 8, x: 0.55, y: 0.31 });
+  r.peer.phone({ t: 'move', n: 9, x: 0.58, y: 0.31 });
+  r.peer.phone({ t: 'up', n: 10, x: 0.58, y: 0.31 });
+  await flush();
+  assert.deepEqual(window, { x: 400, y: 240 });
+  assert.deepEqual(r.peer.of('refused').at(-1), { t: 'refused', n: 8, why: 'secret' });
+  r.view.stop();
+}
+
+// A canceled pointer never delivers a normal drop. Queue the cleanup behind the down already sent to the helper.
+{
+  const r = rig();
+  await r.live();
+  const h = r.helper;
+  let windowX = 0.2, offset = null;
+  const send = h.send;
+  h.send = (m) => {
+    send(m);
+    if (m.cmd === 'input' && m.t === 'down') offset = m.x - windowX;
+    if (m.cmd === 'input' && m.t === 'move' && offset !== null) windowX = m.x - offset;
+    if (m.cmd === 'cancelPress') offset = null;
+  };
+  h.hits.all = { role: 'AXWindow', label: 'Untitled', app: 'TextEdit' };
+  h.answer = false;
+  r.peer.phone({ t: 'down', n: 1, x: 0.25, y: 0.2 });
+  await flush();
+  r.peer.phone({ t: 'move', n: 2, x: 0.45, y: 0.2 });
+  r.peer.phone({ t: 'cancel' });
+  r.peer.phone({ t: 'move', n: 3, x: 0.7, y: 0.2 });
+  r.peer.phone({ t: 'up', n: 4, x: 0.7, y: 0.2 });
+  await flush();
+  assert.equal(windowX, 0.2, 'no new event passes a pending down');
+  assert.equal(h.count('cancelPress'), 0, 'release cannot overtake its down');
+  h.answer = true;
+  h.emit({ ev: 'done', n: 1 });
+  await flush();
+  assert.equal(windowX, 0.4, 'the title bar moved while held');
+  assert.equal(offset, null, 'the press is balanced by the cancel command');
+  assert.equal(h.count('cancelPress'), 1);
+  assert.deepEqual(h.cmds.filter((m) => m.cmd === 'input').map((m) => m.t), ['down', 'move']);
+  assert.equal(r.peer.of('hello')[0].pointerCancel, true);
+  assert.equal(h.count('pause'), 0);
+  assert.equal(h.count('resume'), 0);
+  r.view.stop();
+}
+// Loss of the control channel releases a press before the longer relink grace period.
+{
+  const r = rig();
+  await r.live();
+  r.helper.hits.all = { role: 'AXWindow', label: 'Untitled', app: 'TextEdit' };
+  r.peer.phone({ t: 'down', n: 1, x: 0.25, y: 0.2 });
+  await flush();
+  r.peer.drop();
+  await flush();
+  assert.equal(r.helper.count('cancelPress'), 1);
+  assert.equal(r.helper.count('quit'), 0);
+  r.view.stop();
+}
+// The owner, OS or app moves/resizes/closes the proved window before the next sample.
+{
+  const r = rig();
+  await r.live();
+  const h = r.helper;
+  h.hits.all = { role: 'AXWindow', label: 'Untitled', app: 'TextEdit', windowDrag: true };
+  const send = h.send;
+  let fail = true;
+  h.send = (m) => {
+    if (!(fail && m.cmd === 'input' && m.t === 'move')) return send(m);
+    fail = false;
+    h.answer = false;
+    send(m);
+    h.answer = true;
+    queueMicrotask(() => h.emit({ ev: 'refused', n: m.n, why: 'changed', windowDragLost: true }));
+  };
+  r.peer.phone({ t: 'down', n: 1, x: 0.25, y: 0.2 });
+  r.peer.phone({ t: 'move', n: 2, x: 0.45, y: 0.2 });
+  r.peer.phone({ t: 'move', n: 3, x: 0.7, y: 0.2 });
+  r.peer.phone({ t: 'up', n: 4, x: 0.7, y: 0.2 });
+  await flush();
+  assert.deepEqual(h.cmds.filter((m) => m.cmd === 'input').map((m) => m.n), [1, 2], 'lost window drag cannot retry or continue as hover');
+  assert.equal(h.last('input').windowDrag, true, 'the native move requires the previously verified window');
+  assert.deepEqual(r.peer.of('refused'), [{ t: 'refused', n: 2, why: 'changed' }]);
+  r.peer.phone({ t: 'down', n: 5, x: 0.25, y: 0.2 });
+  r.peer.phone({ t: 'move', n: 6, x: 0.45, y: 0.2 });
+  r.peer.phone({ t: 'up', n: 7, x: 0.45, y: 0.2 });
+  await flush();
+  assert.deepEqual(h.cmds.filter((m) => m.cmd === 'input').map((m) => m.n), [1, 2, 5, 6, 7]);
+  r.view.stop();
+}
+// Cancel races a pending AX check. It can remove the eventual ask for its down, never the earlier click's ask.
+{
+  const r = rig();
+  await r.live();
+  const h = r.helper;
+  h.hits.all = { role: 'AXButton', label: 'Place order', labels: ['Place order', 'Checkout'], app: 'Safari' };
+  r.peer.phone({ t: 'click', n: 1, b: 'l', c: 1, x: 0.25, y: 0.2 });
+  await flush();
+  const first = r.peer.of('ask').at(-1);
+  assert.ok(first);
+  r.peer.phone({ t: 'down', n: 2, x: 0.45, y: 0.2 });
+  r.peer.phone({ t: 'cancel' });
+  await flush();
+  const gesture = r.peer.of('ask').at(-1);
+  assert.notEqual(gesture.id, first.id);
+  assert.deepEqual(r.peer.of('ask-cancelled'), [{ t: 'ask-cancelled', id: gesture.id }]);
+  r.peer.phone({ t: 'answer', id: gesture.id, yes: true });
+  await flush();
+  assert.equal(h.count('input'), 0, 'even a queued Yes cannot replay a canceled drag approval');
+  r.peer.phone({ t: 'answer', id: first.id, yes: true });
+  await flush();
+  assert.equal(h.last('input').n, 1);
+  assert.equal(h.last('input').approved, true);
+  r.view.stop();
+}
 // ---- T-D2-8 remoteschema.mjs is the web's src/lib/agent/remote-schema.ts (feat/rv-remote-view-web, unit W1),
 // byte for byte (including `idle`, `here`, and partial/unknown input outcomes). The hash was taken from the WEB file with shasum -a 256
 // (never from this copy). When the web repo sits next to this one (RV_WEB_SCHEMA), the copy is compared with it too.
 {
-  const WEB_SHA256 = 'fa68e065ba5e611771d7a7f18031ae028c28522b78868df05c2d8d93a28b9f78';
+  const WEB_SHA256 = '3af2bac08380773ac43b4784594d36c9149db596fe59aa9dc9feb681102fa300';
   if (process.env.RV_WEB_SCHEMA && fs.existsSync(process.env.RV_WEB_SCHEMA)) {
     assert.ok(fs.readFileSync(process.env.RV_WEB_SCHEMA).equals(fs.readFileSync(new URL('../remoteschema.mjs', import.meta.url))), 'remoteschema.mjs differs from the web head\'s remote-schema.ts');
   }

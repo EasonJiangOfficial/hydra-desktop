@@ -44,6 +44,59 @@ struct ClapCandidateAudio {
     }
 }
 
+/// A short bright impact can match a clap's timing or a click's. Compare the two attacks in small
+/// local windows, so a single clap cannot provide the spectral evidence for both by window overlap.
+enum ClapAttackSpectrum {
+    private static let cutoffs: [Double] = [200, 400, 800, 1600, 3200, 6400, 12_800]
+    private static let maximumBandDifferenceDb = 3.0
+    private static let maximumTailDifferenceDb = 12.0
+
+    static func matches(_ first: [Float], _ second: [Float], rate: Double) -> Bool {
+        let poles = cutoffs.map { 1 - exp(-2 * Double.pi * $0 / rate) }
+        let a = measure(first, rate: rate, poles: poles)
+        let b = measure(second, rate: rate, poles: poles)
+        let distance = zip(a.bands, b.bands).reduce(0.0) { $0 + abs($1.0 - $1.1) } / Double(a.bands.count)
+        return distance <= maximumBandDifferenceDb && abs(a.tail - b.tail) <= maximumTailDifferenceDb
+    }
+
+    private static func measure(_ audio: [Float], rate: Double, poles: [Double]) -> (bands: [Double], tail: Double) {
+        let step = Int(rate * 0.002)
+        let center = audio.count / 2
+        var peak = center, peakEnergy = -1.0
+        // Use the strongest 2 ms near the detector's 10 ms onset frame.
+        for start in stride(from: center - 12 * step, to: center + 10 * step, by: step) {
+            let energy = audio[start ..< start + step].reduce(0.0) { $0 + Double($1 * $1) }
+            if energy > peakEnergy { peakEnergy = energy; peak = start }
+        }
+        let attackStart = peak - 4 * step
+        let attackEnd = peak + 10 * step
+        let tailEnd = peak + 24 * step
+        var bands = [Double](repeating: 0, count: poles.count + 1)
+        var memory = [Double](repeating: 0, count: poles.count)
+        var attack = 1e-12
+        var tail = 1e-12
+        for index in attackStart - 15 * step ..< tailEnd {
+            let sample = Double(audio[index])
+            for band in poles.indices { memory[band] += poles[band] * (sample - memory[band]) }
+            if index >= attackEnd {
+                tail += sample * sample
+            } else if index >= attackStart {
+                var previous = 0.0
+                for band in memory.indices {
+                    let component = memory[band] - previous
+                    bands[band] += component * component
+                    previous = memory[band]
+                }
+                let residual = sample - previous
+                bands[memory.count] += residual * residual
+                attack += sample * sample
+            }
+        }
+        let strongest = max(1e-12, bands.max()!)
+        return (bands.map { 10 * log10(max(0.001, $0 / strongest)) }, 10 * log10(attack / tail))
+    }
+}
+
 /// SoundAnalysis v1 confirms a window centered on each of the two detector peaks.
 /// Create and use this on one worker queue. No classifier work runs on the mic tap or the main queue.
 final class AppleClapClassifier {

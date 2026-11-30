@@ -102,6 +102,7 @@ export const macMessageSchema = z.discriminatedUnion("t", [
     display: z.number().int(),
     locked: z.boolean(),
     agent: z.object(agentState),
+    pointerCancel: z.literal(true).optional(),
   }),
   z.object({ t: z.literal("geom"), gen: z.number().int().min(0).max(255), display: z.number().int(), w: px, h: px }),
   z.object({ t: z.literal("shield"), rects: z.array(rect).max(64) }),
@@ -116,6 +117,7 @@ export const macMessageSchema = z.discriminatedUnion("t", [
     step: z.object({ rect, kind: z.string().max(32), display: z.number().int() }).optional(),
   }),
   z.object({ t: z.literal("ask"), id: z.string().min(1).max(64), label: z.string().max(200), app: z.string().max(120), why: z.literal("money") }),
+  z.object({ t: z.literal("ask-cancelled"), id: z.string().min(1).max(64) }),
   z.object({ t: z.literal("refused"), n: count, why: z.enum(REFUSED) }),
   // The Mac locked or unlocked during the session (hello carries the state at the start).
   z.object({ t: z.literal("locked"), locked: z.boolean() }),
@@ -141,6 +143,7 @@ export const phoneMessageSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("down"), n, x: unit, y: unit }),
   z.object({ t: z.literal("move"), n, x: unit, y: unit }),
   z.object({ t: z.literal("up"), n, x: unit, y: unit }),
+  z.object({ t: z.literal("cancel") }),
   z.object({ t: z.literal("scroll"), n, x: unit, y: unit, dx: z.number().min(-20000).max(20000), dy: z.number().min(-20000).max(20000) }),
   // One key with all its modifiers ("cmd+shift+z", "return"). The Mac holds no modifier state.
   z.object({ t: z.literal("key"), n, k: z.string().min(1).max(40).regex(/^((cmd|opt|ctrl|shift)\+)*[a-z0-9]+$|^((cmd|opt|ctrl|shift)\+)*.$/) }),

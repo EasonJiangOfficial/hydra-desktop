@@ -43,6 +43,7 @@ final class Remote {
     let cap = Capture()
     var pill: Pill?
     var frame: CGImage?
+    private var frameDisplayedAt: UInt64 = 0
     var dirty: [CGRect] = [], wholeDirty = false, needKey = true, blacked = false
     // What the sidecar asked for: credits frames (at most 2, its acknowledge window), at this quality and scale.
     var pending: (q: Double, scale: Double, key: Bool)?, credits = 0
@@ -59,11 +60,17 @@ final class Remote {
     // Display points, as the sidecar sends them: turned into frame pixels at paint time, so shields that came before
     // the capture's size was known (the first window list goes out before `ready`) are not scaled by zero.
     var shields: [CGRect] = []
+    var shieldRevision = 0
+    var shieldsAfter: UInt64 = 0
+    /// Window layout and mask changes can arrive independently, including a focus or linger change in the same layout.
+    var shieldStamp: (generation: Int, revision: Int) { (shieldsGen, shieldRevision) }
     var geomGen: UInt8 = 0, frameId: UInt32 = 0
     var held = false, paused = false, started = false, encoding = false
     var heldButton: CGMouseButton = .left
     var heldTarget: Hit.Target?
     var dragged = false
+    var windowDrag: Hit.WindowDrag?
+    private var windowMoveReceipt: (input: Any, movedAt: UInt64, capture: Int, timeout: DispatchWorkItem)?
     var displayID: CGDirectDisplayID = CGMainDisplayID()
     var focusKey = "", lockedNow = false
     var pumpItem: DispatchWorkItem?
@@ -125,14 +132,20 @@ final class Remote {
             let gen = (m["gen"] as? Int) ?? 0
             guard gen == windowsGen, gen >= shieldsGen else { return }
             shieldsGen = gen
-            shields = ((m["rects"] as? [[Double]]) ?? []).filter { $0.count == 4 }.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }
+            let rects = ((m["rects"] as? [[Double]]) ?? []).filter { $0.count == 4 }.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }
+            if rects != shields {
+                shields = rects; shieldRevision += 1; shieldsAfter = mach_absolute_time()
+                // Old source pixels may contain what was shielded. Refresh even if there is no capture damage.
+                frame = nil; dirty = []; wholeDirty = false; needKey = true
+            }
             cap.setExclude(Set(((m["exclude"] as? [Int]) ?? []) + [pill?.windowID ?? -1]))
             startWhenShielded()
             if blacked { blacked = false; needKey = true }
             pump()
         case "input": input(m)
+        case "cancelPress": cancelPress()
         case "hit":
-            readTarget(m, point: point(m), buttons: false)
+            readTarget(m, point: point(m), buttons: false, mayDragWindow: (m["windowDrag"] as? Bool) == true)
         case "focus":
             // Read now, for Return, Space or a newline (the 200 ms poll may be behind a Tab), with the window's buttons.
             readTarget(m, point: nil, buttons: (m["buttons"] as? Bool) ?? true)
@@ -158,18 +171,18 @@ final class Remote {
         return CGPoint(x: f.minX + x * f.width, y: f.minY + y * f.height)
     }
 
-    func target(at point: CGPoint?, buttons: Bool) -> ([String: Any], Hit.Target?) {
+    func target(at point: CGPoint?, buttons: Bool, mayDragWindow: Bool = false) -> ([String: Any], Hit.Target?) {
         var identity: Hit.Target?
         let record: (AXUIElement, AXUIElement, [Hit.LabelledElement]) -> Void = { [self] control, window, related in
-            identity = Hit.Target(control, window: window, related: related, screen: displayID, point: point)
+            identity = Hit.Target(control, window: window, related: related, screen: displayID, point: point, mayDragWindow: mayDragWindow)
         }
         let event = point.map { Hit.at($0, target: record) } ?? Hit.focus(buttons: buttons, target: record)
         return (event, identity)
     }
 
-    func readTarget(_ m: [String: Any], point: CGPoint?, buttons: Bool) {
+    func readTarget(_ m: [String: Any], point: CGPoint?, buttons: Bool, mayDragWindow: Bool = false) {
         guard let id = m["id"] as? Int else { return }
-        let (event, identity) = target(at: point, buttons: buttons)
+        let (event, identity) = target(at: point, buttons: buttons, mayDragWindow: mayDragWindow)
         if point == nil { invalidateFocusApprovals(for: identity?.control.element) }
         let now = continuousClock.now
         var proved = false
@@ -190,7 +203,9 @@ final class Remote {
             }
         }
         if !proved, let verify = m["verify"] as? Int { approvals.removeValue(forKey: verify) }
-        Out.event(["ev": "hit", "id": id, "proved": proved].merging(event) { a, _ in a })
+        var result: [String: Any] = ["ev": "hit", "id": id, "proved": proved]
+        if proved && identity?.windowDrag == true { result["windowDrag"] = true }
+        Out.event(result.merging(event) { a, _ in a })
     }
 
     func displays() -> [[String: Any]] {
@@ -219,7 +234,7 @@ final class Remote {
         Out.event(["ev": "pill", "at": clock()])
         IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), "Hydra Phone View" as CFString, &wake)
         cap.exclude = [p.windowID]
-        cap.onFrame = { [weak self] img, rects in self?.arrived(img, rects) }
+        cap.onFrame = { [weak self] img, rects, displayed in self?.arrived(img, rects, displayed: displayed) }
         cap.onStop = { [weak self] why in Out.event(["ev": "error", "why": String(why.prefix(200))]); self?.finish(by: "capture") }
         pollWindows()
         Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -348,7 +363,10 @@ final class Remote {
         let key = Windows.key([f])
         if key != focusKey { focusKey = key; Out.event(["ev": "focus"].merging(f) { a, _ in a }) }
         let l = Hit.locked()
-        if l != lockedNow { approvals.removeAll(); lockedNow = l; Out.event(["ev": "locked", "locked": l]) }
+        if l != lockedNow {
+            if l { cancelPress() }
+            approvals.removeAll(); lockedNow = l; Out.event(["ev": "locked", "locked": l])
+        }
     }
 
     func invalidateFocusApprovals(for current: AXUIElement?) {
@@ -357,10 +375,15 @@ final class Remote {
         }
     }
 
-    func arrived(_ img: CGImage, _ rects: [CGRect]?) {
-        guard leaseActive(), captureReady() else { return }
+    func arrived(_ img: CGImage, _ rects: [CGRect]?, displayed: UInt64) {
+        guard leaseActive(), displayed >= shieldsAfter, captureReady() else { return }
         frame = img
-        if let rects { guard !rects.isEmpty else { return }; dirty += rects } else { wholeDirty = true }
+        frameDisplayedAt = displayed
+        if rects?.isEmpty == true {
+            if needKey { pump() }
+            return
+        }
+        if let rects { dirty += rects } else { wholeDirty = true }
         lastChange = clock()
         pump()
     }
@@ -402,7 +425,8 @@ final class Remote {
         if act != .black { needKey = false }
         frameId &+= 1
         let kk = k, id = frameId, gen = geomGen, sh = shieldPixels(shields, k: kk), scale = p.scale
-        let capture = captureRevision, appliedShields = shieldsGen
+        let capture = captureRevision, appliedShields = shieldStamp
+        let displayed = frameDisplayedAt
         encoding = true
         let fl = flags
         enc.async { [weak self] in
@@ -413,8 +437,11 @@ final class Remote {
                 guard let me = self, me.leaseActive() else { return }
                 let current = me.captureRevision == capture
                 if current && !me.paused { me.pollWindows() }
-                let allowed = current && me.captureReady() && me.shieldsGen == appliedShields
-                if allowed { for m in msgs ?? [] { Out.scr(m) } }
+                let allowed = current && me.captureReady() && me.shieldStamp == appliedShields
+                if allowed, let msgs {
+                    for m in msgs { Out.scr(m) }
+                    if !all { me.finishWindowMove(displayed: displayed) }
+                }
                 // Nothing encoded: the credit goes back (the sidecar still waits for this frame) and the next try is whole.
                 if current && (!allowed || msgs == nil) { me.credits = min(2, me.credits + 1); me.pending = me.pending ?? (p.q, p.scale, true); me.wholeDirty = true; me.needKey = true }
                 me.encoding = false; me.pump()
@@ -422,12 +449,50 @@ final class Remote {
         }
     }
 
-    func refuse(_ n: Any, _ why: String) { Out.event(["ev": "refused", "n": n, "why": why]) }
+    func refuse(_ n: Any, _ why: String, windowDragLost: Bool = false) {
+        var event: [String: Any] = ["ev": "refused", "n": n, "why": why]
+        if windowDragLost { event["windowDragLost"] = true }
+        Out.event(event)
+    }
+
+    /// The sidecar admits one move at a time. Leave room for a newly shielded frame before applying the next
+    /// position, and release the already-applied receipt on timeout if capture or the viewer is congested.
+    private func awaitWindowMoveFrame(_ n: Any) {
+        let movedAt = mach_absolute_time()
+        let deadline = DispatchTime.now() + 2 * Pace.gap
+        let timeout = DispatchWorkItem { [weak self] in self?.finishWindowMove() }
+        windowMoveReceipt = (n, movedAt, captureRevision, timeout)
+        DispatchQueue.main.asyncAfter(deadline: deadline, execute: timeout)
+        pollWindows()
+    }
+
+    private func finishWindowMove(displayed: UInt64? = nil, dragContinues: Bool = true) {
+        guard let receipt = windowMoveReceipt else { return }
+        if let displayed {
+            guard receipt.capture == captureRevision, displayed >= receipt.movedAt else { return }
+        }
+        receipt.timeout.cancel()
+        windowMoveReceipt = nil
+        Out.event(["ev": "done", "n": receipt.input, "dragged": dragContinues])
+    }
+
+    func canMoveWindow(_ target: Hit.Target, at point: CGPoint, generation: Int?) -> Bool {
+        let display = displayFrame
+        let local = CGPoint(x: point.x - display.minX, y: point.y - display.minY)
+        return leaseValid() && inputDisplayMatches(generation) && !Hit.locked() &&
+            target.screen == displayID && target.bounds == display && display.contains(point) &&
+            !shields.contains(where: { $0.contains(local) }) &&
+            !Hit.focusExcluded(Int(target.pid), exclude: cap.exclude, pids: windowPids)
+    }
 
     func input(_ m: [String: Any]) {
         // A lease expiring inside a sent key pair must let its balancing release finish before the process exits.
         defer { _ = leaseActive() }
         let n = m["n"] ?? 0, t = m["t"] as? String ?? ""
+        if t == "up" && windowDrag != nil {
+            windowDrag = nil
+            return Out.event(["ev": "done", "n": n])
+        }
         let needsTarget = ["key", "text", "click", "down", "up", "scroll"].contains(t)
         // The window list as it is now, not as the last 100 ms poll saw it: a cmd+tab to a password manager just
         // before this key moves the generation, and the key is refused 'changed' until the sidecar has its shields.
@@ -438,15 +503,30 @@ final class Remote {
         var completed = false
         defer { if !completed && (t == "up" || t == "click") { cancelPress() } }
         let generation = m["shieldsGen"] as? Int
+        if t == "move" && (m["windowDrag"] as? Bool) == true && windowDrag == nil {
+            return refuse(n, "changed", windowDragLost: true)
+        }
         // The window list changed after the sidecar checked this input (or a display switch is under way): its
         // shields may be stale.
         if !inputDisplayMatches(generation) { return refuse(n, "changed") }
         if Hit.locked() { return refuse(n, "locked") }
         let p = point(m)
+        if let drag = windowDrag {
+            if t == "move" {
+                guard windowMoveReceipt == nil else { return refuse(n, "changed") }
+                guard drag.move(to: p, permit: { self.canMoveWindow(drag.target, at: p, generation: generation) }) else {
+                    windowDrag = nil
+                    return refuse(n, "changed", windowDragLost: true)
+                }
+                return awaitWindowMoveFrame(n)
+            }
+            windowDrag = nil
+        }
         let pointTarget: CGPoint? = t == "key" || t == "text" ? nil : p
         let approved = (m["approved"] as? Bool) == true
         if needsTarget {
-            guard let approval, approval.verified == approved, approval.point == pointTarget else { return refuse(n, "changed") }
+            guard let approval, approval.verified == approved, approval.point == pointTarget,
+                  !approval.target.windowDrag || (t == "down" && !approved) else { return refuse(n, "changed") }
         }
         // What is under a click or a press, read once for the checks below.
         let h: [String: Any]? = (t == "click" || t == "down" || t == "up") ? Hit.at(p) : nil
@@ -487,11 +567,17 @@ final class Remote {
             if needsTarget { pollWindows() }
             guard inputDisplayMatches(generation), !Hit.locked() else { return false }
             guard let approval else { return !needsTarget }
-            let (_, current) = target(at: pointTarget, buttons: approval.buttons)
+            let (_, current) = target(at: pointTarget, buttons: approval.buttons, mayDragWindow: approval.target.windowDrag)
             guard let current, approval.target.matches(current), continuousClock.now < approval.expires else { return false }
             if t == "up", !dragged, heldTarget?.matches(current) != true { return false }
             if pointTarget == nil && NSWorkspace.shared.frontmostApplication?.processIdentifier != current.pid { return false }
             return inputDisplayMatches(generation) && !Hit.locked() && leaseValid()
+        }
+        if let target = approval?.target, target.windowDrag {
+            guard !held, permit(), canMoveWindow(target, at: p, generation: generation) else { return refuse(n, "changed") }
+            windowDrag = Hit.WindowDrag(target: target, point: p)
+            completed = true
+            return Out.event(["ev": "done", "n": n])
         }
         // A single left click on a focused app's native button can invoke the exact verified element.
         // Other pointer gestures keep normal dispatch but re-read the hit after every hover/down delay.
@@ -524,6 +610,7 @@ final class Remote {
         }
         completed = true
         var done: [String: Any] = ["ev": "done", "n": n]
+        if t == "move" && held && dragged && !partial { done["dragged"] = true }
         if partial {
             done["partial"] = true
             if t == "text" { done["postedChars"] = postedChars }
@@ -533,6 +620,8 @@ final class Remote {
     }
 
     func cancelPress() {
+        windowDrag = nil
+        finishWindowMove(dragContinues: false)
         guard held else { return }
         held = false; dragged = false
         // Balance the event in the original process, at a point outside the desktop and every control.
@@ -627,12 +716,38 @@ enum SelfTest {
         if let all = Patches.paint(marker, shields: [], all: true), let j = Patches.jpeg(all, rect: CGRect(x: 0, y: 0, width: 400, height: 300), quality: 0.6, scale: 1), let (_, _, px) = pixels(j) {
             check(stride(from: 0, to: px.count, by: 4).allSatisfy { px[$0] < 30 && px[$0 + 2] < 30 }, "all black is all black")
         } else { check(false, "all black") }
+        // A field shield may change with no window change or capture damage. A new key frame must use new pixels.
+        if #available(macOS 14.0, *) {
+            let remote = Remote()
+            remote.leaseMs = 10_000
+            remote.setLease(Date().timeIntervalSince1970 * 1_000 + 10_000)
+            remote.windowsGen = 4
+            remote.handle(#"{"cmd":"shields","gen":4,"rects":[[100,50,120,80]]}"#)
+            let encodedWithShield = remote.shieldStamp, capturedWithShield = mach_absolute_time()
+            remote.frame = marker; remote.needKey = false
+            remote.handle(#"{"cmd":"shields","gen":3,"rects":[]}"#)
+            check(remote.frame === marker && !remote.needKey && remote.shieldStamp == encodedWithShield,
+                  "an older shield generation cannot change the cached frame")
+            remote.handle(#"{"cmd":"shields","gen":4,"rects":[[100,50,120,80]]}"#)
+            check(remote.frame === marker && !remote.needKey && remote.shieldStamp == encodedWithShield,
+                  "an unchanged shield does not disrupt an idle frame")
+            remote.handle(#"{"cmd":"shields","gen":4,"rects":[]}"#)
+            check(remote.frame == nil && remote.needKey, "removing the shield drops cached pixels and requests a key frame")
+            check(remote.shieldStamp != encodedWithShield && capturedWithShield < remote.shieldsAfter,
+                  "a same-generation change invalidates previously captured and encoded frames")
+            remote.frame = marker; remote.needKey = false
+            remote.handle(#"{"cmd":"shields","gen":4,"rects":[[100,50,120,80]]}"#)
+            check(remote.frame == nil && remote.needKey, "adding a shield requests a key frame even without screen damage")
+            remote.leaseWatchdog?.invalidate()
+        }
         // Pacing.
         func pace(_ now: Double, lastSent: Double = 0, lastChange: Double = 0, wg: Int = 1, sg: Int = 1, wAt: Double = 0, key: Bool = false, dirty: Bool = false, q: Double = 0.6, refined: Bool = false) -> Pace.Act {
             Pace.next(now: now, lastSent: lastSent, lastChange: lastChange, windowsGen: wg, shieldsGen: sg, windowsAt: wAt, wantKey: key, dirty: dirty, lastQ: q, refined: refined)
         }
-        if case let .wait(s) = pace(10.03, lastSent: 10, dirty: true) { check(abs(s - 0.036) < 0.001, "15 fps cap waits out the 66 ms") } else { check(false, "15 fps cap") }
-        check(pace(10.07, lastSent: 10, dirty: true) == .patches, "after 66 ms the patches go")
+        if case let .wait(s) = pace(10.03, lastSent: 10, dirty: true) {
+            check(abs(s - (1.0 / 30 - 0.03)) < 0.0001, "motion waits out a 30 fps interval")
+        } else { check(false, "motion waits before the 30 fps interval") }
+        check(pace(10.034, lastSent: 10, dirty: true) == .patches, "a changed frame can go after 34 ms")
         if case .wait = pace(10.5, lastSent: 10, wg: 2, sg: 1, wAt: 10, dirty: true) {} else { check(false, "no pixels before shields") }
         check(pace(11.01, lastSent: 10, wg: 2, sg: 1, wAt: 10, dirty: true) == .black, "black after 1 s with no shields")
         check(pace(11, lastSent: 10, key: true) == .key, "a key frame when asked")
@@ -699,6 +814,16 @@ enum SelfTest {
         let right = Input.plan(["t": "click", "x": 0.25, "y": 0.25, "b": "r", "c": 1], frame: f, held: false) ?? []
         check(right.count == 3 && right[1] == .mouse(.rightMouseDown, CGPoint(x: 350, y: 200), .right, 1), "hold is a right click")
         check(Input.plan(["t": "move", "x": 0.1, "y": 0.1], frame: f, held: true) == [.mouse(.leftMouseDragged, CGPoint(x: 200, y: 80), .left, 1)], "a move while held drags")
+        let windowFrame = CGRect(x: 200, y: 100, width: 500, height: 400)
+        let close = CGRect(x: 213, y: 112, width: 14, height: 14)
+        let zoom = CGRect(x: 254, y: 112, width: 14, height: 14)
+        check(Hit.titleBarContains(CGPoint(x: 450, y: 130), frame: windowFrame, close: close, controls: [close, zoom]), "a blank standard window title bar can move")
+        check(!Hit.titleBarContains(CGPoint(x: 220, y: 119), frame: windowFrame, close: close, controls: [close, zoom]), "native close stays a control")
+        check(!Hit.titleBarContains(CGPoint(x: 261, y: 119), frame: windowFrame, close: close, controls: [close, zoom]), "native zoom stays a control")
+        check(!Hit.titleBarContains(CGPoint(x: 450, y: 170), frame: windowFrame, close: close, controls: [close, zoom]), "ambiguous window content is not title chrome")
+        check(!Hit.titleBarContains(CGPoint(x: 900, y: 119), frame: windowFrame, close: close, controls: [close, zoom]), "an adjacent window cannot use this title bar")
+        check(Hit.pointRoleAllowed("AXWindow", windowDrag: true) && !Hit.pointRoleAllowed("AXWindow", windowDrag: false) && !Hit.pointRoleAllowed("AXWebArea", windowDrag: true), "only a verified window move can accept an AXWindow point")
+        check(Hit.WindowDrag.newOrigin(at: CGPoint(x: 560, y: 190), offset: CGPoint(x: 250, y: 30)) == CGPoint(x: 310, y: 160), "a title bar drag moves its window without pointer events")
         check(Input.plan(["t": "scroll", "x": 0.5, "y": 0.5, "dx": 0.0, "dy": -300.0], frame: f, held: false)?.last == .scroll(CGPoint(x: 600, y: 400), -300, 0), "scroll at a point, in pixels")
         check(Input.plan(["t": "key", "k": "cmd+shift+z"], frame: f, held: false) == [.key(6, [.maskCommand, .maskShift])], "a key carries all its modifiers")
         check(Input.plan(["t": "key", "k": "cmd+nope"], frame: f, held: false) == nil, "an unknown key is not pressed")
