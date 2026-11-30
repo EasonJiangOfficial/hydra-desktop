@@ -90,11 +90,12 @@ export async function pairDevice({ base = HYDRA_ORIGIN, code, name = 'Hydra Desk
 let rpcSeq = 0;
 export async function mcpCall(api, method, params, signal, { ui, toolTurn, pairBinding } = {}) {
   const id = ++rpcSeq;
-  const boundUi = method === 'tools/call' && (params.name === PLAY_MOVIE || params._meta?.[LAYOUT_TURN_META] || pairBinding !== undefined || toolTurn !== undefined);
+  const bound = toolTurn !== undefined || (method === 'tools/call' &&
+    (pairBinding !== undefined || params.name === PLAY_MOVIE || params._meta?.[LAYOUT_TURN_META]));
   const r = await api.req(MCP_PATH, {
     method: 'POST', body: { jsonrpc: '2.0', id, method, params }, signal,
-    timeout: method === 'tools/list' ? 30_000 : 120_000, accept: 'application/json, text/event-stream', mcpUi: ui, ...(pairBinding !== undefined && { pairBinding }), ...(boundUi && { redirect: 'error' }),
-    ...(method === 'tools/call' && { toolTurn }),
+    timeout: method === 'tools/list' ? 30_000 : 120_000, accept: 'application/json, text/event-stream', mcpUi: ui, ...(pairBinding !== undefined && { pairBinding }), ...(bound && { redirect: 'error' }),
+    toolTurn,
   });
   const raw = await r.text();
   if (!r.ok) throw new Error(`Hydra answered ${r.status}${r.status === 401 || r.status === 403 ? ': this Mac is not paired (or not allowed)' : ''}.`);

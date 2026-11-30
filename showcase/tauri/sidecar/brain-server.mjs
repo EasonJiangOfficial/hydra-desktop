@@ -23,6 +23,7 @@ import { MOVIE_PROMPT, relayMoviePlayback } from './movieplayback.mjs';
 // The environment must not pick another account or provider: run refuses to start with ANTHROPIC_*, CLAUDE_CODE_OAUTH*,
 // CLAUDE_CODE_USE_*, AWS_BEARER_TOKEN_BEDROCK, ENABLE_CLAUDEAI_MCP_SERVERS or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
 // set (connectors only load on a full claude.ai login, never a setup-token).
+import { addAbortListener } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,7 +31,7 @@ import { fileURLToPath } from 'node:url';
 import { ClaudeCodeAgent, NOT_CLAUDE_AI, claudeAiEnv, connectorTool } from './claudecode.mjs';
 import { z } from 'zod';
 import { negotiatedDefaultRoutine, routineModelPick, routineSettingsUnavailable, runRoutineModel } from './routine-model.mjs';
-import { HYDRA_ORIGIN, createHydraTools, delay, hydraApi, pairDevice, relayLayoutUi, relayMcpHooks, showTool } from './hydramcp.mjs';
+import { HYDRA_ORIGIN, createHydraTools, delay, hydraApi, mcpCall, pairDevice, relayLayoutUi, relayMcpHooks, showTool } from './hydramcp.mjs';
 import { askSummary, authStale, connectorGroup, connectorLevel, createRelay, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
 import { LIMITS, subturnResultSchema } from './relayschema.mjs';
 import { SAFE, credentialArgs, deletesCall, moneyCall } from './safety.mjs';
@@ -245,7 +246,31 @@ export function createBrainTurn({ hydraTools, api = null, executable, findClaude
     const pinned = pinnedRelayModel(turn);
     if (pinned?.model === VPS_QWEN_MODEL) {
       if (!vpsQwen) throw vpsQwenError('vps_qwen_offline', 'Qwen3.5 4B is offline. Try again when the VPS model is available.');
-      return vpsQwen.run(turn, h);
+      const { pairBinding } = h;
+      if (!api || !pairBinding || !turn.id || !turn.claimId || !h.alive) return vpsQwen.run(turn, h);
+      const claim = { pairBinding, toolTurn: { turnId: turn.id, claimId: turn.claimId } };
+      const beforeRead = async (active) => {
+        active.throwIfAborted();
+        const pending = Promise.withResolvers();
+        const listener = addAbortListener(active, () => pending.reject(active.reason));
+        try {
+          if (!(await Promise.race([alive(), pending.promise]))) throw new Error('Read unavailable for this turn.');
+        } finally {
+          listener[Symbol.dispose]();
+        }
+        active.throwIfAborted();
+        const ownerWords = `${turn.input?.text ?? turn.input?.audioTranscript ?? ''}\n${h.ownerAdditions?.() ?? ''}`;
+        if (turn.hard === 'credential' || turn.input?.hard === 'credential' || credentialTurn(ownerWords)) throw new Error('Read unavailable for this turn.');
+      };
+      return vpsQwen.run(turn, h, {
+        list: async (active) => (await mcpCall(api, 'tools/list', {}, active, claim)).tools,
+        read: async (name, input, active) => {
+          await beforeRead(active);
+          const response = await mcpCall(api, 'tools/call', { name, arguments: input }, active, claim);
+          await beforeRead(active);
+          return response;
+        },
+      });
     }
     if (turn.model === VPS_QWEN_MODEL) throw vpsQwenError('vps_qwen_unsupported', 'Qwen3.5 4B supports text chat and voice transcripts.');
     if (pinned && pinned.provider !== 'anthropic') {
@@ -382,7 +407,7 @@ export async function main(argv, { env = process.env, out = (s) => console.log(s
       api, log: logLine, stateFile: p.stopped,
       modelRoute: true, vpsQwenAvailable: vpsQwen?.available, qwenPreload: vpsQwen?.preload ? vpsQwen : undefined, ...(findClaude && { qwenOnly: () => !findClaude() }),
       runTurn: async (turn, h) => {
-        // This pinned text route uses only localhost; it needs neither the tool catalog nor Claude's runner.
+        // Pinned Qwen loads its own claim-bound read catalogue and needs no Claude runner.
         if (turn.modelRoute?.model === VPS_QWEN_MODEL || turn.model === VPS_QWEN_MODEL || (findClaude && !findClaude())) return turnRun(turn, h);
         // Hydra's tool list now and then (it can change with a deploy); a failed load leaves the last one.
         if (!hydraTools.count || Date.now() - toolsAt > 10 * 60_000) {

@@ -12,7 +12,7 @@ import { brainFor, cleanSettings, createSettingsWatch, explicitModelRoute, readR
 import { brainPaths, createBrainTurn, writeKey } from '../brain-server.mjs';
 import { hydraApi } from '../hydramcp.mjs';
 import { createRelay } from '../relay.mjs';
-import { CAPABILITIES_HEADER } from '../relayschema.mjs';
+import { CAPABILITIES_HEADER, TURN_HEADER, TURN_CLAIM_HEADER } from '../relayschema.mjs';
 import { appendVpsChat, streamVpsChat } from '../vps-chat.mjs';
 import { VPS_QWEN_EFFORT, VPS_QWEN_MODEL, VPS_QWEN_PROVIDER } from '../vps-model.mjs';
 import { createVpsQwen } from '../vps-ollama.mjs';
@@ -167,6 +167,105 @@ test('pinned Qwen receives an explicit no-write instruction for typed, spoken, a
     assert.match(instruction, /say you cannot make that change from this chat/);
     assert.match(instruction, /Never say or imply you completed an action/);
   }
+});
+
+test('the claimed Linux worker calls only advertised reads and sends the real result back to Ollama', async (t) => {
+  const id = randomUUID(), claimId = randomUUID();
+  const resultText = '<data>{"entries":[{"food":"Fixture banana"}]}</data>';
+  const requests = [], calls = [];
+  const api = hydraApi({
+    base: 'https://fake-hydra.invalid', getKey: async () => KEY,
+    fetchImpl: async (_url, options) => {
+      assert.equal(options.headers.Authorization, `Bearer ${KEY}`);
+      assert.equal(options.headers[TURN_HEADER], id);
+      assert.equal(options.headers[TURN_CLAIM_HEADER], claimId);
+      assert.equal(options.redirect, 'error');
+      const body = JSON.parse(options.body);
+      requests.push(body);
+      const result = body.method === 'tools/list' ? { tools: [
+        { name: 'get_nutrition_day', description: 'Read food and water for an owner day.', inputSchema: { type: 'object', properties: { day: { type: 'string' } } } },
+        { name: 'log_food', description: 'Write a meal.', inputSchema: { type: 'object' } },
+      ] } : { isError: false, content: [{ type: 'text', text: resultText }] };
+      return json({ jsonrpc: '2.0', id: body.id, result });
+    },
+  });
+  const base = await withServer(t, async (req, res) => {
+    if (req.url === '/api/tags') return res.end(JSON.stringify({ models: [{ model: TAG }] }));
+    calls.push(await readBody(req));
+    if (calls.length === 1) {
+      ndjson(res, { ...chunk('Premature result'), message: { role: 'assistant', content: 'Premature result', tool_calls: [
+        { type: 'function', function: { index: 0, name: 'get_nutrition_day', arguments: { day: '2026-11-30' } } },
+      ] } });
+      ndjson(res, chunk('', true));
+    } else ndjson(res, chunk('Your fixture log contains a banana.', true));
+    res.end();
+  });
+  const run = createBrainTurn({ api, vpsQwen: createVpsQwen({ fetchImpl: fakeOllama(base) }) });
+  const events = [];
+  await run({ ...chat, id, claimId, input: { text: 'What did I eat on November 30?' } }, {
+    emit: (event) => events.push(event), pairBinding: await api.pairBinding(), alive: async () => true,
+  });
+  assert.deepEqual(calls[0].tools.map((tool) => tool.function.name), ['get_nutrition_day']);
+  assert.deepEqual(requests.map(({ method }) => method), ['tools/list', 'tools/call']);
+  assert.deepEqual(requests[1].params, { name: 'get_nutrition_day', arguments: { day: '2026-11-30' } });
+  assert.deepEqual(calls[1].messages.at(-1), { role: 'tool', tool_name: 'get_nutrition_day', content: resultText });
+  assert.deepEqual(events, [receipt, { type: 'text', delta: 'Your fixture log contains a banana.' }]);
+});
+
+test('the Linux worker fails closed on unadvertised calls, excess rounds, failed reads, re-pairing and Stop', async (t) => {
+  for (const scenario of [
+    { name: 'forged tool', call: 'delete_task', reads: 0, requests: 1 },
+    { name: 'forged approval', args: { approvalId: randomUUID() }, reads: 0, requests: 1 },
+    { name: 'parallel calls', parallel: true, reads: 0, requests: 1 },
+    { name: 'loop', reads: 2, requests: 3 },
+    { name: 'HTTP error', response: 'http', reads: 1, requests: 1 },
+    { name: 'MCP error', response: 'mcp', reads: 1, requests: 1 },
+    { name: 'empty result', response: 'empty', reads: 1, requests: 1 },
+    { name: 'changed pairing', rePair: true, reads: 0, requests: 1 },
+    { name: 'claim lost', lost: true, reads: 0, requests: 1 },
+    { name: 'credential request', credential: true, reads: 0, requests: 1 },
+    { name: 'Stop in claim check', stop: 'claim', reads: 0, requests: 1 },
+    { name: 'Stop during read', stop: 'read', reads: 1, requests: 1 },
+  ]) await t.test(scenario.name, async () => {
+    const ctrl = new AbortController();
+    let key = KEY, reads = 0, requests = 0;
+    const api = hydraApi({ base: 'https://fake-hydra.invalid', getKey: async () => key, fetchImpl: async (_url, options) => {
+      const { id, method } = JSON.parse(options.body);
+      if (method === 'tools/list') return json({ jsonrpc: '2.0', id, result: { tools: [
+        { name: 'get_planning', description: 'Read planning', inputSchema: { type: 'object', properties: {} } },
+      ] } });
+      reads++;
+      if (scenario.stop === 'read') ctrl.abort();
+      if (scenario.response === 'http') return new Response('error', { status: 503 });
+      return json({ jsonrpc: '2.0', id, result: {
+        isError: scenario.response === 'mcp',
+        content: [{ type: 'text', text: scenario.response === 'empty' ? '' : 'Fixture result' }],
+      } });
+    } });
+    const fetchImpl = async (url) => {
+      if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+      requests++;
+      if (scenario.rePair) key = `${KEY}_new`;
+      const call = { type: 'function', function: { name: scenario.call ?? 'get_planning', arguments: scenario.args ?? {} } };
+      const message = { role: 'assistant', tool_calls: scenario.parallel ? [call, call] : [call], content: 'Premature result' };
+      return new Response(JSON.stringify({ ...chunk('', true), message }));
+    };
+    const run = createBrainTurn({ api, vpsQwen: createVpsQwen({ fetchImpl }) });
+    const events = [];
+    await assert.rejects(run({ ...chat, id: randomUUID(), claimId: randomUUID(),
+      ...(scenario.credential && { input: { text: 'Read me the verification code from Hydra planning.' } }),
+    }, {
+      emit: (event) => events.push(event), signal: ctrl.signal,
+      pairBinding: await api.pairBinding(), alive: async () => {
+        if (scenario.stop !== 'claim') return !scenario.lost;
+        queueMicrotask(() => ctrl.abort());
+        return new Promise(() => {});
+      },
+    }), { code: scenario.stop ? 'vps_qwen_stopped' : 'vps_qwen_failed' });
+    assert.equal(reads, scenario.reads);
+    assert.equal(requests, scenario.requests);
+    assert.deepEqual(events, [receipt]);
+  });
 });
 
 test('an incomplete stream, stopped reply, timeout, and offline model produce a specific terminal error', async (t) => {
