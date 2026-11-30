@@ -327,18 +327,47 @@ final class LegacyRecognizer: Recognizer {
 final class Feed {
     private let lock = NSLock()
     private var target: Recognizer?
-    private var recent: [AVAudioPCMBuffer] = [], recentFrames = 0
+    private var recent: [(start: Double, duration: Double, audio: AVAudioPCMBuffer)] = []
+    private var recentDuration = 0.0
+    private var playing = false
+    private var playbackBoundary = -Double.infinity
     static let keep = 0.7
+
+    func setPlayback(_ on: Bool, at time: Double) {
+        lock.lock(); defer { lock.unlock() }
+        guard playing != on else { return }
+        playing = on
+        playbackBoundary = time
+        recent.removeAll(keepingCapacity: true)
+        recentDuration = 0
+    }
+
+    // The ring has two limits: audio duration for a burst of callbacks, and elapsed time across a paused tap.
+    private func expirePreroll(at now: Double) {
+        let cutoff = now - Self.keep
+        while let first = recent.first, first.start < cutoff || recentDuration > Self.keep {
+            recentDuration -= first.duration
+            recent.removeFirst()
+        }
+    }
+
     func set(_ r: Recognizer?, preroll: Bool = false) {
         lock.lock(); defer { lock.unlock() }
-        if let r, preroll { for b in recent { r.append(b) } }
+        expirePreroll(at: uptime())
+        if let r, preroll, !playing { for b in recent { r.append(b.audio) } }
         target = r
     }
     func append(_ buffer: AVAudioPCMBuffer) {
+        let arrived = uptime()
+        let duration = Double(buffer.frameLength) / buffer.format.sampleRate
+        let start = arrived - duration
         lock.lock()
         let t = target
-        recent.append(buffer); recentFrames += Int(buffer.frameLength)
-        while let first = recent.first, recentFrames - Int(first.frameLength) >= Int(Self.keep * buffer.format.sampleRate) { recentFrames -= Int(first.frameLength); recent.removeFirst() }
+        if !playing, start >= max(playbackBoundary, arrived - Self.keep) {
+            recent.append((start, duration, buffer))
+            recentDuration += duration
+            expirePreroll(at: arrived)
+        }
         lock.unlock()
         t?.append(buffer)
     }
@@ -820,6 +849,7 @@ final class Voice {
             log("Hydra's voice for this reply: \(hub.echoCancel ? "in the mic's engine (echo cancellation)" : "output only: \(why ?? "echo cancellation didn't start")")")
         }
         out.play(id: id, pcm: pcm, rate: rate, nameEcho: nameEcho ?? true)
+        feed.setPlayback(speaking, at: uptime())
         updateBluetoothPlayback()
         listenOverSpeech()
     }
@@ -843,7 +873,10 @@ final class Voice {
     // bargeBroken: this mic had no echo cancellation; tried again when the mic changes.
     private var bargeBroken = false, bargeWanted = Voice.bargeDefault
     func setBarge(_ on: Bool) { bargeWanted = on; bargeOn = on && !bargeBroken }
-    func setSpeaking(_ on: Bool) { shellSpeaking = on }
+    func setSpeaking(_ on: Bool) {
+        shellSpeaking = on
+        feed.setPlayback(speaking, at: uptime())
+    }
     private var micAllowed: Bool { LiveTest.url != nil || !dryRun && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
     /// Echo cancellation on the mic only while Hydra speaks with interrupting on (its voice is then the reference), and
     /// 3 s after. Not all the time: its noise suppression and level control would work on every clap and wake word too.
@@ -994,6 +1027,7 @@ final class Voice {
     func stopPlayback() {
         endBarge("playback stopped")
         out.stop()
+        feed.setPlayback(speaking, at: uptime())
     }
     /// A hands-free take, as the talk keys start one; mode tells the overlay what started it.
     private func startTake(via: String, wait: Double? = nil) {
@@ -1252,6 +1286,7 @@ final class Voice {
         if clapWanted != hub.has("clap") { if clapWanted { hub.add("clap", claps.feed) } else { hub.remove("clap"); claps.reset() } }
         let take = phase == .armed || phase == .holding || phase == .handsFree || phase == .finishing
         if speaking { spokeAt = now }
+        feed.setPlayback(speaking, at: now)
         let playbackMic = out.busy && hub.echoCancel || out.audible && bargeRoute == .bluetoothPlayback && !asleep && authorized()
         let wanted = Self.micWanted(allowed: micAllowed, take: take, wake: phase == .wake, clap: clapWanted, barging: phase == .barge, playingInMic: playbackMic)
         hub.tick(now: now, wanted: wanted, device: InputDevice.forListening(), echo: echoWanted)
@@ -1586,7 +1621,7 @@ final class Voice {
         feed.set(nil)
         rec?.cancel(); rec = nil
         guard let r = makeRecognizer() else { stopWake(); wakeRetryAt = now + 30; return }
-        rec = r; feed.set(r, preroll: preroll)
+        rec = r; feed.set(r, preroll: preroll && !speaking)
         wakeAt = now; heardAt = now; wakeText = ""
     }
 
@@ -1730,8 +1765,7 @@ final class Voice {
             return fail("no_input", ["reason": "failed"])
         }
         rec = r
-        // The mic keeps buffering while Hydra speaks. Resume wake on live input when that playback can still be in the buffer.
-        feed.set(r, preroll: phase == .wake && wakeAt - spokeAt >= Feed.keep)
+        feed.set(r, preroll: phase == .wake && !speaking)
     }
 
     /// The recogniser's side of the mic, on the tap's thread: the orb's spectrum while a take listens, the quiet-mic
