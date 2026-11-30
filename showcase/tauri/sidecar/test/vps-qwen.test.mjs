@@ -139,6 +139,35 @@ test('the server brain streams loopback Qwen for a pinned typed or spoken turn a
   assert.equal(calls.length, 3);
 });
 
+test('pinned Qwen receives an explicit no-write instruction for typed, spoken, and appended requests', async () => {
+  const instructions = [];
+  const fetchImpl = async (url, options) => {
+    if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+    const { messages, tools } = JSON.parse(options.body);
+    assert.equal(tools, undefined);
+    assert.equal(messages[0].role, 'system');
+    instructions.push(messages[0].content);
+    return new Response(JSON.stringify(chunk('I cannot update your lunch log from this chat.', true)) + '\n');
+  };
+  const run = createBrainTurn({
+    vpsQwen: createVpsQwen({ fetchImpl }),
+    hydraTools: { tools: () => assert.fail('Qwen entered the tool path') },
+  });
+  let round = 0;
+  const request = 'Add coffee to my lunch log.';
+  await run({ ...chat, input: { audioTranscript: request } }, {
+    emit() {},
+    done: async () => round++ === 0 ? ['Save it now.'] : [],
+  });
+  await run({ ...chat, surface: 'web', input: { text: request } }, { emit() {} });
+  assert.equal(instructions.length, 3);
+  for (const instruction of instructions) {
+    assert.match(instruction, /food and meal logs/);
+    assert.match(instruction, /say you cannot make that change from this chat/);
+    assert.match(instruction, /Never say or imply you completed an action/);
+  }
+});
+
 test('an incomplete stream, stopped reply, timeout, and offline model produce a specific terminal error', async (t) => {
   let behavior = 'broken', connected = true, clock = 10, start, closed;
   const base = await withServer(t, async (req, res) => {

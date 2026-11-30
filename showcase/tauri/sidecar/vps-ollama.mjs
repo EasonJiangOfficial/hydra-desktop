@@ -5,7 +5,12 @@ const TAG = 'huihui_ai/qwen3.5-abliterated:4B';
 const HEALTH_TIMEOUT_MS = 1_500;
 const HEALTH_CACHE_MS = 5_000;
 const TURN_LIMIT_MS = 260_000;
-const SYSTEM = "You are Hydra's text chat model. Answer briefly in plain language. You cannot use tools or take actions.";
+const SYSTEM = [
+  "You are Hydra's text chat model. Answer briefly in plain language.",
+  "You cannot use tools or make changes in Hydra or other apps, including food and meal logs.",
+  "If the owner asks you to change something, say you cannot make that change from this chat.",
+  "Never say or imply you completed an action or saved a change.",
+].join(' ');
 
 const offline = () => vpsQwenError('vps_qwen_offline', 'Qwen3.5 4B is offline. Try again when the VPS model is available.');
 const failed = () => vpsQwenError('vps_qwen_failed', 'Qwen3.5 4B could not complete this reply.');
