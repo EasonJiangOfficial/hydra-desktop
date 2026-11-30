@@ -26,6 +26,8 @@ struct Cue {
 struct Queue {
     active: bool,
     waiting: VecDeque<Cue>,
+    sound_on: Option<bool>,
+    volume: Option<f64>,
 }
 
 impl Queue {
@@ -33,6 +35,8 @@ impl Queue {
         Self {
             active: false,
             waiting: VecDeque::new(),
+            sound_on: None,
+            volume: None,
         }
     }
 
@@ -45,9 +49,32 @@ impl Queue {
     }
 
     fn next(&mut self) -> Option<Cue> {
-        let next = self.waiting.pop_front();
+        let mut next = self.waiting.pop_front();
         self.active = next.is_some();
+        if let Some(cue) = &mut next {
+            cue.volume = if self.sound_on == Some(false) {
+                0.0
+            } else {
+                self.volume.unwrap_or(cue.volume)
+            };
+        }
         next
+    }
+
+    fn update_preferences(&mut self, msg: &Value) {
+        match msg["kind"].as_str() {
+            Some("sound") => {
+                if let Some(on) = msg["on"].as_bool() {
+                    self.sound_on = Some(on);
+                }
+            }
+            Some("volume") => {
+                if let Some(volume) = msg["v"].as_f64().filter(|v| (0.0..=1.0).contains(v)) {
+                    self.volume = Some(volume);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -72,6 +99,12 @@ pub(crate) fn window_ready(app: &AppHandle, kind: &str) -> bool {
                     || (w.is_focused().unwrap_or(false)
                         && w.url().is_ok_and(|url| crate::hydra::is_hydra(&url))))
         })
+}
+
+pub(crate) fn update_preferences(msg: &Value) {
+    if matches!(msg["kind"].as_str(), Some("sound" | "volume")) {
+        QUEUE.lock().unwrap().update_preferences(msg);
+    }
 }
 
 pub(crate) fn startup(app: &AppHandle, volume: f64, elapsed: Duration) {
@@ -155,7 +188,7 @@ fn drain(app: &AppHandle) {
         let Some(cue) = QUEUE.lock().unwrap().next() else {
             break;
         };
-        let finished = if Instant::now() < cue.expires {
+        let finished = if cue.volume > 0.0 && Instant::now() < cue.expires {
             crate::hydra::notification_sound::play_bundled_one_shot(&cue.file, cue.volume)
         } else {
             false
@@ -208,5 +241,23 @@ mod tests {
         }
         assert!(queue.next().is_none());
         assert!(matches!(queue.push(cue("task")), Ok(true)));
+    }
+    #[test]
+    fn queued_confirmations_use_the_latest_sound_and_volume() {
+        let mut queue = Queue::new();
+        let cue = || Cue {
+            file: PathBuf::from("done.wav"),
+            volume: 0.5,
+            id: None,
+            expires: Instant::now() + QUEUE_WINDOW,
+            startup_ms: None,
+        };
+        assert!(queue.push(cue()).is_ok());
+        queue.update_preferences(&json!({ "kind": "sound", "on": false }));
+        assert_eq!(queue.next().unwrap().volume, 0.0);
+        assert!(queue.push(cue()).is_ok());
+        queue.update_preferences(&json!({ "kind": "sound", "on": true }));
+        queue.update_preferences(&json!({ "kind": "volume", "v": 0.24, "speechV": 0 }));
+        assert_eq!(queue.next().unwrap().volume, 0.24);
     }
 }

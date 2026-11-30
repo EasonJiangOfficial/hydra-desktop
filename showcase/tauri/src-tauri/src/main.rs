@@ -2100,6 +2100,8 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         }
         Some("ui") => {
             if let Some(m) = msg.get("msg") {
+                #[cfg(target_os = "macos")]
+                app_sounds::update_preferences(m);
                 if m.get("kind").and_then(Value::as_str) == Some("orb_mode") && m.get("detached").and_then(Value::as_bool) == Some(false) {
                     let mut drag = ORB_DRAG.lock().unwrap();
                     drag.active = false;
