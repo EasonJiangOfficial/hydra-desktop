@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { attemptsMealWrite, MEAL_NOT_SAVED, MEAL_UNAVAILABLE } from './meal-request.mjs';
 import { VPS_QWEN_EFFORT, VPS_QWEN_MODEL, streamLines, vpsQwenError } from './vps-model.mjs';
 
 const OLLAMA = 'http://127.0.0.1:11434';
@@ -21,16 +22,6 @@ const MAX_READS = 2;
 const READ_RESULT_LIMIT = 2_400;
 const READ_FAILURE = 'Hydra could not complete this read.';
 const MEAL_FAILURE = "Hydra couldn't confirm a saved meal entry. Check Fitness before trying again.";
-const MEAL_NOT_SAVED = 'Hydra did not save the meal entry. Specify the food, serving count, and meal to try again.';
-const legacyMealRequest = (text) => {
-  const words = text.normalize('NFKC').trim();
-  const meal = /\b(?:breakfast|lunch|dinner|snacks?)\b/iu.test(words);
-  return meal && (/^(?:(?:(?:can|could|would) you|please) )?(?:log|record|add|track)\b/iu.test(words) ||
-    /(?:[.!?]|^)\s*(?:(?:can|could|would) you|please) (?:log|record|add|track)\b/iu.test(words));
-};
-// Old peers never negotiate a meal tool. Keep an unsolicited write claim out of their text stream too.
-const unverifiedMealClaim = (text) => /(?:^|[.!?]\s+)(?:(?:i(?:\s+have|'ve|’ve)?|hydra)\s+)?(?:logged|recorded|saved|added)\b/iu.test(text.trim()) &&
-  /\b(?:meal|breakfast|lunch|dinner|snack|coffee|food|fitness|nutrition)\b/iu.test(text);
 const SYSTEM = [
   "You are Hydra's text chat model. Answer briefly in plain language.",
   "You cannot use tools or make changes in Hydra or other apps, including food and meal logs.",
@@ -320,7 +311,8 @@ export function createVpsQwen({
       active.throwIfAborted();
       const tools = toolRunner ? advertisedTools(await toolRunner.list(active).catch(() => [])) : [];
       const hasMeal = tools.some((tool) => tool.function.name === MEAL_TOOL);
-      let mealRequest = hasMeal || legacyMealRequest(said);
+      let mealRequest = hasMeal || attemptsMealWrite(said);
+      if (mealRequest && !hasMeal) throw vpsQwenError('vps_qwen_unsupported', MEAL_UNAVAILABLE);
       active.throwIfAborted();
       const messages = [{ role: 'system', content: hasMeal ? MEAL_SYSTEM : tools.length ? READ_SYSTEM : SYSTEM },
         ...historyOf(turn.history), { role: 'user', content: said.trim() }];
@@ -331,7 +323,7 @@ export function createVpsQwen({
         const deferText = tools.length > 0 || mealRequest;
         const { text, call } = await answer(messages, emit, active, availableTools, deferText);
         active.throwIfAborted();
-        let response = mealRequest || unverifiedMealClaim(text) ? MEAL_NOT_SAVED : text;
+        let response = mealRequest ? MEAL_NOT_SAVED : text;
         if (call) {
           const { name, arguments: input } = call.function;
           if (name === MEAL_TOOL) {
@@ -340,7 +332,7 @@ export function createVpsQwen({
             const result = await toolRunner.write(input, active).catch(() => null);
             active.throwIfAborted();
             if (!result) throw vpsQwenError('vps_qwen_failed', MEAL_FAILURE);
-            response = result.status === 'done' || result.status === 'clarify' ? result.text : 'Hydra did not save the meal entry.';
+            response = result.status === 'done' ? result.text : MEAL_NOT_SAVED;
           } else {
             reads++;
             // The pinned relay reports model, text and terminal events. Feed the verified read only to Ollama.
@@ -364,7 +356,7 @@ export function createVpsQwen({
         if (!more.length) return;
         // The catalog only authorized the original signed utterance. Add-ons cannot substitute a new write.
         mealUsed = true;
-        mealRequest = more.some(legacyMealRequest);
+        mealRequest = more.some(attemptsMealWrite);
         messages.push({ role: 'assistant', content: response }, ...more.map((content) => ({ role: 'user', content })));
       }
     } catch (error) {
