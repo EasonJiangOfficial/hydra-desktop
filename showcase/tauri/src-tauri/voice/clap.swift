@@ -551,12 +551,14 @@ final class ClapTap {
             audio?.append(ch + start, count: count)
             if det!.feed(ch + start, count: count), enabled, !inFlight, let pair = det!.lastPair,
                let first = audio?.window(center: pair.first), let second = audio?.window(center: pair.second) {
-                confirm(first, second, rate: rate, usesShortImpact: det!.lastPairUsesShortImpact)
+                let short = det!.lastPairUsesShortImpact
+                let alternate = speaking || guarded || short ? nil : audio?.fallbackWindows(first: pair.first, second: pair.second)
+                confirm(first, second, rate: rate, usesShortImpact: short, alternate: alternate)
             }
         }
     }
 
-    private func confirm(_ first: [Float], _ second: [Float], rate: Double, usesShortImpact: Bool) {
+    private func confirm(_ first: [Float], _ second: [Float], rate: Double, usesShortImpact: Bool, alternate: ([Float], [Float])?) {
         inFlight = true
         let generation = self.generation, speaking = self.speaking
         let expiry = now() + AppleClapClassifier.timeout
@@ -565,11 +567,23 @@ final class ClapTap {
             guard let self else { return }
             let result: Result<Double, Error> = Result {
                 if usesShortImpact, !ClapAttackSpectrum.matches(first, second, rate: rate) { return 0 }
+                let threshold = AppleClapClassifier.minimumConfidence
                 let firstScore = try self.classify(first, rate, deadline)
-                guard (AppleClapClassifier.minimumConfidence ... 1).contains(firstScore) else { return 0 }
+                guard (0 ... 1).contains(firstScore) else { return 0 }
+                if firstScore < threshold && alternate == nil { return firstScore }
                 let secondScore = try self.classify(second, rate, deadline)
                 guard (0 ... 1).contains(secondScore) else { return 0 }
-                return min(firstScore, secondScore)
+                let standard = min(firstScore, secondScore)
+                // The filtered view checks for a shared reason both raw attacks were weak.
+                // A raw clap score on only one attack does not justify retrying the pair.
+                guard max(firstScore, secondScore) < threshold, let (a, b) = alternate else { return standard }
+                let left = ClapCandidateAudio.filterForFallback(a, rate: rate)
+                let right = ClapCandidateAudio.filterForFallback(b, rate: rate)
+                let leftScore = try self.classify(left, rate, deadline)
+                guard (threshold ... 1).contains(leftScore) else { return standard }
+                let rightScore = try self.classify(right, rate, deadline)
+                guard (0 ... 1).contains(rightScore) else { return 0 }
+                return min(leftScore, rightScore)
             }
             DispatchQueue.main.async { [weak self] in
                 self?.finish(result, generation: generation, speaking: speaking, expiry: expiry)
@@ -912,6 +926,22 @@ enum ClapTest {
         let desk = deskPair(rate: 48000)
         check("the mic's feed wakes on a -36 dB desk clap under a calibration stricter than Medium", micFires(desk, rate: 48000, calibration: stuck), 1)
         check("that desk clap interrupts while Hydra speaks", micFires(desk, rate: 48000, calibration: stuck, speaking: true), 1)
+        func filteredCheck(firstScore: Double, secondScore: Double = 0.01, speaking: Bool = false) -> Int {
+            var calls = 0
+            return micFires(desk, rate: 48_000, calibration: stuck, speaking: speaking, classify: { _, _, _ in
+                calls += 1
+                switch calls {
+                case 1: return firstScore
+                case 2: return secondScore
+                default: return 1
+                }
+            })
+        }
+        check("a quiet pair can pass both filtered scores after two weak raw scores", filteredCheck(firstScore: 0.01), 1)
+        check("one qualifying raw attack cannot justify retrying the pair", filteredCheck(firstScore: 0.05, secondScore: 0.017), 0)
+        check("the raw scores must agree in either attack order", filteredCheck(firstScore: 0.017, secondScore: 0.05), 0)
+        check("an invalid score cannot qualify for a filtered retry", filteredCheck(firstScore: .nan), 0)
+        check("a weak raw score while Hydra speaks cannot qualify for a filtered retry", filteredCheck(firstScore: 0.01, speaking: true), 0)
         check("a temporal pair with a rejected clapping score never reaches wake", micFires(desk, rate: 48000, calibration: stuck, classify: { _, _, _ in 0 }), 0)
         var classified = 0
         check("both peaks must pass SoundAnalysis", micFires(desk, rate: 48000, calibration: stuck, classify: { _, _, _ in
@@ -940,6 +970,31 @@ enum ClapTest {
         ramp.withUnsafeBufferPointer { window.append($0.baseAddress!, count: $0.count) }
         check("a wrapped window contains the exact samples around a peak", window.window(center: 2.2) == Array(ramp[20 ..< 25]) ? 1 : 0, 1)
         check("an overwritten window cannot be classified", window.window(center: 0.5) == nil ? 1 : 0, 1)
+        func classifiedImpact(delayedBy frames: Int) -> [Float]? {
+            let rate = 48_000.0
+            var audio = ClapCandidateAudio(rate: rate)
+            var samples = [Float](repeating: 0, count: Int(rate * 2))
+            let start = Int(rate) - 350 + frames
+            for i in start ..< start + Int(rate * 0.002) { samples[i] = 1 }
+            samples.withUnsafeBufferPointer { audio.append($0.baseAddress!, count: $0.count) }
+            return audio.window(center: 1)
+        }
+        let aligned = classifiedImpact(delayedBy: 0)
+        check("starting on a different tap frame keeps the clap in the same classification window",
+              aligned != nil && aligned == classifiedImpact(delayedBy: 240) ? 1 : 0, 1)
+        let rate = 48_000.0
+        var overlaps = ClapCandidateAudio(rate: rate)
+        var impulses = [Float](repeating: 0, count: Int(2 * rate))
+        // The second attack starts before the 1.35 s detection stamp and peaks late.
+        for (when, level): (Double, Float) in [(1.018, 0.6), (1.341, 0.25), (1.364, 0.95)] {
+            let start = Int(when * rate)
+            for i in start ..< start + 96 { impulses[i] = level }
+        }
+        impulses.withUnsafeBufferPointer { overlaps.append($0.baseAddress!, count: $0.count) }
+        let separate = overlaps.fallbackWindows(first: 1, second: 1.35).map { left, right in
+            left.contains(0.6) && !left.contains(0.25) && right.contains(0.25)
+        } ?? false
+        check("the second attack's early samples reach only the second classifier", separate ? 1 : 0, 1)
         return bad == 0 ? 0 : 1
     }
 

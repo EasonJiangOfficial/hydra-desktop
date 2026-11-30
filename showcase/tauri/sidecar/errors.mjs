@@ -57,7 +57,7 @@ const AREAS = {
       // A model on this computer (Ollama, LM Studio) that didn't load or ran out of memory (#107). Before E28: Ollama's
       // "timed out waiting for llama runner to start" isn't the internet.
       ['E2A', /failed to load model|error loading model|model (?:is )?unloaded|no models? (?:are )?loaded|llama runner|requires more system memory|out of (?:video |device )?memory|insufficient memory/i, () => "The model didn't load. Check its app or pick a smaller one.", false, 'model'],
-      ['E27', (err, summary) => temporaryResponseLimit(err) || /overloaded|\b5(?:0[0234]|29)\b|service unavailable|bad gateway|internal server error/i.test(summary), (c) => `${c.who} is having trouble right now. Try again soon.`],
+      ['E27', (err, summary) => temporaryResponseLimit(err) || /overloaded|\b5(?:0[0234]|29)\b|service unavailable|bad gateway|internal server error/i.test(summary), (c, err) => responseCapacityLine(c.who, err)],
       ['E28', NET, (c) => `Can't reach ${c.who}. Check your internet.`],
       // The provider's own filter cut the answer off (Anthropic: "Output blocked by content filtering policy").
       ['E29', /content.?filter|content (?:management )?policy|blocked by .{0,30}(?:filter|policy)/i, (c) => `${c.who}'s filter stopped that answer. Ask another way.`],
@@ -155,6 +155,17 @@ export function openAIResponseSummary(err) {
   return { ...(status === undefined ? {} : { status }), ...(reason ? { reason } : {}), ...(retryAfterMs === undefined ? {} : { retryAfter: retryAfterMs / 1000 }) };
 }
 
+function responseCapacityLine(who, err) {
+  const delayMs = err?.responseCapacityRetryAfterMs;
+  const failure = err?.openAIResponsesFailure;
+  if (failure?.code === 'server_is_overloaded' && !failure.noReplay && Number.isFinite(delayMs) && delayMs >= 30_000) {
+    return delayMs <= 86_400_000
+      ? `${who} is busy. Try again in ${Math.ceil(delayMs / 1000)} seconds.`
+      : `${who} is busy. Try again later or switch models.`;
+  }
+  return `${who} is having trouble right now. Try again soon.`;
+}
+
 function temporaryResponseLimit(err) { return openAIResponseSummary(err)?.reason === 'rate_limit'; }
 
 /** The error detail permitted in console and side-call logs. This never serializes the SDK error. */
@@ -191,7 +202,7 @@ export function explain(area, err, ctx = {}) {
   const { summary, raw } = describe(area === 'reply' ? openAIResponseSummary(err) ?? err : err);
   const fit = fitter(ctx);
   for (const [code, spot, line, copy = false, where = null] of a.known) {
-    if (typeof spot === 'function' ? spot(err, summary) : spot.test(summary)) return { code, text: fit(line, limit(a, copy)), known: true, copy, where, raw };
+    if (typeof spot === 'function' ? spot(err, summary) : spot.test(summary)) return { code, text: fit((ctx) => line(ctx, err), limit(a, copy)), known: true, copy, where, raw };
   }
   return { code: a.code, text: fit(a.unknown, limit(a, true)), known: false, copy: true, where: null, raw };
 }

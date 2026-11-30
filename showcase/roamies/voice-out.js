@@ -21,7 +21,10 @@
   // The feelings in a reply (speech.mjs cueFeel): [where it starts in characters, feeling], from the brain ahead of the
   // audio. Placed in time by how much of the reply has played (pauses for tools don't count) and how fast it talks.
   const feels = new Map();
-  let sched = []; // the reply's chunks: [start, duration]
+  let sched = []; // the reply's chunks: [start, duration, may say the wake name]
+  let echoTailUntil = 0, interruptedReply = null;
+  // The same clearance used for native playback, plus one overlay status interval for upcoming chunks.
+  const scheduledNameEcho = (t) => sched.some(([at, d, risk]) => risk && at <= t + LEAD && at + d > t - 0.65 - (ac?.outputLatency || 0));
   const isOver = (x) => { over.add(x); if (over.size > 20) over.delete(over.values().next().value); };
 
   const ctx = () => {
@@ -32,8 +35,9 @@
       out = ac.createGain();
       meter = ac.createAnalyser(); meter.fftSize = 512; buf = new Float32Array(meter.fftSize);
       // The volume setting comes after the meter, so a quiet voice still moves the mouth fully.
-      vol = ac.createGain(); vol.gain.value = native ? 0 : volume;
+      vol = ac.createGain(); updateOutputVolume();
       out.connect(meter); meter.connect(vol); vol.connect(ac.destination);
+      if (paused && ac.state === 'running') ac.suspend().catch(() => {});
     }
     if (ac.state !== 'running' && !paused) ac.resume().catch(() => {});
     return ac;
@@ -47,19 +51,30 @@
     return b;
   };
 
-  const stop = (immediate = false) => {
-    if (id) isOver(id);
+  const stop = (immediate = false, drained) => {
+    if (id) {
+      isOver(id);
+      if (ac && !native && volume > 0 && scheduledNameEcho(ac.currentTime)) echoTailUntil = ac.currentTime + 0.65 + (ac.outputLatency || 0);
+    }
     id = null; endAt = 0;
     if (markTimer) clearTimeout(markTimer);
     markTimer = null; marks = [];
-    if (!ac || (!live.length && !(immediate && fading.size))) return;
+    if (!ac || (!live.length && !(immediate && fading.size))) return drained?.();
     const t = ac.currentTime, old = immediate ? [...live, ...fading] : live;
     live = [];
     if (immediate) fading.clear();
     out.gain.cancelScheduledValues(t); out.gain.setValueAtTime(immediate ? 0 : out.gain.value, t);
     if (!immediate) out.gain.linearRampToValueAtTime(0, t + 0.04);
+    const waiting = drained ? new Set(old) : null;
     for (const s of old) {
       if (!immediate) fading.add(s);
+      if (waiting) {
+        const onended = s.onended;
+        s.onended = () => {
+          onended?.();
+          if (waiting.delete(s) && !waiting.size) drained();
+        };
+      }
       try { s.stop(immediate ? t : t + 0.05); } catch { fading.delete(s); }
     }
   };
@@ -76,12 +91,13 @@
     let cushion = LEAD;
     if (ADAPT && gap > 0 && gap < JITTER) { late = true; lead = Math.min(MAX_LEAD, lead * 2); cushion = lead; }
     const at = Math.max(endAt, now + cushion);
-    s.start(at); endAt = at + b.duration; secs += b.duration; sched.push([at, b.duration]);
+    s.start(at); endAt = at + b.duration; secs += b.duration; sched.push([at, b.duration, m.nameEcho !== false]);
     live.push(s);
     s.onended = () => { live = live.filter((x) => x !== s); fading.delete(s); };
   };
 
   let vol = null, volume = 1, paused = false, native = false;
+  const updateOutputVolume = () => { if (vol) vol.gain.value = native || paused ? 0 : volume; };
   // An ask's question said (its mark, sent after its last chunk): reported (onPlayed) once everything scheduled before
   // it has played here, by the audio clock (a pause stops it), and only when this player is the one heard: with the
   // Mac's voice helper playing (native), the helper reports it. Keep shadow marks so switching to the overlay
@@ -102,10 +118,11 @@
   R.voiceOut = {
     /** (reply id, mark): set by host.js, which tells the sidecar (voice_played). */
     onPlayed: null,
-    setVolume(v) { volume = Number.isFinite(Number(v)) ? Math.max(0, Math.min(1, Number(v))) : 1; if (vol) vol.gain.value = native ? 0 : volume; },
+    onInterrupted: null,
+    setVolume(v) { volume = Number.isFinite(Number(v)) ? Math.max(0, Math.min(1, Number(v))) : 1; updateOutputVolume(); },
     setNative(on) {
       native = !!on;
-      if (vol) vol.gain.value = native ? 0 : volume;
+      updateOutputVolume();
       if (!native && marks.length && !markTimer) checkMarks();
     },
     setGuideEpoch(epoch) {
@@ -117,7 +134,18 @@
       marks = []; sched = []; feels.clear(); over.clear();
     },
     handle(m) {
-      if (m.stop) return stop();
+      if (m.stop) {
+        if (!('playback' in m) && !('take' in m)) return stop();
+        if (typeof m.playback !== 'string' || typeof m.take !== 'string' || !m.take || m.playback !== id) return;
+        interruptedReply = id;
+        // Source completion means Web Audio rendered the stop. Allow the output pipeline to drain as well.
+        return stop(true, () => {
+          const tail = 0.05 + (ac?.baseLatency || 0) + (ac?.outputLatency || 0);
+          setTimeout(() => {
+            if (!id) this.onInterrupted?.({ id: m.playback, take: m.take });
+          }, tail * 1000);
+        });
+      }
       if (guideEpoch === undefined ? m.guideEpoch : !guideEpoch || m.guideEpoch !== guideEpoch) return;
       if ('feel' in m) {
         if (!feels.has(m.id)) { feels.set(m.id, []); if (feels.size > 8) feels.delete(feels.keys().next().value); }
@@ -136,9 +164,15 @@
         if (m.id === id && m.chars > 20 && secs > 1) rate = Math.min(30, Math.max(8, rate * 0.6 + (m.chars / secs) * 0.4));
         return;
       }
-      if (m.pcm) play(m);
+      if (m.pcm && m.id !== interruptedReply) play(m);
     },
-    playing: () => !!ac && ac.state === 'running' && live.length > 0 && ac.currentTime < endAt + 0.05,
+    playing: () => !paused && !!ac && ac.state === 'running' && live.length > 0 && ac.currentTime < endAt + 0.05,
+    interruptionAudio() {
+      if (!id || native || paused || volume <= 0 || !this.playing()) return null;
+      const t = ac.currentTime;
+      if (!sched.some(([at, d]) => at <= t && at + d > t)) return null;
+      return { id, nameEcho: t < echoTailUntil || scheduledNameEcho(t), sampledAt: Date.now() };
+    },
     cps: () => rate,
     // Seconds of the current reply heard so far (waits for chunks that came late don't count), or null with none.
     played() {
@@ -183,7 +217,7 @@
     },
     stop,
     // While the owner talks over Hydra, hold the voice where it is.
-    pause(on) { paused = !!on; if (!ac) return; (paused ? ac.suspend() : ac.resume()).catch(() => {}); },
+    pause(on) { paused = !!on; updateOutputVolume(); if (!ac) return; (paused ? ac.suspend() : ac.resume()).catch(() => {}); },
     // Make the audio context ahead of the first reply (host.js calls it when a request starts), so the first
     // chunk doesn't pay for creating it.
     warm() { try { ctx(); } catch { /* no audio */ } },

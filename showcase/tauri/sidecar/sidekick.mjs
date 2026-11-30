@@ -143,7 +143,9 @@ const ui = (msg) => {
     if (!msg.guideEpoch) chatVoice?.output(msg);
     if (msg.stop) {
       queuedSpeechUntil = 0;
-      send({ type: 'onboard', msg }); nativeSpeech(msg); send({ type: 'ui', msg });
+      send({ type: 'onboard', msg });
+      if (MAC) send({ type: 'voice_play', msg });
+      send({ type: 'ui', msg });
       voiceOnOverlay = false; nativeNow();
       return;
     }
@@ -629,7 +631,7 @@ function startSpeech(inGuide = false) {
 chatVoice = createChatVoice({
   speak: () => startSpeech(),
   playbackId: () => speech.playbackId,
-  stopVoice: () => speech.stop(),
+  stopVoice: (scope) => speech.stop(scope),
   canSpeak: () => MAC && !!hydraKey && !hydraRevoked && !intro && !onboarding && !voiceMuted && VOICE_ON(),
   canListen: () => MAC && !!hydraKey && !hydraRevoked && !intro && !onboarding && !power.asleep && voiceInputEnabled() && voiceHelperUp && !voiceResetPending,
   openTake: (capture) => {
@@ -1523,6 +1525,7 @@ function makeAgent(cc, plan) {
     },
     // gg-agent retains the initial key if refresh fails. Seed a plan run only with its own credentials.
     ...(plan ? { apiKey: plan.accessToken, accountId: plan.accountId } : {}),
+    ...(provider === 'openai' && { responsesCapacityTimeLeft: () => STALL_MS }),
     baseUrl: credsBaseUrl,
   });
 }
@@ -1697,7 +1700,9 @@ const contextChanged = () => pushWeb({ contextRevision: ++contextRevision });
 function nativeContext() {
   if (!notePairing() || intro) return null;
   const { model } = menuModel();
-  if (!model || model === VPS_QWEN_MODEL) return null;
+  if (!model) return null;
+  // Qwen uses the paired thread; this Mac's local session counts do not describe its context.
+  if (model === VPS_QWEN_MODEL) return { model, usage: null, foldCount: 0 };
   const usage = busy || session?.contextUsage?.model !== model ? null : session.contextUsage;
   const fold = session?.contextFold;
   return {
@@ -3576,12 +3581,22 @@ function onVoice(m) {
   }
   const take = voicePairing;
   const listening = m.type === 'voice_state' && m.state === 'listening';
-  const namedListen = listening && m.via === 'barge_name';
-  if ((namedListen || listening && m.via === 'chat_speech') && (!take || takeID === null || take.namedInterrupted || power.asleep ||
+  const playbackInterrupt = listening && (m.via === 'barge_name' || m.via === 'barge_clap');
+  if ((playbackInterrupt || listening && m.via === 'chat_speech') && (!take || takeID === null || take.namedInterrupted || power.asleep ||
     take.pairingSignal.aborted || take.pairBinding !== notePairing() || take.voiceEpoch !== voiceTakeEpoch)) return;
   if (takeID !== null && takeID !== take?.takeID) {
     if (m.type === 'voice') discardVoiceArea(m.area);
     return;
+  }
+  if (playbackInterrupt && (typeof m.playback !== 'string' || m.playback !== speech.playbackId)) {
+    if (take.playbackDeclined !== true) send({ type: 'chat_listen_cancel', take: takeID });
+    take.playbackDeclined = true;
+  }
+  if (take?.playbackDeclined) {
+    if (m.type === 'voice') discardVoiceArea(m.area);
+    if (takeID !== take.takeID || m.type !== 'voice_state' || m.state !== 'idle') return;
+    // A replacement can inherit a generic barge hold. Let only its own idle run the normal cleanup.
+    emptyTake = false;
   }
   if (listening && take && !m.onboarding) {
     take.via ??= m.via;
@@ -3662,7 +3677,7 @@ function onVoice(m) {
     takeVia = null;
     autoTurn = null;
   }
-  else if (namedListen) {
+  else if (playbackInterrupt) {
     take.namedInterrupted = true;
     addOnTake = whileBusy({ busy }) === 'add_on';
     takeVia = null;
@@ -3674,20 +3689,26 @@ function onVoice(m) {
       turnProgress?.stop();
       pendingVoice = null;
       noteInterrupted();
-      speech.stop();
+      speech.stop({ playback: m.playback, take: takeID });
       saidPending = false;
       clearTimeout(saidCap);
       stir();
       pendingNow();
     }
-    logLine('trigger', { via: 'barge_name' });
+    logLine('trigger', { via: m.via });
+  }
+  else if (listening && m.via === 'clap') {
+    // Hold first PCM if this clap opened while the agent was still thinking. Idle releases the hold.
+    hush(true);
+    addOnTake = whileBusy({ busy }) === 'add_on';
+    takeVia = null;
+    cutTake = false;
+    if (!addOnTake) { warmUp(); if (VOICE_ON()) speech.prewarm(); }
   }
   else if (m.type === 'voice_state' && m.state === 'listening' && whileBusy({ busy }) === 'add_on') {
     addOnTake = true;
     const via = takeVia && Date.now() - takeVia.at < 3000 ? takeVia.via : '';
-    // A double clap interrupts the speech even while a turn is open. A talk-over check still only holds it.
-    if (via === 'clap') { takeVia = null; speech.stop(); }
-    else hush(true);
+    hush(true);
     logLine('add_on', { listening: true, mode: String(m.mode ?? ''), via });
   }
   // With nothing running, a take over the last reply still being said holds it (C7): the owner's words stop it, and a
@@ -4163,7 +4184,7 @@ async function onSpoken(text, area, { pairBinding = notePairing(), pairingSignal
   // A standalone approval answer from a stale or unbound native take must not become a model instruction.
   const binding = MAC ? voiceApproval.read(nativeApproval) : approval;
   const asked = askForTake(yesNoOpen, { text, takeAt: MAC ? Number.MAX_SAFE_INTEGER : capturedAt, binding });
-  const couldAnswerApproval = hadApproval || nativeApproval || yesNoOpen.size > 0 || ['barge_name', 'barge', 'orb'].includes(via);
+  const couldAnswerApproval = hadApproval || nativeApproval || yesNoOpen.size > 0 || ['barge_name', 'barge_clap', 'barge', 'orb'].includes(via);
   if (MAC && !asked && couldAnswerApproval && isStandaloneApprovalAnswer(text)) {
     addOnTake = false;
     return discardVoiceArea(area);
@@ -4207,7 +4228,8 @@ let hushed = false;
 function hush(on) {
   if (on === hushed) return;
   hushed = on;
-  send({ type: 'ui', msg: { kind: 'voice_pause', on } }); nativeSpeech({ paused: on });
+  send({ type: 'ui', msg: { kind: 'voice_pause', on } });
+  if (MAC) send({ type: 'voice_play', msg: { paused: on } });
 }
 function addOn(text, pairBinding) {
   if (!turnWords || pairBinding !== notePairing() || pairBinding !== requestPair) return false;
@@ -4738,6 +4760,10 @@ async function relayTurn(turn, h) {
         ...(routine && provider === 'xai'
           ? { resolveCredentials: async () => { signal.throwIfAborted(); return { apiKey: credentials?.accessToken }; } }
           : { apiKey: credentials.accessToken, accountId: credentials.accountId, baseUrl: credentials.baseUrl }),
+        ...(!routine && provider === 'openai' && h.deadline != null && {
+          // Leave time for the relay to settle and for the Web poll to read the final events.
+          responsesCapacityTimeLeft: () => h.deadline - Date.now() - 20_000,
+        }),
       })
       : new ClaudeCodeAgent({
         model: runModel, system: system(), tools: onlyFiles ? [] : list, maxTurns: 24, thinking,
@@ -4926,7 +4952,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     agents.sync();
   } else if (m.type?.startsWith('ob_') || m.type?.startsWith('chat_') || m.type === 'set_keys' || m.type === 'set_actions' || m.type === 'set_login' || m.type === 'keybind_error') onGuide(m).catch((e) => console.error('guide', e));
   // A clap or barge-in take (the helper's trigger): counts as talking. Before the voice* catch-all, which swallowed it.
-  else if (m.type === 'voice_trigger' && voiceInputEnabled() && !voiceResetPending) { logLine('trigger', { via: m.via }); takeVia = { via: String(m.via ?? ''), at: Date.now() }; if (m.via === 'barge' || (m.via === 'clap' && heardTrack.playing)) noteInterrupted(); if (['clap', 'phrase', 'keys', 'orb'].includes(m.via)) ui({ kind: 'woke', from: m.via }); }
+  else if (m.type === 'voice_trigger' && voiceInputEnabled() && !voiceResetPending) { logLine('trigger', { via: m.via }); takeVia = { via: String(m.via ?? ''), at: Date.now() }; if (m.via === 'barge') noteInterrupted(); if (['clap', 'phrase', 'keys', 'orb'].includes(m.via)) ui({ kind: 'woke', from: m.via }); }
   // The player played an ask's question to its end (its mark): the voice helper on the Mac, else the overlay.
   else if (m.type === 'voice_played') { chatVoice?.played(m.mark); askPlayed(String(m.mark ?? '')); }
   else if (m.type?.startsWith('voice')) onVoice(m);

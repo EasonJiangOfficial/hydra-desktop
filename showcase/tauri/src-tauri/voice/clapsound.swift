@@ -29,8 +29,47 @@ struct ClapCandidateAudio {
     }
 
     func window(center: Double) -> [Float]? {
+        window(impact: impactCenter(near: Int((center * rate).rounded())))
+    }
+
+    /// Two follow-up views of separate claps. Each source sample belongs to at most one view.
+    func fallbackWindows(first: Double, second: Double) -> ([Float], [Float])? {
+        guard second - first >= 0.35 else { return nil }
+        let shift = Int((0.085 * rate).rounded())
+        let earlierImpact = impactCenter(near: Int((first * rate).rounded()))
+        let laterImpact = impactCenter(near: Int((second * rate).rounded()))
+        // Start the later view before its detector onset frame, including an earlier partial attack.
+        let split = Int(((second - 0.025) * rate).rounded())
+        let halfWindow = Int((Self.duration * rate).rounded()) / 2
+        let leftStart = earlierImpact + shift - halfWindow
+        let rightStart = laterImpact + shift - halfWindow
+        guard var left = window(impact: earlierImpact + shift),
+              var right = window(impact: laterImpact + shift) else { return nil }
+        // Taper into silence at the split so the filter doesn't treat the edit as another impact.
+        let cutoff = min(left.count, split - leftStart)
+        let fade = max(1, Int((0.01 * rate).rounded()))
+        for i in max(0, cutoff - fade) ..< left.count {
+            left[i] *= Float(max(0, cutoff - i)) / Float(fade)
+        }
+        let rightCutoff = split - rightStart
+        for i in 0 ..< min(right.count, max(0, rightCutoff + fade)) {
+            right[i] *= Float(max(0, i - rightCutoff)) / Float(fade)
+        }
+        return (left, right)
+    }
+
+    static func filterForFallback(_ samples: [Float], rate: Double) -> [Float] {
+        let pole = Float(1 - exp(-2 * Double.pi * 330 / rate))
+        var low: Float = 0
+        return samples.map { sample in
+            low += pole * (sample - low)
+            return (sample - low) * 0.5
+        }
+    }
+
+    private func window(impact: Int) -> [Float]? {
         let length = Int((Self.duration * rate).rounded())
-        let start = Int(((center - Self.duration / 2) * rate).rounded())
+        let start = impact - length / 2
         let at = max(0, start)
         guard at >= end - ring.count, start + length <= end else { return nil }
         let index = at % ring.count
@@ -42,6 +81,32 @@ struct ClapCandidateAudio {
         audio.append(contentsOf: ring.prefix(count - beforeWrap))
         return audio
     }
+    // Locate the impact inside the detector's nearby 10 ms frames so the classifier sees it
+    // at the same position when the engine starts a few samples earlier or later.
+    private func impactCenter(near nominal: Int) -> Int {
+        let width = max(1, Int((rate * 0.002).rounded()))
+        let span = Int((rate * 0.02).rounded())
+        let first = max(0, end - ring.count, nominal - span)
+        let last = min(end - width, nominal + span)
+        guard first < last else { return nominal }
+
+        func power(at i: Int) -> Double {
+            let sample = Double(ring[i % ring.count])
+            return sample * sample
+        }
+        var energy = (first ..< first + width).reduce(0) { $0 + power(at: $1) }
+        var bestEnergy = energy
+        var best = first
+        for start in first + 1 ... last {
+            energy += power(at: start + width - 1) - power(at: start - 1)
+            if energy > bestEnergy {
+                bestEnergy = energy
+                best = start
+            }
+        }
+        return best + width / 2
+    }
+
 }
 
 /// A short bright impact can match a clap's timing or a click's. Compare the two attacks in small

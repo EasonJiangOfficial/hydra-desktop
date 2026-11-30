@@ -11,9 +11,11 @@ export function createChatVoice({ speak, stopVoice, playbackId, canSpeak, canLis
     entry.scope = null;
     entry.take = null;
   };
-  const cut = () => {
+  const cut = (take) => {
     entry.stopped = true;
-    if (entry.voice && playbackId() === entry.voice.id) stopVoice();
+    if (entry.voice && playbackId() === entry.voice.id) {
+      stopVoice(take ? { playback: entry.voice.id, take } : undefined);
+    }
     if (entry.view.playing) publish({ playing: false });
   };
 
@@ -102,9 +104,9 @@ export function createChatVoice({ speak, stopVoice, playbackId, canSpeak, canLis
       if (tap) {
         if (!capture || entry?.scope !== capture || !take || entry.take) return false;
       } else {
-        if (via !== 'barge_name' || !owners.has(playback)) return undefined;
+        if ((via !== 'barge_name' && via !== 'barge_clap') || !owners.has(playback)) return undefined;
         if (!take || entry?.voice?.id !== playback || entry.stopped || entry.take || !canListen()) return false;
-        cut();
+        cut(take);
       }
       entry.take = take;
       const eligible = chatApproval && chatApproval === entry.approvalAck && (!tap || chatApproval === entry.tapApprovalAck);

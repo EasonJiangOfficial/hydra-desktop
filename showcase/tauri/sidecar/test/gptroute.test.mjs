@@ -63,7 +63,7 @@ function sidekick(stubs) {
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
   const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
-  signatures.push('async function runVpsNativeTurn');
+  signatures.push('async function runVpsNativeTurn', 'function nativeContext');
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
   const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};')].join('\n');
@@ -193,8 +193,9 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
 }
 const request = 'What is on Thursday?';
 
-test('native model picker saves Qwen and the next ordinary typed and voice turns use paired VPS chat', async () => {
-  const f = fixture({ script: async function* () { yield* reply('Unexpected local provider.'); } });
+test('native model picker uses Qwen for Ask, captured voice and the voice Context report', async () => {
+  const f = localWakeFixture();
+  f.st.config.voice = true;
   const state = { model, effortLive: 'low', effortRoutine: 'medium' }, writes = [], calls = [];
   const threadId = randomUUID(), turnId = randomUUID();
   const api = { req: async (route, options) => {
@@ -226,7 +227,14 @@ test('native model picker saves Qwen and the next ordinary typed and voice turns
   assert.deepEqual(writes, [{ model: VPS_QWEN_MODEL }]);
   assert.ok(f.sent.some((packet) => packet.type === 'menu' && packet.items.some((item) => item.label === 'Qwen3.5 4B · VPS')));
   await f.enqueue('You typed a question');
-  await f.enqueue('You spoke a question', { byVoice: true });
+  const take = 'qwen-native-voice';
+  f.onVoice({ type: 'voice_take_started', take });
+  f.onVoice({ type: 'voice_state', state: 'listening', mode: 'hold', take });
+  f.onVoice({ type: 'voice_state', state: 'processing', mode: 'hold', take });
+  f.onVoice({ type: 'voice', text: 'You spoke a question', take });
+  f.onVoice({ type: 'voice', text: 'You spoke a question', take });
+  f.onVoice({ type: 'voice_state', state: 'idle', take });
+  await f.st.running;
   assert.deepEqual(calls, [
     { input: { text: 'You typed a question' }, surface: 'desktop', expectedModel: { model: VPS_QWEN_MODEL, effort: 'low' } },
     { input: { audioTranscript: 'You spoke a question' }, surface: 'desktop', threadId, expectedModel: { model: VPS_QWEN_MODEL, effort: 'low' } },
@@ -235,6 +243,22 @@ test('native model picker saves Qwen and the next ordinary typed and voice turns
   assert.deepEqual(eventsOf(f.ui, 'text').map((event) => event.text), ['Private response.', 'Private response.']);
   assert.equal(f.st.config.modelMode, 'shared');
   assert.equal(f.st.config.lastSharedModel, VPS_QWEN_MODEL);
+
+  await f.enqueue('Explain this screenshot', { byVoice: true, image: f.image });
+  assert.equal(calls.length, 2, 'an unsupported attachment must not reach Qwen');
+  assert.equal(f.runs.length, 0, 'an unsupported attachment must not trigger a local provider');
+  assert.match(f.sent.findLast(({ msg }) => msg?.kind === 'say')?.msg.text, /supports text chat and voice transcripts/);
+
+  f.st.session = {
+    messages: [{ role: 'user', content: 'Prior local voice request.' }],
+    contextUsage: { model, used: 10, capacity: 100 },
+    contextFold: { count: 3 },
+  };
+  assert.deepEqual(f.nativeContext(), { model: VPS_QWEN_MODEL, usage: null, foldCount: 0 });
+  state.model = model;
+  await watch.refresh({ fresh: true });
+  assert.equal(f.nativeContext().model, model);
+  assert.equal(f.nativeContext().usage.used, 10);
   watch.stop();
 });
 
@@ -817,6 +841,30 @@ test('the Desktop bridge forwards a safe standard error for a terminal Responses
   assert.deepEqual(logsOf(f, 'relay_model_error'), [{ kind: 'relay_model_error', source: 'http', status: 400 }]);
 });
 
+test('the relay sends only the mapped cooldown for plain and attached ChatGPT turns', async () => {
+  const f = fixture({ script: async function* () {
+    yield { type: 'error', error: Object.assign(new Error('Synthetic private provider text'), {
+      responseCapacityRetryAfterMs: 60_001,
+      openAIResponsesFailure: { source: 'stream', status: 200, code: 'server_is_overloaded', retryAfterMs: 30_000 },
+    }) };
+  } });
+  const modelRoute = { provider: 'openai', model, effort: 'high' };
+  f.st.attachedTurnContent = async () => [{ type: 'image', mimeType: 'image/png', data: 'aW5lcnQ=' }];
+  const attached = { surface: 'desktop', modelRoute, input: { text: request, attachmentIds: [randomUUID()] } };
+  for (const turnFields of [{ surface: 'desktop', modelRoute }, attached]) {
+    const { events } = await relayRun(f, { turnFields });
+    assert.deepEqual(eventsOf(events, 'error'), [
+      { type: 'error', code: 'E27', message: 'OpenAI is busy. Try again in 61 seconds.' },
+    ]);
+  }
+  const { events } = await relayRun(f, { turnFields: attached, runTurn: async () => {
+    throw Object.assign(new Error('Synthetic private provider text'), { code: 'E27' });
+  } });
+  assert.deepEqual(eventsOf(events, 'error'), [
+    { type: 'error', code: 'attachment_model_failed', message: "Hydra couldn't finish this file message." },
+  ]);
+});
+
 test('the native prompt logs only safe structured diagnostics for a Responses failure', async () => {
   const stderr = [];
   const f = fixture({ script: async function* () {
@@ -880,10 +928,16 @@ async function linkedVoiceFixture({ config = {}, settings, saveSettings, watchIm
   return { f, voiceClaude, accesses };
 }
 
-for (const [caseName, failure, terminal] of [
+for (const [caseName, failure, terminal, nativeAuth] of [
   ['recovers from advised ChatGPT capacity', {
     type: 'error', headers: { 'Retry-After': 0 }, error: { code: 'server_is_overloaded', message: 'Synthetic private provider text' },
   }],
+  ['recovers from 30s capacity for a manually picked model', {
+    type: 'error', error: { code: 'server_is_overloaded', headers: { 'Retry-After': '30' }, message: 'Synthetic private provider text' },
+  }, undefined, 'oauth'],
+  ['keeps 30s capacity terminal for a manually picked API-key-only model', {
+    type: 'error', error: { code: 'server_is_overloaded', headers: { 'Retry-After': '30' }, message: 'Synthetic private provider text' },
+  }, { reason: 'overloaded', line: 'OpenAI is having trouble right now. Try again soon.' }, 'api'],
   ['stops a failed ChatGPT response without inner capacity advice', {
     headers: { 'Retry-After': 0 }, error: { code: 'server_is_overloaded', message: 'Synthetic private provider text' },
   }, { reason: 'overloaded', line: 'OpenAI is having trouble right now. Try again soon.' }],
@@ -893,14 +947,27 @@ for (const [caseName, failure, terminal] of [
   ['preserves a genuine ChatGPT plan quota message', {
     error: { code: 'subscription_sharing_usage_limit_exceeded', message: 'Synthetic private provider text' },
   }, { reason: 'subscription_sharing_usage_limit_exceeded', line: "ChatGPT's limit for me is used up. Raise it in ChatGPT." }],
-]) test(`the native Mac turn ${caseName} on its selected subscription`, async () => {
-  const { f } = await linkedVoiceFixture({ config: { modelMode: 'shared' }, settings: () => ({ model, effortLive: 'medium' }) });
+]) test(`the native Mac turn ${caseName}`, async (t) => {
+  const config = nativeAuth
+    ? { modelMode: 'native', provider: 'openai', model, lastSharedModel: model, efforts: { default: 'medium' } }
+    : { modelMode: 'shared' };
+  const { f } = await linkedVoiceFixture({
+    config, settings: () => ({ model, effortLive: 'medium' }), watchImmediately: !nativeAuth,
+  });
+  if (nativeAuth) {
+    f.st.hydraKey = null;
+    f.st.notePairing = () => null;
+    assert.equal(f.st.config.modelMode, 'native');
+    const arm = globalThis.setTimeout;
+    t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => arm(fn, ms === 30_000 ? 0 : ms, ...args));
+  }
   const plan = { accessToken: 'synthetic-selected-plan', accountId: 'synthetic-subscription', baseUrl: 'https://api.openai.com/v1' };
   const slots = [], requests = [], stderr = [], savedFetch = globalThis.fetch;
   const fixtureCredential = async (slot) => { slots.push(slot); return plan; };
+  const nativeCredentials = nativeAuth === 'api' ? { accessToken: 'synthetic-api-key', baseUrl: plan.baseUrl } : plan;
   Object.assign(f.st, {
     Agent, auth: { getCredentials: fixtureCredential, resolveCredentials: fixtureCredential },
-    credsFor: () => assert.fail('The selected subscription cannot use the paid key.'),
+    credsFor: nativeAuth ? async () => nativeCredentials : () => assert.fail('The selected subscription cannot use the paid key.'),
     forProvider: (messages) => messages, fitContext: (messages) => messages, withLive: (messages) => messages,
     problem: explain, aloud: (problem) => problem.text, console: { error: (...args) => stderr.push(args.join(' ')) },
   });
@@ -920,8 +987,13 @@ for (const [caseName, failure, terminal] of [
   };
   try {
     await f.enqueue('Synthetic owner request.', { byVoice: true });
-    assert.deepEqual(requests, Array(terminal ? 1 : 2).fill(['https://api.openai.com', '/v1/responses', 'Bearer synthetic-selected-plan', model, 'medium', false]));
-    assert.ok(slots.length >= 2 && slots.every((slot) => slot === OPENAI_CHATGPT_KEY));
+    const token = nativeAuth === 'api' ? 'synthetic-api-key' : 'synthetic-selected-plan';
+    assert.deepEqual(requests, Array(terminal ? 1 : 2).fill(['https://api.openai.com', '/v1/responses', `Bearer ${token}`, model, 'medium', false]));
+    if (nativeAuth) {
+      assert.equal(f.st.config.modelMode, 'native');
+      assert.deepEqual(slots, []);
+    }
+    else assert.ok(slots.length >= 2 && slots.every((slot) => slot === OPENAI_CHATGPT_KEY));
     if (terminal) {
       assert.deepEqual(logsOf(f, 'model_retry'), []);
       assert.deepEqual(eventsOf(f.ui, 'error').map(({ message }) => message), [terminal.line]);
@@ -929,7 +1001,7 @@ for (const [caseName, failure, terminal] of [
       assert.doesNotMatch(stderr.join(' '), /45\.000s|Synthetic private provider text/);
       return;
     }
-    assert.deepEqual(logsOf(f, 'model_retry').map(({ reason, status, retryAfterMs }) => [reason, status, retryAfterMs]), [['overloaded', 200, 0]]);
+    assert.deepEqual(logsOf(f, 'model_retry').map(({ reason, status, retryAfterMs }) => [reason, status, retryAfterMs]), [['overloaded', 200, nativeAuth ? 30_000 : 0]]);
     assert.deepEqual(eventsOf(f.ui, 'error'), []);
     assert.equal(textOf(f.ui, 'text'), 'Synthetic answer.');
     assert.equal(f.ui.at(-1).type, 'done');

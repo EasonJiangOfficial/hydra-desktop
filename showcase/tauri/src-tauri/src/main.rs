@@ -351,15 +351,28 @@ fn to_sidekick_buddy(app: &AppHandle, msg: &Value) {
 
 /// The overlay's agent state and levels, for the web app's orb in the main window (hydra.rs push).
 #[tauri::command]
-fn orb_state(app: AppHandle, window: WebviewWindow, msg: Value) {
+fn orb_state(app: AppHandle, window: WebviewWindow, msg: Value, playback: Option<Value>, drained_playback: Option<Value>) {
     if is_overlay(window.label()) {
         hydra::push(&app, &msg);
         refresh_tray(&app, msg.get("state").and_then(Value::as_str).unwrap_or(""));
         // Speaking or not, for barge-in: the voice helper listens over Hydra's voice only while it plays.
         static SPEAKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let now = msg.get("state").and_then(Value::as_str) == Some("Speaking");
-        if SPEAKING.swap(now, Ordering::Relaxed) != now {
-            to_voice(&app, &json!({ "cmd": "speaking", "on": now }));
+        static OVERLAY_AUDIO: AtomicBool = AtomicBool::new(false);
+        let id = playback.as_ref().and_then(|p| p["id"].as_str())
+            .filter(|id| (1..=64).contains(&id.len()) && now);
+        let update = OVERLAY_AUDIO.swap(id.is_some(), Ordering::Relaxed) || id.is_some();
+        if SPEAKING.swap(now, Ordering::Relaxed) != now || update {
+            let name_echo = playback.as_ref().and_then(|p| p["nameEcho"].as_bool()).unwrap_or(true);
+            let sampled_at = playback.as_ref().and_then(|p| p["sampledAt"].as_u64());
+            to_voice(&app, &json!({ "cmd": "speaking", "on": now, "playback": id, "nameEcho": name_echo, "sampledAt": sampled_at }));
+        }
+        if let Some(drained) = drained_playback {
+            if let (Some(id), Some(take)) = (drained["id"].as_str(), drained["take"].as_str()) {
+                if (1..=64).contains(&id.len()) && take.len() == 36 {
+                    to_voice(&app, &json!({ "cmd": "playback_drained", "id": id, "take": take }));
+                }
+            }
         }
     }
 }

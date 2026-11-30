@@ -13,10 +13,11 @@ export const PROGRESS_MS = 5500;
 export function retryGate({ capMs = 30_000 } = {}) {
   let total = 0, announced = false, reasonWords = '';
   return {
-    on({ reason, delayMs, silent }) {
+    on({ reason, delayMs, silent, advisedCapacity }) {
       if (silent === true) return 'log';
       reasonWords = reason === 'rate_limit' ? 'rate limit' : reason === 'overloaded' ? 'overloaded' : 'provider error';
-      if (Number.isFinite(delayMs) && delayMs > 0) total += delayMs;
+      // The Responses SDK has already enforced its separate, single capacity retry budget.
+      if (!advisedCapacity && Number.isFinite(delayMs) && delayMs > 0) total += delayMs;
       if (total >= capMs) return 'give_up';
       if (announced) return 'log';
       announced = true;

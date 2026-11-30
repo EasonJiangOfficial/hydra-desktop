@@ -71,13 +71,15 @@ final class SpeechOnset {
 struct BargeGate {
     enum Act: Equatable { case none, check, take, named, drop, sleep }
     enum Route {
-        case duplex, bluetoothPlayback
+        case duplex, outputOnly, overlay
 
-        init?(echoCancellation: Bool, outputOnly: Bool, bluetoothOutput: Bool) {
-            if echoCancellation && !outputOnly { self = .duplex }
-            else if outputOnly && bluetoothOutput { self = .bluetoothPlayback }
+        init?(echoCancellation: Bool, outputOnly: Bool) {
+            if outputOnly { self = .outputOnly }
+            else if echoCancellation { self = .duplex }
             else { return nil }
         }
+
+        var separate: Bool { self != .duplex }
 
         func allowsGeneric(_ on: Bool) -> Bool { self == .duplex && on }
     }
@@ -141,11 +143,10 @@ struct BargeGate {
 
 extension BargeGate {
     static func testNamedPlayback(_ check: (String, Bool) -> Void) {
-        let bluetooth = Route(echoCancellation: false, outputOnly: true, bluetoothOutput: true)
-        check("a separate Bluetooth player still allows the name without echo processing", bluetooth == .bluetoothPlayback && bluetooth?.allowsGeneric(true) == false)
-        check("unreferenced WebView output never opens the native check", Route(echoCancellation: false, outputOnly: false, bluetoothOutput: true) == nil)
-        check("an uncancelled speaker never opens the check", Route(echoCancellation: false, outputOnly: true, bluetoothOutput: false) == nil)
-        check("duplex processing preserves optional broader talk-over", Route(echoCancellation: true, outputOnly: false, bluetoothOutput: false)?.allowsGeneric(true) == true)
+        let outputOnly = Route(echoCancellation: false, outputOnly: true)
+        check("native output-only and tracked WebView playback permit only the guarded name", outputOnly == .outputOnly && outputOnly?.allowsGeneric(true) == false && !Route.overlay.allowsGeneric(true))
+        check("unreferenced output never opens the check", Route(echoCancellation: false, outputOnly: false) == nil)
+        check("duplex processing preserves optional broader talk-over", Route(echoCancellation: true, outputOnly: false)?.allowsGeneric(true) == true)
 
         var bare = BargeGate()
         _ = bare.onset(now: 0)
@@ -172,6 +173,9 @@ extension BargeGate {
               bare.heard(mixed, now: 6.9, generic: false, nameEcho: true, confirmed: true, standaloneName: true) == .none)
         check("a bare name can be heard among completed sentences from known-safe playback",
               bare.heard(mixed, now: 7, generic: false, confirmed: true, standaloneName: true) == .named)
+        _ = bare.onset(now: 7.05)
+        check("Yo Hydra also qualifies as an isolated address",
+              bare.heard("Yo Hydra.", now: 7.06, generic: false, confirmed: true, standaloneName: true) == .named)
         _ = bare.onset(now: 7.1)
         check("the same start can interrupt with a follow-up in duplex mode", bare.heard("Hydra, open Finder", now: 7.2, generic: false) == .named)
     }
