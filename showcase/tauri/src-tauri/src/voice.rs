@@ -172,7 +172,8 @@ pub(crate) fn to_voice(app: &AppHandle, msg: &Value) {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn notification_cue(app: &AppHandle) -> bool {
-    let mut slot = app.state::<Voice>().0.lock().unwrap();
+    let state = app.state::<Voice>();
+    let mut slot = state.0.lock().unwrap();
     slot.as_mut().and_then(|worker| worker.child.stdin.as_mut())
         .is_some_and(|stdin| writeln!(stdin, r#"{{"cmd":"cue","name":"notify"}}"#).is_ok())
 }
