@@ -50,10 +50,11 @@ enum Out {
         }
     }
     /// The sidecar stages complete pipe records and publishes nothing until this atomic marker arrives.
-    static func screen(_ messages: [Data], type: UInt8 = 2, frame: UInt32, geometry: UInt8, policy: Int,
+    static func screen(_ messages: [Data], type: UInt8 = 2, frame: UInt32, geometry: UInt8, policy: Int, epoch: UInt32? = nil,
                        fence: CaptureSampleFence, source: CaptureSampleFence.Stamp, complete: @escaping (Bool) -> Void) {
         let packets = messages.map { packet(type, $0) }
-        let identity: [String: Any] = ["frame": frame, "gen": geometry, "kind": type, "policy": policy]
+        var identity: [String: Any] = ["frame": frame, "gen": geometry, "kind": type, "policy": policy]
+        if let epoch { identity["epoch"] = epoch }
         guard var certificate = try? JSONSerialization.data(withJSONObject: identity) else { complete(false); return }
         certificate.append(0)
         let marker = packet(5, certificate).dropLast()
@@ -763,7 +764,7 @@ final class Remote {
                 // Keep one access unit outstanding until the pipe decides whether it can publish.
                 // If that queued frame is revoked, later AVC must not reference it.
                 self.videoOutputPending = true
-                Out.screen([bytes], type: 3, frame: id, geometry: gen, policy: policy, fence: self.cap.sampleFence,
+                Out.screen([bytes], type: 3, frame: id, geometry: gen, policy: policy, epoch: epoch, fence: self.cap.sampleFence,
                            source: stamp) { [weak self, weak video] sent in
                     guard let self, let video, self.video === video, self.leaseActive() else { return }
                     self.videoOutputPending = false
@@ -781,9 +782,9 @@ final class Remote {
             video.invalidatePrediction()
             self.needKey = true
             let now = clock()
-            if allowed && changed && now - self.lastVideoDropNotice >= 0.25 {
+            if changed && self.videoEpoch == epoch && now - self.lastVideoDropNotice >= 0.25 {
                 self.lastVideoDropNotice = now
-                Out.event(["ev": "videoDropped", "gen": Int(self.geomGen), "epoch": Int(epoch), "id": Int(id)])
+                Out.event(["ev": "videoDropped", "gen": Int(gen), "epoch": Int(epoch), "id": Int(id)])
             }
             self.pump()
         }) else { return }

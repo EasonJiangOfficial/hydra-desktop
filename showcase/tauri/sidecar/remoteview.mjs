@@ -443,7 +443,7 @@ export function createRemoteView({
     me.helper.send({ cmd: 'video', enabled: true, epoch: me.video.epoch, ...me.videoViewport });
   }
   function stopVideo(me, retry = false) {
-    if (me.ended || (!me.video && (!me.peer?.videoOpen?.() || me.waitingJpeg || me.videoAttempted))) return;
+    if (!leaseActive(me) || (!me.video && (!me.peer?.videoOpen?.() || me.waitingJpeg || me.videoAttempted))) return;
     me.video = null;
     me.stagedScreen = null;
     me.videoAttempted = !retry;
@@ -566,13 +566,18 @@ export function createRemoteView({
     if (!me.screenCommit || !me.live || !displayReady(me) || e.gen !== me.gen ||
         !Number.isInteger(e.frame) || e.frame <= me.screenDecision || e.frame > 0xffffffff) return;
     const activeKind = me.video ? (e.kind === 3 || e.kind === 4) : (e.kind === 2 && !me.waitingJpeg && me.asked > 0);
-    if (!activeKind) return;
+    if (!activeKind || (e.kind === 3 && e.epoch !== undefined && e.epoch !== me.video?.epoch)) return;
     const staged = me.stagedScreen;
     if (staged && (staged.frame !== e.frame || staged.kind !== e.kind)) return;
     me.screenDecision = e.frame;
     me.stagedScreen = null;
-    // A native abort retained its JPEG credit or reset its own video prediction.
-    if (e.ev === 'screenAbort') return;
+    // An abort publishes nothing. A current AVC decision still proves capture attempted new work.
+    // For helpers without an epoch in the marker, use matched staged data or the current policy.
+    const currentVideoDecision = e.kind === 3 && (staged || e.epoch !== undefined || e.policy === me.screenPolicy);
+    if (e.ev === 'screenAbort') {
+      if (currentVideoDecision) noteVideoActivity(me, e.frame);
+      return;
+    }
     if (e.policy === me.screenPolicy && staged?.frame === e.frame && staged.kind === e.kind && staged.last && !staged.rejected) {
       for (const b of staged.packets) staged.forward(me, b);
     } else if (e.kind === 2) {
@@ -580,6 +585,7 @@ export function createRemoteView({
       pump(me, true);
     } else if (e.kind === 3) {
       // A helper commit can arrive after the broker first fenced newly classified content.
+      if (currentVideoDecision) noteVideoActivity(me, e.frame);
       requestNativeVideoKey(me);
     }
   }

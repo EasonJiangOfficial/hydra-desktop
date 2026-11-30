@@ -11,7 +11,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { fakeApi, fakeClock, fakeHelper, fakePeer, flush, SESSION } from './fakeremote.mjs';
+import { fakeApi, fakeClock, fakeHelper, fakePeer, flush, scrMsg, SESSION } from './fakeremote.mjs';
 
 function rig({ enabled = true, perms = { screen: true, ax: true }, busy = false, auto = true, displays, pairing, motion } = {}) {
   const clock = fakeClock(), api = fakeApi(), peer = fakePeer(), st = { enabled, perms, busy, stops: 0, probes: 0, helpers: 0 }, logs = [];
@@ -59,7 +59,7 @@ function rig({ enabled = true, perms = { screen: true, ax: true }, busy = false,
   assert.equal(typeof helper.onRefinement, 'function');
   helper.onVid((bytes) => received.push(['video', ...bytes]));
   helper.onRefinement((bytes) => received.push(['still', ...bytes]));
-  helper.onEvent((event) => received.push([event.ev, event.kind, event.frame]));
+  helper.onEvent((event) => received.push([event.ev, event.kind, event.frame, event.epoch]));
   p.stdout.write(Buffer.from([0, 0, 0, 2, 3, 5]));
   assert.deepEqual(received, []);
   p.stdout.write(Buffer.from([6, 0, 0, 0, 1, 4, 7]));
@@ -70,14 +70,14 @@ function rig({ enabled = true, perms = { screen: true, ax: true }, busy = false,
   forgedHeader[4] = 1;
   p.stdout.write(Buffer.concat([forgedHeader, forged]));
   assert.equal(received.length, 2, 'a JSON event cannot forge the binary decision');
-  const identity = Buffer.from(JSON.stringify({ frame: 9, gen: 0, kind: 4, policy: 1 }));
+  const identity = Buffer.from(JSON.stringify({ frame: 9, gen: 0, kind: 3, policy: 1, epoch: 7 }));
   const header = Buffer.alloc(5);
   header.writeUInt32BE(identity.length + 1, 0);
   header[4] = 5;
   p.stdout.write(Buffer.concat([header, identity]));
   assert.equal(received.length, 2, 'certificate header without the atomic decision is incomplete');
   p.stdout.write(Buffer.from([1]));
-  assert.deepEqual(received[2], ['screenCommit', 4, 9]);
+  assert.deepEqual(received[2], ['screenCommit', 3, 9, 7]);
   p.stdout.destroy();
   p.stdin.destroy();
 }
@@ -106,8 +106,8 @@ async function codecRig({ acknowledge = true } = {}) {
   start();
   const epoch = r.peer.of('videoEpoch').at(-1).epoch;
   const policy = () => r.helper.last('shields').screenPolicy;
-  const certify = (id, { gen = 0, current = policy(), kind = 3, commit = true } = {}) => {
-    helper.emit({ ev: commit ? 'screenCommit' : 'screenAbort', frame: id, gen, kind, policy: current });
+  const certify = (id, { gen = 0, current = policy(), kind = 3, commit = true, useEpoch } = {}) => {
+    helper.emit({ ev: commit ? 'screenCommit' : 'screenAbort', frame: id, gen, kind, policy: current, epoch: useEpoch });
   };
   const offer = (id, { gen = 0, useEpoch = epoch, commit = true } = {}) => {
     const buffer = Buffer.alloc(VID_HEADER + 1);
@@ -192,7 +192,7 @@ for (const commit of [false, true]) {
 }
 
 // Continuous, authorized source changes must recover even if no frame reached the wire.
-for (const trouble of ['transport', 'encoder']) {
+for (const trouble of ['native abort', 'transport', 'encoder', 'rejected commit']) {
   const r = await codecRig();
   assert.equal(r.sent.length, 1);
   await r.clock.advance(1400);
@@ -201,13 +201,28 @@ for (const trouble of ['transport', 'encoder']) {
   const jpegBefore = r.helper.count('next');
   for (let id = 2; id < 102; id++) {
     if (trouble === 'transport') r.offer(id);
-    else r.helper.emit({ ev: 'videoDropped', gen: 0, epoch: r.epoch, id });
+    else if (trouble === 'encoder') r.helper.emit({ ev: 'videoDropped', gen: 0, epoch: r.epoch, id });
+    else if (trouble === 'native abort') r.certify(id, { commit: false, useEpoch: id % 2 === 0 ? r.epoch : undefined });
+    else {
+      r.offer(id, { commit: false });
+      r.certify(id, { current: r.policy() - 1 });
+    }
     await r.clock.advance(30);
   }
   assert.equal(r.sent.length, 1);
-  assert.equal(r.peer.of('videoOff').length, 1);
+  assert.equal(r.peer.of('videoOff').length, 1, `${trouble} reaches the no-progress deadline`);
   assert.equal(r.peer.of('videoOff')[0].retry, undefined, 'a fault stays latched');
   assert.ok(r.helper.count('next') > jpegBefore, 'JPEG recovers without a receipt');
+  assert.equal(r.helper.cmds.filter((c) => c.cmd === 'next')[jpegBefore].key, true);
+  const jpeg = 102;
+  const oldScreen = r.peer.scr.length;
+  r.helper.rawScreen(scrMsg({ frame: jpeg }));
+  assert.equal(r.peer.scr.length, oldScreen, 'falling back does not release uncertified pixels');
+  r.certify(jpeg, { kind: 2, commit: false });
+  assert.equal(r.peer.scr.length, oldScreen, 'fallback still discards a rejected JPEG');
+  r.helper.rawScreen(scrMsg({ frame: jpeg + 1 }));
+  r.certify(jpeg + 1, { kind: 2 });
+  assert.deepEqual(r.peer.scr.slice(oldScreen).map((b) => b.readUInt32BE(4)), [jpeg + 1]);
   r.restart();
   assert.equal(r.peer.of('videoEpoch').length, 1);
   r.view.stop();
@@ -217,6 +232,41 @@ for (const trouble of ['transport', 'encoder']) {
   await r.clock.advance(2000);
   assert.equal(r.helper.count('next'), jpegAtEnd);
   assert.equal(r.peer.of('videoOff').length, 1);
+}
+
+// Only active AVC decisions can arm the deadline. A newer real draw retires that activity.
+{
+  const r = await codecRig();
+  r.certify(20, { useEpoch: r.epoch - 1, commit: false });
+  r.certify(21, { gen: 1, useEpoch: r.epoch, commit: false });
+  r.helper.emit({ ev: 'videoDropped', gen: 0, epoch: r.epoch - 1, id: 22 });
+  await r.clock.advance(1400);
+  assert.equal(r.peer.of('videoOff').length, 0, 'stale epoch and geometry cannot make quiet AVC fall back');
+  r.certify(2, { useEpoch: r.epoch, commit: false });
+  await r.clock.advance(1199);
+  r.offer(3);
+  assert.equal(r.sent.length, 2, 'old-epoch decisions did not advance the current frame floor');
+  r.peer.phone({ t: 'videoDraw', epoch: r.epoch, f: 3 });
+  await r.clock.advance(1400);
+  assert.equal(r.peer.of('videoOff').length, 0, 'a current draw retires the rejection deadline');
+  r.view.stop();
+}
+
+for (const closing of ['stop', 'bye', 'lease']) {
+  const r = await codecRig();
+  r.certify(2, { useEpoch: r.epoch, commit: false });
+  const next = r.helper.count('next');
+  if (closing === 'stop') r.view.stop();
+  else if (closing === 'bye') r.peer.phone({ t: 'bye' });
+  else {
+    const now = r.clock.now;
+    r.clock.now = () => now() + 60_001;
+  }
+  await r.clock.advance(2000);
+  assert.equal(r.view.live(), false);
+  assert.equal(r.peer.of('videoOff').length, 0, `${closing} ends the session before recovery`);
+  assert.equal(r.helper.count('next'), next);
+  r.view.stop();
 }
 
 // A delayed old draw cannot retire a newer unpresented source sample.
