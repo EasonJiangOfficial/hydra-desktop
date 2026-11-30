@@ -425,7 +425,7 @@ function readFailed(file) {
   } catch { return []; }
 }
 
-export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitSecs = 25, heartbeatMs = 20_000, flushMs = 150, backoff = BACKOFF, retry = RETRY, minPollMs = 1000, slots = SLOTS, onAuth = () => {}, onReconnect = () => {}, waitFor = (id, signal) => waitApproval(api, id, { signal }), liveCapMs = 280_000, capWindowMs = 40_000, capBeatMs = 5000, inputBeatMs = 5000, failedMs = FAILED_MS, now = Date.now, stateFile = null, modelRoute = false, vpsQwenAvailable, qwenOnly }) {
+export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitSecs = 25, heartbeatMs = 20_000, flushMs = 150, backoff = BACKOFF, retry = RETRY, minPollMs = 1000, slots = SLOTS, onAuth = () => {}, onReconnect = () => {}, waitFor = (id, signal) => waitApproval(api, id, { signal }), liveCapMs = 280_000, capWindowMs = 40_000, capBeatMs = 5000, inputBeatMs = 5000, failedMs = FAILED_MS, now = Date.now, stateFile = null, modelRoute = false, ownerFinderOpen = false, vpsQwenAvailable, qwenOnly }) {
   let ctrl = null, loopP = null;
   const current = new Map(); // slot -> turn id
   // turn id -> when this Mac stopped it (unreachable or a bad event); kept in stateFile across restarts.
@@ -463,6 +463,7 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
           signal, timeout: (waitSecs + 15) * 1000, relayFiles: true, modelRoute,
           ...(vpsQwen === true && { vpsQwen }),
           ...(qwenOnly?.() && { vpsQwenOnly: true }),
+          ...(ownerFinderOpen && { ownerFinderOpen }),
           ...(pairBinding !== undefined && { pairBinding }),
         });
         if (signal.aborted) break;

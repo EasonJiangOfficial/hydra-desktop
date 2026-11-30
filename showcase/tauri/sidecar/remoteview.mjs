@@ -986,6 +986,8 @@ export function createRemoteView({
     /** "End Phone View" in the menu. */
     endNow() { if (s) end(s, 'mac'); },
     live: () => !!s?.live && leaseActive(s),
+    permitsOwnerFinder: (sessionId) => !!s?.live && s.id === sessionId && leaseActive(s) && enabled()
+      && !s.locked && !s.frontSecret && !s.focus.secure && !s.focus.secureInput && !s.control && !s.taking,
     /** The phone sent Esc in the last second: the global Esc hotkey that fired is the phone's key, not a Stop. */
     phoneEsc: () => !!s?.escAt && clock.now() - s.escAt < 1_000,
     /** The peer library loads here (false until it was checked or when werift is missing): the menu shows Phone View. */

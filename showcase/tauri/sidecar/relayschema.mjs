@@ -235,6 +235,7 @@ export const capabilitiesSchema = z.preprocess(
       ui: z.literal(1).optional().catch(undefined),
       vpsQwen: z.literal(1).optional().catch(undefined),
       vpsQwenOnly: z.literal(1).optional().catch(undefined),
+      ownerFinderOpen: z.literal(1).optional().catch(undefined),
       // Filtered entry by entry: an unknown name, a non-string or a long list beside "chatgpt" never drops it.
       signedIn: z
         .array(z.unknown())

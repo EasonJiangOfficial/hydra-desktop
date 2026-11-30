@@ -87,6 +87,7 @@ import { createMcp, createMcpTools } from './mcp.mjs';
 // device key and the log are read when used.
 import { createViewGate, guardPhoneMacTool, nativeToolNeedsMac } from './viewgate.mjs';
 import { createRemoteView } from './remoteview.mjs';
+import { openOwnerFinder } from './owner-finder.mjs';
 import { createPhoneViewConsent } from './phoneview-consent.mjs';
 import { setHandsStep } from './tools.mjs';
 
@@ -589,6 +590,7 @@ const relay = createRelay({
   onAuth: pairingAuth,
   onReconnect: () => notificationPull?.wake(),
   modelRoute: true,
+  ownerFinderOpen: MAC,
 });
 // The owner's own turns here (voice or typed) in his shared Hydra thread, so the web and phone see them too.
 const localSync = createLocalSync({ api: hydraHttp, pairing: notePairing, log: (k, d) => logLine(k, d),
@@ -4652,6 +4654,27 @@ const resultText = (r) => {
 // the brain, never into the thread.
 async function relayTurn(turn, h) {
   const { emit, approve, alive = async () => true } = h;
+  if (turn.context && Object.hasOwn(turn.context, 'ownerFinderSession')) {
+    const drawPair = notePairing();
+    if (!MAC || !drawPair || drawPair !== h.pairBinding || turn.parentTurnId || !['web', 'phone'].includes(turn.surface)) throw new Error(TURN_OVER);
+    const vt = viewGate.turn(h.signal);
+    const open = tools.find((tool) => tool.name === 'open');
+    try {
+      await relayAsk.run({
+        live: true, turn: nextTurn(), words: '', pairBinding: drawPair, ask: relayAsker(approve), alive,
+      }, () => openOwnerFinder(turn.context, {
+        open: open.execute, signal: vt.signal, alive, emit, done: h.done,
+        safeSession: (session) => drawPair === notePairing() && remoteView.permitsOwnerFinder(session),
+      }));
+    } catch (error) {
+      if (vt.signal.aborted) throw error;
+      emit({ type: 'tool', name: 'open', status: 'error', summary: 'Hydra could not confirm that Finder opened.' });
+      emit({ type: 'error', code: 'computer_command_failed', message: 'Hydra could not confirm that Finder opened.' });
+    } finally {
+      vt.done();
+    }
+    return;
+  }
   const picked = pinnedRelayModel(turn);
   if (picked?.model === VPS_QWEN_MODEL || turn.model === VPS_QWEN_MODEL) {
     throw vpsQwenError('vps_qwen_offline', 'Qwen3.5 4B runs on the VPS. Try again when it is available.');
