@@ -46,6 +46,7 @@ interface HydraDesktopState {
                        // new `at` (and skip one older than ~10 s on the first snapshot). Never sent for a web, orb or
                        // panel wake. Absent from an older app.
 }
+type OrbDockAnchor = { screenX: number; screenY: number; offsetX: number; offsetY: number; width: number; height: number; dpr: number };
 interface HydraDesktop {
   version: 3;
   readonly desktopSettings?: boolean; // available on Mac builds with the bundled This Mac sheet
@@ -62,7 +63,7 @@ interface HydraDesktop {
   queueChatSpeech?(id: number, text: string): void;
   stopChatSpeech?(id: number, listen: boolean): void;
   setChatSpeechApproval?(id: number, scope: string | null): void;
-  detach(drag?: { x: number; y: number; dragging: true }): void; // build 4, added: drag (the pointer's screen point, in
+  detach(drag?: { x: number; y: number; dragging: true; dock?: OrbDockAnchor | null }): void; // build 4, added: drag (the pointer's screen point, in
                        // points, from a press-and-drag on the web orb past ~6 px) brings the desktop orb out under the
                        // cursor; it rides the cursor until the button is let go. An older app ignores drag (plain detach).
   listen?(): void;     // build 4, added: an orb tap. Asleep it wakes Hydra (which listens at once); during a take it sends
@@ -119,8 +120,13 @@ older server can continue sending Default routines without the new receipt field
 - Drag to detach (build 4): `detach({ x, y, dragging: true })` sends `hydra-desktop://detach?drag=1&x=<x>&y=<y>`
   (whole points; a missing or non-finite point is a plain detach). The desktop orb appears under the cursor on the
   cursor's screen and follows it; the shell watches the left button and, when it is let go, the orb settles there and
-  that spot is its new dock. Let go over the Hydra window (anywhere on it while it shows), it re-attaches. A click on
-  the floating orb (moved less than 6 px) still acts: asleep it wakes Hydra, awake it is `listen()`.
+  that spot is its new dock. The Mac bridge also accepts `&dock=<screenX>,<screenY>,<offsetX>,<offsetY>,<width>,<height>,<dpr>`.
+  The pointer-down screen point is in macOS points. The button's top-left offset from that point and its size
+  are in CSS pixels. The shell uses the view's backing scale and the page's device pixel ratio to account for zoom.
+  Release over that button while Hydra is visible to reattach. Release on the rest of the window or the desktop to float there. An empty or invalid `dock` value leaves Attach as the way back.
+  Older web clients omit `dock` and use the whole window as their return target. Older shells and other platforms
+  keep their whole-window behavior. A click on the floating orb (moved less than 6 px) still acts: asleep it wakes
+  Hydra, awake it is `listen()`.
 
 ## How it works
 

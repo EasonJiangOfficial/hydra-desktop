@@ -219,6 +219,9 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
   assert.equal(d.detached, true);
   assert.deepEqual(d.uis, [{ kind: 'orb_drag', x: 812, y: 40 }], 'the overlay puts the orb under the cursor');
   assert.deepEqual(d.sent, [{ type: 'orb_drag' }], 'the shell watches the button');
+  const dock = [-545, 309, -11.5, -23, 40, 40, 2.5];
+  assert.deepEqual(run(true, 'web', { x: 812, y: 40, dock }).sent, [{ type: 'orb_drag', dock }]);
+  assert.deepEqual(run(true, 'web', { x: 812, y: 40, dock: null }).sent, [{ type: 'orb_drag', dock: null }]);
   assert.deepEqual(run(true, 'web').sent, [], 'a plain detach');
   assert.deepEqual(run(true, 'web', { x: 'a', y: 1 }).uis, []);
   assert.deepEqual(run(false, 'drop', { x: 1, y: 1 }), { sent: [], uis: [], detached: false }, 'let go over the Hydra window: attached');
@@ -241,7 +244,7 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
   assert.deepEqual(release(), [false], 'with no cursor sample, release where the orb is');
   assert.deepEqual(release({ args: [726, 460], dragging: false }), [], 'a reloaded overlay without its drag ignores the release');
   assert.match(agent, /carry: \(on, x, y\) => \{/);
-  for (const w of ['listen?(): void', 'detach(drag?: { x: number; y: number; dragging: true })', "woke?: { at: number; from: 'clap' | 'phrase' }", 'drag=1&x=']) assert.ok(bridge.includes(w), `BRIDGE.md: ${w}`);
+  for (const w of ['listen?(): void', 'detach(drag?: { x: number; y: number; dragging: true; dock?: OrbDockAnchor | null })', "woke?: { at: number; from: 'clap' | 'phrase' }", 'drag=1&x=']) assert.ok(bridge.includes(w), `BRIDGE.md: ${w}`);
 }
 
 console.log('build 4 E4 (sounds and wake look): ok');
