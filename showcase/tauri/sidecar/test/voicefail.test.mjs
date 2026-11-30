@@ -87,7 +87,9 @@ assert.doesNotMatch(side, /listensAfter\(lastReply, !!config\.listenEvery\)/, 't
 assert.match(swift, /if phase == \.barge \{ endBarge\("a take opened"\) \}/, 'an explicit take supersedes unconfirmed background recognition');
 assert.match(barge, /guard generic, Self\.enough\(text\)/, 'the optional generic barge-in still accepts other real words');
 assert.match(swift, /func listenOverSpeech\(\)/, 'the recogniser is already on while Hydra speaks');
-assert.match(swift, /showListening\("handsfree", uptime\(\), via: "barge_name", playback: interruptedReply, approval: bargeApproval\)/, 'the name opens the existing hands-free state');
+assert.match(swift, /showListening\("handsfree", uptime\(\), via: "barge_name", playback: interruptedReply, approval: bargeApproval, captureDelay: captureDelay\)/, 'the name opens the existing hands-free state with the playback and approval scopes');
+assert.match(swift, /self\.heardOverVoice\(self\.best, confirmed: true\)[\s\S]{0,240}guard self\.rec === mine else \{ return \}[\s\S]{0,180}self\.takeVia == "barge_name"/,
+  'the final callback rechecks recognizer identity before restarting a named capture');
 assert.match(swift, /if phase == \.handsFree \|\| phase == \.holding \|\| phase == \.armed \|\| phase == \.finishing \{ return \}/, 'an open take is not replaced');
 assert.doesNotMatch(host, /state === 'listening'\) \{\n      hearing = true;\n      dropAutoListen\(\);/, 'an interrupt does not cancel the follow-up mic');
 

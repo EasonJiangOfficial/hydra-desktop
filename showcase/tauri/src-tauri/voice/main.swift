@@ -117,6 +117,7 @@ struct RecognizerCallbacks {
     let onError: (Error) -> Void
     /// The recogniser's other readings of the same moment (wake listening only, macOS 26+): the phrase may be in one.
     var onAlternatives: (([String]) -> Void)? = nil
+    var onFinalText: ((String) -> Void)? = nil
 }
 
 // Locale.current is limited to the bundle's localizations (none ship), so it is always English:
@@ -231,7 +232,8 @@ final class AnalyzerRecognizer: Recognizer {
                         if r.isFinal { self.finalized = Self.join(self.finalized, text); self.volatile = "" } else { self.volatile = text }
                         let shown = Self.join(self.finalized, self.volatile).trimmingCharacters(in: .whitespaces)
                         let alts = cb.onAlternatives == nil ? [] : r.alternatives.dropFirst().map { Self.join(before, String($0.characters)).trimmingCharacters(in: .whitespaces) }
-                        DispatchQueue.main.async { cb.onText(shown); if !alts.isEmpty { cb.onAlternatives?(alts) } }
+                        let deliver = r.isFinal ? cb.onFinalText ?? cb.onText : cb.onText
+                        DispatchQueue.main.async { deliver(shown); if !alts.isEmpty { cb.onAlternatives?(alts) } }
                     }
                 }
                 // Hold until the user stops talking (end()), then flush what's left.
@@ -348,16 +350,22 @@ enum InputDevice {
     private static func addr(_ sel: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: sel, mScope: scope, mElement: kAudioObjectPropertyElementMain)
     }
-    private static func defaultInput() -> AudioDeviceID? {
+    private static func defaultDevice(_ selector: AudioObjectPropertySelector) -> AudioDeviceID? {
         var id = AudioDeviceID(0), size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        var a = addr(kAudioHardwarePropertyDefaultInputDevice)
+        var a = addr(selector)
         return AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size, &id) == noErr && id != 0 ? id : nil
     }
+    private static func defaultInput() -> AudioDeviceID? { defaultDevice(kAudioHardwarePropertyDefaultInputDevice) }
     private static func transport(_ dev: AudioDeviceID) -> UInt32? {
         var v = UInt32(0), size = UInt32(MemoryLayout<UInt32>.size)
         var a = addr(kAudioDevicePropertyTransportType)
         return AudioObjectGetPropertyData(dev, &a, 0, nil, &size, &v) == noErr ? v : nil
     }
+    private static func bluetooth(_ dev: AudioDeviceID) -> Bool {
+        guard let type = transport(dev) else { return false }
+        return type == kAudioDeviceTransportTypeBluetooth || type == kAudioDeviceTransportTypeBluetoothLE
+    }
+    static func bluetoothOutput() -> Bool { defaultDevice(kAudioHardwarePropertyDefaultOutputDevice).map(bluetooth) ?? false }
     private static func hasInput(_ dev: AudioDeviceID) -> Bool {
         var size = UInt32(0)
         var a = addr(kAudioDevicePropertyStreams, kAudioDevicePropertyScopeInput)
@@ -396,7 +404,7 @@ enum InputDevice {
     }
     /// The built-in mic when the default input is Bluetooth; nil means use the default.
     static func forWake() -> AudioDeviceID? {
-        guard let dev = defaultInput(), let t = transport(dev), t == kAudioDeviceTransportTypeBluetooth || t == kAudioDeviceTransportTypeBluetoothLE else { return nil }
+        guard let dev = defaultInput(), bluetooth(dev) else { return nil }
         return all().first { transport($0) == kAudioDeviceTransportTypeBuiltIn && hasInput($0) }
     }
     /// The default input as this process sees it now, if it's a live mic.
@@ -523,6 +531,16 @@ enum WakeWord {
     static func interruptionGreeting(_ text: String) -> Bool {
         let words = tokens(text).map(\.word)
         return words.count == 1 && interruptGreetings.contains(words[0])
+    }
+
+    /// The recogniser accumulates text. During uncancelled playback, a bare name may follow other completed sentences.
+    static func standaloneInterruption(_ text: String, confirmed: Bool) -> Bool {
+        let sentences = text.split(omittingEmptySubsequences: false) { ".?!…。？！".contains($0) }
+        let isName: (Substring) -> Bool = { sentence in
+            let name = interruption(String(sentence))
+            return name?.prefix == 1 && name?.rest.isEmpty == true
+        }
+        return sentences.dropLast().contains(where: isName) || (confirmed && sentences.last.map(isName) == true)
     }
 
     /// What follows the first n words of the text: the wake phrase as first heard, once a later reading of it no
@@ -801,7 +819,8 @@ final class Voice {
         }
         if id != lastPlayId {
             lastPlayId = id
-            log("Hydra's voice for this reply: \(hub.echoCancel ? "in the mic's engine (echo cancellation: talking over it can stop it)" : "output only, talking over it can't stop it: \(why ?? "echo cancellation didn't start")")")
+            bluetoothPlayback = InputDevice.bluetoothOutput()
+            log("Hydra's voice for this reply: \(hub.echoCancel ? "in the mic's engine (echo cancellation)" : "output only: \(why ?? "echo cancellation didn't start")")")
         }
         out.play(id: id, pcm: pcm, rate: rate, nameEcho: nameEcho ?? true)
         listenOverSpeech()
@@ -848,20 +867,25 @@ final class Voice {
     static func micWanted(allowed: Bool, take: Bool, wake: Bool, clap: Bool, barging: Bool, playingInMic: Bool) -> Bool {
         allowed && (take || wake || clap || barging || playingInMic)
     }
-    /// Use local recognition only when native output can supply its echo reference.
+    /// Recognize the name only from native playback with a known-safe speech span. Broader talk-over requires echo cancellation.
     private var gate = BargeGate()
+    private var bluetoothPlayback = false
     private var bargeReply: String?
     private var bargeApproval = VoiceApprovalScopes()
     private var bargeRetryAt = 0.0
     private var bargeHadEchoRisk = false
 
+    private var bargeRoute: BargeGate.Route? {
+        BargeGate.Route(echoCancellation: hub.echoCancel && !bargeBroken, outputOnly: out.onOwnEngine, bluetoothOutput: bluetoothPlayback)
+    }
+
     private func listenOverSpeech() {
         let now = uptime()
         guard phase == .idle || phase == .wake else { return }
-        guard !asleep, !bargeBroken, !dryRun, LiveTest.url == nil, hub.running, hub.echoCancel, out.audibleReference,
-              now >= bargeRetryAt else { return }
+        guard !asleep, !dryRun, LiveTest.url == nil, hub.running, out.audible,
+              let route = bargeRoute, now >= bargeRetryAt else { return }
         let blocked = out.nameEchoBlocked(now: now)
-        guard bargeOn || !blocked else { return }
+        guard route.allowsGeneric(bargeOn) || !blocked else { return }
         if phase == .wake { stopWake() }
         guard authorized() else { return }
         bargeReply = out.replyID
@@ -878,28 +902,27 @@ final class Voice {
         rec = r; feed.set(r)
     }
 
-    private var bargeStillValid: Bool {
-        !asleep && !bargeBroken && hub.running && hub.echoCancel && !out.paused && out.volume > 0 && bargeReply == out.replyID
-    }
-
-    private func currentBargeEcho(now: Double) -> Bool? {
-        guard bargeStillValid else { endBarge("playback or mic changed"); return nil }
+    private func currentBargeEcho(now: Double) -> (route: BargeGate.Route, blocked: Bool)? {
+        guard !asleep, hub.running, !out.paused, out.volume > 0, bargeReply == out.replyID, let route = bargeRoute else {
+            endBarge("playback or mic changed"); return nil
+        }
         let blocked = out.nameEchoBlocked(now: now)
-        if (blocked && !bargeOn) || (!blocked && bargeHadEchoRisk) {
+        if (blocked && !route.allowsGeneric(bargeOn)) || (!blocked && bargeHadEchoRisk) {
             // A late recogniser result from the risky clip must not trigger during the first safe clip.
             endBarge("playback echo window changed")
             listenOverSpeech()
             return nil
         }
         bargeHadEchoRisk = blocked
-        return blocked
+        return (route, blocked)
     }
 
     private func heardOverVoice(_ text: String, confirmed: Bool = false) {
         let now = uptime()
-        guard let nameEcho = currentBargeEcho(now: now) else { return }
+        guard let echo = currentBargeEcho(now: now) else { return }
         if text != best { best = text; heardAt = now }
-        switch gate.heard(text, now: now, strict: wakeHold, generic: bargeOn, nameEcho: nameEcho, confirmed: confirmed) {
+        switch gate.heard(text, now: now, strict: wakeHold, generic: echo.route.allowsGeneric(bargeOn), nameEcho: echo.blocked,
+                          confirmed: confirmed, standaloneName: echo.route == .bluetoothPlayback) {
         case .take: bargeTake(text)
         case .named: bargeTake(text, named: true)
         case .sleep:
@@ -915,12 +938,22 @@ final class Voice {
         let n = BargeGate.realWords(text).count
         log("talked over Hydra: \(n) word\(n == 1 ? "" : "s") heard, listening")
         let interruptedReply = named ? out.replyID : nil
+        let separatePlayback = named && bargeRoute == .bluetoothPlayback
+        let captureDelay = separatePlayback ? max(0, out.outputLatency) + PlaybackEcho.lookAhead : 0
         if named {
-            guard let name = WakeWord.interruption(text), interruptedReply != nil else { endBarge("the wake name or reply changed"); return }
+            let name = separatePlayback ? nil : WakeWord.interruption(text)
+            guard interruptedReply != nil, separatePlayback || name != nil else { endBarge("the wake name or reply changed"); return }
+            if separatePlayback, !InputDevice.bluetoothOutput() { endBarge("output changed"); return }
             // Reject queued chunks of this ID before the sidecar closes its TTS stream.
             out.cutCurrent()
             afterVoiceGen += 1
-            woke = true; bargeWoke = true; wakeWords = name.prefix; best = name.rest
+            if separatePlayback {
+                // This recogniser shared the room with raw playback. None of its words can answer a request or an approval.
+                feed.set(nil); rec?.cancel(); rec = nil
+                best = ""
+            } else if let name {
+                woke = true; bargeWoke = true; wakeWords = name.prefix; best = name.rest
+            }
         } else if let rest = WakeWord.match(text) {
             woke = true; bargeWoke = true; wakeWords = max(0, WakeWord.tokens(text).count - WakeWord.tokens(rest).count); best = rest
         }
@@ -931,7 +964,7 @@ final class Voice {
         phase = .handsFree
         chordAt = uptime()
         if named {
-            showListening("handsfree", uptime(), via: "barge_name", playback: interruptedReply, approval: bargeApproval)
+            showListening("handsfree", uptime(), via: "barge_name", playback: interruptedReply, approval: bargeApproval, captureDelay: captureDelay)
         } else {
             emit(["type": "trigger", "via": "barge"])
             showListening("handsfree", uptime(), via: "barge", approval: bargeApproval)
@@ -1158,15 +1191,15 @@ final class Voice {
             if paused || (now - wakeAt > Self.wakeRecycle && quiet) || now - wakeAt > Self.wakeRecycle * 2 { recycleWake(now) }
         case .barge:
             if chord && !prevChord && !blocked { endBarge("the talk keys"); arm(now); return }
-            guard let nameEcho = currentBargeEcho(now: now) else { return }
-            switch gate.tick(now: now, nameEcho: nameEcho) {
+            guard let echo = currentBargeEcho(now: now) else { return }
+            switch gate.tick(now: now, nameEcho: echo.blocked) {
             case .drop:
-                if out.audibleReference { gate.rearm(now: now) }
+                if out.audible { gate.rearm(now: now) }
                 else { endBarge("playback ended") }
             case .named: bargeTake(best, named: true)
             case .take: bargeTake(best)
             default:
-                if out.audibleReference && !bargeOn && !best.isEmpty && now - max(heardAt, voiceAt) > Self.wakePause {
+                if out.audible && !echo.route.allowsGeneric(bargeOn) && !best.isEmpty && now - max(heardAt, voiceAt) > Self.wakePause {
                     // The recognisers accumulate partial text; after a pause begin a fresh utterance.
                     endBarge("a pause without the name")
                     listenOverSpeech()
@@ -1206,7 +1239,8 @@ final class Voice {
         if clapWanted != hub.has("clap") { if clapWanted { hub.add("clap", claps.feed) } else { hub.remove("clap"); claps.reset() } }
         let take = phase == .armed || phase == .holding || phase == .handsFree || phase == .finishing
         if speaking { spokeAt = now }
-        let wanted = Self.micWanted(allowed: micAllowed, take: take, wake: phase == .wake, clap: clapWanted, barging: phase == .barge, playingInMic: out.busy && hub.echoCancel)
+        let playbackMic = out.busy && hub.echoCancel || out.audible && bargeRoute == .bluetoothPlayback && !asleep && authorized()
+        let wanted = Self.micWanted(allowed: micAllowed, take: take, wake: phase == .wake, clap: clapWanted, barging: phase == .barge, playingInMic: playbackMic)
         hub.tick(now: now, wanted: wanted, device: InputDevice.forListening(), echo: echoWanted)
         if clapMeter, hub.running, now - meterAt >= 0.1, let m = claps.meter() {
             meterAt = now
@@ -1295,11 +1329,18 @@ final class Voice {
     }
     /// Whether a cancel closes the take open now: an ask's cancel (onlyAsk) only the take an ask opened.
     static func cancels(onlyAsk: Bool, askTake: Bool) -> Bool { !onlyAsk || askTake }
-    private func showListening(_ mode: String, _ now: Double, via: String, armed: Bool = false, playback: String? = nil, capture: String? = nil, approval: VoiceApprovalScopes? = nil) {
+    private func showListening(_ mode: String, _ now: Double, via: String, armed: Bool = false, playback: String? = nil, capture: String? = nil, approval: VoiceApprovalScopes? = nil, captureDelay: Double = 0) {
         if !armed || currentTake == nil { beginTake(approval: approval) }
         listenAt = now; heardAt = now; voiceAt = now
         takeBands = true
-        if !dryRun && rec == nil {
+        if captureDelay > 0 {
+            let take = currentTake
+            DispatchQueue.main.asyncAfter(deadline: .now() + captureDelay) { [weak self] in
+                guard let self, self.currentTake == take, self.phase == .holding || self.phase == .handsFree, self.rec == nil else { return }
+                guard !self.asleep, !self.out.audible, self.authorized() else { self.cancel(); return }
+                self.startAudio()
+            }
+        } else if !dryRun && rec == nil {
             ensureAuthorized { [weak self] in
                 guard let self, self.phase == .holding || self.phase == .handsFree, self.rec == nil else { return }
                 self.startAudio()
@@ -1632,6 +1673,8 @@ final class Voice {
                     self.heardOverVoice(self.best, confirmed: true)
                     self.endBarge("the recogniser ended")
                 }
+                // Uncancelled playback retires this recogniser and schedules fresh input after the output drains.
+                guard self.rec === mine else { return }
                 if self.phase == .finishing { self.finalize() }
                 else if self.phase == .handsFree, self.takeVia == "barge_name" {
                     // The legacy engine can finish precisely on the name. Keep the take open for the next sentence.
@@ -1643,7 +1686,12 @@ final class Voice {
                 }
             },
             onError: { [weak self] err in guard let self, self.rec === mine else { return }; self.onError(err) },
-            onAlternatives: phase == .wake ? { [weak self] alts in guard let self, self.rec === mine, self.phase == .wake else { return }; self.heardAlternatives(alts) } : nil
+            onAlternatives: phase == .wake ? { [weak self] alts in guard let self, self.rec === mine, self.phase == .wake else { return }; self.heardAlternatives(alts) } : nil,
+            onFinalText: phase == .barge ? { [weak self] text in
+                guard let self, self.rec === mine else { return }
+                if self.phase == .barge, self.bargeRoute == .bluetoothPlayback { self.heardOverVoice(text, confirmed: true) }
+                else { self.onText(text) }
+            } : nil
         )
         let engine = takeEngine()
         if phase != .wake && phase != .barge { // one line per take, not per wake window or check

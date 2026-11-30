@@ -164,7 +164,8 @@ final class HydraOut {
     private var current: String?
     private var cutID: String?
     var replyID: String? { current }
-    var audibleReference: Bool { busy && !onOwnEngine && !paused && volume > 0 }
+    var audible: Bool { busy && !paused && volume > 0 }
+    var outputLatency: Double { host?.outputNode.presentationLatency ?? 0 }
     func accepts(_ id: String) -> Bool { id != cutID }
     private var generation = 0
     private(set) var pending = 0
@@ -182,8 +183,13 @@ final class HydraOut {
     private var echo = PlaybackEcho()
 
     func nameEchoBlocked(now: Double) -> Bool {
-        let frame = player?.lastRenderTime.flatMap { player?.playerTime(forNodeTime: $0)?.sampleTime }
-        return echo.blocks(at: frame, now: now, rate: HydraOut.rate, outputLatency: host?.outputNode.presentationLatency ?? 0)
+        let frame: AVAudioFramePosition? = player?.lastRenderTime.flatMap { time in
+            // AVAudioEngine can publish an invalid timestamp before the first rendered buffer.
+            guard time.isSampleTimeValid || time.isHostTimeValid,
+                  let played = player?.playerTime(forNodeTime: time), played.isSampleTimeValid else { return nil }
+            return played.sampleTime
+        }
+        return echo.blocks(at: frame, now: now, rate: HydraOut.rate, outputLatency: outputLatency)
     }
 
     private func resetEcho(now: Double) {
@@ -309,6 +315,53 @@ enum OutTest {
     static func check(_ name: String, _ ok: Bool, _ bad: inout Int) { print("\(ok ? "ok" : "FAIL") \(name)"); if !ok { bad += 1 } }
     static func sine(_ hz: Double, amp: Float, rate: Double, n: Int = 2048) -> [Float] { (0 ..< n).map { amp * Float(sin(2 * .pi * hz * Double($0) / rate)) } }
 
+    static func namedCut(_ bad: inout Int) {
+        let engine = AVAudioEngine(), player = HydraOut()
+        var played: [String] = []
+        player.onPlayed = { _, mark in played.append(mark) }
+        let format = AVAudioFormat(standardFormatWithSampleRate: HydraOut.rate, channels: 1)!
+        defer { player.detach(); engine.stop() }
+        do {
+            try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 1024)
+            player.attach(engine)
+            try engine.start()
+        } catch {
+            check("offline playback graph starts: \(error)", false, &bad)
+            return
+        }
+        func rendersSound() -> Bool? {
+            guard let rendered = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 512),
+                  (try? engine.renderOffline(512, to: rendered)) == .success,
+                  let samples = rendered.floatChannelData?[0] else { return nil }
+            return UnsafeBufferPointer(start: samples, count: Int(rendered.frameLength)).contains { abs($0) > 0.005 }
+        }
+        let pcm = sine(220, amp: 0.05, rate: HydraOut.rate).map { Int16($0 * 32767).littleEndian }.withUnsafeBytes { Data($0) }
+        player.play(id: "reply", pcm: pcm, rate: HydraOut.rate, nameEcho: false)
+        player.play(id: "reply", pcm: pcm, rate: HydraOut.rate, nameEcho: false)
+        player.mark(id: "reply", mark: "queued-approval")
+        check("both buffers reach the native playback queue", player.pending == 2 && player.audible, &bad)
+
+        var gate = BargeGate()
+        let now = uptime()
+        check("a cold clock permits known-safe PCM without throwing", !player.nameEchoBlocked(now: now), &bad)
+        check("the current native audio buffer is sounding", rendersSound() == true, &bad)
+        _ = gate.onset(now: now)
+        let heard = gate.heard("Hydra.", now: now, generic: false, nameEcho: player.nameEchoBlocked(now: now), standaloneName: true)
+        check("an isolated name over safe native PCM qualifies for a cut", heard == .named, &bad)
+        if heard == .named { player.cutCurrent() }
+        player.play(id: "reply", pcm: pcm, rate: HydraOut.rate, nameEcho: false)
+        player.mark(id: "reply", mark: "late-approval")
+        check("the cut drops every queued buffer and rejects late chunks with that ID", player.pending == 0 && !player.audible && player.replyID == nil, &bad)
+        check("the player renders silence immediately after the cut", rendersSound() == false, &bad)
+        check("the cut drops queued and late marks for the interrupted approval", played.isEmpty, &bad)
+        check("another reading of the same name cannot open a second take", gate.heard("Hydra.", now: now, generic: false, standaloneName: true) == .none, &bad)
+
+        player.play(id: "next", pcm: pcm, rate: HydraOut.rate, nameEcho: true)
+        _ = gate.onset(now: now)
+        check("the next reply cannot hear itself as the wake name",
+              gate.heard("Hydra.", now: now, generic: false, nameEcho: player.nameEchoBlocked(now: now), standaloneName: true) == .none && player.pending == 1, &bad)
+    }
+
     static func bands() -> Int32 {
         var bad = 0
         for rate in [44100.0, 48000.0, 16000.0] {
@@ -365,6 +418,7 @@ enum OutTest {
         let pcm = Data([0x00, 0x80, 0xff, 0x7f, 0x00, 0x00])
         let s = Resample.int16(pcm)
         check("16-bit PCM reads as -1...1", s.count == 3 && s[0] == -1 && abs(s[1] - 32767 / 32768) < 1e-6 && s[2] == 0, &bad)
+        namedCut(&bad)
         return bad == 0 ? 0 : 1
     }
     /// The band a frequency falls in.

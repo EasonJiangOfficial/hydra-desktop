@@ -130,17 +130,42 @@ final class MicHub {
         return ("\(ns.code)\(call.isEmpty ? "" : " \(call)")", ns.code == -10875 && what.contains("kAUInitialize"))
     }
 
+    enum EchoSetup: Equatable { case ready, unsupported, invalidOutput }
+
+    static func configureEcho(enable: () throws -> Bool, outputUsable: () -> Bool) rethrows -> EchoSetup {
+        guard try enable() else { return .unsupported }
+        return outputUsable() ? .ready : .invalidOutput
+    }
+
     private enum Start { case ok(AVAudioEngine), noEcho, failed(String, initFailed: Bool) }
     private func start(_ dev: AudioDeviceID?, echo: Bool) -> Start {
         let eng = AVAudioEngine()
         let input = eng.inputNode
         if let dev, !InputDevice.use(dev, on: input) { return .failed("device \(dev) wouldn't take", initFailed: false) }
+        var started = false
+        defer {
+            if echo, !started, input.isVoiceProcessingEnabled { try? input.setVoiceProcessingEnabled(false) }
+        }
         if echo, #available(macOS 14, *) {
-            // Voice processing works the output too: with no usable output format it can't start (-10875).
-            let hw = eng.outputNode.outputFormat(forBus: 0)
-            guard hw.sampleRate > 0, hw.channelCount > 0 else { return .failed("the output device has no usable format", initFailed: false) }
-            do { try input.setVoiceProcessingEnabled(true) } catch { log("mic: no echo cancellation (\(error))"); return .noEcho }
-            guard input.isVoiceProcessingEnabled else { return .noEcho }
+            // Selecting an input-only device can leave the stopped output bus unconfigured. Enabling voice
+            // processing sets up both I/O nodes; inspect the resulting duplex graph before installing taps.
+            do {
+                switch try Self.configureEcho(enable: {
+                    try input.setVoiceProcessingEnabled(true)
+                    return input.isVoiceProcessingEnabled
+                }, outputUsable: {
+                    let mix = eng.mainMixerNode.outputFormat(forBus: 0)
+                    let hw = eng.outputNode.outputFormat(forBus: 0)
+                    return hw.sampleRate > 0 && hw.channelCount > 0 && mix.sampleRate > 0 && mix.channelCount > 0
+                }) {
+                case .ready: break
+                case .unsupported: return .noEcho
+                case .invalidOutput: return .failed("the output device has no usable format", initFailed: false)
+                }
+            } catch {
+                let (why, initFailed) = Self.short(error)
+                return .failed("voice processing: \(why)", initFailed: initFailed)
+            }
             // Voice processing turns other sound down by default: that would duck Hydra's own voice.
             input.voiceProcessingOtherAudioDuckingConfiguration = Ducking.configuration
         }
@@ -148,10 +173,9 @@ final class MicHub {
         guard format.sampleRate > 0, format.channelCount > 0 else { return .failed("the mic has no usable format", initFailed: false) }
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in self?.deliver(buffer) }
         if echo { out?.attach(eng) }
-        do { eng.prepare(); try eng.start(); return .ok(eng) } catch {
+        do { eng.prepare(); try eng.start(); started = true; return .ok(eng) } catch {
             if echo { out?.detach() }
             input.removeTap(onBus: 0)
-            if echo, #available(macOS 14, *) { try? input.setVoiceProcessingEnabled(false) }
             let (why, initFailed) = Self.short(error)
             return .failed("\(dev.map { "device \($0): " } ?? "")\(why)", initFailed: initFailed)
         }
@@ -222,9 +246,30 @@ final class MicHub {
 
 // ---------- --test-mic: the consumer rules, with no mic ----------
 enum MicTest {
+    static func echoSetup(_ check: (String, Bool) -> Void) {
+        // The device supports output, but the fresh duplex node reports 0 Hz/0 channels after input selection.
+        // This mimics the installed failure without querying or enabling any real input or output device.
+        var configured = false, calls: [String] = []
+        let ready = MicHub.configureEcho(enable: { calls.append("enable"); configured = true; return true }, outputUsable: {
+            calls.append("format"); return configured
+        })
+        check("voice processing negotiates the duplex format before it is checked", ready == .ready && calls == ["enable", "format"])
+
+        calls = []
+        let missing = MicHub.configureEcho(enable: { calls.append("enable"); return true }, outputUsable: {
+            calls.append("format"); return false
+        })
+        check("a real unusable output still falls back before a tap is installed", missing == .invalidOutput && calls == ["enable", "format"])
+
+        var didCheckOutput = false
+        let unsupported = MicHub.configureEcho(enable: { false }, outputUsable: { didCheckOutput = true; return true })
+        check("voice processing that stays off doesn't query an unconfigured graph", unsupported == .unsupported && !didCheckOutput)
+    }
+
     static func run() -> Int32 {
         var bad = 0
         func check(_ name: String, _ ok: Bool) { print("\(ok ? "ok" : "FAIL") \(name)"); if !ok { bad += 1 } }
+        echoSetup(check)
         let hub = MicHub()
         hub.fileMode = true
         var order: [String] = []

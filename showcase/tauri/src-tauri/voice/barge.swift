@@ -70,6 +70,17 @@ final class SpeechOnset {
 /// accept other words too. A click, cough or filler never qualifies as either.
 struct BargeGate {
     enum Act: Equatable { case none, check, take, named, drop, sleep }
+    enum Route {
+        case duplex, bluetoothPlayback
+
+        init?(echoCancellation: Bool, outputOnly: Bool, bluetoothOutput: Bool) {
+            if echoCancellation && !outputOnly { self = .duplex }
+            else if outputOnly && bluetoothOutput { self = .bluetoothPlayback }
+            else { return nil }
+        }
+
+        func allowsGeneric(_ on: Bool) -> Bool { self == .duplex && on }
+    }
     static let window = 3.0, named = 0.35
     static let fillers: Set<String> = ["um", "uh", "uhh", "umm", "hmm", "hm", "mm", "mmm", "mhm", "ah", "oh", "er", "erm", "huh", "eh"]
     static let stopWords: Set<String> = ["stop", "wait", "pause", "cancel", "enough", "quiet", "hold", "shush", "nevermind"]
@@ -83,8 +94,13 @@ struct BargeGate {
 
     mutating func onset(now: Double) -> Act { guard since == nil else { return .none }; since = now; pending = nil; return .check }
 
-    mutating func heard(_ text: String, now: Double, strict: Bool = false, generic: Bool = true, nameEcho: Bool = false, confirmed: Bool = false) -> Act {
+    mutating func heard(_ text: String, now: Double, strict: Bool = false, generic: Bool = true, nameEcho: Bool = false, confirmed: Bool = false, standaloneName: Bool = false) -> Act {
         guard since != nil else { return .none }
+        if standaloneName {
+            guard !nameEcho, WakeWord.standaloneInterruption(text, confirmed: confirmed) else { pending = nil; return .none }
+            end()
+            return .named
+        }
         let name = WakeWord.interruption(text)
         // Rejected named echo never falls through to the optional any-word trigger.
         if name != nil && nameEcho { pending = nil; return .none }
@@ -110,7 +126,10 @@ struct BargeGate {
 
     mutating func tick(now: Double, nameEcho: Bool = false) -> Act {
         if nameEcho, pending?.act == .named { pending = nil }
-        if let pending, now - pending.at >= Self.named { end(); return pending.act }
+        if let pending {
+            if now - pending.at >= Self.named { end(); return pending.act }
+            if pending.act == .named { return .none }
+        }
         guard let t = since, now - t >= Self.window else { return .none }
         end()
         return .drop
@@ -120,6 +139,39 @@ struct BargeGate {
 }
 
 extension BargeGate {
+    static func testNamedPlayback(_ check: (String, Bool) -> Void) {
+        let bluetooth = Route(echoCancellation: false, outputOnly: true, bluetoothOutput: true)
+        check("a separate Bluetooth player still allows the name without echo processing", bluetooth == .bluetoothPlayback && bluetooth?.allowsGeneric(true) == false)
+        check("unreferenced WebView output never opens the native check", Route(echoCancellation: false, outputOnly: false, bluetoothOutput: true) == nil)
+        check("an uncancelled speaker never opens the check", Route(echoCancellation: false, outputOnly: true, bluetoothOutput: false) == nil)
+        check("duplex processing preserves optional broader talk-over", Route(echoCancellation: true, outputOnly: false, bluetoothOutput: false)?.allowsGeneric(true) == true)
+
+        var bare = BargeGate()
+        _ = bare.onset(now: 0)
+        _ = bare.heard("Hydra", now: 2.8, generic: false)
+        check("a bare name crossing the three-second check boundary is allowed to settle", bare.tick(now: 3.02) == .none && bare.tick(now: 3.16) == .named)
+        check("one name cuts one reply", bare.heard("Hydra.", now: 3.2, generic: false, standaloneName: true) == .none)
+
+        _ = bare.onset(now: 5)
+        check("the same name from risky or unknown playback never cuts it", bare.heard("Hydra.", now: 5.4, generic: false, nameEcho: true, confirmed: true, standaloneName: true) == .none)
+        _ = bare.heard("Hydra", now: 5.7, generic: false)
+        check("a risky buffer starting during recognition cancels the pending name", bare.tick(now: 6.1, nameEcho: true) == .none)
+        for line in ["Yes.", "Hydraulic.", "Hydra's notes.", "This is Hydra.", "Hydra, yes.", "Hydra, sleep."] {
+            check("uncancelled playback cannot pass through \"\(line)\"", bare.heard(line, now: 6.2, generic: false, confirmed: true, standaloneName: true) == .none)
+        }
+        check("an uncancelled partial name stays tentative regardless of ASR lag",
+              bare.heard("Hydra", now: 6.25, generic: false, standaloneName: true) == .none && bare.tick(now: 6.7) == .none)
+        check("an explicit final bare reading cuts even without punctuation", bare.heard("Hydra", now: 6.75, generic: false, confirmed: true, standaloneName: true) == .named)
+        _ = bare.onset(now: 6.8)
+        let mixed = "Here's the summary. Hydra. Next item."
+        check("a bare name with surrounding playback is still rejected when the playback says the name",
+              bare.heard(mixed, now: 6.9, generic: false, nameEcho: true, standaloneName: true) == .none)
+        check("a bare name can be heard among completed sentences from known-safe playback",
+              bare.heard(mixed, now: 7, generic: false, standaloneName: true) == .named)
+        _ = bare.onset(now: 7.1)
+        check("the same start can interrupt with a follow-up in duplex mode", bare.heard("Hydra, open Finder", now: 7.2, generic: false) == .named)
+    }
+
     /// The decisions Voice makes while Hydra speaks, on samples alone, the recogniser stubbed by `heard` (what it would
     /// have written so far): for --bench-claps and --test-triggers. Talk detection runs only with echo cancellation
     /// (Voice.syncMic) and its onset only opens a check; the clap detector runs with Hydra's speaking rules. True once
@@ -296,6 +348,7 @@ enum TriggerTest {
               playbackEcho.heard("Hydra.", now: 1, nameEcho: true) == .none)
         _ = playbackEcho.heard("Hydra", now: 1.2, generic: false)
         check("a new playback reference can invalidate a tentative name", playbackEcho.tick(now: 1.6, nameEcho: true) == .none)
+        BargeGate.testNamedPlayback(check)
         for (t, want) in [("wait", true), ("Stop.", true), ("hold on", true), ("Hey Hydra", true), ("I think", true), ("the", true), ("no", true), ("", false), ("Mm.", false)] {
             check("\"\(t)\" is \(want ? "" : "not ")enough to stop Hydra", BargeGate.enough(t) == want)
         }
