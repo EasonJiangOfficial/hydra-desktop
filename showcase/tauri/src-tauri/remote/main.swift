@@ -127,6 +127,7 @@ final class Remote {
     var windowsGen = 0, shieldsGen = 0, windowsAt = 0.0, windowsKey = ""
     private var windowsObservedAt: UInt64 = 0
     private var windowsReadable = false
+    private var windowsList: [[String: Any]] = []
     fileprivate var captureFocus: Hit.CaptureFocus?
     fileprivate var focusGen = 0
     private var focusShieldGen = 0
@@ -517,6 +518,7 @@ final class Remote {
         discardCaptureSamples()
         windowPids = Dictionary(list.compactMap { w in (w["id"] as? Int).flatMap { id in (w["pid"] as? Int).map { (id, $0) } } }) { a, _ in a }
         windowsKey = key
+        windowsList = list
         windowsGen += 1
         windowsAt = clock()
         windowsObservedAt = mach_absolute_time()
@@ -872,15 +874,24 @@ final class Remote {
         Out.event(["ev": "done", "n": receipt.input, "dragged": dragContinues])
     }
 
-    func canMoveWindow(_ target: Hit.Target, at point: CGPoint, generation: Int?) -> Bool {
+    func canMoveWindow(_ target: Hit.Target, at point: CGPoint, generation: Int?, continuing drag: Hit.WindowDrag? = nil) -> Hit.WindowDrag.Permission {
+        let previous = windowsList
+        let observed = windowsGen
         pollWindows()
         pollCaptureFocus()
         let display = displayFrame
         let local = CGPoint(x: point.x - display.minX, y: point.y - display.minY)
-        return leaseValid() && inputDisplayMatches(generation) && !Hit.locked() &&
-            target.screen == displayID && target.bounds == display && display.contains(point) &&
-            !shields.contains(where: { $0.contains(local) }) &&
-            !Hit.focusExcluded(Int(target.pid), exclude: cap.exclude, pids: windowPids)
+        guard leaseValid(), !paused, !switching, windowsReadable, focusReady, let expected = captureCheck,
+              displayMatches(expected), !Hit.locked(),
+              target.screen == displayID, target.bounds == display, display.contains(point),
+              !shields.contains(where: { $0.contains(local) }),
+              !Hit.focusExcluded(Int(target.pid), exclude: cap.exclude, pids: windowPids) else { return .deny }
+        if generation == windowsGen && shieldsGen == windowsGen { return .allow }
+        // The sidecar still has to classify the new layout before a retry can write anything.
+        guard let drag, let id = drag.windowID, let last = drag.lastMove,
+              generation == observed, shieldsGen == observed, windowsGen == observed + 1,
+              Windows.confirmsMove(previous, windowsList, id: id, pid: target.pid, from: last.before, to: last.after) else { return .deny }
+        return .retry
     }
 
     func input(_ m: [String: Any]) {
@@ -913,11 +924,13 @@ final class Remote {
         if let drag = windowDrag {
             if t == "move" {
                 guard windowMoveReceipt == nil else { return refuse(n, "changed") }
-                guard drag.move(to: p, permit: { self.canMoveWindow(drag.target, at: p, generation: generation) }) else {
+                switch drag.move(to: p, permit: { self.canMoveWindow(drag.target, at: p, generation: generation, continuing: drag) }) {
+                case .moved: return awaitWindowMoveFrame(n)
+                case .retry: return refuse(n, "changed")
+                case .lost:
                     windowDrag = nil
                     return refuse(n, "changed", windowDragLost: true)
                 }
-                return awaitWindowMoveFrame(n)
             }
             windowDrag = nil
         }
@@ -976,8 +989,9 @@ final class Remote {
             return inputDisplayMatches(generation) && !Hit.locked() && leaseValid()
         }
         if let target = approval?.target, target.windowDrag {
-            guard !held, permit(), canMoveWindow(target, at: p, generation: generation) else { return refuse(n, "changed") }
-            windowDrag = Hit.WindowDrag(target: target, point: p)
+            guard !held, permit(), canMoveWindow(target, at: p, generation: generation) == .allow else { return refuse(n, "changed") }
+            let id = Windows.matchingWindow(windowsList, pid: target.pid, frame: target.window.rect)
+            windowDrag = Hit.WindowDrag(target: target, point: p, windowID: id)
             completed = true
             return Out.event(["ev": "done", "n": n])
         }
@@ -1296,6 +1310,21 @@ enum SelfTest {
         check(!Hit.titleBarContains(CGPoint(x: 900, y: 119), frame: windowFrame, close: close, controls: [close, zoom]), "an adjacent window cannot use this title bar")
         check(Hit.pointRoleAllowed("AXWindow", windowDrag: true) && !Hit.pointRoleAllowed("AXWindow", windowDrag: false) && !Hit.pointRoleAllowed("AXWebArea", windowDrag: true), "only a verified window move can accept an AXWindow point")
         check(Hit.WindowDrag.newOrigin(at: CGPoint(x: 560, y: 190), offset: CGPoint(x: 250, y: 30)) == CGPoint(x: 310, y: 160), "a title bar drag moves its window without pointer events")
+        let oldBounds: [Double] = [100, 80, 450, 332], newBounds: [Double] = [136, 90, 450, 332]
+        let baseWindow: [String: Any] = ["id": 7, "pid": 42, "layer": 0, "title": "Fixture", "bounds": oldBounds]
+        let translated = baseWindow.merging(["bounds": newBounds]) { _, new in new }
+        let background: [String: Any] = ["id": 8, "pid": 44, "layer": 0, "bounds": oldBounds]
+        let capturedWindows = [baseWindow, background]
+        check(Windows.matchingWindow(capturedWindows, pid: 42, frame: oldBounds) == 7, "a drag retries only for its uniquely identified visible window")
+        check(Windows.matchingWindow([baseWindow, baseWindow], pid: 42, frame: oldBounds) == nil, "an ambiguous CG identity cannot earn a drag retry")
+        func confirms(_ windows: [[String: Any]]) -> Bool {
+            Windows.confirmsMove(capturedWindows, windows, id: 7, pid: 42, from: oldBounds, to: newBounds)
+        }
+        check(confirms([translated, background]), "WindowServer may catch up with the last confirmed AX write before the next write")
+        check(!confirms([translated]), "other window visibility changes cannot earn the pre-write retry")
+        check(!confirms([background, translated]), "ordering changes cannot earn the pre-write retry")
+        check(!confirms([translated.merging(["title": "Changed"]) { _, new in new }, background]), "a changed window title still fences")
+        check(!confirms([translated.merging(["bounds": [136.0, 90.0, 451.0, 332.0]]) { _, new in new }, background]), "resize cannot be a confirmation of the prior translation")
         check(Input.plan(["t": "scroll", "x": 0.5, "y": 0.5, "dx": 0.0, "dy": -300.0], frame: f, held: false)?.last == .scroll(CGPoint(x: 600, y: 400), -300, 0), "scroll at a point, in pixels")
         check(Input.plan(["t": "key", "k": "cmd+shift+z"], frame: f, held: false) == [.key(6, [.maskCommand, .maskShift])], "a key carries all its modifiers")
         check(Input.plan(["t": "key", "k": "cmd+nope"], frame: f, held: false) == nil, "an unknown key is not pressed")

@@ -70,6 +70,37 @@ enum Windows {
         if let i = out.firstIndex(where: { ($0["pid"] as? Int) == Int(pid) }) { out[i]["front"] = true }
     }
 
+    static func matchingWindow(_ list: [[String: Any]], pid: pid_t, frame: [Double]) -> Int? {
+        let ids = list.compactMap { row -> Int? in
+            guard row["pid"] as? Int == Int(pid), row["layer"] as? Int == 0, row["overlay"] as? Bool != true,
+                  row["bounds"] as? [Double] == frame else { return nil }
+            return row["id"] as? Int
+        }
+        return ids.count == 1 ? ids.first : nil
+    }
+
+    /// The only observed layout change is WindowServer confirming the original window's prior AX translation.
+    static func confirmsMove(_ before: [[String: Any]], _ after: [[String: Any]], id: Int, pid: pid_t,
+                             from: [Double], to: [Double]) -> Bool {
+        guard before.count == after.count, from.count == 4, to.count == 4,
+              from != to, from.suffix(2) == to.suffix(2) else { return false }
+        var found = false
+        for (old, current) in zip(before, after) {
+            if old["id"] as? Int == id {
+                guard !found, current["id"] as? Int == id,
+                      old["pid"] as? Int == Int(pid), old["layer"] as? Int == 0, old["overlay"] as? Bool != true,
+                      old["bounds"] as? [Double] == from, current["bounds"] as? [Double] == to else { return false }
+                var translated = old
+                translated["bounds"] = to
+                guard NSDictionary(dictionary: translated).isEqual(to: current) else { return false }
+                found = true
+            } else if !NSDictionary(dictionary: old).isEqual(to: current) {
+                return false
+            }
+        }
+        return found
+    }
+
     /// A list's identity, to send only on a change.
     static func key(_ l: [[String: Any]]) -> String {
         (try? JSONSerialization.data(withJSONObject: l, options: [.sortedKeys])).map { String(decoding: $0, as: UTF8.self) } ?? ""

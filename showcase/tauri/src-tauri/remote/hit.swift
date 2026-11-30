@@ -252,13 +252,19 @@ enum Hit {
 
     /// A proved blank title bar can only move its original AX window. It never creates a down/up pair on the Mac.
     final class WindowDrag {
+        enum Permission { case allow, retry, deny }
+        enum Outcome { case moved, retry, lost }
+
         let target: Target
+        let windowID: Int?
+        private(set) var lastMove: (before: [Double], after: [Double])?
         private let offset: CGPoint
         private let frontPID: pid_t?
         private var frame: [Double]
 
-        init(target: Target, point: CGPoint) {
+        init(target: Target, point: CGPoint, windowID: Int?) {
             self.target = target
+            self.windowID = windowID
             self.frame = target.window.rect
             self.offset = CGPoint(x: point.x - target.window.rect[0], y: point.y - target.window.rect[1])
             self.frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -268,22 +274,26 @@ enum Hit {
             CGPoint(x: point.x - offset.x, y: point.y - offset.y)
         }
 
-        func move(to point: CGPoint, permit: () -> Bool) -> Bool {
+        func move(to point: CGPoint, permit: () -> Permission) -> Outcome {
             let element = target.window.element
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPID,
                   NSRunningApplication(processIdentifier: target.pid)?.launchDate == target.launched,
                   let current = Control(element), current.rect == frame, current.role == target.window.role,
                   current.subrole == target.window.subrole, current.label == target.window.label,
                   Hit.attr(element, kAXDocumentAttribute) as? String == target.document,
-                  (Hit.attr(element, "AXFullScreen") as? Bool) != true else { return false }
+                  (Hit.attr(element, "AXFullScreen") as? Bool) != true else { return .lost }
             var origin = Self.newOrigin(at: point, offset: offset)
-            guard let value = AXValueCreate(.cgPoint, &origin), permit(),
-                  NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPID,
-                  NSRunningApplication(processIdentifier: target.pid)?.launchDate == target.launched,
+            guard let value = AXValueCreate(.cgPoint, &origin) else { return .lost }
+            let decision = permit()
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPID,
+                  NSRunningApplication(processIdentifier: target.pid)?.launchDate == target.launched else { return .lost }
+            if decision == .retry { return .retry }
+            guard decision == .allow,
                   AXUIElementSetAttributeValue(element, kAXPositionAttribute as CFString, value) == .success,
-                  let newFrame = Hit.rect(element) else { return false }
+                  let newFrame = Hit.rect(element) else { return .lost }
+            lastMove = (frame, newFrame)
             frame = newFrame
-            return true
+            return .moved
         }
     }
 
