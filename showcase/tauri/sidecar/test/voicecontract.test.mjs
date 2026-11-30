@@ -420,7 +420,7 @@ const done = { type: 'result', subtype: 'success', is_error: false, result: 'ok'
   const host = fs.readFileSync(new URL('../../../roamies/host.js', import.meta.url), 'utf8');
   assert.match(host, /m\.kind === 'voice_native'\) \{ Roamie\.voiceOut\?\.setNative\?\.\(m\.on\);/);
   const vo = fs.readFileSync(new URL('../../../roamies/voice-out.js', import.meta.url), 'utf8');
-  assert.match(vo, /setNative\(on\) \{\s+native = !!on;\s+if \(vol\) vol\.gain\.value = native \? 0 : volume;/, 'the overlay keeps time silently');
+  assert.match(vo, /setNative\(on\) \{\s+native = !!on;\s+updateOutputVolume\(\);/, 'native playback updates the shared output gain (silence and clock tested in voiceout.test.mjs)');
   const shell = fs.readFileSync(new URL('../../src-tauri/src/main.rs', import.meta.url), 'utf8');
   assert.match(shell, /Some\("voice_play"\) => \{\n\s+if let Some\(cmd\) = msg\.get\("msg"\)\.and_then\(voice::play_cmd\)/);
   assert.match(shell, /"cmd": "wake_phrase", "phrase": p/);
