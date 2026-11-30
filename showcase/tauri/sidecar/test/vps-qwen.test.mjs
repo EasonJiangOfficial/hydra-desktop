@@ -684,7 +684,7 @@ test('an unrelated live claim cancels speculative Qwen before starting a runner'
 });
 
 test('typed and spoken Qwen meal calls publish only the verified server receipt', async (t) => {
-  for (const scenario of ['typed auto', 'lost commit response', 'voice owner approved', 'no receipt', 'wrong receipt', 'owner declines', 'stop while waiting', 'legacy Web']) {
+  for (const scenario of ['typed auto', 'lost commit response', 'voice owner approved', 'no receipt', 'wrong receipt', 'owner declines', 'stop while waiting', 'no model tool', 'legacy Web']) {
     await t.test(scenario, async () => {
       const id = randomUUID(), claimId = randomUUID(), ctrl = new AbortController();
       const input = { name: 'plain coffee', meal: 'lunch', servings: 2, day: '2026-11-30' };
@@ -727,16 +727,17 @@ test('typed and spoken Qwen meal calls publish only the verified server receipt'
         const { tools } = JSON.parse(options.body);
         if (legacy) {
           assert.equal(tools, undefined);
-          return new Response(JSON.stringify(chunk('I cannot log a meal here.', true)) + '\n');
+          return new Response(JSON.stringify(chunk('I logged two coffees for lunch.', true)) + '\n');
         }
         assert.deepEqual(tools.map((tool) => tool.function.name), ['log_catalog_meal']);
+        if (scenario === 'no model tool') return new Response(JSON.stringify(chunk('Logged two coffees for lunch.', true)) + '\n');
         const modelEvent = { done: true, message: { role: 'assistant', content: 'Unverified model claim.',
           tool_calls: [{ type: 'function', function: { index: 0, name: 'log_catalog_meal', arguments: input } }] } };
         return new Response(JSON.stringify(modelEvent) + '\n');
       };
       const run = createBrainTurn({ api, vpsQwen: createVpsQwen({ fetchImpl }) });
       const events = [];
-      const wording = 'For lunch on November 30 I had two plain coffees. Could you record those in Fitness?';
+      const wording = 'For lunch today I had two plain coffees. Could you record those in Fitness?';
       const op = run({ ...chat, id, claimId, input: manual ? { audioTranscript: wording } : { text: wording } }, {
         emit: (event) => events.push(event), signal: ctrl.signal, pairBinding: await api.pairBinding(), alive: async () => true,
       });
@@ -747,8 +748,11 @@ test('typed and spoken Qwen meal calls publish only the verified server receipt'
       assert.equal(events.some((event) => event.delta === expected), success);
       assert.ok(events.every((event) => event.delta !== 'Unverified model claim.'));
       assert.equal(phases.includes('finish'), scenario === 'voice owner approved');
-      assert.equal(phases.filter((phase) => phase === 'propose').length, legacy ? 0 : scenario === 'lost commit response' ? 2 : 1);
-      if (legacy) assert.equal(events.at(-1).delta, 'I cannot log a meal here.');
+      const noModelTool = legacy || scenario === 'no model tool';
+      assert.equal(phases.filter((phase) => phase === 'propose').length, noModelTool ? 0 : scenario === 'lost commit response' ? 2 : 1);
+      if (noModelTool) assert.match(events.at(-1).delta, /^Hydra did not save the meal entry/);
+      assert.equal(events.some((event) => event.type === 'confirm'), manual);
+      if (manual) assert.ok(events.some((event) => event.type === 'confirm' && event.id === id && event.summary === 'Log two coffees for lunch?'));
     });
   }
 });

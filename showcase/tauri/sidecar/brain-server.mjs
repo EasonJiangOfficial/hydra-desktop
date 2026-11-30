@@ -314,7 +314,10 @@ export function createBrainTurn({ hydraTools, api = null, executable, findClaude
           let result = qwenMealResult.safeParse(await requestMeal('propose', active, input));
           active.throwIfAborted();
           if (result.success && result.data.status === 'pending' && result.data.approvalId === turn.id) {
-            emit({ type: 'text', delta: `Hydra needs your yes. ${result.data.summary}\n` });
+            emit({ type: 'confirm', id: result.data.approvalId, summary: result.data.summary, danger: false });
+            if (turn.surface === 'desktop') {
+              emit({ type: 'text', delta: `Hydra needs your yes. ${result.data.summary} Approve it in Hydra.\n` });
+            }
             const approval = await waitApproval(api, result.data.approvalId, { signal: active, pairBinding, redirect: 'error' });
             active.throwIfAborted();
             if (approval !== 'approved') return { status: approval };
