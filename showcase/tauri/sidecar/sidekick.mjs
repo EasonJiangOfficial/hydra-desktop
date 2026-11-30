@@ -89,6 +89,16 @@ import { createViewGate, guardPhoneMacTool, nativeToolNeedsMac } from './viewgat
 import { createRemoteView } from './remoteview.mjs';
 import { createPhoneViewConsent } from './phoneview-consent.mjs';
 import { setHandsStep } from './tools.mjs';
+
+// Activity log: one line per event, kept 7 days. Initialize the writer before constructing services that log.
+// Typed text is reduced to its length by the callers.
+const LOG_DIR = path.join(DATA_DIR, 'logs');
+const logLine = (kind, data) => {
+  const now = new Date(), day = now.toLocaleDateString('en-CA');
+  const line = `${now.toISOString()} ${kind} ${typeof data === 'string' ? data : JSON.stringify(data)}\n`;
+  fs.mkdir(LOG_DIR, { recursive: true, mode: 0o700 }).then(() => fs.appendFile(path.join(LOG_DIR, `${day}.log`), line, { mode: 0o600 })).catch(() => {});
+};
+
 const viewGate = createViewGate({ onStop: () => onMenu('stop') });
 const remoteView = createRemoteView({ api: { req: (...a) => hydraHttp.req(...a) }, pairing: () => notePairing(), gate: viewGate, home: os.homedir(), macName: os.hostname().replace(/\.local$/, ''),
   enabled: () => process.platform === 'darwin' && !!process.env.ROAMIES_REMOTE && phoneConsent.state().on, onStop: () => viewGate.stop(), agentBusy: () => busy,
@@ -1905,15 +1915,6 @@ function freshSession(why, signal) {
 
 const toolT = new Map(); // tool call id → start time, for the activity log
 const toolNames = new Map(); // tool call id → tool name (tool_call_end doesn't carry it)
-
-// Activity log: ~/Roamies/Data/logs/YYYY-MM-DD.log, one line per event, kept 7 days. What Sidekick did and how it
-// went (tools, steps, timings, errors), for working out what went wrong. Typed text is reduced to its length.
-const LOG_DIR = path.join(DATA_DIR, 'logs');
-const logLine = (kind, data) => {
-  const now = new Date(), day = now.toLocaleDateString('en-CA');
-  const line = `${now.toISOString()} ${kind} ${typeof data === 'string' ? data : JSON.stringify(data)}\n`;
-  fs.mkdir(LOG_DIR, { recursive: true, mode: 0o700 }).then(() => fs.appendFile(path.join(LOG_DIR, `${day}.log`), line, { mode: 0o600 })).catch(() => {});
-};
 
 // ---------- problems ----------
 // Every error someone sees is worded by errors.mjs: one short line. The raw error goes to the log (scrubbed) and is
