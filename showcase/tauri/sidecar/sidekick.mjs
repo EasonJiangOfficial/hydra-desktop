@@ -1697,7 +1697,9 @@ const contextChanged = () => pushWeb({ contextRevision: ++contextRevision });
 function nativeContext() {
   if (!notePairing() || intro) return null;
   const { model } = menuModel();
-  if (!model || model === VPS_QWEN_MODEL) return null;
+  if (!model) return null;
+  // Qwen uses the paired thread; this Mac's local session counts do not describe its context.
+  if (model === VPS_QWEN_MODEL) return { model, usage: null, foldCount: 0 };
   const usage = busy || session?.contextUsage?.model !== model ? null : session.contextUsage;
   const fold = session?.contextFold;
   return {

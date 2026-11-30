@@ -63,7 +63,7 @@ function sidekick(stubs) {
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
   const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
-  signatures.push('async function runVpsNativeTurn');
+  signatures.push('async function runVpsNativeTurn', 'function nativeContext');
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
   const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};')].join('\n');
@@ -193,8 +193,9 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
 }
 const request = 'What is on Thursday?';
 
-test('native model picker saves Qwen and the next ordinary typed and voice turns use paired VPS chat', async () => {
-  const f = fixture({ script: async function* () { yield* reply('Unexpected local provider.'); } });
+test('native model picker uses Qwen for Ask, captured voice and the voice Context report', async () => {
+  const f = localWakeFixture();
+  f.st.config.voice = true;
   const state = { model, effortLive: 'low', effortRoutine: 'medium' }, writes = [], calls = [];
   const threadId = randomUUID(), turnId = randomUUID();
   const api = { req: async (route, options) => {
@@ -226,7 +227,14 @@ test('native model picker saves Qwen and the next ordinary typed and voice turns
   assert.deepEqual(writes, [{ model: VPS_QWEN_MODEL }]);
   assert.ok(f.sent.some((packet) => packet.type === 'menu' && packet.items.some((item) => item.label === 'Qwen3.5 4B · VPS')));
   await f.enqueue('You typed a question');
-  await f.enqueue('You spoke a question', { byVoice: true });
+  const take = 'qwen-native-voice';
+  f.onVoice({ type: 'voice_take_started', take });
+  f.onVoice({ type: 'voice_state', state: 'listening', mode: 'hold', take });
+  f.onVoice({ type: 'voice_state', state: 'processing', mode: 'hold', take });
+  f.onVoice({ type: 'voice', text: 'You spoke a question', take });
+  f.onVoice({ type: 'voice', text: 'You spoke a question', take });
+  f.onVoice({ type: 'voice_state', state: 'idle', take });
+  await f.st.running;
   assert.deepEqual(calls, [
     { input: { text: 'You typed a question' }, surface: 'desktop', expectedModel: { model: VPS_QWEN_MODEL, effort: 'low' } },
     { input: { audioTranscript: 'You spoke a question' }, surface: 'desktop', threadId, expectedModel: { model: VPS_QWEN_MODEL, effort: 'low' } },
@@ -235,6 +243,22 @@ test('native model picker saves Qwen and the next ordinary typed and voice turns
   assert.deepEqual(eventsOf(f.ui, 'text').map((event) => event.text), ['Private response.', 'Private response.']);
   assert.equal(f.st.config.modelMode, 'shared');
   assert.equal(f.st.config.lastSharedModel, VPS_QWEN_MODEL);
+
+  await f.enqueue('Explain this screenshot', { byVoice: true, image: f.image });
+  assert.equal(calls.length, 2, 'an unsupported attachment must not reach Qwen');
+  assert.equal(f.runs.length, 0, 'an unsupported attachment must not trigger a local provider');
+  assert.match(f.sent.findLast(({ msg }) => msg?.kind === 'say')?.msg.text, /supports text chat and voice transcripts/);
+
+  f.st.session = {
+    messages: [{ role: 'user', content: 'Prior local voice request.' }],
+    contextUsage: { model, used: 10, capacity: 100 },
+    contextFold: { count: 3 },
+  };
+  assert.deepEqual(f.nativeContext(), { model: VPS_QWEN_MODEL, usage: null, foldCount: 0 });
+  state.model = model;
+  await watch.refresh({ fresh: true });
+  assert.equal(f.nativeContext().model, model);
+  assert.equal(f.nativeContext().usage.used, 10);
   watch.stop();
 });
 
