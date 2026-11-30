@@ -11,7 +11,7 @@ import { createNotificationPreviewLedger, createNotificationPull, notificationTe
 import { Agent } from '@kenkaiiii/gg-agent';
 import { loginChatGPTWithLocalCallback } from './chatgpt-login.mjs';
 import { ClaudeCodeAgent, claudeAiEnv, claudeCodeInstaller, closeSpare, connectorTool } from './claudecode.mjs';
-import { HYDRA_ORIGIN, createHydraTools, createWindowSequence, hydraApi, pairDevice, pairingBinding, relayLayoutUi, relayMcpHooks, setCapabilities, showTool, watchHydraTools } from './hydramcp.mjs';
+import { HYDRA_ORIGIN, createHydraTools, createWindowSequence, hydraApi, isHydraArtifactTool, pairDevice, pairingBinding, relayLayoutUi, relayMcpHooks, setCapabilities, showTool, watchHydraTools } from './hydramcp.mjs';
 import { MOVIE_PROMPT, createMoviePlayerBridge, isHydraPlayerUrl, relayMoviePlayback } from './movieplayback.mjs';
 import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, nativePhoneMacChoice, pinnedRelayModel, relaySession, requestContext, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
 import { fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, routineModelPick, routineSettingsUnavailable, routineUnavailable, runRoutineModel } from './routine-model.mjs';
@@ -2455,7 +2455,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         releaseBeat(true);
         if (!voiceMuted) voice?.beat(); // a tool starts and nothing was said yet: a filler, so it's never silent
         use.tools++;
-        const artifact = ['hydra_create_artifact', 'hydra_return_attachment', 'hydra_generate_agent_image', 'hydra_generate_agent_video'].includes(e.name);
+        const artifact = isHydraArtifactTool(e.name);
         if (artifact) localMcpTurn.artifactStarted = true;
         const toolArgs = artifact ? {} : redactArgs(e.name, e.args ?? {});
         noteTool(e.name);

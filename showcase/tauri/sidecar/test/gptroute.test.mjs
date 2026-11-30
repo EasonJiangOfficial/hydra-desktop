@@ -15,7 +15,7 @@ import { brainFor, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDe
 import { oneShot } from '../brain.mjs';
 import { resolveEffort } from '../effort.mjs';
 import { createBrainTurn } from '../brain-server.mjs';
-import { createHydraTools, createWindowSequence, relayLayoutUi, relayMcpHooks, showTool } from '../hydramcp.mjs';
+import { createHydraTools, createWindowSequence, isHydraArtifactTool, relayLayoutUi, relayMcpHooks, showTool } from '../hydramcp.mjs';
 import { createMoviePlayerBridge, relayMoviePlayback } from '../movieplayback.mjs';
 import { ClaudeCodeAgent, connectorTool } from '../claudecode.mjs';
 import { credentialTurn } from '../hardlimits-core.mjs';
@@ -146,7 +146,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
     appendVpsChat, streamVpsChat, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError, vpsNativeInput: null,
     openAIResponseSummary, responseFailureDiagnostic, responseFailureFields,
     brainFor, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
-    relayMoviePlayback, relayLayoutUi, relayMcpHooks, createWindowSequence, pushWindowUi: noop,
+    relayMoviePlayback, relayLayoutUi, relayMcpHooks, createWindowSequence, isHydraArtifactTool, pushWindowUi: noop,
     fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, routineModelPick, routineSettingsUnavailable, routineUnavailable, runRoutineModel,
     OPENAI_CHATGPT_KEY, NotLoggedInError, auth: { getCredentials: async (id) => { assert.equal(id, OPENAI_CHATGPT_KEY); }, resolveCredentials: async (id) => {
       assert.equal(id, OPENAI_CHATGPT_KEY);
@@ -1535,8 +1535,7 @@ test('the local voice entry point binds app actions to its own fresh turn ID', a
   for (const { toolTurn, mcpUi, pairBinding } of calls) {
     assert.equal(mcpUi, true);
     assert.equal(pairBinding, 'synthetic-pair-binding');
-    assert.deepEqual(Object.keys(toolTurn), ['turnId', 'localArtifact']);
-    assert.equal(toolTurn.localArtifact, true);
+    assert.deepEqual(Object.keys(toolTurn), ['turnId']);
     assert.match(toolTurn.turnId, /^[0-9a-f-]{36}$/);
   }
   assert.deepEqual(shown, [
@@ -1648,6 +1647,7 @@ test('a native local completion sends its trusted MCP turn ID only after a norma
   } } });
   await f.st.hydraTools.refresh();
   await f.enqueue('Make this report as a PDF', { byVoice: true });
+  assert.equal(calls[0].toolTurn.localArtifact, true);
   assert.equal(posts[0].turnId, calls[0].toolTurn.turnId);
   assert.match(posts[0].turnId, /^[0-9a-f-]{36}$/);
   refusal = true;

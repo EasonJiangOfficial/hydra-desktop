@@ -28,6 +28,8 @@ export function capabilitiesNow({ routineModels = false, phoneMacChoice = false,
     : CAPABILITIES;
 }
 export const PREFIX = 'hydra_';
+const ARTIFACT_TOOLS = new Set(['hydra_create_artifact', 'hydra_return_attachment', 'hydra_generate_agent_image', 'hydra_generate_agent_video']);
+export const isHydraArtifactTool = (name) => ARTIFACT_TOOLS.has(name);
 const MCP_PATH = '/api/mcp/agent';
 
 /** Local identifier for the pairing, derived from the authenticated device key. Never sent as a credential. */
@@ -285,7 +287,8 @@ export function createHydraTools({ api, log = () => {}, windowUi = false }) {
           const toolSignal = presentation?.signal ?? ctx?.signal;
           const signal = layoutSignal && toolSignal ? AbortSignal.any([layoutSignal, toolSignal]) : layoutSignal ?? toolSignal;
           const origin = routineCall?.(ctx?.toolInvocationId ?? ctx?.toolCallId);
-          const { pairBinding: receiptBinding, ...toolTurn } = requestContext?.() ?? {};
+          const { pairBinding: receiptBinding, localArtifact, ...receipt } = requestContext?.() ?? {};
+          const toolTurn = { ...receipt, ...(localArtifact && isHydraArtifactTool(`${PREFIX}${t.name}`) && { localArtifact: true }) };
           const pairBinding = layoutCall?.pairBinding ?? localTarget?.pairBinding ?? receiptBinding;
           const meta = { ...(origin && { [ROUTINE_CALL_META]: origin }), ...(presentation?.page && { [MOVIE_PAGE_META]: presentation.page.path }),
             ...(layoutCall && { [LAYOUT_TURN_META]: layoutCall.claim }) };
