@@ -24,6 +24,10 @@ The benchmark checks the listener, runtime version, and model manifest, then sub
 
 On the installed two-core VPS, the first run generated 29 tokens at 7.60 tokens/s and completed in 26.69 seconds. A second run after download generated 29 tokens at 6.89 tokens/s and completed in 12.76 seconds, including 6.84 seconds to load the model. Peak service memory was 4.00 GiB, with zero cgroup max and OOM events. The brain and TURN relay retained their process IDs throughout both runs.
 
+The paired Linux worker unloads the model after each request by default. The worker's optional `HYDRA_VPS_QWEN_WARM_REUSE=1` setting requests 15 seconds of retention when Linux reports at least 2 GiB of available memory before the request. Missing memory data or less headroom selects immediate unload. The inference service's model, concurrency, CPU and memory limits still apply. This can save a reload for a nearby follow-up. The first request after expiry still loads the model and generation uses the same single thread.
+
+For an authorized rollout check, compare time to first nonempty text, Ollama model-load duration and total reply time for identical private synthetic chats. Run a cold request, a repeat within 15 seconds of the previous reply, and a repeat after expiry. Check host memory, inference cgroup memory events, and the brain and TURN processes during each run. Removing the worker setting restores immediate unload on subsequent requests.
+
 ## Private access
 
 Clients running on the VPS use `http://127.0.0.1:11434`. From another machine with existing authorized SSH access, run the tunnel in its own terminal.

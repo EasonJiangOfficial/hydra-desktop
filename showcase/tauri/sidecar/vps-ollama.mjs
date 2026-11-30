@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { VPS_QWEN_EFFORT, VPS_QWEN_MODEL, streamLines, vpsQwenError } from './vps-model.mjs';
 
 const OLLAMA = 'http://127.0.0.1:11434';
@@ -5,6 +6,8 @@ const TAG = 'huihui_ai/qwen3.5-abliterated:4B';
 const HEALTH_TIMEOUT_MS = 1_500;
 const HEALTH_CACHE_MS = 5_000;
 const TURN_LIMIT_MS = 260_000;
+const WARM_RESERVE_KIB = 2 * 1024 * 1024;
+const WARM_KEEP_ALIVE = '15s';
 const SYSTEM = [
   "You are Hydra's text chat model. Answer briefly in plain language.",
   "You cannot use tools or make changes in Hydra or other apps, including food and meal logs.",
@@ -29,8 +32,16 @@ function historyOf(history) {
   return messages.reverse();
 }
 
+async function availableMemoryKiB(signal) {
+  const stats = await readFile('/proc/meminfo', { encoding: 'utf8', signal });
+  return Number(/^MemAvailable:\s+(\d+) kB$/m.exec(stats)?.[1]);
+}
+
 /** The worker has a fixed loopback destination; turn input never supplies a URL, tag, tools, or authorization. */
-export function createVpsQwen({ fetchImpl = fetch, now = Date.now, turnLimitMs = TURN_LIMIT_MS } = {}) {
+export function createVpsQwen({
+  fetchImpl = fetch, now = Date.now, turnLimitMs = TURN_LIMIT_MS,
+  allowWarmReuse = false, headroomKiB = availableMemoryKiB,
+} = {}) {
   let health = null, expires = 0, probe = null;
   async function available() {
     if (now() < expires) return health;
@@ -50,12 +61,18 @@ export function createVpsQwen({ fetchImpl = fetch, now = Date.now, turnLimitMs =
   }
 
   async function answer(messages, emit, signal) {
+    let keepAlive = 0;
+    if (allowWarmReuse) {
+      const headroom = await Promise.resolve().then(() => headroomKiB(signal)).catch(() => NaN);
+      if (Number.isFinite(headroom) && headroom >= WARM_RESERVE_KIB) keepAlive = WARM_KEEP_ALIVE;
+    }
+    signal.throwIfAborted();
     let response;
     try {
       response = await fetchImpl(`${OLLAMA}/api/chat`, {
         method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' }, signal,
         body: JSON.stringify({
-          model: TAG, messages, think: false, stream: true, keep_alive: 0,
+          model: TAG, messages, think: false, stream: true, keep_alive: keepAlive,
           options: { num_ctx: 2048, num_thread: 1, num_predict: 384 },
         }),
       });

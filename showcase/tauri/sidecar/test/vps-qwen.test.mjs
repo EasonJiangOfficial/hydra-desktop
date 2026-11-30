@@ -284,3 +284,27 @@ test('the actual paired Linux startup polls without Claude when enabled and keep
   child.kill('SIGTERM');
   assert.deepEqual(await exit, [0, null]);
 });
+
+test('Qwen warm reuse is opt-in and falls back to immediate unload when memory is low or unknown', async () => {
+  const reserve = 2 * 1024 * 1024;
+  const retention = [];
+  const fetchImpl = async (url, options) => {
+    if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+    retention.push(JSON.parse(options.body).keep_alive);
+    return new Response(JSON.stringify(chunk('Ready', true)) + '\n');
+  };
+  let memory = reserve;
+  const headroomKiB = async () => {
+    if (memory === null) throw new Error('memory stats unavailable');
+    return memory;
+  };
+  const opts = { fetchImpl, headroomKiB };
+  await createVpsQwen(opts).run(chat, { emit() {} });
+  const worker = createVpsQwen({ ...opts, allowWarmReuse: true });
+  await worker.run(chat, { emit() {} });
+  memory = reserve - 1;
+  await worker.run(chat, { emit() {} });
+  memory = null;
+  await worker.run(chat, { emit() {} });
+  assert.deepEqual(retention, [0, '15s', 0, 0]);
+});

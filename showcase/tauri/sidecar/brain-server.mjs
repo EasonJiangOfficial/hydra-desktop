@@ -351,7 +351,9 @@ export async function main(argv, { env = process.env, out = (s) => console.log(s
     return 0;
   }
   if (cmd === 'run') {
-    const vpsQwen = env.HYDRA_VPS_QWEN === '1' ? createVpsQwen({ fetchImpl: vpsFetchImpl }) : undefined;
+    const vpsQwen = env.HYDRA_VPS_QWEN === '1' ? createVpsQwen({
+      fetchImpl: vpsFetchImpl, allowWarmReuse: env.HYDRA_VPS_QWEN_WARM_REUSE === '1',
+    }) : undefined;
     const bad = forbiddenEnv(env);
     if (bad.length) { err(`Refusing to start: ${bad.join(', ')} ${bad.length > 1 ? 'are' : 'is'} set. Hydra's server runs only on the owner's claude.ai login.`); return 2; }
     // Not set up yet (just deployed): say what is missing once, then look again every 30 s instead of exiting.
