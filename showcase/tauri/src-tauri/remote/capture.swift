@@ -16,6 +16,34 @@ struct CaptureCheck {
     }
 }
 
+/// Owns an immutable BGRA snapshot. ScreenCaptureKit can report damage between identical complete samples.
+struct CapturePixels {
+    let image: CGImage
+    private let bytes: CFData
+    private static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    private static let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+
+    init?(base: UnsafeRawPointer, width: Int, height: Int, stride: Int) {
+        guard width > 0, height > 0, stride >= width * 4,
+              let bytes = CFDataCreate(kCFAllocatorDefault, base.assumingMemoryBound(to: UInt8.self), stride * height),
+              let provider = CGDataProvider(data: bytes),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: stride,
+                                  space: Self.colorSpace, bitmapInfo: Self.bitmapInfo, provider: provider,
+                                  decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return nil }
+        self.bytes = bytes
+        self.image = image
+    }
+
+    func matches(base: UnsafeRawPointer, width: Int, height: Int, stride: Int) -> Bool {
+        guard width == image.width, height == image.height, stride >= width * 4,
+              let old = CFDataGetBytePtr(bytes) else { return false }
+        for row in 0..<height {
+            if memcmp(old + row * image.bytesPerRow, base + row * stride, width * 4) != 0 { return false }
+        }
+        return true
+    }
+}
+
 @available(macOS 14.0, *)
 final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     var stream: SCStream?
@@ -31,6 +59,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     private var framesAfter: UInt64?
     var readyForFrames: Bool { framesAfter != nil }
     private let q = DispatchQueue(label: "remote.capture")
+    // Only the sample queue reads or writes these. The published timestamp remains independent of the pixel cache.
+    private var sampleStream: SCStream?
+    private var lastPixels: CapturePixels?
 
     static func content(_ done: @escaping (SCShareableContent?) -> Void) {
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { c, _ in DispatchQueue.main.async { done(c) } }
@@ -68,6 +99,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
             let s = SCStream(filter: filter(c, d), configuration: cfg, delegate: self)
             do { try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: q) } catch { return done(false) }
             stream = s
+            q.async { self.sampleStream = s; self.lastPixels = nil }
             s.startCapture { [weak self] err in
                 DispatchQueue.main.async {
                     guard let self, self.stream === s, self.revision == attempt else { return }
@@ -87,6 +119,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         guard ids != exclude else { return }
         exclude = ids
         framesAfter = nil
+        q.async { self.lastPixels = nil }
         updateFilter()
     }
 
@@ -103,6 +136,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
                     guard let self, self.stream === s else { return }
                     self.updatingFilter = false
                     if err != nil { self.onStop?("filter"); return }
+                    self.q.async { self.lastPixels = nil }
                     if self.exclude == request { self.framesAfter = mach_absolute_time() }
                     else { self.updateFilter() }
                 }
@@ -115,6 +149,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         stream?.stopCapture { _ in }
         stream = nil
         display = nil
+        q.async { self.sampleStream = nil; self.lastPixels = nil }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -122,18 +157,27 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sb: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, sb.isValid,
+        guard stream === sampleStream, type == .screen, sb.isValid,
               let att = (CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
               let raw = att[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
               let displayed = att[.displayTime] as? UInt64,
               let pb = CMSampleBufferGetImageBuffer(sb) else { return }
-        let dirty = (att[.dirtyRects] as? [NSDictionary])?.compactMap { CGRect(dictionaryRepresentation: $0) }
-        CVPixelBufferLockBaseAddress(pb, .readOnly)
+        guard CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_32BGRA,
+              CVPixelBufferLockBaseAddress(pb, .readOnly) == kCVReturnSuccess else { return }
         defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
-        guard let ctx = CGContext(data: CVPixelBufferGetBaseAddress(pb), width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb),
-                                  bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(pb), space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
-              let img = ctx.makeImage() else { return }
+        guard let base = CVPixelBufferGetBaseAddress(pb) else { return }
+        let width = CVPixelBufferGetWidth(pb), height = CVPixelBufferGetHeight(pb), stride = CVPixelBufferGetBytesPerRow(pb)
+        let img: CGImage, dirty: [CGRect]?
+        if let lastPixels, lastPixels.matches(base: base, width: width, height: height, stride: stride) {
+            img = lastPixels.image
+            dirty = []
+        } else {
+            guard let pixels = CapturePixels(base: base, width: width, height: height, stride: stride) else { return }
+            lastPixels = pixels
+            img = pixels.image
+            let reported = (att[.dirtyRects] as? [NSDictionary])?.compactMap { CGRect(dictionaryRepresentation: $0) }
+            dirty = reported?.isEmpty == true ? nil : reported
+        }
         DispatchQueue.main.async {
             guard self.stream === stream, let framesAfter = self.framesAfter, displayed >= framesAfter else { return }
             self.onFrame?(img, dirty, displayed)

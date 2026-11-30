@@ -38,12 +38,26 @@ let clock = { ProcessInfo.processInfo.systemUptime }
 /// Shields in display points to frame pixels.
 func shieldPixels(_ r: [CGRect], k: CGFloat) -> [CGRect] { r.map { CGRect(x: $0.minX * k, y: $0.minY * k, width: $0.width * k, height: $0.height * k) } }
 
+struct CapturedFrame {
+    let image: CGImage
+    let rects: [CGRect]?
+    let displayed: UInt64
+    let captureRevision: Int
+    let windowsGen: Int
+
+    func matches(capture: Int, windows: Int, after: UInt64, shieldsUnchanged: Bool) -> Bool {
+        shieldsUnchanged && captureRevision == capture && windowsGen == windows && displayed >= after
+    }
+}
+
 @available(macOS 14.0, *)
 final class Remote {
     let cap = Capture()
     var pill: Pill?
     var frame: CGImage?
     private var frameDisplayedAt: UInt64 = 0
+    // While waiting for the current layout's shield decision, retain only the most recent fresh sample locally.
+    private var unshieldedFrame: CapturedFrame?
     var dirty: [CGRect] = [], wholeDirty = false, needKey = true, blacked = false
     // The sidecar's bounded frame credits and its latest request settings.
     var pending: (q: Double, scale: Double, key: Bool)?, credits = 0
@@ -56,6 +70,8 @@ final class Remote {
     var startingCapture = false
     var resumeID: Int?
     var windowsGen = 0, shieldsGen = 0, windowsAt = 0.0, windowsKey = ""
+    private var windowsObservedAt: UInt64 = 0
+    private var windowsReadable = false
     // Window id to owner pid, from the last list (for a key focus held by a password app's window).
     var windowPids: [Int: Int] = [:]
     // Display points, as the sidecar sends them: turned into frame pixels at paint time, so shields that came before
@@ -135,14 +151,21 @@ final class Remote {
             guard gen == windowsGen, gen >= shieldsGen else { return }
             shieldsGen = gen
             let rects = ((m["rects"] as? [[Double]]) ?? []).filter { $0.count == 4 }.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }
-            if rects != shields {
+            let exclude = Set(((m["exclude"] as? [Int]) ?? []) + [pill?.windowID ?? -1])
+            let shieldsUnchanged = rects == shields && exclude == cap.exclude
+            let waiting = shieldsUnchanged ? unshieldedFrame : nil
+            unshieldedFrame = nil
+            if !shieldsUnchanged {
                 shields = rects; shieldRevision += 1; shieldsAfter = mach_absolute_time()
                 // Old source pixels may contain what was shielded. Refresh even if there is no capture damage.
-                frame = nil; dirty = []; wholeDirty = false; needKey = true
+                discardCaptureSamples()
             }
-            cap.setExclude(Set(((m["exclude"] as? [Int]) ?? []) + [pill?.windowID ?? -1]))
+            cap.setExclude(exclude)
             startWhenShielded()
             if blacked { blacked = false; needKey = true }
+            if let waiting, waiting.matches(capture: captureRevision, windows: windowsGen, after: windowsObservedAt, shieldsUnchanged: shieldsUnchanged) {
+                arrived(waiting.image, waiting.rects, displayed: waiting.displayed)
+            }
             pump()
         case "input": input(m)
         case "cancelPress": cancelPress()
@@ -280,6 +303,10 @@ final class Remote {
         restartCapture(id)
     }
 
+    private func discardCaptureSamples() {
+        frame = nil; unshieldedFrame = nil; dirty = []; wholeDirty = false; needKey = true
+    }
+
     func resetCapture() {
         approvals.removeAll()
         cancelPress()
@@ -287,7 +314,8 @@ final class Remote {
         switching = true
         cap.stop()
         credits = 0; pending = nil; frameGap = Pace.gap
-        frame = nil; dirty = []; wholeDirty = false; refine = Refine()
+        discardCaptureSamples()
+        refine = Refine()
     }
 
     func restartCapture(_ id: CGDirectDisplayID, first: Bool = false) {
@@ -310,7 +338,7 @@ final class Remote {
     }
 
     func startWhenShielded() {
-        guard switching, !paused, !startingCapture, let expected = captureCheck,
+        guard switching, !paused, !startingCapture, windowsReadable, let expected = captureCheck,
               shieldsGen == windowsGen, shieldsGen >= expected.shields else { return }
         startingCapture = true
         let attempt = captureRevision, installingShields = shieldsGen
@@ -337,27 +365,38 @@ final class Remote {
             expected.matches(display: cap.display?.displayID, bounds: displayFrame, size: cap.size, shields: shieldsGen)
     }
 
-    func captureReady() -> Bool {
+    func captureGeometryReady() -> Bool {
         guard !paused, !switching, let expected = captureCheck else { return false }
         guard displayMatches(expected) else { displayFailed(); return false }
-        return shieldsGen == windowsGen && cap.readyForFrames
+        return windowsReadable && cap.readyForFrames
+    }
+
+    func captureReady() -> Bool {
+        captureGeometryReady() && shieldsGen == windowsGen
     }
 
     func inputDisplayMatches(_ generation: Int?) -> Bool {
-        guard !paused, !switching, let expected = captureCheck, generation == windowsGen, shieldsGen == windowsGen else { return false }
+        guard !paused, !switching, windowsReadable, let expected = captureCheck, generation == windowsGen, shieldsGen == windowsGen else { return false }
         return displayMatches(expected)
     }
 
     func pollWindows(force: Bool = false) {
-        let list = Windows.list(skip: [pill?.windowID ?? -1])
+        guard let list = Windows.list(skip: [pill?.windowID ?? -1]) else {
+            windowsReadable = false
+            approvals.removeAll()
+            discardCaptureSamples()
+            return
+        }
         let key = Windows.key(list)
-        guard force || key != windowsKey else { return }
+        guard force || !windowsReadable || key != windowsKey else { return }
+        windowsReadable = true
         approvals.removeAll()
-        frame = nil; dirty = []; wholeDirty = false; needKey = true
+        discardCaptureSamples()
         windowPids = Dictionary(list.compactMap { w in (w["id"] as? Int).flatMap { id in (w["pid"] as? Int).map { (id, $0) } } }) { a, _ in a }
         windowsKey = key
         windowsGen += 1
         windowsAt = clock()
+        windowsObservedAt = mach_absolute_time()
         Out.event(["ev": "windows", "gen": windowsGen, "list": list])
     }
 
@@ -379,7 +418,12 @@ final class Remote {
     }
 
     func arrived(_ img: CGImage, _ rects: [CGRect]?, displayed: UInt64) {
-        guard leaseActive(), displayed >= shieldsAfter, captureReady() else { return }
+        guard leaseActive(), displayed >= max(shieldsAfter, windowsObservedAt), captureGeometryReady() else { return }
+        if shieldsGen != windowsGen {
+            guard displayed >= (unshieldedFrame?.displayed ?? 0) else { return }
+            unshieldedFrame = CapturedFrame(image: img, rects: rects, displayed: displayed, captureRevision: captureRevision, windowsGen: windowsGen)
+            return
+        }
         frame = img
         frameDisplayedAt = displayed
         if rects?.isEmpty == true {
@@ -404,7 +448,7 @@ final class Remote {
         if sends {
             let g = windowsGen
             pollWindows()
-            if windowsGen != g { return }
+            guard windowsReadable, windowsGen == g else { return }
         }
         let whole = CGRect(x: 0, y: 0, width: img.width, height: img.height)
         var rects = [whole], flags = Patches.key, q = p.q, all = false
@@ -637,6 +681,7 @@ final class Remote {
     func finish(by: String) {
         guard !finishing else { return }
         finishing = true
+        discardCaptureSamples()
         leaseWatchdog?.invalidate()
         cancelPress()
         cap.stop()
@@ -719,6 +764,21 @@ enum SelfTest {
         if let all = Patches.paint(marker, shields: [], all: true), let j = Patches.jpeg(all, rect: CGRect(x: 0, y: 0, width: 400, height: 300), quality: 0.6, scale: 1), let (_, _, px) = pixels(j) {
             check(stride(from: 0, to: px.count, by: 4).allSatisfy { px[$0] < 30 && px[$0 + 2] < 30 }, "all black is all black")
         } else { check(false, "all black") }
+        let pixels: [UInt8] = [0, 0, 255, 255, 7, 7, 7, 7, 0, 255, 0, 255, 7, 7, 7, 7]
+        let packed: [UInt8] = [0, 0, 255, 255, 0, 255, 0, 255]
+        if let sample = pixels.withUnsafeBytes({ CapturePixels(base: $0.baseAddress!, width: 1, height: 2, stride: 8) }) {
+            check(packed.withUnsafeBytes { sample.matches(base: $0.baseAddress!, width: 1, height: 2, stride: 4) }, "stationary BGRA compares visible pixels across different row padding")
+            var changed = packed
+            changed[6] = 1
+            check(!changed.withUnsafeBytes { sample.matches(base: $0.baseAddress!, width: 1, height: 2, stride: 4) }, "one changed pixel bypasses the stationary cache")
+            check(!packed.withUnsafeBytes { sample.matches(base: $0.baseAddress!, width: 2, height: 1, stride: 8) }, "geometry changes bypass the stationary cache")
+        } else { check(false, "stationary cache can snapshot BGRA pixels") }
+        let waiting = CapturedFrame(image: marker, rects: nil, displayed: 300, captureRevision: 3, windowsGen: 4)
+        check(waiting.matches(capture: 3, windows: 4, after: 300, shieldsUnchanged: true), "the matching layout can use its fresh quarantined sample")
+        check(!waiting.matches(capture: 4, windows: 4, after: 300, shieldsUnchanged: true), "a capture restart erases a waiting sample")
+        check(!waiting.matches(capture: 3, windows: 5, after: 300, shieldsUnchanged: true), "a new window generation cannot use a waiting sample")
+        check(!waiting.matches(capture: 3, windows: 4, after: 301, shieldsUnchanged: true), "a sample before layout observation cannot promote")
+        check(!waiting.matches(capture: 3, windows: 4, after: 300, shieldsUnchanged: false), "a changed shield or exclusion discards a waiting sample")
         // A field shield may change with no window change or capture damage. A new key frame must use new pixels.
         if #available(macOS 14.0, *) {
             let remote = Remote()
@@ -741,6 +801,10 @@ enum SelfTest {
             remote.frame = marker; remote.needKey = false
             remote.handle(#"{"cmd":"shields","gen":4,"rects":[[100,50,120,80]]}"#)
             check(remote.frame == nil && remote.needKey, "adding a shield requests a key frame even without screen damage")
+            remote.frame = marker; remote.needKey = false
+            let filteredStamp = remote.shieldStamp
+            remote.handle(#"{"cmd":"shields","gen":4,"rects":[[100,50,120,80]],"exclude":[91]}"#)
+            check(remote.frame == nil && remote.needKey && remote.shieldStamp != filteredStamp, "a same-generation exclusion change also erases cached and in-flight pixels")
             for _ in 0..<6 { remote.handle(#"{"cmd":"next","fps":60}"#) }
             check(remote.credits == 4 && remote.frameGap == 1.0 / 60, "the helper honors 60 fps and caps the credit window at four")
             remote.handle(#"{"cmd":"next"}"#)

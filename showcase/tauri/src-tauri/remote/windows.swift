@@ -21,17 +21,19 @@ enum Windows {
     }
 
     /// skip: our own windows (the pill), never classified and never a shield.
-    static func list(skip: Set<Int>) -> [[String: Any]] {
-        guard let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+    static func list(skip: Set<Int>) -> [[String: Any]]? {
+        guard let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
         let fr = front()
         var out: [[String: Any]] = [], seenFront = false
         for w in raw {
-            guard let id = w[kCGWindowNumber as String] as? Int, !skip.contains(id),
-                  let pid = (w[kCGWindowOwnerPID as String] as? Int).map({ pid_t($0) }),
-                  let bd = w[kCGWindowBounds as String] as? NSDictionary, let b = CGRect(dictionaryRepresentation: bd),
-                  (w[kCGWindowAlpha as String] as? Double ?? 1) > 0, b.width >= 1, b.height >= 1 else { continue }
             let owner = w[kCGWindowOwnerName as String] as? String ?? ""
-            if owner == "Window Server" { continue }
+            if owner == "Window Server" || (w[kCGWindowAlpha as String] as? Double ?? 1) <= 0 { continue }
+            guard let id = w[kCGWindowNumber as String] as? Int else { return nil }
+            if skip.contains(id) { continue }
+            guard let rawPID = w[kCGWindowOwnerPID as String] as? Int, let pid = pid_t(exactly: rawPID), pid > 0,
+                  let bd = w[kCGWindowBounds as String] as? NSDictionary, let b = CGRect(dictionaryRepresentation: bd),
+                  [b.minX, b.minY, b.width, b.height].allSatisfy(\.isFinite) else { return nil }
+            if b.width < 1 || b.height < 1 { continue }
             // The Dock's and WindowManager's own windows (Mission Control, App Exposé, Stage Manager, Launchpad) draw
             // thumbnails of other windows away from their frames: sent as overlays, never classified or a key target.
             if owner == "Dock" || owner == "WindowManager" {
