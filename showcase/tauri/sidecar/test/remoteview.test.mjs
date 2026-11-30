@@ -182,6 +182,15 @@ async function codecRig({ acknowledge = true } = {}) {
   r.view.stop();
 }
 
+// A late ordinary JPEG decision cannot block a lower numbered frame in the active AVC mode.
+for (const commit of [false, true]) {
+  const r = await codecRig();
+  r.certify(20, { kind: 2, commit });
+  r.offer(2);
+  assert.equal(r.sent.length, 2, 'inactive JPEG decisions cannot advance the active AVC frame floor');
+  r.view.stop();
+}
+
 // Continuous, authorized source changes must recover even if no frame reached the wire.
 for (const trouble of ['transport', 'encoder']) {
   const r = await codecRig();

@@ -100,3 +100,18 @@ test('a wrong-geometry or unknown-kind certificate cannot advance the active fra
   assert.deepEqual(peer.scr.map(b => [b.readUInt32BE(4), b.readUInt16BE(8)]), [[3, 0], [3, 10]]);
   assert.equal(helper.count('next'), 2);
 });
+
+test('inactive AVC and refinement decisions cannot advance the active JPEG frame floor', async (t) => {
+  const { helper, peer } = await session(t);
+  const policy = helper.last('shields').screenPolicy;
+  for (const kind of [3, 4]) {
+    helper.emit({ ev: 'screenAbort', frame: 20, gen: 0, kind, policy });
+    helper.emit({ ev: 'screenCommit', frame: 21, gen: 0, kind, policy });
+  }
+  last(helper, 1);
+  decision(helper, 'screenCommit', 1);
+  assert.deepEqual(peer.scr.map(b => b.readUInt32BE(4)), [1]);
+  peer.phone({ t: 'ack', f: 1, ms: 0 });
+  await flush();
+  assert.equal(helper.count('next'), 3, 'the current JPEG still returns its own credit');
+});

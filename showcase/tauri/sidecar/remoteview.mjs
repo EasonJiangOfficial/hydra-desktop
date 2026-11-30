@@ -563,15 +563,16 @@ export function createRemoteView({
     staged.last = last;
   }
   function settleNativeScreen(me, e) {
-    if (!me.screenCommit || e.gen !== me.gen || (e.kind !== 2 && e.kind !== 3 && e.kind !== 4) ||
+    if (!me.screenCommit || !me.live || !displayReady(me) || e.gen !== me.gen ||
         !Number.isInteger(e.frame) || e.frame <= me.screenDecision || e.frame > 0xffffffff) return;
+    const activeKind = me.video ? (e.kind === 3 || e.kind === 4) : (e.kind === 2 && !me.waitingJpeg && me.asked > 0);
+    if (!activeKind) return;
     const staged = me.stagedScreen;
     if (staged && (staged.frame !== e.frame || staged.kind !== e.kind)) return;
     me.screenDecision = e.frame;
     me.stagedScreen = null;
     // A native abort retained its JPEG credit or reset its own video prediction.
-    if (e.ev === 'screenAbort' || !me.live || !displayReady(me)) return;
-    if (e.kind === 2 ? (me.video || me.waitingJpeg || me.asked === 0) : !me.video) return;
+    if (e.ev === 'screenAbort') return;
     if (e.policy === me.screenPolicy && staged?.frame === e.frame && staged.kind === e.kind && staged.last && !staged.rejected) {
       for (const b of staged.packets) staged.forward(me, b);
     } else if (e.kind === 2) {
