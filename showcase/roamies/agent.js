@@ -1039,6 +1039,10 @@
         if (Number.isFinite(x) && Number.isFinite(y)) { m.x = x; m.y = y; }
         m.dragging = true; m.flung = false; m.grabX = 0; m.grabY = 0; m.vx = m.vy = 0;
       },
+      cancelCarry: () => {
+        m.dragging = m.flung = station.held = false;
+        api.dock();
+      },
       place: (x, y) => {
         setStation(x, y); m.x = x; m.y = y; m.vx = m.vy = 0; m.mode = 'rest'; m.rest = 1;
         station.moving = false; station.flee = 0; station.quietUntil = now + 1;

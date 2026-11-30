@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const core = readFileSync(new URL('../../../roamies/core.js', import.meta.url), 'utf8');
+const host = readFileSync(new URL('../../../roamies/host.js', import.meta.url), 'utf8');
 const noop = () => {};
 
 function fixture() {
@@ -152,6 +153,23 @@ for (const type of ['pointercancel', 'lostpointercapture']) {
   agent.drop(980, 680);
   assert.equal(docks.get('hydra.orb.1020x700'), '[930,628]', 'resize updates the drop geometry before paint');
   assert.equal(docks.get('hydra.orb.1100x720'), '[950,644]');
+
+  sandbox.getAgent = () => agent;
+  sandbox.cursor = [500, 300];
+  sandbox.held = { q: [] };
+  vm.runInContext(host.match(/  window\.__roamieOrbDrop = \([^)]+\) => \{[\s\S]*?\n  \};/)[0], sandbox);
+  agent.carry(true, 520, 310);
+  R.orbDrag = true;
+  window.__roamieOrbDrop(undefined, undefined, true);
+  assert.equal(R.orbDrag, true, 'a return received during a screen move stays ordered');
+  const [returned] = sandbox.held.q;
+  sandbox.held = null;
+  window.__roamieOrbDrop(returned.x, returned.y, returned.reattach);
+  assert.equal(R.orbDrag, false);
+  assert.equal(R.tiles[0].creature.mover.dragging, false);
+  assert.equal(docks.get('hydra.orb.1020x700'), '[930,628]', 'returning to the main window preserves the desktop dock');
+  assert.equal(agent.pos.x, 930);
+  assert.equal(agent.pos.y, 628);
 }
 
 console.log('floating orb drag tests: passed');

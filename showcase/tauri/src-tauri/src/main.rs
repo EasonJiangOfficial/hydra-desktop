@@ -1643,27 +1643,29 @@ fn pump_cursor(app: AppHandle) {
         if ORB_DRAG.load(Ordering::Relaxed) && !left_button_down() {
             ORB_DRAG.store(false, Ordering::Relaxed);
             let release = cursor_global(&app);
-            for (label, w) in app.webview_windows() {
-                if !is_overlay(&label) {
-                    continue;
-                }
-                // The release can precede the next animation frame. Send the same native point used for reattaching.
-                let args = release.and_then(|(x, y)| {
-                    let pos = w.inner_position().ok()?;
-                    let scale = w.scale_factor().ok()?;
-                    #[cfg(target_os = "macos")]
-                    let (x, y) = {
-                        let o = pos.to_logical::<f64>(scale);
-                        (x - o.x, y - o.y)
-                    };
-                    #[cfg(not(target_os = "macos"))]
-                    let (x, y) = ((x - pos.x as f64) / scale, (y - pos.y as f64) / scale);
-                    (x.is_finite() && y.is_finite()).then(|| format!("{x},{y}"))
-                }).unwrap_or_default();
-                let _ = w.eval(format!("window.__roamieOrbDrop&&__roamieOrbDrop({args})"));
-            }
             if release.is_some_and(|point| over_main_window(&app, point)) {
+                to_overlays(&app, &json!({ "kind": "orb_drop", "reattach": true }));
                 to_sidecar(&app, &json!({ "type": "orb_set", "detached": false, "from": "drop" }));
+            } else {
+                for (label, w) in app.webview_windows() {
+                    if !is_overlay(&label) {
+                        continue;
+                    }
+                    // The release can precede the next animation frame. Use the native point directly.
+                    let args = release.and_then(|(x, y)| {
+                        let pos = w.inner_position().ok()?;
+                        let scale = w.scale_factor().ok()?;
+                        #[cfg(target_os = "macos")]
+                        let (x, y) = {
+                            let o = pos.to_logical::<f64>(scale);
+                            (x - o.x, y - o.y)
+                        };
+                        #[cfg(not(target_os = "macos"))]
+                        let (x, y) = ((x - pos.x as f64) / scale, (y - pos.y as f64) / scale);
+                        (x.is_finite() && y.is_finite()).then(|| format!("{x},{y}"))
+                    }).unwrap_or_default();
+                    let _ = w.eval(format!("window.__roamieOrbDrop&&__roamieOrbDrop({args})"));
+                }
             }
         }
         // The voice helper draws the following sidekick itself: the page only needs the cursor for its own bookkeeping.

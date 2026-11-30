@@ -518,12 +518,13 @@
   };
   // Dragged out of the Hydra window (docs/BRIDGE.md detach { x, y, dragging }): the orb comes out under the cursor and
   // rides it; the shell calls this when the button is let go (main.rs ORB_DRAG), and it settles there.
-  window.__roamieOrbDrop = (x, y) => {
+  window.__roamieOrbDrop = (x, y, reattach) => {
     // A screen move can queue the drag start. Keep its release in that same order.
-    if (held) { held.q.push({ kind: 'orb_drop', x, y }); return; }
+    if (held) { held.q.push({ kind: 'orb_drop', x, y, reattach }); return; }
     if (!Roamie.orbDrag) return;
     Roamie.orbDrag = false;
     const a = getAgent();
+    if (reattach) { a?.cancelCarry(); return; }
     // Older shells send no coordinates. The last cursor message is still fresher than the last drawn frame.
     const point = Number.isFinite(x) && Number.isFinite(y) ? [x, y] : cursor;
     if (point) a?.drop?.(...point);
@@ -645,7 +646,7 @@
     if (m.kind === 'woke') { Roamie.wokeAt = performance.now(); return; }
     // A spoken turn at work (E4): the orb's pending pulse keeps time with the helper's pending loop (it fades in at 0.6 s).
     if (m.kind === 'pending') { Roamie.pendingAt = m.on ? performance.now() + 600 : null; return; }
-    if (m.kind === 'orb_drop') { window.__roamieOrbDrop(m.x, m.y); return; }
+    if (m.kind === 'orb_drop') { window.__roamieOrbDrop(m.x, m.y, m.reattach); return; }
     if (m.kind === 'orb_drag') {
       const a = getAgent(), o = Roamie.origin ?? { x: 0, y: 0 };
       if (!a) return;
