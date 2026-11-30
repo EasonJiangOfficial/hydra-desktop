@@ -16,6 +16,49 @@ struct CaptureCheck {
     }
 }
 
+/// The capture queue binds pixels to this decision before it copies them. An AX notification can close the
+/// fence without waiting for any pending render, AX read, or main-queue delivery.
+final class CaptureSampleFence {
+    struct Stamp: Equatable {
+        let capture: Int
+        let windows: Int
+        let focus: Int
+        let shields: Int
+        let focusRevision: UInt64
+    }
+
+    private let lock = NSLock()
+    private var revision: UInt64 = 0
+    private var decision: (stamp: Stamp, after: UInt64)?
+
+    var focusRevision: UInt64 { lock.withLock { revision } }
+
+    func invalidateFocus() {
+        lock.withLock {
+            revision &+= 1
+            decision = nil
+        }
+    }
+
+    func clear() { lock.withLock { decision = nil } }
+
+    func allow(_ stamp: Stamp, after: UInt64) {
+        lock.withLock {
+            guard stamp.focusRevision == revision else { return }
+            decision = (stamp, after)
+        }
+    }
+
+    func stamp(displayed: UInt64) -> Stamp? {
+        lock.withLock {
+            guard let decision, displayed >= decision.after else { return nil }
+            return decision.stamp
+        }
+    }
+
+    func isCurrent(_ stamp: Stamp) -> Bool { lock.withLock { decision?.stamp == stamp } }
+}
+
 /// Owns an immutable BGRA snapshot. ScreenCaptureKit can report damage between identical complete samples.
 struct CapturePixels {
     let image: CGImage
@@ -55,8 +98,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     var size = CGSize.zero          // frame pixels
     var exclude: Set<Int> = []
     var maxLong = 1920
-    /// On the main queue: (frame, changed rects in frame pixels, display time). Rects nil: the whole frame changed.
-    var onFrame: ((CapturePixels, [CGRect]?, UInt64) -> Void)?
+    let sampleFence = CaptureSampleFence()
+    /// On the main queue: frame, dirty rects (nil means the whole frame), display time, and source stamp.
+    var onFrame: ((CapturePixels, [CGRect]?, UInt64, CaptureSampleFence.Stamp) -> Void)?
     var onStop: ((String) -> Void)?
     private var revision = 0
     private var updatingFilter = false
@@ -164,7 +208,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         guard stream === sampleStream, type == .screen, sb.isValid,
               let att = (CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
               let raw = att[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
-              let displayed = att[.displayTime] as? UInt64,
+              let displayed = att[.displayTime] as? UInt64, let stamp = sampleFence.stamp(displayed: displayed),
               let pb = CMSampleBufferGetImageBuffer(sb) else { return }
         guard CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_32BGRA,
               CVPixelBufferLockBaseAddress(pb, .readOnly) == kCVReturnSuccess else { return }
@@ -183,8 +227,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
             dirty = reported?.isEmpty == true ? nil : reported
         }
         DispatchQueue.main.async {
-            guard self.stream === stream, let framesAfter = self.framesAfter, displayed >= framesAfter else { return }
-            self.onFrame?(pixels, dirty, displayed)
+            guard self.stream === stream, let framesAfter = self.framesAfter, displayed >= framesAfter,
+                  self.sampleFence.isCurrent(stamp) else { return }
+            self.onFrame?(pixels, dirty, displayed, stamp)
         }
     }
 }
