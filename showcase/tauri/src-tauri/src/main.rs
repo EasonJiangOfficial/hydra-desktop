@@ -96,12 +96,53 @@ static TYPING: AtomicBool = AtomicBool::new(false);
 static INK_WAIT: AtomicBool = AtomicBool::new(false);
 /// The orb is being dragged out of the Hydra window (bridge detach with dragging, docs/BRIDGE.md): the cursor loop
 /// watches the left button and drops it where it is let go.
-static ORB_DRAG: Mutex<OrbDrag> = Mutex::new(OrbDrag { id: 0, active: false, display: None });
+static ORB_DRAG: Mutex<OrbDrag> = Mutex::new(OrbDrag { id: 0, active: false, display: None, drop_target: OrbDropTarget::MainWindow });
 
 struct OrbDrag {
     id: usize,
     active: bool,
     display: Option<(String, tauri::Monitor)>,
+    drop_target: OrbDropTarget,
+}
+
+enum OrbDropTarget {
+    MainWindow,
+    Dock([f64; 4]),
+    None,
+}
+
+impl OrbDropTarget {
+    fn from_bridge(app: &AppHandle, dock: Option<&Value>) -> Self {
+        // At present the web rect and native global cursor both use macOS points.
+        let Some(dock) = dock.filter(|_| cfg!(target_os = "macos")) else {
+            return Self::MainWindow;
+        };
+        let Some(rect) = dock.as_array().and_then(|values| {
+            values.iter().map(Value::as_f64).collect::<Option<Vec<_>>>()
+        }) else {
+            return Self::None;
+        };
+        let [x, y, dx, dy, w, h, dpr] = rect.as_slice() else {
+            return Self::None;
+        };
+        let Some(scale) = app.get_webview_window(hydra::MAIN_LABEL).and_then(|w| w.scale_factor().ok()) else {
+            return Self::None;
+        };
+        // WKWebView screen coordinates are points. DOM lengths and client offsets include page zoom.
+        let zoom = dpr / scale;
+        if !zoom.is_finite() || zoom <= 0. || w * zoom > 256. || h * zoom > 256. {
+            return Self::None;
+        }
+        Self::Dock([x + dx * zoom, y + dy * zoom, w * zoom, h * zoom])
+    }
+
+    fn matches(&self, point: (f64, f64)) -> bool {
+        match self {
+            Self::MainWindow => true,
+            Self::Dock([x, y, w, h]) => inside(point, (*x, *y), (*w, *h)),
+            Self::None => false,
+        }
+    }
 }
 
 fn orb_drag_id() -> Option<usize> {
@@ -1271,7 +1312,7 @@ fn apply_orb_drag_sample(app: &AppHandle, id: usize, down: bool, point: Option<(
     let mut drag = ORB_DRAG.lock().unwrap();
     if !drag.active || drag.id != id { return; }
     if !down { drag.active = false; }
-    if !down && point.is_some_and(|p| over_main_window(app, p)) {
+    if !down && point.is_some_and(|p| drag.drop_target.matches(p) && over_main_window(app, p)) {
         to_overlays(app, &json!({ "kind": "orb_drop", "reattach": true }));
         to_sidecar(app, &json!({ "type": "orb_set", "detached": false, "from": "drop" }));
         return;
@@ -1801,7 +1842,7 @@ fn pump_cursor(app: AppHandle) {
     });
 }
 
-/// Whether a point (cursor_global's units) is on the Hydra window while it shows (an orb dropped there re-attaches).
+/// Whether a point (cursor_global's units) is on the Hydra window while it shows.
 fn over_main_window(app: &AppHandle, (x, y): (f64, f64)) -> bool {
     let Some(w) = app.get_webview_window(hydra::MAIN_LABEL) else { return false };
     if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) { return false; }
@@ -2166,6 +2207,7 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
             drag.id = drag.id.wrapping_add(1);
             drag.active = true;
             drag.display = None;
+            drag.drop_target = OrbDropTarget::from_bridge(app, msg.get("dock"));
         }
         // Linux: the sidecar's screenshot and copy go through the shell (GTK, X11 and the desktop portal).
         #[cfg(target_os = "linux")]
@@ -2425,10 +2467,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_orb_dropped_on_the_hydra_window_goes_back_in() {
+    fn the_hydra_window_contains_its_edges_and_interior() {
         let win = ((100.0, 50.0), (1440.0, 900.0));
         assert!(inside((100.0, 50.0), win.0, win.1) && inside((900.0, 400.0), win.0, win.1) && inside((1540.0, 950.0), win.0, win.1));
         assert!(!inside((99.0, 400.0), win.0, win.1) && !inside((900.0, 951.0), win.0, win.1), "outside the window it stays detached");
+    }
+
+    #[test]
+    fn a_web_orb_drop_only_matches_its_dock_when_geometry_is_present() {
+        let dock = OrbDropTarget::Dock([100., 200., 40., 40.]);
+        assert!(dock.matches((119., 220.)));
+        assert!(!dock.matches((750., 360.)), "elsewhere in the main window is a floating drop");
+        assert!(OrbDropTarget::MainWindow.matches((750., 360.)), "legacy Web uses the window bounds");
+        assert!(!OrbDropTarget::None.matches((119., 220.)), "invalid geometry uses explicit Attach");
     }
 
     #[test]

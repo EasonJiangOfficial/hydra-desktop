@@ -393,7 +393,10 @@ function setOrbMode(detached, from = 'panel', drag = null) {
   ui({ kind: 'orb_mode', detached: !!detached });
   send({ type: 'orb_mode', detached: !!detached });
   const x = Number(drag?.x), y = Number(drag?.y);
-  if (detached && drag && Number.isFinite(x) && Number.isFinite(y)) { ui({ kind: 'orb_drag', x, y }); send({ type: 'orb_drag' }); }
+  if (detached && drag && Number.isFinite(x) && Number.isFinite(y)) {
+    ui({ kind: 'orb_drag', x, y });
+    send({ type: 'orb_drag', dock: drag.dock });
+  }
   menu();
 }
 // Paired, Hydra's own settings decide (W6: one source, every surface); an older server that doesn't send a field, or

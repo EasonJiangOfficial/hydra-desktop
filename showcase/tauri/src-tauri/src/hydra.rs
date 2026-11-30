@@ -323,7 +323,21 @@ pub(crate) fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<Br
         "detach" => {
             let at = |k: &str| param(k).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && v.abs() <= 100_000.0);
             let mut m = json!({ "type": "orb_set", "detached": true, "from": "web" });
-            if let (Some("1"), Some(x), Some(y)) = (param("drag").as_deref(), at("x"), at("y")) { m["drag"] = json!({ "x": x, "y": y }); }
+            if let (Some("1"), Some(x), Some(y)) = (param("drag").as_deref(), at("x"), at("y")) {
+                m["drag"] = json!({ "x": x, "y": y });
+                if let Some(dock) = param("dock") {
+                    let rect = dock.split(',').map(|v| v.parse::<f64>().ok())
+                        .collect::<Option<Vec<_>>>()
+                        .and_then(|v| <[f64; 7]>::try_from(v).ok())
+                        .filter(|[x, y, dx, dy, w, h, dpr]| {
+                            x.abs() <= 100_000. && y.abs() <= 100_000.
+                                && *w > 0. && *w <= 256. && *h > 0. && *h <= 256.
+                                && -w <= *dx && *dx <= 0. && -h <= *dy && *dy <= 0.
+                                && *dpr > 0. && *dpr <= 16.
+                        });
+                    m["drag"]["dock"] = json!(rect);
+                }
+            }
             Some(BridgeAct::Sidecar(m))
         }
         "attach" => Some(BridgeAct::Sidecar(json!({ "type": "orb_set", "detached": false, "from": "web" }))),
@@ -469,7 +483,16 @@ const BRIDGE_JS: &str = r#"(() => {
         call('chat-speech-approval', '&turn=' + id + '&scope=' + encodeURIComponent(scope ?? ''));
       },
     } : {}),
-    detach: (o) => call('detach', o && o.dragging && Number.isFinite(+o.x) && Number.isFinite(+o.y) ? '&drag=1&x=' + Math.round(+o.x) + '&y=' + Math.round(+o.y) : ''),
+    detach: (o) => {
+      if (!o || o.dragging !== true || !Number.isFinite(+o.x) || !Number.isFinite(+o.y)) return call('detach');
+      let args = '&drag=1&x=' + Math.round(+o.x) + '&y=' + Math.round(+o.y);
+      if (Object.hasOwn(o, 'dock')) {
+        const d = o.dock;
+        const rect = d && [d.screenX, d.screenY, d.offsetX, d.offsetY, d.width, d.height, d.dpr];
+        args += '&dock=' + (rect && rect.every(Number.isFinite) ? rect.join(',') : '');
+      }
+      return call('detach', args);
+    },
     listen: () => call('listen'),
     attach: () => call('attach'),
     stop: () => call('stop'),
@@ -1173,6 +1196,23 @@ mod tests {
         }
         assert_eq!(bridge_token().len(), 32);
         assert_eq!(bridge_token(), bridge_token(), "one secret per launch");
+    }
+
+    #[test]
+    fn orb_drag_keeps_an_explicit_dock_anchor_or_explicit_invalid_geometry() {
+        let token = "orb-dock-test";
+        let hit = |dock: &str| {
+            let url = Url::parse(&format!("hydra-desktop://detach?t={token}&drag=1&x=10&y=20&dock={dock}")).unwrap();
+            bridge_action(&url, token, true)
+        };
+        let packet = |dock| Some(BridgeAct::Sidecar(json!({
+            "type": "orb_set", "detached": true, "from": "web",
+            "drag": { "x": 10.0, "y": 20.0, "dock": dock },
+        })));
+        assert_eq!(hit("-545,309,-11.5,-23,40,40,2.5"), packet(json!([-545.0,309.0,-11.5,-23.0,40.0,40.0,2.5])));
+        for invalid in ["", "1,2,0,0,1000,1000,2", "NaN,2,0,0,40,40,2", "1,2,-41,0,40,40,2", "1,2,0,0,40,40,0"] {
+            assert_eq!(hit(invalid), packet(Value::Null), "{invalid}");
+        }
     }
 
     #[test]
