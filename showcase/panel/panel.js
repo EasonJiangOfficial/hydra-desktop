@@ -223,7 +223,7 @@
     updateButton();
     react();
     // The sidebar marks a page that needs you: no account to answer with.
-    mark('model', s.state === 'off' ? 'not signed in' : null);
+    mark('model', s.state === 'off' && !state.model ? 'not signed in' : null);
   }
   // One button for updates, updated in place (not rebuilt) so it keeps focus: Check for updates, then Update to x
   // (it downloads, installs and restarts), then Done. "Up to date" shows for a few seconds after a check.
@@ -580,12 +580,17 @@
   function modelPage() {
     const on = state.providers.filter((p) => p.on);
     const model = state.model ? `${state.model.provider}:${state.model.id}` : '';
-    const select = on.length ? el('span', { className: 'px field select' },
+    const vps = state.vpsModel;
+    const vpsValue = vps ? `${vps.provider}:${vps.id}` : '';
+    const selectedVps = !!vps && model === vpsValue;
+    const select = on.length || vps ? el('span', { className: 'px field select' },
       el('select', { 'aria-label': 'Model', 'data-k': 'model', on: { change: (e) => act(`model:${e.target.value}`) } },
-        model && findModel(model) ? null
+        selectedVps || (model && findModel(model)) ? null
           : model ? el('option', { value: model, textContent: state.model.name, disabled: true, selected: true })
           : el('option', { value: '', textContent: 'Pick a model', disabled: true, selected: true }),
-        modelOptgroups(model))) : null;
+        modelOptgroups(model),
+        vps ? el('optgroup', { label: vps.label },
+          el('option', { value: vpsValue, textContent: vps.available ? vps.name : `${vps.name} (offline)`, disabled: !vps.available, selected: selectedVps })) : null)) : null;
     // The accounts, then each local server (Ollama, LM Studio, the ones added) and the Add a server row.
     const servers = state.localServers ?? [];
     if (ui.addSent != null && servers.length > ui.addSent) { ui.addSent = null; ui.add = { label: '', url: '', key: '', images: false }; if (ui.key === ADD) ui.key = null; }
@@ -606,12 +611,12 @@
     // middle three need a signed-in account; with none, the page opens on Accounts.
     const hybrid = hybridGroup(), crew = subagentGroup(), backups = fallbackGroup();
     const tabs = [['default', 'Default'], hybrid ? ['hybrid', 'Hybrid'] : null, crew ? ['crew', 'Subagents'] : null, backups ? ['backups', 'Backups'] : null, ['accounts', 'Accounts']].filter(Boolean);
-    const t = pageTab('model', tabs, on.length ? 'default' : 'accounts');
+    const t = pageTab('model', tabs, on.length || vps ? 'default' : 'accounts');
     const head = el('div', { className: 'mhead' }, tabRow('Model', 'model-panel', tabs, t, (id) => { ui.tabs.model = id; }));
     if (t === 'accounts') return [head, tabPanel('model-panel', t, el('div', { className: 'group paged' }, box)), foot(null, nav)];
     return [head, tabPanel('model-panel', t, ...(t === 'hybrid' ? [hybrid] : t === 'crew' ? [crew] : t === 'backups' ? [backups] : [group(null, 'Which AI answers you.', null,
       select ?? el('p', { className: 'empty', textContent: 'Sign in on the Accounts tab first.' }),
-      effortRow('default', model, true),
+      selectedVps ? null : effortRow('default', model, true),
       toggle('Lite mode', 'For small or local models. Fewer features.', state.lite, () => act('lite'), 'lite'))]))];
   }
   // Hybrid models: a fast default for chatting, and the jobs that switch to a model picked here, then back. Shown once

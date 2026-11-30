@@ -196,6 +196,8 @@ export const relayApprovalSchema = z.object({
  * with this declared and hard "none" (a missing verdict asks, like a missing deletion). signedIn (models): the services this Mac is signed in to and
  * runs turns on, like ["chatgpt"]; ChatGPT models are pickable only while a live Mac reports "chatgpt".
  * modelRoute 1: honors the claim's immutable model and effort and reports its actual route.
+ * vpsQwen 1: a Linux brain can run the private Qwen route and report its pinned model.
+ * vpsQwenOnly 1: this brain can poll for Qwen while its other models are unavailable.
  * moviePlayback 1: the client understands typed movie playback actions.
  * Unknown keys and unknown sign-in names are dropped; anything unreadable is {}.
  */
@@ -221,6 +223,8 @@ export const capabilitiesSchema = z.preprocess(
       moviePlayback: z.literal(1).optional().catch(undefined),
       routineModels: z.literal(1).optional().catch(undefined),
       ui: z.literal(1).optional().catch(undefined),
+      vpsQwen: z.literal(1).optional().catch(undefined),
+      vpsQwenOnly: z.literal(1).optional().catch(undefined),
       // Filtered entry by entry: an unknown name, a non-string or a long list beside "chatgpt" never drops it.
       signedIn: z
         .array(z.unknown())

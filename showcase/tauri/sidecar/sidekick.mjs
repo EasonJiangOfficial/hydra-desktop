@@ -15,6 +15,8 @@ import { MOVIE_PROMPT, createMoviePlayerBridge, isHydraPlayerUrl, relayMoviePlay
 import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, requestContext, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
 import { fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, routineModelPick, routineSettingsUnavailable, routineUnavailable, runRoutineModel } from './routine-model.mjs';
 import { avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
+import { appendVpsChat, streamVpsChat } from './vps-chat.mjs';
+import { VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from './vps-model.mjs';
 import { BLOCK, SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, approveAllSays, credentialArgs, deletesCall, isYes, moneyCall, redactArgs } from './safety.mjs';
 import { credentialTurn } from './hardlimits-core.mjs';
 import { agentsRoot, createAgents, holdAfterLaunch, newsDesk, wantsAgent } from './agents.mjs';
@@ -237,7 +239,7 @@ const OAUTH = {
     return loginChatGPTWithLocalCallback(loginChatGPT, cb, { ...(previous ? { previous } : {}), signal });
   },
 };
-const PROVIDER_LABELS = { ...Object.fromEntries(AUTH_PROVIDERS.map((p) => [p.value, p.label])), local: 'Local models' };
+const PROVIDER_LABELS = { ...Object.fromEntries(AUTH_PROVIDERS.map((p) => [p.value, p.label])), local: 'Local models', [VPS_QWEN_PROVIDER]: 'VPS' };
 // What a sign-in is called (the product), where the provider's label is the company.
 const SIGNIN_NAMES = { anthropic: 'Claude', openai: 'ChatGPT' };
 const MENU_PROVIDERS = ['anthropic', 'openai', ...AUTH_PROVIDERS.map((p) => p.value), 'local'].filter((v, i, a) => a.indexOf(v) === i);
@@ -890,15 +892,18 @@ function syncSharedModel() {
   if (!modelServed) return;
   const selected = accountModel();
   const changed = config.lastSharedModel !== current.model;
+  const wasVps = config.modelMode === 'shared' && config.lastSharedModel === VPS_QWEN_MODEL;
   config.lastSharedModel = current.model;
   if (!selected) { if (changed) saveConfig(); return; }
   const before = defaultPick ?? config;
-  const update = config.modelMode !== 'shared' || before.provider !== selected.provider || before.model !== selected.model || config.sharedEffort !== current.effortLive;
+  const update = selected.model === VPS_QWEN_MODEL ? !wasVps
+    : config.modelMode !== 'shared' || before.provider !== selected.provider || before.model !== selected.model || config.sharedEffort !== current.effortLive;
   if (update) {
     routeBack();
     stickyPick = null;
     config.modelMode = 'shared';
-    Object.assign(config, selected, { sharedEffort: current.effortLive });
+    // The paired VPS is not a local SDK provider. Keep the previous local route for desktop-only work.
+    if (selected.model !== VPS_QWEN_MODEL) Object.assign(config, selected, { sharedEffort: current.effortLive });
     agentStale = true;
   }
   if (changed || update) saveConfig();
@@ -1950,6 +1955,82 @@ async function pruneUsage() {
   } catch {}
 }
 let lastReply = '', lastFailed = false;
+let vpsNativeInput = null;
+
+async function runVpsNativeTurn(text, { byVoice, listenAfter, pairBinding, signal }) {
+  const gate = viewGate.turn();
+  rvTurn?.done(); rvTurn = gate;
+  controller = new AbortController();
+  const active = AbortSignal.any([signal, gate.signal, controller.signal]);
+  busy = true; quiet = false; autoTurn = null;
+  lastReply = ''; lastFailed = false; lastRequest = rateTarget(lastRequest, { req: null, rated: false, theirs: true });
+  contextChanged(); saidPending = true; clearTimeout(saidCap); stir(); holdWake(true);
+  activity.asked(text); menu();
+  ui({ kind: 'agent', e: { type: 'start' } });
+  const voice = VOICE_ON() ? startSpeech() : (speech.stop(), null);
+  turnVoice = voice;
+  if (voice) heardTrack.start(voice.id);
+  const spoken = voice && new SpeechText((line) => { heardTrack.line(line); voice.say(line); }, speech.localOpts?.());
+  const progress = turnProgress = startProgress({
+    voice, live: () => busy && turnVoice === voice, muted: () => voiceMuted || voiceBusy,
+    onLine: (line) => ui({ kind: 'agent', e: { type: 'thinking', text: `${line} ` } }),
+  });
+  pendingVoice = voice; answerSaid = false; pendingNow();
+  let appendChain = Promise.resolve(), turnId = null;
+  const waiting = [];
+  const defer = (words) => enqueue(words, { byVoice: true, pairBinding });
+  function sendAddition(words) {
+    appendChain = appendChain.then(async () => {
+      if (active.aborted) return;
+      const result = await appendVpsChat({ api: hydraHttp, turnId, text: words, pairBinding, signal: active });
+      if (active.aborted) return;
+      if (result === 'closed') { defer(words); return; }
+      if (result !== 'added') panelNote('Hydra could not confirm those added words. Try again.', true);
+    });
+  }
+  vpsNativeInput = (words) => {
+    if (active.aborted) return false;
+    if (turnId) sendAddition(words); else waiting.push(words);
+    return true;
+  };
+  try {
+    await streamVpsChat({
+      api: hydraHttp, text, byVoice, threadId: localSync.threadId, pairBinding, signal: active,
+      onThread: (id) => localSync.rememberThread(id, pairBinding),
+      onTurn: (id) => { turnId = id; waiting.splice(0).forEach(sendAddition); },
+      onText: (delta) => {
+        if (!lastReply) progress.stop();
+        lastReply += delta;
+        if (!answerSaid) { answerSaid = true; pendingNow(); }
+        spoken?.push(delta);
+        ui({ kind: 'agent', e: { type: 'text', text: delta } });
+      },
+    });
+    active.throwIfAborted();
+    spoken?.flush(); voice?.end();
+    const follow = byVoice && autoListenOn() && keepListening({ reply: lastReply, interrupt: false });
+    const listen = follow || (listenAfter && snoozeListenOn()) ? { turn: nextTurn(), speech: voice?.id ?? null } : null;
+    autoTurn = listen?.turn ?? null;
+    ui({ kind: 'agent', e: { type: 'done', speech: voice?.id ?? null, ...(listen && { listen }) } });
+  } catch (error) {
+    lastFailed = true;
+    const ended = active.aborted ? endNote({ how: quiet || signal.reason === 'sleep' ? 'sleep' : 'stop' })
+      : endNote({ how: 'error', message: error.message, voice: !!voice });
+    if (active.aborted) voice?.abort();
+    else { spoken?.flush(); if (ended.spoken) voice?.say(ended.line); voice?.end(); }
+    ui({ kind: 'agent', e: { type: 'error', message: ended.line, speech: voice?.id ?? null } });
+  } finally {
+    vpsNativeInput = null;
+    progress.stop(); if (turnProgress === progress) turnProgress = null;
+    gate.done(); if (rvTurn === gate) rvTurn = null;
+    busy = false; turnVoice = null; addOnTake = false; pendingVoice = null; pendingNow();
+    stir(); saidCap = setTimeout(() => { saidPending = false; stir(); }, 90_000);
+    contextChanged(); menu();
+    if (!active.aborted) waiting.splice(0).forEach(defer);
+    await appendChain;
+  }
+}
+
 // The agent for the next request, made or rebuilt if needed: null when ready, else what to tell the user.
 async function readyAgent(current) {
   await resumed;
@@ -2084,6 +2165,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     else settingsUnavailable = config.modelMode !== 'native';
   }
   if (retrying) { retryInfo = retrying; agent = null; }
+  if (own && !retrying && !settingsUnavailable && !prepSignal.aborted && accountModel()?.model === VPS_QWEN_MODEL) {
+    if (image) return say('Qwen3.5 4B supports text chat and voice transcripts.', 'concerned');
+    return runVpsNativeTurn(turnWords, { byVoice, listenAfter, pairBinding: drawPair, signal: prepSignal });
+  }
   const sharedTurn = own && config.modelMode === 'shared';
   const handoff = settingsUnavailable || prepSignal.aborted ? null : routeForTurn(turnWords, { pinDefault: sharedTurn, system: !own });
   if (retrying) retryInfo = null;
@@ -3095,9 +3180,10 @@ function setPhoneView(on) {
 function menu() {
   const selected = menuModel();
   if (contextModel !== selected.model) { contextModel = selected.model; contextChanged(); }
-  const current = getModel(selected.model);
+  const isVps = selected.model === VPS_QWEN_MODEL;
+  const current = isVps ? { name: VPS_QWEN_NAME } : getModel(selected.model);
   const phone = phoneConsent.state();
-  const status = busy ? `${lookName()} is working…` : loggingIn ? `Signing in to ${PROVIDER_LABELS[loggingIn]}…` : current ? `${current.name} · ${PROVIDER_LABELS[selected.provider] ?? selected.provider}` : 'Not signed in';
+  const status = busy ? `${lookName()} is working…` : loggingIn ? `Signing in to ${PROVIDER_LABELS[loggingIn]}…` : current ? `${current.name} · ${isVps && !agentSettings.vpsQwenAvailable ? 'Offline' : PROVIDER_LABELS[selected.provider] ?? selected.provider}` : 'Not signed in';
   const items = [
     { id: 'status', label: status, enabled: false },
     { sep: true },
@@ -3184,7 +3270,9 @@ function refreshPanelSettings() {
 }
 function panelState(settingsOnly = false) {
   const selected = menuModel();
-  const current = getModel(selected.model);
+  const isVps = selected.model === VPS_QWEN_MODEL;
+  const vpsAvailable = !!notePairing() && agentSettings.vpsQwenAvailable;
+  const current = isVps ? { name: VPS_QWEN_NAME } : getModel(selected.model);
   const efforts = Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? '']));
   if (selected.effort) efforts.default = selected.effort;
   const doing = activity.doing();
@@ -3192,8 +3280,8 @@ function panelState(settingsOnly = false) {
     version: VERSION, whatsNewFrom: config.whatsNewFrom ?? null, os: MAC ? 'mac' : process.platform === 'win32' ? 'win' : LINUX ? 'linux' : 'other', snap: SNAP_OK,
     // Wayland: shortcuts are commands bound in the desktop's settings (bind), and there's no Cursor size.
     wayland: WAYLAND, bind: HOTKEYS_OK ? null : BIND,
-    status: busy ? { state: 'busy', text: doing ?? 'Thinking' } : loggingIn ? { state: 'busy', text: loginStatus || `Signing in to ${PROVIDER_LABELS[loggingIn]}` } : current ? { state: 'ready', text: 'Ready' } : { state: 'off', text: 'Not signed in' },
-    busy, canNew: !busy && !!session?.messages.length,
+    status: busy ? { state: 'busy', text: doing ?? 'Thinking' } : loggingIn ? { state: 'busy', text: loginStatus || `Signing in to ${PROVIDER_LABELS[loggingIn]}` } : isVps && !vpsAvailable ? { state: 'off', text: 'Offline' } : current ? { state: 'ready', text: 'Ready' } : { state: 'off', text: 'Not signed in' },
+    busy, canNew: !busy && (!!session?.messages.length || (isVps && !!localSync.threadId)),
     // The type-to-ask shortcut, for the Ask button's tooltip (none on Wayland).
     askKeys: HOTKEYS_OK ? writeSymbols() || null : null,
     // The Shortcuts page: the talk pairs, and the other shortcuts as people on this computer say them.
@@ -3204,7 +3292,8 @@ function panelState(settingsOnly = false) {
     // The Shortcuts page's type-to-ask pick: the pairs talk isn't using, or off.
     writeKeys: HOTKEYS_OK ? { value: keys().write ? sortMods(keys().write).join('+') : 'off',
       pairs: writeChords(process.platform).filter((c) => !samePair(c, keys().talk)).map((c) => [sortMods(c).join('+'), pairWords(c)]) } : null,
-    model: current ? { provider: selected.provider, id: selected.model, name: current.name, providerLabel: PROVIDER_LABELS[selected.provider] ?? selected.provider, ...(selected.effort && { sharedEfforts: sharedEfforts(selected.model) }) } : null,
+    model: current ? { provider: selected.provider, id: selected.model, name: current.name, providerLabel: PROVIDER_LABELS[selected.provider] ?? selected.provider, ...(!isVps && selected.effort && { sharedEfforts: sharedEfforts(selected.model) }) } : null,
+    ...(vpsAvailable || isVps ? { vpsModel: { provider: VPS_QWEN_PROVIDER, id: VPS_QWEN_MODEL, name: VPS_QWEN_NAME, label: PROVIDER_LABELS[VPS_QWEN_PROVIDER], available: vpsAvailable } } : {}),
     providers: MENU_PROVIDERS.map((p) => {
       const meta = AUTH_PROVIDERS.find((x) => x.value === p);
       const on = !!signedIn.get(p);
@@ -3700,6 +3789,7 @@ async function onMenu(id, via, localTurnId) {
   else if (id === 'voice:deafen') setVoiceDeafened(config.voiceDeafened !== true);
   else if (id === 'new') {
     endIntro();
+    if (menuModel().model === VPS_QWEN_MODEL) localSync.forgetThread();
     freshSession('new'); menu();
     say('Fresh start. What are we doing?', 'happy');
   } else if (id.startsWith('forget:')) { await forgetFact(id.slice(7)); menu(); }
@@ -3768,6 +3858,7 @@ async function onMenu(id, via, localTurnId) {
   else if (id.startsWith('model:')) {
     const [, p, ...rest] = id.split(':');
     const model = rest.join(':');
+    if (model === VPS_QWEN_MODEL && !agentSettings.vpsQwenAvailable) return;
     if (hydraKey && !hydraRevoked && sharedModelProvider(model) === p) {
       pendingNativeModel = null;
       await saveSharedPreference({ model }, { forModel: agentSettings.modelServed ? agentSettings.current.model : undefined });
@@ -4070,7 +4161,7 @@ function hush(on) {
 }
 function addOn(text, pairBinding) {
   if (!turnWords || pairBinding !== notePairing() || pairBinding !== requestPair) return false;
-  const into = addOnTo(text, { busy, addInput: (t) => agent?.addInput?.(t), enqueue });
+  const into = vpsNativeInput?.(text) ? 'turn' : addOnTo(text, { busy, addInput: (t) => !vpsNativeInput && agent?.addInput?.(t), enqueue });
   if (into === 'turn') {
     turnWords = turnWords ? `${turnWords}\n${text}` : text;
     turnIntent += `\n${text}`;
@@ -4486,12 +4577,15 @@ const resultText = (r) => {
 // the brain, never into the thread.
 async function relayTurn(turn, h) {
   const { emit, approve, alive = async () => true } = h;
+  const picked = pinnedRelayModel(turn);
+  if (picked?.model === VPS_QWEN_MODEL || turn.model === VPS_QWEN_MODEL) {
+    throw vpsQwenError('vps_qwen_offline', 'Qwen3.5 4B runs on the VPS. Try again when it is available.');
+  }
   // Its own request number (R11c-1): a screenshot, a read or a yes from the request before it is never this turn's.
   const drawTurn = nextTurn();
   const drawPair = notePairing();
   await refreshAuth({ cached: true });
   // Hydra's model and effort (agent_settings): effort_routine for a routine, effort_live for the rest.
-  const picked = pinnedRelayModel(turn);
   const settingsRoute = !picked && turn.surface !== 'routine' && drawPair && agentSettings.settingsOnly;
   if (settingsRoute && !await agentSettings.refreshForTurn(h.signal)) {
     h.signal?.throwIfAborted();
@@ -4509,6 +4603,9 @@ async function relayTurn(turn, h) {
   const chatgpt = !!oauthOn.get('openai');
   const routine = turn.surface === 'routine' && routineModelPick(turn, routineSettings, { chatgpt });
   const defaultPick = brainFor(agentSettings.current, turn.surface);
+  if (!picked && !routine && defaultPick.model === VPS_QWEN_MODEL) {
+    throw vpsQwenError('vps_qwen_offline', 'Qwen3.5 4B runs on the VPS. Try again when it is available.');
+  }
   const selected = picked ? { ...picked, thinking: picked.effort }
     : { ...gptRoute({ model: defaultPick.model, chatgpt }), thinking: defaultPick.thinking };
   const turnWords = turnPrompt(turn);

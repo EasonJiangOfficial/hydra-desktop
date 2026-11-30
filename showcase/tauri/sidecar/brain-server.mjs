@@ -37,6 +37,8 @@ import { SAFE, credentialArgs, deletesCall, moneyCall } from './safety.mjs';
 import { credentialTurn } from './hardlimits-core.mjs';
 import { SETTINGS_DEFAULTS, brainFor, createSettingsWatch, gptRoute, readRoutineSettings } from './agentsettings.mjs';
 import { FinalText } from './reply.mjs';
+import { VPS_QWEN_MODEL, vpsQwenError } from './vps-model.mjs';
+import { createVpsQwen } from './vps-ollama.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Claude Code's own tools, every one disallowed (tools: ['ToolSearch'] already leaves them out; this is the second
@@ -237,12 +239,21 @@ export function brainGate({ approve, alive = async () => true, ownerWords = () =
  * the contract's defaults, when it fails). Only the final answer is sent as text (FinalText).
  */
 let floorLogged = false; // the fixed part of a request (tool schemas, system prompt), once per process
-export function createBrainTurn({ hydraTools, api = null, executable, settings = async () => SETTINGS_DEFAULTS, cwd, env = process.env, log = () => {}, query, spawn, askMac = {} }) {
+export function createBrainTurn({ hydraTools, api = null, executable, findClaude, settings = async () => SETTINGS_DEFAULTS, cwd, env = process.env, log = () => {}, query, spawn, askMac = {}, vpsQwen }) {
   return async function brainTurn(turn, h) {
     const { emit, signal, approve, alive = async () => true } = h;
     const pinned = pinnedRelayModel(turn);
+    if (pinned?.model === VPS_QWEN_MODEL) {
+      if (!vpsQwen) throw vpsQwenError('vps_qwen_offline', 'Qwen3.5 4B is offline. Try again when the VPS model is available.');
+      return vpsQwen.run(turn, h);
+    }
+    if (turn.model === VPS_QWEN_MODEL) throw vpsQwenError('vps_qwen_unsupported', 'Qwen3.5 4B supports text chat and voice transcripts.');
     if (pinned && pinned.provider !== 'anthropic') {
       throw Object.assign(new Error('This Hydra server only runs Claude. The selected model needs its connected provider.'), { code: 'mac_model_unavailable' });
+    }
+    const claude = findClaude ? findClaude() : executable;
+    if (findClaude && !claude) {
+      throw Object.assign(new Error('Claude is not signed in on the Hydra VPS.'), { code: 'mac_signed_out' });
     }
     const p = turnPrompt(turn, SURFACES);
     const hasFiles = !!turn.input?.attachmentIds?.length;
@@ -261,6 +272,9 @@ export function createBrainTurn({ hydraTools, api = null, executable, settings =
       : pinned || namedRoutine ? SETTINGS_DEFAULTS : await Promise.resolve().then(settings).catch(() => SETTINGS_DEFAULTS);
     signal?.throwIfAborted();
     if (!shared) throw routineSettingsUnavailable();
+    if (brainFor(shared, turn.surface).model === VPS_QWEN_MODEL && !namedRoutine) {
+      throw vpsQwenError('vps_qwen_unsupported', 'Open a chat to use Qwen3.5 4B.');
+    }
     const routine = !pinned && turn.surface === 'routine' && routineModelPick(turn, shared, { server: true });
     const picked = pinned ? { model: pinned.model, thinking: pinned.effort } : brainFor(shared, turn.surface);
     const selected = { ...gptRoute({ model: picked.model, server: true }), thinking: picked.thinking };
@@ -281,7 +295,7 @@ export function createBrainTurn({ hydraTools, api = null, executable, settings =
       const agent = new ClaudeCodeAgent({
         model, system: BRAIN_SYSTEM, tools: onlyFiles ? [] : tools, maxTurns: 24, thinking,
         ...(hasFiles ? { persistSession: false } : {}),
-        executable, env: onlyFiles || routine ? claudeAiEnv(env) : env, cwd, signal, connectors: !onlyFiles, disallowedTools: BUILTIN_TOOLS,
+        executable: claude, env: onlyFiles || routine ? claudeAiEnv(env) : env, cwd, signal, connectors: !onlyFiles, disallowedTools: BUILTIN_TOOLS,
         gate: brainGate({ approve: (details) => { markWork(); return approve(details); }, alive, ownerWords: () => `${p.said}\n${h.ownerAdditions?.() ?? ''}`, may, log }), onRateLimit: (info) => { quotaRejection = info?.status === 'rejected' ? info : null; }, query, spawn,
       });
       const words = (n) => n.replace(/^hydra_/, '').replace(/_/g, ' ');
@@ -315,7 +329,7 @@ export function createBrainTurn({ hydraTools, api = null, executable, settings =
 const logLine = (kind, data = {}) => console.log(JSON.stringify({ at: new Date().toISOString(), kind, ...data }));
 
 /** The CLI. Returns the exit code (run: only when stopped). */
-export async function main(argv, { env = process.env, out = (s) => console.log(s), err = (s) => console.error(s), fetchImpl, setupWaitMs = 30_000 } = {}) {
+export async function main(argv, { env = process.env, out = (s) => console.log(s), err = (s) => console.error(s), fetchImpl, vpsFetchImpl, setupWaitMs = 30_000 } = {}) {
   const [cmd, arg] = argv;
   const p = brainPaths(env);
   if (cmd === 'pair') {
@@ -337,14 +351,16 @@ export async function main(argv, { env = process.env, out = (s) => console.log(s
     return 0;
   }
   if (cmd === 'run') {
+    const vpsQwen = env.HYDRA_VPS_QWEN === '1' ? createVpsQwen({ fetchImpl: vpsFetchImpl }) : undefined;
     const bad = forbiddenEnv(env);
     if (bad.length) { err(`Refusing to start: ${bad.join(', ')} ${bad.length > 1 ? 'are' : 'is'} set. Hydra's server runs only on the owner's claude.ai login.`); return 2; }
     // Not set up yet (just deployed): say what is missing once, then look again every 30 s instead of exiting.
     let key, executable, said = '';
     for (;;) {
       key = readKey(p); executable = claudeBin(env, p);
-      const missing = !key ? 'Not paired: run hydra-brain pair <code>.' : !executable ? 'Claude Code was not found (HYDRA_CLAUDE_BIN or ~/.npm-global/bin/claude).'
-        : !claudeLoggedIn(p) ? 'Claude is not signed in: run claude, then /login, once as this user.' : '';
+      const missing = !key ? 'Not paired: run hydra-brain pair <code>.' : vpsQwen ? ''
+        : !executable ? 'Claude Code was not found (HYDRA_CLAUDE_BIN or ~/.npm-global/bin/claude).'
+          : !claudeLoggedIn(p) ? 'Claude is not signed in: run claude, then /login, once as this user.' : '';
       if (!missing) break;
       if (missing !== said) { err(`Waiting: ${missing}`); said = missing; }
       if (argv.includes('--once')) return 1;
@@ -357,12 +373,15 @@ export async function main(argv, { env = process.env, out = (s) => console.log(s
     let toolsAt = 0;
     // Hydra's agent settings (model, effort), read again for every turn.
     const agentSettings = createSettingsWatch({ api, log: logLine });
-    const turnRun = createBrainTurn({ hydraTools, api, executable, cwd: p.work, env, log: logLine, settings: () => agentSettings.refresh() });
+    const findClaude = vpsQwen ? () => claudeLoggedIn(p) ? claudeBin(env, p) : null : undefined;
+    const turnRun = createBrainTurn({ hydraTools, api, executable, findClaude, cwd: p.work, env, log: logLine, settings: () => agentSettings.refresh(), vpsQwen });
     let lastWrite = 0;
     const relay = createRelay({
       api, log: logLine, stateFile: p.stopped,
-      modelRoute: true,
+      modelRoute: true, vpsQwenAvailable: vpsQwen?.available, ...(findClaude && { qwenOnly: () => !findClaude() }),
       runTurn: async (turn, h) => {
+        // This pinned text route uses only localhost; it needs neither the tool catalog nor Claude's runner.
+        if (turn.modelRoute?.model === VPS_QWEN_MODEL || turn.model === VPS_QWEN_MODEL || (findClaude && !findClaude())) return turnRun(turn, h);
         // Hydra's tool list now and then (it can change with a deploy); a failed load leaves the last one.
         if (!hydraTools.count || Date.now() - toolsAt > 10 * 60_000) {
           await hydraTools.refresh(h.signal).then(() => { toolsAt = Date.now(); }, (e) => logLine('hydra_tools', { error: String(e?.message ?? e).slice(0, 160) }));
