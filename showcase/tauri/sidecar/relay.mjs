@@ -768,7 +768,7 @@ const MAX_LOCAL_ARTIFACTS = 10;
 const LOCAL_HISTORY_PATH = '/api/agent/relay/local/history';
 const localHistorySchema = z.object({
   threadId: z.uuid().nullable(),
-  historyRevision: z.int().nonnegative(),
+  historyRevision: localTurnSchema.shape.historyRevision.unwrap(),
   history: z.array(z.object({ role: z.enum(['user', 'assistant']), text: z.string() })),
 }).refine((s) => s.threadId !== null || (s.historyRevision === 0 && !s.history.length));
 
@@ -841,10 +841,12 @@ export function createLocalSync({ api, pairing = () => undefined, onArtifacts = 
     if (bound && stamp?.pairBinding !== t.pairBinding) return { ok: false };
     const tid = bound ? stamp.threadId : current();
     const started = bound ? stamp.revision : revision;
-    let body = { user: t.user, assistant: t.assistant, ...(t.turnId && { turnId: t.turnId }), ...(tid ? { threadId: tid } : {}), at: t.at,
-      ...(bound && { historyRevision: stamp.historyRevision }) };
-
-    if (!localTurnSchema.safeParse(body).success || (bound && !t.turnId)) { log('relay_local', { dropped: 'invalid' }); return { ok: false }; }
+    const parsed = localTurnSchema.safeParse({
+      user: t.user, assistant: t.assistant, ...(t.turnId && { turnId: t.turnId }),
+      ...(tid ? { threadId: tid } : {}), at: t.at, ...(bound && { historyRevision: stamp.historyRevision }),
+    });
+    if (!parsed.success) { log('relay_local', { dropped: 'invalid' }); return { ok: false }; }
+    let body = parsed.data;
     for (let i = 0; ; i++) {
       if (t.signal?.aborted || t.pairBinding === null || t.pairBinding !== pairing()) return { ok: false };
       let r = null;

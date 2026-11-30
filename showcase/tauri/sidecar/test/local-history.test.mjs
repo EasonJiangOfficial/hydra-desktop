@@ -5,6 +5,8 @@ import { Agent } from '@kenkaiiii/gg-agent';
 import { ClaudeCodeAgent } from '../claudecode.mjs';
 import { matchesLocalHistory, replaceLocalHistory } from '../local-history.mjs';
 import { createLocalSync } from '../relay.mjs';
+import { hydraApi } from '../hydramcp.mjs';
+import { CAPABILITIES_HEADER, capabilitiesSchema, localTurnSchema } from '../relayschema.mjs';
 
 const first = 'aaaabbbb-0000-4000-8000-000000000001';
 const second = 'aaaabbbb-0000-4000-8000-000000000002';
@@ -72,7 +74,12 @@ test('a deleted thread is distinguished from an older server and a failed authen
     .readHistory({ pairBinding: 'pair' });
   assert.equal(await get(new Response('<html>Not found</html>', { status: 404, headers: { 'Content-Type': 'text/html' } })), undefined);
   await assert.rejects(get(Response.json({ error: 'not_owner' }, { status: 403 })), { code: 'local_history_unavailable' });
-  await assert.rejects(get(Response.json(snapshot(first, -1))), { code: 'local_history_unavailable' });
+  assert.equal((await get(Response.json(snapshot(first, 2_147_483_647)))).historyRevision, 2_147_483_647);
+  for (const revision of [-1, 1.5, 2_147_483_648]) {
+    await assert.rejects(get(Response.json(snapshot(first, revision))), { code: 'local_history_unavailable' });
+  }
+  await assert.rejects(get(Response.json({ threadId: null, historyRevision: 1, history: [] })), { code: 'local_history_unavailable' });
+  await assert.rejects(get(Response.json({ ...snapshot(), history: [{ role: 'system', text: 'Unexpected' }] })), { code: 'local_history_unavailable' });
 });
 
 test('an intentionally fresh native conversation can only write to a new thread', async () => {
@@ -261,4 +268,35 @@ test('Stop releases a guarded receipt wait and never sends that queued turn late
   await earlier;
   await sync.readHistory({ pairBinding: 'pair' });
   assert.deepEqual(calls, ['Prior background turn']);
+});
+
+
+test('the native request schema retains a bound revision and requires the logical turn ID', () => {
+  const words = { user: 'Question', assistant: 'Reply' };
+  assert.deepEqual(localTurnSchema.parse(words), words);
+  assert.deepEqual(localTurnSchema.parse({ ...words, threadId: first }), { ...words, threadId: first });
+  for (const threadId of [undefined, null, first]) {
+    const bound = { ...words, ...(threadId !== undefined && { threadId }), historyRevision: 0, turnId: second };
+    assert.deepEqual(localTurnSchema.parse(bound), bound);
+  }
+  for (const bad of [
+    { threadId: null }, { historyRevision: 0 }, { historyRevision: -1, turnId: second },
+    { historyRevision: 1.5, turnId: second }, { historyRevision: 2_147_483_648, turnId: second },
+  ]) assert.equal(localTurnSchema.safeParse({ ...words, ...bad }).success, false);
+});
+
+test('the shared Finder capability decoder is passive on the native deletion build', async () => {
+  assert.equal(capabilitiesSchema.parse('{"ownerFinderOpen":1}').ownerFinderOpen, 1);
+  assert.equal(capabilitiesSchema.parse('{"ownerFinderOpen":true}').ownerFinderOpen, undefined);
+  let advertised;
+  const api = hydraApi({
+    base: 'http://fixture.invalid', getKey: async () => 'synthetic-key',
+    fetchImpl: async (_, { headers }) => {
+      advertised = JSON.parse(headers[CAPABILITIES_HEADER]);
+      return new Response(null, { status: 204 });
+    },
+  });
+  await api.req('/api/agent/relay/next', { modelRoute: true, relayFiles: true, ownerFinderOpen: true });
+  assert.equal(advertised.ownerFinderOpen, undefined);
+  assert.equal(advertised.modelRoute, 1);
 });
