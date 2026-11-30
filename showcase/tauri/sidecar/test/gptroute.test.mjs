@@ -56,6 +56,8 @@ const outside = new Proxy(function () {}, {
 });
 function sidekick(stubs) {
   stubs.chatVoice ??= null;
+  stubs.checkLocalHistory ??= async () => undefined;
+  stubs.canReplayLocal ??= async (_session, signal) => !signal?.aborted;
   stubs.namedInterruptedVoices ??= new WeakSet();
   stubs.isStandaloneApprovalAnswer ??= voiceTurn.isStandaloneApprovalAnswer;
   const scope = new Proxy(stubs, {
