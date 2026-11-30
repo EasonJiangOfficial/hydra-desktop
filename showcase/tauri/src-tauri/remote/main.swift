@@ -92,7 +92,7 @@ final class Remote {
     private var videoInput: (CGImage, RemoteVideoSource)?
     private var video: RemoteVideo?
     private var videoEpoch: UInt32 = 0
-    private var pendingVideoEpoch: UInt32?
+    private var pendingVideo: (epoch: UInt32, maxWidth: Int?, maxHeight: Int?)?
     private var videoSwitch = 0
     private var lastVideoAttempt = -1.0
     private var videoRefineItem: DispatchWorkItem?
@@ -158,7 +158,7 @@ final class Remote {
             if let until = m["until"] as? Double { setLease(until) }
         case "video":
             if m["enabled"] as? Bool == true, let epoch = m["epoch"] as? UInt32, epoch > videoEpoch {
-                startVideo(epoch: epoch)
+                startVideo(epoch: epoch, maxWidth: m["maxWidth"] as? Int, maxHeight: m["maxHeight"] as? Int)
             } else if m["enabled"] as? Bool == false {
                 stopVideo()
             }
@@ -172,8 +172,8 @@ final class Remote {
             let gen = (m["gen"] as? Int) ?? 0
             guard gen == windowsGen, gen >= shieldsGen else { return }
             shieldsGen = gen
-            if (video != nil || pendingVideoEpoch != nil), let epoch = m["videoEpoch"] as? UInt32, epoch > videoEpoch {
-                if video != nil { videoEpoch = epoch } else { pendingVideoEpoch = epoch }
+            if (video != nil || pendingVideo != nil), let epoch = m["videoEpoch"] as? UInt32, epoch > videoEpoch {
+                if video != nil { videoEpoch = epoch } else { pendingVideo?.epoch = epoch }
                 video?.invalidatePrediction()
                 frame = nil; dirty = []; wholeDirty = false; needKey = true
             }
@@ -363,7 +363,7 @@ final class Remote {
             var geometry: [String: Any] = ["ev": first ? "ready" : "geom", "gen": Int(geomGen), "display": Int(id), "w": size.width, "h": size.height]
             if first { geometry["motion"] = ["fps": Int(Pace.maximumFPS), "credits": Pace.maximumCredits] }
             #if arch(arm64)
-            if first, Int(size.width) % 2 == 0, Int(size.height) % 2 == 0 { geometry["video"] = Int(RemoteVideo.version) }
+            if first, size.width > 1, size.height > 1 { geometry["video"] = Int(RemoteVideo.version) }
             #endif
             if let resumeID { geometry["resume"] = resumeID; self.resumeID = nil }
             Out.event(geometry)
@@ -387,7 +387,7 @@ final class Remote {
                 return
             }
             switching = false; needKey = true
-            if let epoch = pendingVideoEpoch { startVideo(epoch: epoch) }
+            if let pendingVideo { startVideo(epoch: pendingVideo.epoch, maxWidth: pendingVideo.maxWidth, maxHeight: pendingVideo.maxHeight) }
         }
     }
 
@@ -471,16 +471,17 @@ final class Remote {
         pump()
     }
 
-    private func startVideo(epoch: UInt32) {
+    private func startVideo(epoch: UInt32, maxWidth: Int?, maxHeight: Int?) {
         guard video == nil else { return }
         if switching {
-            pendingVideoEpoch = epoch
+            pendingVideo = (epoch, maxWidth, maxHeight)
             return
         }
-        pendingVideoEpoch = nil
+        pendingVideo = nil
         guard captureReady() else { Out.event(["ev": "videoError"]); return }
         do {
-            video = try RemoteVideo(width: Int(cap.size.width), height: Int(cap.size.height))
+            video = try RemoteVideo(width: Int(cap.size.width), height: Int(cap.size.height),
+                                    maxWidth: maxWidth, maxHeight: maxHeight)
         } catch {
             Out.event(["ev": "videoError"])
             return
@@ -494,7 +495,7 @@ final class Remote {
     }
 
     private func stopVideo() {
-        pendingVideoEpoch = nil
+        pendingVideo = nil
         videoRefineItem?.cancel(); videoRefineItem = nil
         guard let video else { return }
         video.stop(); self.video = nil; videoInput = nil
@@ -539,7 +540,7 @@ final class Remote {
                 Out.event(["ev": "videoError"])
                 return
             }
-            if allowed, case let .success(bytes?) = outcome, Out.vid(bytes) {
+            if allowed, case let .success(.frame(bytes)) = outcome, Out.vid(bytes) {
                 self.finishWindowMove(displayed: displayed)
                 self.scheduleVideoRefine(video)
             } else {

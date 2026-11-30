@@ -44,8 +44,8 @@ export function frameReader(cb) {
 }
 
 /** The real helper process (ROAMIES_REMOTE). */
-export function spawnRemoteHelper(bin = process.env.ROAMIES_REMOTE) {
-  const p = spawn(bin, [], { stdio: ['pipe', 'pipe', 'ignore'] });
+export function spawnRemoteHelper(bin = process.env.ROAMIES_REMOTE, launch = spawn) {
+  const p = launch(bin, [], { stdio: ['pipe', 'pipe', 'ignore'] });
   let ev = () => {}, scr = () => {}, vid = () => {}, refinement = () => {}, exit = () => {};
   p.stdout.on('data', frameReader((type, payload) => {
     if (type === 2) return scr(Buffer.from(payload));
@@ -58,7 +58,11 @@ export function spawnRemoteHelper(bin = process.env.ROAMIES_REMOTE) {
   p.stdin.on('error', () => {});
   return {
     send: (o) => { if (p.exitCode === null) p.stdin.write(`${JSON.stringify(o)}\n`); },
-    onEvent: (f) => { ev = f; }, onScr: (f) => { scr = f; }, onExit: (f) => { exit = f; },
+    onEvent: (f) => { ev = f; },
+    onScr: (f) => { scr = f; },
+    onVid: (f) => { vid = f; },
+    onRefinement: (f) => { refinement = f; },
+    onExit: (f) => { exit = f; },
     kill: () => p.kill(),
   };
 }
@@ -230,7 +234,7 @@ export function createRemoteView({
       id: sess.id, pairBinding, helper, peer: null, cancel: new AbortController(), live: false, answered: false, ended: false, open: false, phoneHello: false, ready: false,
       display: null, displays: [], frame: { w: 0, h: 0 }, gen: 0, displayRevision: 0, switchingDisplay: null, locked: false,
       videoCapable: false, videoAttempted: false, video: null, videoEpoch: 0, videoTimer: null, waitingJpeg: false, jpegReadySeen: false, lastJpeg: 0,
-      videoShieldStamp: '',
+      videoShieldStamp: '', videoViewport: null,
       step: 0, asked: 0, inflight: new Map(), lost: new Map(), ewma: null, lowSince: null, paused: false, resuming: null, holdTimer: null,
       maxCredits: WINDOW, creditLimit: WINDOW, motionFps: NORMAL_FPS, motionSince: null, motionAt: null, rateRetryAt: 0, frameBytes: 0, screenKey: false,
       frameArea: 0, pressureAcks: 0, pressureAt: null, motionQuality: false, motionArea: 0, probingUntil: 0, probeAfter: 0,
@@ -416,7 +420,7 @@ export function createRemoteView({
     advanceVideo(me);
     me.inflight.clear(); me.lost.clear(); me.asked = 0;
     clock.clearTimeout(me.holdTimer); me.holdTimer = null;
-    me.helper.send({ cmd: 'video', enabled: true, epoch: me.video.epoch });
+    me.helper.send({ cmd: 'video', enabled: true, epoch: me.video.epoch, ...me.videoViewport });
   }
   function stopVideo(me) {
     if (me.ended || !me.video) return;
@@ -878,7 +882,13 @@ export function createRemoteView({
     const m = p.data;
     if (m.t !== 'move' && m.t !== 'ack' && m.t !== 'cancel' && m.t !== 'videoDraw') me.pendingMotion = null;
     switch (m.t) {
-      case 'hello': me.phoneHello = true; tryLive(me); break;
+      case 'hello':
+        if (!me.phoneHello && m.w > 0 && m.h > 0) {
+          me.videoViewport = { maxWidth: Math.ceil(m.w * m.dpr), maxHeight: Math.ceil(m.h * m.dpr) };
+        }
+        me.phoneHello = true;
+        tryLive(me);
+        break;
       case 'ack': onAck(me, m.f); break;
       case 'videoStart': startVideo(me); break;
       case 'videoStop': stopVideo(me); break;

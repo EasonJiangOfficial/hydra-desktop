@@ -4,11 +4,13 @@
 // auto-ends; beats; shields and their 500 ms linger; input rules with secure-field, card and money asks; agent
 // captions and the cursor; take over, hand back, stop; End on the pill; the log never holds typed text. Run: npm test
 import assert from 'node:assert/strict';
-import { createRemoteView, frameReader } from '../remoteview.mjs';
+import { createRemoteView, frameReader, spawnRemoteHelper } from '../remoteview.mjs';
 import { createViewGate } from '../viewgate.mjs';
 import { CHUNK_MAX, macMessageSchema, macPostSchema } from '../remoteschema.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { fakeApi, fakeClock, fakeHelper, fakePeer, flush, SESSION } from './fakeremote.mjs';
 
 function rig({ enabled = true, perms = { screen: true, ax: true }, busy = false, auto = true, displays, pairing, motion } = {}) {
@@ -46,6 +48,25 @@ function rig({ enabled = true, perms = { screen: true, ax: true }, busy = false,
   };
   return r;
 }
+// Binary messages must reach the consumers through the real subprocess adapter.
+{
+  const p = new EventEmitter();
+  p.stdout = new PassThrough();
+  p.stdin = new PassThrough();
+  const helper = spawnRemoteHelper('fixture', () => p);
+  const received = [];
+  assert.equal(typeof helper.onVid, 'function');
+  assert.equal(typeof helper.onRefinement, 'function');
+  helper.onVid((bytes) => received.push(['video', ...bytes]));
+  helper.onRefinement((bytes) => received.push(['still', ...bytes]));
+  p.stdout.write(Buffer.from([0, 0, 0, 2, 3, 5]));
+  assert.deepEqual(received, []);
+  p.stdout.write(Buffer.from([6, 0, 0, 0, 1, 4, 7]));
+  assert.deepEqual(received, [['video', 5, 6], ['still', 7]]);
+  p.stdout.destroy();
+  p.stdin.destroy();
+}
+
 // Every ctl message the Mac sent matches the contract (remoteschema.mjs).
 const contract = (peer) => { for (const m of peer.sent) assert.ok(macMessageSchema.safeParse(m).success, `contract: ${JSON.stringify(m)}`); };
 

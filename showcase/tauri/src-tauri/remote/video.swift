@@ -1,4 +1,5 @@
 // Optional Phone View video. Only the private buffer with concrete redactions is sent to the encoder.
+import Accelerate
 import CoreGraphics
 import CoreMedia
 import CoreVideo
@@ -38,8 +39,11 @@ private struct RemoteAccessUnit {
 private final class RemoteH264 {
     private let session: VTCompressionSession
     private let duration: CMTime
+    private let scratch: VideoScratch?
 
-    init(width: Int, height: Int, fps: Int) throws {
+    init(width: Int, height: Int, sourceWidth: Int, sourceHeight: Int, fps: Int) throws {
+        scratch = width == sourceWidth / 2 * 2 && height == sourceHeight / 2 * 2
+            ? nil : VideoScratch(width: sourceWidth, height: sourceHeight)
         duration = CMTime(value: 1, timescale: Int32(fps))
         var result: VTCompressionSession?
         let spec = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true,
@@ -80,12 +84,12 @@ private final class RemoteH264 {
         return pixelBuffer
     }
 
-    // Same-size BGRA: only the private, concretely masked memory enters VideoToolbox.
+    // Only owned memory with concrete masks enters VideoToolbox. Paint before resizing,
+    // so resampling cannot pull pixels from under a shield into its visible neighbors.
     func copyRedacted(_ source: RemoteVideoSource, shields: [CGRect]) throws -> CVPixelBuffer {
         let pixelBuffer = try outputBuffer()
         let width = CVPixelBufferGetWidth(pixelBuffer), height = CVPixelBufferGetHeight(pixelBuffer)
-        guard source.width == width, source.height == height,
-              source.stride >= width * 4, CFDataGetLength(source.bytes) >= source.stride * height,
+        guard source.stride >= source.width * 4, CFDataGetLength(source.bytes) >= source.stride * source.height,
               let from = CFDataGetBytePtr(source.bytes),
               CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA,
               shields.allSatisfy({ [$0.minX, $0.minY, $0.maxX, $0.maxY].allSatisfy(\.isFinite) }) else {
@@ -96,21 +100,50 @@ private final class RemoteH264 {
         guard let to = CVPixelBufferGetBaseAddress(pixelBuffer) else { throw VideoFailure(stage: "no pixel surface") }
         let dstStride = CVPixelBufferGetBytesPerRow(pixelBuffer)
         guard dstStride >= width * 4 else { throw VideoFailure(stage: "pixel buffer stride") }
-        if source.stride == dstStride {
-            memcpy(to, from, height * dstStride)
+        if let scratch {
+            Self.copy(from, sourceStride: source.stride, to: scratch.data, stride: scratch.stride,
+                      width: source.width, height: source.height)
+            Self.paint(shields, into: scratch.data, width: source.width, height: source.height, stride: scratch.stride)
+            var input = vImage_Buffer(data: scratch.data, height: vImagePixelCount(source.height),
+                                      width: vImagePixelCount(source.width), rowBytes: scratch.stride)
+            var output = vImage_Buffer(data: to, height: vImagePixelCount(height),
+                                       width: vImagePixelCount(width), rowBytes: dstStride)
+            guard vImageScale_ARGB8888(&input, &output, nil, vImage_Flags(kvImageNoFlags)) == kvImageNoError else {
+                throw VideoFailure(stage: "protected resize")
+            }
+            let map = CGAffineTransform(scaleX: CGFloat(width) / CGFloat(source.width),
+                                        y: CGFloat(height) / CGFloat(source.height))
+            Self.paint(shields.map { $0.applying(map) }, into: to, width: width, height: height, stride: dstStride)
         } else {
-            for y in 0..<height { memcpy(to + y * dstStride, from + y * source.stride, width * 4) }
+            Self.copy(from, sourceStride: source.stride, to: to, stride: dstStride, width: width, height: height)
+            Self.paint(shields, into: to, width: width, height: height, stride: dstStride)
         }
+        Self.clearPadding(to, width: width, height: height, stride: dstStride)
+        return pixelBuffer
+    }
+
+    private static func copy(_ from: UnsafeRawPointer, sourceStride: Int, to: UnsafeMutableRawPointer, stride: Int,
+                             width: Int, height: Int) {
+        for y in 0..<height { memcpy(to + y * stride, from + y * sourceStride, width * 4) }
+    }
+
+    private static func clearPadding(_ surface: UnsafeMutableRawPointer, width: Int, height: Int, stride: Int) {
+        let visible = width * 4
+        if stride > visible {
+            for y in 0..<height { memset(surface + y * stride + visible, 0, stride - visible) }
+        }
+    }
+
+    private static func paint(_ shields: [CGRect], into surface: UnsafeMutableRawPointer, width: Int, height: Int, stride: Int) {
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         for shield in shields {
             let rect = shield.integral.insetBy(dx: -2, dy: -2).intersection(bounds)
             if rect.isNull || rect.isEmpty { continue }
             for y in Int(rect.minY)..<Int(rect.maxY) {
-                let row = (to + y * dstStride).assumingMemoryBound(to: UInt32.self)
+                let row = (surface + y * stride).assumingMemoryBound(to: UInt32.self)
                 for x in Int(rect.minX)..<Int(rect.maxX) { row[x] = 0xff000000 }
             }
         }
-        return pixelBuffer
     }
 
     func encode(_ buffer: CVPixelBuffer, index: UInt32, key: Bool, complete: @escaping (Result<RemoteAccessUnit?, Error>) -> Void) throws {
@@ -173,7 +206,30 @@ private final class RemoteH264 {
     }
 }
 
+private final class VideoScratch {
+    let data: UnsafeMutableRawPointer
+    let stride: Int
+
+    init(width: Int, height: Int) {
+        stride = width * 4
+        data = UnsafeMutableRawPointer.allocate(byteCount: stride * height, alignment: 64)
+    }
+
+    deinit { data.deallocate() }
+}
+
 private struct VideoFailure: Error { let stage: String }
+
+enum RemoteVideoDrop: String {
+    case encoderDropped
+    case absentKey
+    case messageTooLarge
+}
+
+enum RemoteVideoOutput {
+    case frame(Data)
+    case dropped(RemoteVideoDrop)
+}
 
 /// One in-flight access unit. The Remote owner checks the original capture and mask stamp again before sending it.
 /// All methods and completion run on the main queue. The encoder callback never publishes bytes on its own.
@@ -184,6 +240,8 @@ final class RemoteVideo {
     private static let keyInterval: UInt32 = 6
     private static let maxMessage = 60_000
     private let codec: RemoteH264
+    private let width: Int
+    private let height: Int
     private let work = DispatchQueue(label: "remote.video", qos: .userInitiated)
     private var active = true
     private var busy = false
@@ -191,9 +249,17 @@ final class RemoteVideo {
     private var forceKey = true
     private var encodeWatchdog: DispatchWorkItem?
 
-    init(width: Int, height: Int) throws {
-        guard width > 0, height > 0, width % 2 == 0, height % 2 == 0 else { throw VideoFailure(stage: "odd video geometry") }
-        codec = try RemoteH264(width: width, height: height, fps: Self.fps)
+    init(width: Int, height: Int, maxWidth: Int? = nil, maxHeight: Int? = nil) throws {
+        guard width >= 2, height >= 2 else { throw VideoFailure(stage: "invalid video geometry") }
+        self.width = width
+        self.height = height
+        // The viewport changes only the coded surface. Input, masks and screen
+        // geometry stay in the exact coordinate system the capture owner approved.
+        let scale = min(1, Double(maxWidth ?? width) / Double(width), Double(maxHeight ?? height) / Double(height))
+        let codedWidth = Int(Double(width) * scale) / 2 * 2
+        let codedHeight = Int(Double(height) * scale) / 2 * 2
+        guard codedWidth >= 2, codedHeight >= 2 else { throw VideoFailure(stage: "invalid video viewport") }
+        codec = try RemoteH264(width: codedWidth, height: codedHeight, sourceWidth: width, sourceHeight: height, fps: Self.fps)
     }
 
     /// The explicit reset prevents referencing any input rejected by the pre-publication privacy fence.
@@ -210,8 +276,8 @@ final class RemoteVideo {
 
     /// False means no frame was admitted. Result includes the exact geometry and epoch in the wire header.
     func submit(_ source: RemoteVideoSource, masks: [CGRect], gen: UInt8, epoch: UInt32, id: UInt32,
-                complete: @escaping (Result<Data?, Error>) -> Void) -> Bool {
-        guard active, !busy, epoch > 0, id > 0 else { return false }
+                complete: @escaping (Result<RemoteVideoOutput, Error>) -> Void) -> Bool {
+        guard active, !busy, source.width == width, source.height == height, epoch > 0, id > 0 else { return false }
         busy = true
         let key = forceKey || id &- (lastKey ?? 0) >= Self.keyInterval
         forceKey = false
@@ -235,9 +301,19 @@ final class RemoteVideo {
                         self.invalidatePrediction()
                         complete(.failure(error))
                     case let .success(unit):
-                        guard let unit, (!key || unit.key), unit.bytes.count + 12 <= Self.maxMessage else {
+                        guard let unit else {
                             self.invalidatePrediction()
-                            complete(.success(nil))
+                            complete(.success(.dropped(.encoderDropped)))
+                            return
+                        }
+                        if key && !unit.key {
+                            self.invalidatePrediction()
+                            complete(.success(.dropped(.absentKey)))
+                            return
+                        }
+                        if unit.bytes.count + 12 > Self.maxMessage {
+                            self.invalidatePrediction()
+                            complete(.success(.dropped(.messageTooLarge)))
                             return
                         }
                         if unit.key { self.lastKey = id }
@@ -247,7 +323,7 @@ final class RemoteVideo {
                             Swift.withUnsafeBytes(of: &network) { frame.append(contentsOf: $0) }
                         }
                         frame.append(unit.bytes)
-                        complete(.success(frame))
+                        complete(.success(.frame(frame)))
                     }
                 }
             }
