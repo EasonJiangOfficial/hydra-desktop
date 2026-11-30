@@ -6,22 +6,82 @@ import { VPS_QWEN_EFFORT, VPS_QWEN_MODEL, streamLines, vpsQwenError } from './vp
 const PINNED_TURN = '/api/agent/turn/pinned';
 const APPEND_TURN = '/api/agent/turn/append';
 const UUID = z.uuid();
-const TURN_ERRORS = new Set(['vps_qwen_offline', 'vps_qwen_timeout', 'vps_qwen_failed', 'vps_qwen_stopped', 'vps_qwen_unsupported', 'vps_qwen_document_failed', 'food_log_unavailable', 'food_log_busy']);
+const FOOD_LOG_ERRORS = ['food_log_unavailable', 'food_log_busy'];
+const TURN_ERRORS = new Set(['vps_qwen_offline', 'vps_qwen_timeout', 'vps_qwen_failed', 'vps_qwen_stopped', 'vps_qwen_unsupported', 'vps_qwen_document_failed', ...FOOD_LOG_ERRORS]);
+const FOOD_LOG_TEXT_MAX = 600;
 const unavailable = () => vpsQwenError('vps_qwen_offline', 'Hydra could not reach Qwen3.5 4B. Try again when the VPS model is available.');
 const failed = () => vpsQwenError('vps_qwen_failed', 'Qwen3.5 4B could not complete this reply.');
+const unconfirmedFoodLog = () => vpsQwenError('vps_qwen_failed', "Hydra couldn't confirm a saved meal entry. Check Fitness before trying again.");
+
+function turnError(event) {
+  if (!TURN_ERRORS.has(event.code) || typeof event.message !== 'string') return unavailable();
+  return vpsQwenError(event.code, event.message.slice(0, 500));
+}
+
+/** A committed food response is a finite SSE receipt, not a live appendable model turn. */
+async function readFoodLog(body, signal, requestId, expectedThreadId) {
+  let frame = null;
+  let threadId = null;
+  let turnSeen = false, receiptSeen = false, done = false;
+  let text = '';
+  for await (const raw of streamLines(body, signal)) {
+    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    if (line) {
+      if (done || frame !== null || !line.startsWith('data:')) throw failed();
+      frame = line.slice(5);
+      continue;
+    }
+    if (frame === null) continue;
+    let event;
+    try { event = JSON.parse(frame); } catch { throw failed(); }
+    frame = null;
+    switch (event?.type) {
+      case 'thread':
+        if (threadId || event.threadId !== expectedThreadId) throw failed();
+        threadId = event.threadId;
+        break;
+      case 'turn':
+        if (!threadId || turnSeen || event.turnId !== requestId || 'attachmentRequestId' in event) throw failed();
+        turnSeen = true;
+        break;
+      case 'food_log':
+        if (!turnSeen || receiptSeen || event.entryId !== requestId) throw failed();
+        receiptSeen = true;
+        break;
+      case 'text':
+        if (!receiptSeen || typeof event.delta !== 'string' || text.length + event.delta.length > FOOD_LOG_TEXT_MAX) throw failed();
+        text += event.delta;
+        break;
+      case 'done':
+        if (!receiptSeen || !text.trim()) throw failed();
+        done = true;
+        break;
+      case 'error':
+        if (threadId || !FOOD_LOG_ERRORS.includes(event.code)) throw failed();
+        throw turnError(event);
+      default:
+        throw failed();
+    }
+  }
+  if (!done || frame !== null) throw failed();
+  signal.throwIfAborted();
+  return { threadId, text };
+}
 
 /** Submit the immutable model choice as this paired owner. Require a Qwen receipt or a committed server food log receipt. */
 export async function streamVpsChat({ api, text, byVoice, threadId, pairBinding, signal, onThread, onTurn, onText }) {
   if (!pairBinding) throw unavailable();
   const limit = AbortSignal.timeout(295_000);
   const active = signal ? AbortSignal.any([signal, limit]) : limit;
+  const foodLogRequestId = randomUUID();
+  const existingThreadId = UUID.safeParse(threadId).success ? threadId : null;
   try {
     const response = await api.req(PINNED_TURN, {
       method: 'POST', body: {
         input: byVoice ? { audioTranscript: text } : { text }, surface: 'desktop',
-        ...(UUID.safeParse(threadId).success && { threadId }),
+        ...(existingThreadId && { threadId: existingThreadId }),
         expectedModel: { model: VPS_QWEN_MODEL, effort: VPS_QWEN_EFFORT },
-        foodLogRequestId: randomUUID(),
+        foodLogRequestId,
       },
       signal: active, pairBinding, timeout: 295_000, accept: 'text/event-stream', redirect: 'error', foodLogReceipt: true,
     });
@@ -34,7 +94,21 @@ export async function streamVpsChat({ api, text, byVoice, threadId, pairBinding,
       void response.body?.cancel().catch(() => {});
       throw failed();
     }
-    let receipt = null, hasText = false, foodLogText = '';
+    if (response.headers.get('x-hydra-food-log') === '1') {
+      let saved;
+      try {
+        saved = await readFoodLog(response.body, active, foodLogRequestId, existingThreadId?.toLowerCase() ?? foodLogRequestId);
+      } catch (error) {
+        if (active.aborted || FOOD_LOG_ERRORS.includes(error?.code)) throw error;
+        throw unconfirmedFoodLog();
+      }
+      active.throwIfAborted();
+      onThread(saved.threadId);
+      active.throwIfAborted();
+      onText(saved.text);
+      return;
+    }
+    let receipt = false, hasText = false;
     for await (const line of streamLines(response.body, active)) {
       if (!line.startsWith('data:')) continue;
       const event = JSON.parse(line.slice(5));
@@ -47,26 +121,21 @@ export async function streamVpsChat({ api, text, byVoice, threadId, pairBinding,
           break;
         case 'model':
           if (receipt || event.model !== VPS_QWEN_MODEL || event.effort !== VPS_QWEN_EFFORT || event.fallback || event.billing) throw failed();
-          receipt = 'model';
+          receipt = true;
           break;
         case 'food_log':
-          if (receipt || !UUID.safeParse(event.entryId).success) throw failed();
-          receipt = 'food_log';
-          break;
+          throw failed();
         case 'text':
           if (!receipt || typeof event.delta !== 'string') throw failed();
           hasText ||= !!event.delta.trim();
-          if (receipt === 'food_log') foodLogText += event.delta;
-          else onText(event.delta);
+          onText(event.delta);
           break;
         case 'done':
           if (!receipt || !hasText) throw failed();
           active.throwIfAborted();
-          if (receipt === 'food_log') onText(foodLogText);
           return;
         case 'error':
-          if (!TURN_ERRORS.has(event.code) || typeof event.message !== 'string') throw unavailable();
-          throw vpsQwenError(event.code, event.message.slice(0, 500));
+          throw turnError(event);
         case 'tool':
         case 'confirm':
         case 'ui':

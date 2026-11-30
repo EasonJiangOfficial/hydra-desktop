@@ -198,6 +198,8 @@ test('an incomplete stream, stopped reply, timeout, and offline model produce a 
 
 test('the native client binds the pinned turn and additions to the ordinary paired device route', async (t) => {
   const turnId = randomUUID(), threadId = randomUUID();
+  const firstTurn = Promise.withResolvers();
+  let earlyTurn = false;
   let mode = 'ordinary', dropped;
   const requests = [];
   const base = await withServer(t, async (req, res) => {
@@ -214,6 +216,9 @@ test('the native client binds the pinned turn and additions to the ordinary pair
     const send = (event) => res.write(`data: ${JSON.stringify(event)}\r\n\r\n`);
     send({ type: 'thread', threadId });
     send({ type: 'turn', turnId });
+    if (requests.length === 1) {
+      earlyTurn = await Promise.race([firstTurn.promise, delay(1000, false, { ref: false })]);
+    }
     send(mode === 'fallback' ? { ...receipt, fallback: 'server_claude_only' } : receipt);
     send({ type: 'text', delta: 'A private reply 🌱' });
     if (mode === 'cancel') return res.on('close', () => dropped?.());
@@ -225,9 +230,11 @@ test('the native client binds the pinned turn and additions to the ordinary pair
   const callbacks = [];
   const call = {
     api, text: 'test text', pairBinding, threadId,
-    onThread: (id) => callbacks.push(id), onTurn: (id) => callbacks.push(id), onText: (text) => callbacks.push(text),
+    onThread: (id) => callbacks.push(id), onTurn: (id) => { callbacks.push(id); firstTurn.resolve(true); },
+    onText: (text) => callbacks.push(text),
   };
   await streamVpsChat(call);
+  assert.equal(earlyTurn, true, 'ordinary Qwen can accept additions before a model receipt');
   await streamVpsChat({ ...call, byVoice: true });
   assert.deepEqual(requests.map(({ body: { foodLogRequestId, ...body } }) => body), [
     { input: { text: 'test text' }, surface: 'desktop', threadId, expectedModel: { model: pin.model, effort: pin.effort } },
@@ -248,50 +255,116 @@ test('the native client binds the pinned turn and additions to the ordinary pair
 });
 
 test('native pinned chat opts in and requires a distinct server food log receipt', async () => {
-  const entryId = randomUUID();
-  const saved = { type: 'food_log', entryId };
+  const threadId = randomUUID();
+  const thread = { type: 'thread', threadId };
+  const turn = (id) => ({ type: 'turn', turnId: id });
+  const saved = (id) => ({ type: 'food_log', entryId: id });
   const text = { type: 'text', delta: 'Added coffee to your lunch log.' };
   const done = { type: 'done' };
-  let events = [saved, text, done];
+  const valid = (id, existingThreadId) => [{ type: 'thread', threadId: existingThreadId ?? id }, turn(id), saved(id), text, done];
+  let events = valid;
+  let truncate = false;
+  let missingSeparator = false;
+  let marked = true;
+  let unfinished;
   const requests = [];
   const seen = [];
+  const threads = [];
+  const turns = [];
   const api = hydraApi({
     base: 'https://hydra.example',
     getKey: async () => KEY,
     fetchImpl: async (url, init) => {
-      requests.push({ url, headers: init.headers, body: JSON.parse(init.body) });
-      return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), {
-        headers: { 'content-type': 'text/event-stream' },
+      const body = JSON.parse(init.body);
+      requests.push({ url, headers: init.headers, body });
+      const frames = events(body.foodLogRequestId, body.threadId).map((event) => `data: ${JSON.stringify(event)}\n\n`);
+      if (missingSeparator) frames[0] = frames[0].slice(0, -1);
+      const wire = frames.join('');
+      const stream = unfinished;
+      const responseBody = stream ? new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(wire));
+          stream.written.resolve();
+        },
+        cancel() { stream.canceled.resolve(); },
+      }) : (truncate ? wire.slice(0, -2) : wire);
+      return new Response(responseBody, {
+        headers: { 'content-type': 'text/event-stream', ...(marked && { 'x-hydra-food-log': '1' }) },
       });
     },
   });
   const session = {
-    api, text: 'Add coffee to my lunch log.', byVoice: true, pairBinding: await api.pairBinding(),
-    onThread() {}, onTurn() {}, onText: (value) => seen.push(value),
+    api, text: 'Add coffee to my lunch log.', byVoice: true, threadId, pairBinding: await api.pairBinding(),
+    onThread: (id) => threads.push(id), onTurn: (id) => turns.push(id), onText: (value) => seen.push(value),
   };
   await streamVpsChat(session);
   assert.deepEqual(seen.splice(0), [text.delta]);
-  for (const rejected of [
-    [text, done],
-    [{ ...saved, entryId: 'forged' }, text, done],
-    [saved, saved, text, done],
-    [saved, text, receipt, done],
-    [receipt, saved, text, done],
-    [saved, text],
-  ]) {
+  assert.deepEqual(threads.splice(0), [threadId]);
+  assert.deepEqual(turns, [], 'a food write is already committed and has no appendable turn');
+  const previousId = requests[0].body.foodLogRequestId;
+  const unconfirmed = { code: 'vps_qwen_failed', message: "Hydra couldn't confirm a saved meal entry. Check Fitness before trying again." };
+  const rejectedEvents = [
+    () => [text, done],
+    (id) => [thread, turn(id), saved('forged'), text, done],
+    (id) => [thread, turn(id), saved(previousId), text, done],
+    (id) => [thread, turn(previousId), saved(id), text, done],
+    (id) => [thread, saved(id), text, done],
+    (id) => [turn(id), saved(id), text, done],
+    (id) => [{ type: 'thread', threadId: randomUUID() }, turn(id), saved(id), text, done],
+    (id) => [thread, turn(id), turn(previousId), saved(id), text, done],
+    (id) => [thread, { ...turn(id), attachmentRequestId: previousId }, saved(id), text, done],
+    (id) => [thread, turn(id), saved(id), saved(id), text, done],
+    (id) => [thread, turn(id), saved(id), text, { type: 'text', delta: 'a'.repeat(600) }, done],
+    (id) => [thread, turn(id), saved(id), text, receipt, done],
+    (id) => [thread, turn(id), receipt, saved(id), text, done],
+    (id) => [thread, turn(id), saved(id), text],
+    (id) => [...valid(id, threadId), receipt],
+  ];
+  for (const rejected of rejectedEvents) {
     events = rejected;
-    await assert.rejects(streamVpsChat(session), { code: 'vps_qwen_failed' });
+    await assert.rejects(streamVpsChat(session), unconfirmed);
     assert.deepEqual(seen, []);
+    assert.deepEqual(threads, []);
   }
+  events = valid;
+  truncate = true;
+  await assert.rejects(streamVpsChat(session), unconfirmed);
+  truncate = false;
+  missingSeparator = true;
+  await assert.rejects(streamVpsChat(session), unconfirmed);
+  missingSeparator = false;
+  marked = false;
+  events = (id) => [saved(id), text, done];
+  await assert.rejects(streamVpsChat(session), { code: 'vps_qwen_failed' });
+  marked = true;
+  events = valid;
+  unfinished = { written: Promise.withResolvers(), canceled: Promise.withResolvers() };
+  const controller = new AbortController();
+  const stopped = assert.rejects(streamVpsChat({ ...session, signal: controller.signal }), { name: 'AbortError' });
+  await unfinished.written.promise;
+  await delay(0);
+  assert.deepEqual(seen, [], 'a framed done must still wait for clean EOF');
+  controller.abort();
+  await stopped;
+  await unfinished.canceled.promise;
+  unfinished = undefined;
+  assert.deepEqual(seen, []);
+  assert.deepEqual(threads, []);
   for (const code of ['food_log_unavailable', 'food_log_busy']) {
-    events = [{ type: 'error', code, message: 'Hydra could not save your food log.' }, done];
-    await assert.rejects(streamVpsChat(session), { code, message: events[0].message });
+    const error = { type: 'error', code, message: 'Hydra could not save your food log.' };
+    events = () => [error, done];
+    await assert.rejects(streamVpsChat(session), { code, message: error.message });
     assert.deepEqual(seen, []);
   }
-  events = [saved, text, done];
+  events = valid;
   await streamVpsChat({ ...session, byVoice: false });
   assert.deepEqual(seen, [text.delta]);
-  assert.equal(requests.length, 10, 'a malformed or failed response never replays the request');
+  assert.deepEqual(threads, [threadId]);
+  await streamVpsChat({ ...session, byVoice: false, threadId: undefined });
+  assert.deepEqual(seen, [text.delta, text.delta]);
+  assert.deepEqual(threads, [threadId, requests.at(-1).body.foodLogRequestId]);
+  assert.deepEqual(turns, []);
+  assert.equal(requests.length, rejectedEvents.length + 9, 'a malformed or failed response never replays the request');
   assert.equal(new Set(requests.map(({ body }) => body.foodLogRequestId)).size, requests.length);
   for (const [i, request] of requests.entries()) {
     const { foodLogRequestId, ...body } = request.body;
@@ -299,8 +372,9 @@ test('native pinned chat opts in and requires a distinct server food log receipt
     assert.equal(request.url, 'https://hydra.example/api/agent/turn/pinned');
     assert.equal(request.headers['x-hydra-food-log'], '1');
     assert.deepEqual(body, {
-      input: i === 9 ? { text: session.text } : { audioTranscript: session.text },
+      input: i >= requests.length - 2 ? { text: session.text } : { audioTranscript: session.text },
       surface: 'desktop',
+      ...(i < requests.length - 1 && { threadId }),
       expectedModel: { model: pin.model, effort: pin.effort },
     });
   }

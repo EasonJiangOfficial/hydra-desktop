@@ -205,6 +205,7 @@ test('native model picker uses Qwen for Ask, captured voice and the voice Contex
     }
     assert.equal(route, '/api/agent/turn/pinned');
     assert.equal(options.pairBinding, 'native-test-pair');
+    assert.equal(options.foodLogReceipt, true);
     calls.push(options.body);
     const events = [
       { type: 'thread', threadId }, { type: 'turn', turnId },
@@ -235,7 +236,10 @@ test('native model picker uses Qwen for Ask, captured voice and the voice Contex
   f.onVoice({ type: 'voice', text: 'You spoke a question', take });
   f.onVoice({ type: 'voice_state', state: 'idle', take });
   await f.st.running;
-  assert.deepEqual(calls, [
+  const requestIds = calls.map(({ foodLogRequestId }) => foodLogRequestId);
+  assert.ok(requestIds.every((id) => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)));
+  assert.equal(new Set(requestIds).size, calls.length);
+  assert.deepEqual(calls.map(({ foodLogRequestId, ...call }) => call), [
     { input: { text: 'You typed a question' }, surface: 'desktop', expectedModel: { model: VPS_QWEN_MODEL, effort: 'low' } },
     { input: { audioTranscript: 'You spoke a question' }, surface: 'desktop', threadId, expectedModel: { model: VPS_QWEN_MODEL, effort: 'low' } },
   ]);
