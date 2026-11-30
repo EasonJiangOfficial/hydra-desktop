@@ -66,6 +66,54 @@ final class CaptureSampleFence {
     func isCurrent(_ stamp: Stamp) -> Bool { whileCurrent(stamp) { true } ?? false }
 }
 
+/// Transfers copied samples across the sample and main queues.
+final class CaptureDelivery<Stream: AnyObject, Pixels> {
+    struct Sample {
+        let stream: Stream
+        let pixels: Pixels
+        var dirty: [CGRect]?
+        let displayed: UInt64
+        let stamp: CaptureSampleFence.Stamp
+
+        func authorized(stream current: Stream?, after ready: UInt64?, fence: CaptureSampleFence) -> Bool {
+            guard stream === current, let ready, displayed >= ready else { return false }
+            return fence.isCurrent(stamp)
+        }
+    }
+
+    private let lock = NSLock()
+    private var pending: Sample?
+
+    /// A nonempty mailbox already has a drain scheduled. Keep the latest pixels and carry forward damage
+    /// from samples that the renderer will never see. Multiple damaged intervals require a whole repaint.
+    func enqueue(_ sample: Sample) -> Bool {
+        lock.withLock {
+            guard let previous = pending else {
+                pending = sample
+                return true
+            }
+            let sameSource = previous.stream === sample.stream && previous.stamp == sample.stamp
+            if sameSource && sample.displayed < previous.displayed { return false }
+            var latest = sample
+            if sameSource && sample.dirty?.isEmpty == true {
+                latest.dirty = previous.dirty
+            } else if !sameSource || previous.dirty?.isEmpty != true {
+                latest.dirty = nil
+            }
+            pending = latest
+            return false
+        }
+    }
+
+    func take() -> Sample? {
+        lock.withLock {
+            let sample = pending
+            pending = nil
+            return sample
+        }
+    }
+}
+
 /// Owns an immutable BGRA snapshot. ScreenCaptureKit can report damage between identical complete samples.
 struct CapturePixels {
     let image: CGImage
@@ -117,6 +165,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     // Only the sample queue reads or writes these. The published timestamp remains independent of the pixel cache.
     private var sampleStream: SCStream?
     private var lastPixels: CapturePixels?
+    private let delivery = CaptureDelivery<SCStream, CapturePixels>()
 
     static func content(_ done: @escaping (SCShareableContent?) -> Void) {
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { c, _ in DispatchQueue.main.async { done(c) } }
@@ -233,10 +282,11 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
             let reported = (att[.dirtyRects] as? [NSDictionary])?.compactMap { CGRect(dictionaryRepresentation: $0) }
             dirty = reported?.isEmpty == true ? nil : reported
         }
+        guard delivery.enqueue(.init(stream: stream, pixels: pixels, dirty: dirty, displayed: displayed, stamp: stamp)) else { return }
         DispatchQueue.main.async {
-            guard self.stream === stream, let framesAfter = self.framesAfter, displayed >= framesAfter,
-                  self.sampleFence.isCurrent(stamp) else { return }
-            self.onFrame?(pixels, dirty, displayed, stamp)
+            guard let sample = self.delivery.take(),
+                  sample.authorized(stream: self.stream, after: self.framesAfter, fence: self.sampleFence) else { return }
+            self.onFrame?(sample.pixels, sample.dirty, sample.displayed, sample.stamp)
         }
     }
 }
