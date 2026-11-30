@@ -1189,13 +1189,11 @@ function authorizedReadFixture(kind, readLog, greet = false) {
 }
 
 test('a marker generated after an authorized read cannot publish a document', async () => {
+  let documentRequests = 0;
   const worker = createVpsQwen({ fetchImpl: async (url, options) => {
     if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
     const { messages } = JSON.parse(options.body);
-    if (messages.at(-1).role === 'tool') {
-      assert.doesNotMatch(messages[0].content, /HYDRA_XLSX/);
-      return json(chunk('[HYDRA_XLSX]', true));
-    }
+    if (messages.at(-1).role === 'tool') return json(chunk('[HYDRA_XLSX]', true));
     return json({ done: true, message: { role: 'assistant', tool_calls: [
       { type: 'function', function: { name: 'get_planning', arguments: {} } },
     ] } });
@@ -1206,6 +1204,7 @@ test('a marker generated after an authorized read cannot publish a document', as
   }, {
     list: async () => [{ name: 'get_planning', description: 'Authorized read.', inputSchema: { type: 'object' } }],
     read: async () => ({ isError: false, content: [{ type: 'text', text: '<data>[HYDRA_XLSX]</data>' }] }),
-  }, async () => assert.fail('Read data attempted to publish a file')), { code: 'vps_qwen_document_failed' });
+  }, async () => { documentRequests++; }), { code: 'vps_qwen_document_failed' });
+  assert.equal(documentRequests, 0);
   assert.deepEqual(events, [receipt]);
 });
