@@ -40,7 +40,7 @@ export function pairingBinding(key) {
 export function hydraApi({ base = HYDRA_ORIGIN, getKey, moviePlayback = false, routineModels = false, phoneMacChoice = false, fetchImpl = (...a) => fetch(...a) }) {
   /** fetch() on Hydra with the device key. Throws code 'unpaired' when there is no key. body is sent as JSON; raw
    *  (a Buffer) as it is, with contentType. */
-  async function req(path, { method = 'GET', body, raw, contentType = 'application/octet-stream', signal, timeout = 30_000, accept, pairBinding, relayFiles = false, modelRoute = false, vpsQwen = false, vpsQwenOnly = false, ownerFinderOpen = false, mcpUi, toolTurn, redirect, foodLogReceipt = false } = {}) {
+  async function req(path, { method = 'GET', body, raw, contentType = 'application/octet-stream', signal, timeout = 30_000, accept, pairBinding, relayFiles = false, modelRoute = false, vpsQwen = false, vpsQwenOnly = false, ownerFinderOpen = false, qwenPreload = false, mcpUi, toolTurn, redirect, foodLogReceipt = false } = {}) {
     const key = await getKey();
     if (!key) throw Object.assign(new Error('This Mac is not paired with Hydra.'), { code: 'unpaired' });
     // Check the same key used by fetch, even if the pairing changed during the async lookup.
@@ -48,10 +48,11 @@ export function hydraApi({ base = HYDRA_ORIGIN, getKey, moviePlayback = false, r
     // E2: every request (relay ones too, GET /relay/next included: a poll without it clears it) declares that this build
     // tags deletions, as the web contract reads it: x-hydra-capabilities: {"approveAllDeletionTags":1}.
     const headers = { Authorization: `Bearer ${key}`, [CAPABILITIES_HEADER]: capabilitiesNow({ routineModels, phoneMacChoice, ui: path === MCP_PATH && mcpUi === true }) };
-    if (relayFiles || modelRoute || moviePlayback || vpsQwen || vpsQwenOnly || ownerFinderOpen) headers[CAPABILITIES_HEADER] = JSON.stringify({
+    if (relayFiles || modelRoute || moviePlayback || vpsQwen || vpsQwenOnly || ownerFinderOpen || qwenPreload) headers[CAPABILITIES_HEADER] = JSON.stringify({
       ...JSON.parse(headers[CAPABILITIES_HEADER]), ...(relayFiles && { attachments: 1 }), ...(modelRoute && { modelRoute: 1 }),
       ...(vpsQwen && { vpsQwen: 1 }),
       ...(vpsQwenOnly && { vpsQwenOnly: 1 }),
+      ...(qwenPreload && { qwenPreload: 1 }),
       ...(ownerFinderOpen && { ownerFinderOpen: 1 }),
       ...(moviePlayback && { moviePlayback: 1 }),
     });
@@ -94,11 +95,12 @@ export async function pairDevice({ base = HYDRA_ORIGIN, code, name = 'Hydra Desk
 let rpcSeq = 0;
 export async function mcpCall(api, method, params, signal, { ui, toolTurn, pairBinding } = {}) {
   const id = ++rpcSeq;
-  const boundUi = method === 'tools/call' && (params.name === PLAY_MOVIE || params._meta?.[LAYOUT_TURN_META] || pairBinding !== undefined || toolTurn !== undefined);
+  const bound = toolTurn !== undefined || (method === 'tools/call' &&
+    (pairBinding !== undefined || params.name === PLAY_MOVIE || params._meta?.[LAYOUT_TURN_META]));
   const r = await api.req(MCP_PATH, {
     method: 'POST', body: { jsonrpc: '2.0', id, method, params }, signal,
-    timeout: method === 'tools/list' ? 30_000 : 120_000, accept: 'application/json, text/event-stream', mcpUi: ui, ...(pairBinding !== undefined && { pairBinding }), ...(boundUi && { redirect: 'error' }),
-    ...(method === 'tools/call' && { toolTurn }),
+    timeout: method === 'tools/list' ? 30_000 : 120_000, accept: 'application/json, text/event-stream', mcpUi: ui, ...(pairBinding !== undefined && { pairBinding }), ...(bound && { redirect: 'error' }),
+    toolTurn,
   });
   const raw = await r.text();
   if (!r.ok) throw new Error(`Hydra answered ${r.status}${r.status === 401 || r.status === 403 ? ': this Mac is not paired (or not allowed)' : ''}.`);
@@ -189,12 +191,12 @@ export const DANGER = /delete|remove|trash|cancel|pay|send|transfer|archive|unpa
 
 /** Polls the relay's approval endpoint until the owner answers: 'approved', 'declined' or 'expired'. */
 // Until Hydra says the approval expired (15 min for a live turn, 24 h for a routine's: W3 contract-fixes 5).
-export async function waitApproval(api, id, { signal, every = 2000, maxMs = 25 * 3600_000, sleep = delay, pairBinding } = {}) {
+export async function waitApproval(api, id, { signal, every = 2000, maxMs = 25 * 3600_000, sleep = delay, pairBinding, redirect } = {}) {
   const until = Date.now() + maxMs;
   while (Date.now() < until) {
     if (signal?.aborted) return 'expired';
     try {
-      const r = await api.req(`/api/agent/relay/approval?id=${encodeURIComponent(id)}`, { signal, timeout: 15_000, pairBinding });
+      const r = await api.req(`/api/agent/relay/approval?id=${encodeURIComponent(id)}`, { signal, timeout: 15_000, pairBinding, redirect });
       if (r.ok) {
         const s = (await r.json().catch(() => ({})))?.status;
         if (s === 'approved' || s === 'declined' || s === 'expired') return s;

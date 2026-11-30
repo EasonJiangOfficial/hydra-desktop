@@ -231,6 +231,8 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
   }
   /** Saves a change made on the Mac (any subset of the contract's fields). { ok, status } */
   function patch(fields, { forModel } = {}) {
+    const picker = settingsOnly && forModel && forModel !== VPS_QWEN_MODEL && fields.model === VPS_QWEN_MODEL
+      ? `${crypto.randomUUID()}.${Date.now()}` : null;
     const signal = life.signal;
     const before = saving;
     const localModels = before?.localModels ?? { previous: new Set(), saved: null };
@@ -240,7 +242,7 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
       const modelChange = settingsOnly && forModel && fields.model ? localModels : null;
       // Rebase queued model picks only through this batch's confirmed writes. Effort is for the model shown at input.
       const expected = modelChange?.previous.has(forModel) ? modelChange.saved : forModel;
-      return write(fields, signal, expected, modelChange);
+      return write(fields, signal, expected, modelChange, picker);
     }
     // A batch stalled offline must not become a delayed write after another device reconnects.
     const task = (before ? before.task.then((result) => result.ok ? sendPatch() : result) : sendPatch()).finally(() => {
@@ -250,9 +252,10 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
     return task;
   }
 
-  async function write(fields, signal, forModel, modelChange) {
+  async function write(fields, signal, forModel, modelChange, picker) {
     try {
-      const url = settingsOnly && forModel ? `/api/agent/state?forModel=${encodeURIComponent(forModel)}` : '/api/agent/state';
+      const query = settingsOnly && forModel ? `?forModel=${encodeURIComponent(forModel)}${picker ? `&picker=${picker}` : ''}` : '';
+      const url = `/api/agent/state${query}`;
       const r = await api.req(url, { method: 'PATCH', body: fields, signal, timeout: 20_000 });
       if (!r.ok) {
         log('agent_settings', { patch: r.status });
