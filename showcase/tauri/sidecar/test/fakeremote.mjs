@@ -71,7 +71,8 @@ export function fakeHelper({ auto = true, displays = [{ id: 1, name: 'Built-in',
           proofs.delete(o.proof);
           if (identity !== identityOf(o.t === 'key' || o.t === 'text' ? h.focus : hit())) return ev({ ev: 'refused', n: o.n, why: 'changed' });
         }
-        ev({ ev: 'done', n: o.n });
+        // A successfully applied native window move carries the positive hold receipt from finishWindowMove.
+        ev({ ev: 'done', n: o.n, ...(o.t === 'move' && o.windowDrag === true ? { dragged: true } : {}) });
       });
       if (o.cmd === 'display') display = o.id;
       if (o.cmd === 'resume' && h.resumeGeometry !== false) queueMicrotask(() => h.emit({ ev: 'geom', gen: (gen + 1) & 255, display, w: 1000, h: 800, resume: o.id }));
