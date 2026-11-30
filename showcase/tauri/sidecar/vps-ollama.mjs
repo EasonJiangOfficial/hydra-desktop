@@ -75,7 +75,7 @@ export function createVpsQwen({ fetchImpl = fetch, now = Date.now, turnLimitMs =
         body: JSON.stringify({
           model: TAG, messages, think: false, stream: true, keep_alive: 0,
           ...(schema && { format: schema }),
-          options: { num_ctx: schema ? 4096 : 2048, num_thread: 1, num_predict: schema ? 1600 : 384 },
+          options: { num_ctx: schema ? 4096 : 2048, num_thread: 1, num_predict: schema ? 1600 : 384, ...(schema && { temperature: 0 }) },
         }),
       });
     } catch {

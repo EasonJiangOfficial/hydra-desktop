@@ -267,11 +267,14 @@ test('Qwen privately prepares an owner-requested workbook on the same provider a
     chats.push(body);
     assert.equal(body.model, TAG);
     assert.equal(body.tools, undefined);
-    if (!body.format) {
+    if (!body.format && body.messages.at(-1).content === 'What is a workbook?') {
+      ndjson(res, chunk('A workbook contains sheets.'));
+    } else if (!body.format) {
       ndjson(res, chunk('[HYDRA_'));
       ndjson(res, chunk('XLSX]'));
     } else {
       assert.deepEqual(body.format, schema);
+      assert.equal(body.options.temperature, 0);
       ndjson(res, chunk(JSON.stringify(file)));
     }
     ndjson(res, chunk('', true));
@@ -299,4 +302,9 @@ test('Qwen privately prepares an owner-requested workbook on the same provider a
   await assert.rejects(brain(request, { emit: (event) => events.push(event), alive: async () => false }), { code: 'vps_qwen_document_failed' });
   assert.deepEqual(posts, [{ turnId: id, claimId, format: 'xlsx' }]);
   assert.deepEqual(events, [receipt]);
+  posts.length = 0;
+  events.length = 0;
+  await brain({ ...request, input: { text: 'What is a workbook?' } }, { emit: (event) => events.push(event) });
+  assert.deepEqual(posts, []);
+  assert.deepEqual(events, [receipt, { type: 'text', delta: 'A workbook contains sheets.' }]);
 });
