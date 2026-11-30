@@ -68,11 +68,11 @@ function piece(from, to, names, st) {
   return new Function('st', `with (st) { ${side.slice(a, b)}; return { ${names.join(', ')} }; }`)(st);
 }
 // The ask machinery of sidekick.mjs on a fake clock: askPlayed, askArm, askTakeEnd, asksAsleep, and the player hold.
-function askRig({ paused = false } = {}) {
+function askRig({ paused = false, mac = false } = {}) {
   const c = fakeClock(), sent = [];
   let marks = 0;
   const V = { id: 's1', progress: () => `s1q${++marks}` };
-  const st = { power: { asleep: false }, syncVoiceApproval() {}, hushed: paused, voiceInputEnabled: () => true, yesNoOpen: new Map(), turnVoice: V, voiceBusy: false, askTake: null, send: (m) => sent.push(m),
+  const st = { MAC: mac, power: { asleep: false }, syncVoiceApproval() {}, hushed: paused, voiceInputEnabled: () => true, yesNoOpen: new Map(), turnVoice: V, voiceBusy: false, askTake: null, send: (m) => sent.push(m),
     nativeSpeech: () => {}, pushWeb: () => {}, Date: { now: c.now }, setTimeout: (f, ms) => c.setTimer(f, ms), clearTimeout: (h) => h && c.clearTimer(h) };
   Object.assign(st, piece('function askPlayed(mark) {', 'function showAsk(', ['askPlayed', 'askArm', 'askTakeEnd', 'asksAsleep'], st));
   Object.assign(st, piece('function hush(on) {', 'function addOn(', ['hush'], st));
@@ -172,14 +172,19 @@ function askRig({ paused = false } = {}) {
 
 // ---- 3. Barge-in holds the player, so a question still to play reports nothing (no take, no spoken
 // answer) until it has played; hush forwards the temporary hold.
-{
-  const r = askRig({ paused: true });
+for (const mac of [false, true]) {
+  const r = askRig({ paused: true, mac });
   const w = r.ask('a1');
   r.c.advance(10_000);
   assert.deepEqual(r.types(), [], 'paused: no take');
   assert.equal(w.a.heardAt, null);
   assert.equal(askForTake(r.st.yesNoOpen, { text: 'yes', takeAt: 3300 }), null, 'paused: no word answers it');
   r.st.hush(false);
+  r.st.hush(false);
+  assert.deepEqual(r.sent.splice(0), [
+    { type: 'ui', msg: { kind: 'voice_pause', on: false } },
+    ...(mac ? [{ type: 'voice_play', msg: { paused: false } }] : []),
+  ], 'resume reaches each active playback route once');
   r.c.advance(5000);
   assert.deepEqual(r.types(), [], 'unpaused: still not before it played');
   r.st.askPlayed(w.a.mark); r.c.advance(400);
