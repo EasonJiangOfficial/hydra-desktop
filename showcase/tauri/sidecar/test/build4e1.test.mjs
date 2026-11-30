@@ -21,6 +21,9 @@ import { spokenText, SystemVoice } from '../sysvoice.mjs';
 import { createPower, heardSleepWord, SLEEP_AFTER_MS } from '../power.mjs';
 import { createTools, oneYesNoAtATime } from '../tools.mjs';
 import { createWindowSequence } from '../hydramcp.mjs';
+import { createLocalSync } from '../relay.mjs';
+import { stripEmotes } from '../reply.mjs';
+import { CueFilter } from '../speech.mjs';
 import { VPS_QWEN_MODEL } from '../vps-model.mjs';
 
 const side = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
@@ -460,8 +463,68 @@ function fakeClock() {
   assert.equal(endNote({ how: 'stop', answered: true }).line, 'Okay, stopping.', 'a stop always says so');
   assert.match(side, /else if \(e\.type === 'max_turns'\) hitMax = true;/, 'the step limit is noticed');
   assert.match(side, /if \(ending\.line && !cutOff\) \{[^\n]*reply\.push\(n\);/, 'said in the reply when the voice is live');
-  assert.match(side, /localSync\.record\(\{ user: turnWords, assistant: \[shown, endLine\]\.filter\(Boolean\)\.join\('\\n'\), pairBinding: drawPair \}\);/, 'written to its own thread, a stopped turn too');
   assert.doesNotMatch(side, /!\(controller\.signal\.aborted && quiet\)\) \{\n\s+const c = new CueFilter\(\);/, 'a quiet stop is no longer left out of the thread');
+}
+
+// The prompt finalizer feeds the real local relay sender. A stopped or failed reply still has
+// its text and ending in the paired thread, with no identity that could reveal an unfinished file.
+{
+  const recordSource = side.match(/^    if \(!pairingSignal\.aborted[^\n]*\) \{\n(?:(?!^    \}).*\n)*?      localSync\.record\([^\n]*\n    \}/m)?.[0];
+  assert.ok(recordSource, 'the prompt finalizer sends the local reply');
+  const turnId = randomUUID(), threadId = randomUUID(), recreatedThreadId = randomUUID(), fileId = randomUUID();
+  const pairBinding = 'fixture-pair';
+  const cases = [
+    { title: 'successful file reply', endLine: '', hasTurnId: true, saved: true },
+    { title: 'recreated thread', endLine: '', hasTurnId: true, recreated: true, saved: true },
+    { title: 'pair changed during file response', endLine: '', hasTurnId: true, pairChanged: true },
+    { title: 'unavailable file reply', endLine: '', hasTurnId: true, unavailable: true },
+    { title: 'stopped reply', endLine: 'Okay, stopping.', aborted: true },
+    { title: 'failed reply', endLine: 'No connection.', failed: true },
+  ];
+  for (const fixture of cases) {
+    const posted = [], saved = [];
+    let pending, currentPair = pairBinding;
+    const returnedThreadId = fixture.recreated ? recreatedThreadId : threadId;
+    const sync = createLocalSync({
+      pairing: () => currentPair,
+      now: () => 0,
+      retry: [],
+      api: { async req(url, options) {
+        posted.push({ url, ...options });
+        if (fixture.unavailable) return Response.json({ error: 'reply_unavailable' }, { status: 503 });
+        if (fixture.recreated && options.body.threadId) return Response.json({ error: 'not_found' }, { status: 404 });
+        if (fixture.pairChanged) currentPair = 'next-fixture-pair';
+        return Response.json({
+          threadId: returnedThreadId,
+          ...(options.body.turnId && { attachments: [{ id: fileId, threadId: returnedThreadId }] }),
+        });
+      } },
+      onArtifacts: (receipt) => saved.push(receipt),
+    });
+    sync.rememberThread(threadId, pairBinding);
+    runInNewContext(recordSource, {
+      CueFilter, stripEmotes,
+      pairingSignal: { aborted: false }, drawPair: pairBinding, notePairing: () => currentPair,
+      turnWords: 'Save the draft', lastReply: 'Draft text.', endLine: fixture.endLine, retryNext: false,
+      completedArtifactTurnId: turnId, lastFailed: fixture.failed === true,
+      controller: { signal: { aborted: fixture.aborted === true } },
+      localSync: { record: (reply) => {
+        assert.equal(reply.pairBinding, pairBinding, `${fixture.title}: explicit producer pairing`);
+        pending = sync.record(reply);
+      } },
+    });
+    assert.ok(pending, fixture.title);
+    await pending;
+    const reply = {
+      user: 'Save the draft', assistant: ['Draft text.', fixture.endLine].filter(Boolean).join('\n'),
+      ...(fixture.hasTurnId && { turnId }), at: '1970-01-01T00:00:00.000Z',
+    };
+    const request = { url: '/api/agent/relay/local', method: 'POST', timeout: 20_000, pairBinding };
+    const expectedPosts = [{ ...request, body: { ...reply, threadId } }];
+    if (fixture.recreated) expectedPosts.push({ ...request, body: reply });
+    assert.deepEqual(posted, expectedPosts, fixture.title);
+    assert.deepEqual(saved, fixture.saved ? [{ turnId, threadId: returnedThreadId }] : [], fixture.title);
+  }
 }
 
 console.log('build 4 E1 (turn flow): ok');

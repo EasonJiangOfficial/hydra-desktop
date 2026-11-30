@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { HYDRA_ORIGIN, PLAY_MOVIE } from './movieplayback.mjs';
 import { LAYOUT_TURN_META } from './layout-turn-context.mjs';
-import { CAPABILITIES_HEADER, LIMITS, MOVIE_PAGE_META, PANEL_PARAMS, ROUTINE_CALL_META, SCOPES, TURN_CLAIM_HEADER, TURN_HEADER, scopeSchema, toolTurnIdSchema, uiActionSchema } from './relayschema.mjs';
+import { CAPABILITIES_HEADER, LIMITS, LOCAL_ARTIFACT_HEADER, MOVIE_PAGE_META, PANEL_PARAMS, ROUTINE_CALL_META, SCOPES, TURN_CLAIM_HEADER, TURN_HEADER, scopeSchema, toolTurnIdSchema, uiActionSchema } from './relayschema.mjs';
 
 export { HYDRA_ORIGIN };
 
@@ -28,6 +28,8 @@ export function capabilitiesNow({ routineModels = false, phoneMacChoice = false,
     : CAPABILITIES;
 }
 export const PREFIX = 'hydra_';
+const ARTIFACT_TOOLS = new Set(['hydra_create_artifact', 'hydra_return_attachment', 'hydra_prepare_chatgpt_image_prompt', 'hydra_generate_agent_video']);
+export const isHydraArtifactTool = (name) => ARTIFACT_TOOLS.has(name);
 const MCP_PATH = '/api/mcp/agent';
 
 /** Local identifier for the pairing, derived from the authenticated device key. Never sent as a credential. */
@@ -60,6 +62,7 @@ export function hydraApi({ base = HYDRA_ORIGIN, getKey, moviePlayback = false, r
       if (!localOrRelay.success) throw new Error('This turn has no valid device turn id.');
       headers[TURN_HEADER] = localOrRelay.data;
       if (isRelay) headers[TURN_CLAIM_HEADER] = claim.data;
+      else if (toolTurn.localArtifact === true) headers[LOCAL_ARTIFACT_HEADER] = '1';
     }
     if (raw !== undefined) headers['Content-Type'] = contentType;
     else if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -284,7 +287,8 @@ export function createHydraTools({ api, log = () => {}, windowUi = false }) {
           const toolSignal = presentation?.signal ?? ctx?.signal;
           const signal = layoutSignal && toolSignal ? AbortSignal.any([layoutSignal, toolSignal]) : layoutSignal ?? toolSignal;
           const origin = routineCall?.(ctx?.toolInvocationId ?? ctx?.toolCallId);
-          const { pairBinding: receiptBinding, ...toolTurn } = requestContext?.() ?? {};
+          const { pairBinding: receiptBinding, localArtifact, ...receipt } = requestContext?.() ?? {};
+          const toolTurn = { ...receipt, ...(localArtifact && isHydraArtifactTool(`${PREFIX}${t.name}`) && { localArtifact: true }) };
           const pairBinding = layoutCall?.pairBinding ?? localTarget?.pairBinding ?? receiptBinding;
           const meta = { ...(origin && { [ROUTINE_CALL_META]: origin }), ...(presentation?.page && { [MOVIE_PAGE_META]: presentation.page.path }),
             ...(layoutCall && { [LAYOUT_TURN_META]: layoutCall.claim }) };
