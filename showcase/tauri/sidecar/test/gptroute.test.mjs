@@ -33,6 +33,7 @@ import * as voiceTurn from '../voiceturn.mjs';
 import { createViewGate } from '../viewgate.mjs';
 import { oneYesNoAtATime } from '../tools.mjs';
 import { createHydraPage, createWindowUi } from '../webpage.mjs';
+import { matchesLocalHistory, replaceLocalHistory } from '../local-history.mjs';
 import { appendVpsChat, streamVpsChat } from '../vps-chat.mjs';
 import { VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from '../vps-model.mjs';
 
@@ -73,6 +74,7 @@ function sidekick(stubs) {
   const power = source('const power = createPower({', '\n});');
   const startPower = new Function('scope', `with (scope) { ${power}; return power; }`);
   real.startPower = () => startPower(scope);
+  real.checkedHistory = new Function('scope', `with (scope) { ${source('async function checkLocalHistory(')}; return checkLocalHistory; }`)(scope);
   real.routeForTurn = new Function('scope', `with (scope) { ${source('function routeForTurn(')}; return routeForTurn; }`)(scope);
   real.prepareAgent = new Function('scope', `with (scope) { ${source('async function readyAgent(')}; return readyAgent; }`)(scope);
   real.localHydraTools = new Function('scope', `with (scope) { ${source('function localHydraTools(')}; return localHydraTools; }`)(scope);
@@ -1781,6 +1783,40 @@ test('a native local completion sends its trusted MCP turn ID only after a norma
   standard = true;
   await f.enqueue('What is my name?', { byVoice: true });
   assert.equal(posts[2].turnId, undefined);
+});
+
+test('native voice and typed turns post their checked chat revision through the paired local sender', async () => {
+  const threadId = randomUUID(), calls = [];
+  let revision = 3, run = 0;
+  const f = fixture({ script: async function* () {
+    if (++run === 1) revision = 4; // a web deletion lands after the voice turn's initial snapshot
+    yield* reply('Synthetic native reply.');
+  } });
+  f.st.notePairing = () => 'synthetic-pair-binding';
+  f.st.hydraKey = 'synthetic-test-device-key';
+  f.st.localSync = createLocalSync({ pairing: f.st.notePairing, api: {
+    async req(path, { body, pairBinding }) {
+      assert.equal(pairBinding, f.st.notePairing());
+      if (path.startsWith('/api/agent/relay/local/history')) {
+        return Response.json({ threadId, historyRevision: revision, history: [] });
+      }
+      calls.push(body);
+      assert.equal(path, '/api/agent/relay/local');
+      return body.historyRevision === revision
+        ? Response.json({ threadId })
+        : Response.json({ error: 'history_changed' }, { status: 409 });
+    },
+  } });
+  Object.assign(f.st, { resumed: Promise.resolve(), checkLocalHistory: f.checkedHistory, matchesLocalHistory, replaceLocalHistory,
+    session: { id: 'native-fixture', messages: [] }, liveBlocks: new Map() });
+  await f.enqueue('Synthetic voice request', { byVoice: true });
+  await f.enqueue('Synthetic typed request', { byVoice: false });
+  await f.st.localSync.readHistory({ pairBinding: f.st.notePairing() }); // drain the last asynchronous receipt
+  assert.deepEqual(calls.map(({ user, threadId, historyRevision }) => ({ user, threadId, historyRevision })), [
+    { user: 'Synthetic voice request', threadId, historyRevision: 3 },
+    { user: 'Synthetic typed request', threadId, historyRevision: 4 },
+  ]);
+  assert.notEqual(calls[0].turnId, calls[1].turnId);
 });
 
 test('local file receipt is signalled only for the current pairing and matching thread', async () => {
