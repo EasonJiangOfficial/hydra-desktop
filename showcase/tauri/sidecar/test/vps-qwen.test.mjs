@@ -380,6 +380,44 @@ test('native pinned chat opts in and requires a distinct server food log receipt
   }
 });
 
+test('explicit native Stop sends a single scoped meal cancellation without waiting for it', { timeout: 5_000 }, async () => {
+  for (const [marked, threadId] of [[true, randomUUID()], [true, undefined], [false, randomUUID()]]) {
+    const calls = [];
+    const open = Promise.withResolvers();
+    const stopReply = Promise.withResolvers();
+    const controller = new AbortController();
+    const api = {
+      async req(route, options) {
+        calls.push({ route, options });
+        if (route === '/api/agent/turn/stop') return stopReply.promise;
+        return new Response(new ReadableStream({ pull() { open.resolve(); } }), {
+          headers: { 'content-type': 'text/event-stream', ...(marked && { 'x-hydra-food-log': '1' }) },
+        });
+      },
+    };
+    const stopped = assert.rejects(streamVpsChat({
+      api, text: 'Log coffee for lunch.', threadId, pairBinding: 'paired-test', signal: controller.signal,
+      onThread: () => assert.fail('Stop must retire the thread update'),
+      onTurn: () => assert.fail('Stop must retire the turn update'),
+      onText: () => assert.fail('Stop must retire the voice confirmation'),
+    }), (reason) => reason === 'stop');
+    await open.promise;
+    await delay(0);
+    controller.abort('stop');
+    // A delayed or unavailable Stop endpoint must never hold native Stop open.
+    await stopped;
+    assert.equal(calls.length, marked ? 2 : 1);
+    if (marked) {
+      const turnId = calls[0].options.body.foodLogRequestId;
+      assert.deepEqual(calls[1], {
+        route: '/api/agent/turn/stop',
+        options: { method: 'POST', body: { turnId, threadId: threadId ?? turnId }, pairBinding: 'paired-test', timeout: 5_000, redirect: 'error' },
+      });
+      stopReply.resolve(Response.json({ status: threadId ? 'stopped' : 'finished' }));
+    }
+  }
+});
+
 test('the actual paired Linux startup polls without Claude when enabled and keeps Claude-only startup gated', async (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'hydra-qwen-test-'));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));

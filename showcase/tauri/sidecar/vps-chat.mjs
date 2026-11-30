@@ -5,6 +5,7 @@ import { VPS_QWEN_EFFORT, VPS_QWEN_MODEL, streamLines, vpsQwenError } from './vp
 
 const PINNED_TURN = '/api/agent/turn/pinned';
 const APPEND_TURN = '/api/agent/turn/append';
+const STOP_TURN = '/api/agent/turn/stop';
 const UUID = z.uuid();
 const FOOD_LOG_ERRORS = ['food_log_unavailable', 'food_log_busy'];
 const TURN_ERRORS = new Set(['vps_qwen_offline', 'vps_qwen_timeout', 'vps_qwen_failed', 'vps_qwen_stopped', 'vps_qwen_unsupported', 'vps_qwen_document_failed', ...FOOD_LOG_ERRORS]);
@@ -95,12 +96,25 @@ export async function streamVpsChat({ api, text, byVoice, threadId, pairBinding,
       throw failed();
     }
     if (response.headers.get('x-hydra-food-log') === '1') {
+      const foodLogThreadId = existingThreadId?.toLowerCase() ?? foodLogRequestId;
+      const stop = () => {
+        if (signal.reason !== 'stop') return;
+        // The transport has already been retired. This independent bounded request can still win the server lock.
+        void api.req(STOP_TURN, {
+          method: 'POST', body: { turnId: foodLogRequestId, threadId: foodLogThreadId },
+          pairBinding, timeout: 5_000, redirect: 'error',
+        }).then((result) => result.body?.cancel()).catch(() => {});
+      };
+      if (signal?.aborted) stop();
+      else signal?.addEventListener('abort', stop, { once: true });
       let saved;
       try {
-        saved = await readFoodLog(response.body, active, foodLogRequestId, existingThreadId?.toLowerCase() ?? foodLogRequestId);
+        saved = await readFoodLog(response.body, active, foodLogRequestId, foodLogThreadId);
       } catch (error) {
         if (active.aborted || FOOD_LOG_ERRORS.includes(error?.code)) throw error;
         throw unconfirmedFoodLog();
+      } finally {
+        signal?.removeEventListener('abort', stop);
       }
       active.throwIfAborted();
       onThread(saved.threadId);

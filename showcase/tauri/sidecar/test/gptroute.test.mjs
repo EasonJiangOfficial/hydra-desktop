@@ -266,6 +266,51 @@ test('native model picker uses Qwen for Ask, captured voice and the voice Contex
   watch.stop();
 });
 
+test('the native Stop control retires a marked Qwen meal and posts its exact cancellation', { timeout: 5_000 }, async () => {
+  const f = localWakeFixture();
+  const admitted = Promise.withResolvers();
+  const outstandingStop = Promise.withResolvers();
+  const threadId = randomUUID();
+  const calls = [];
+  const api = { req: async (route, options) => {
+    if (route.startsWith('/api/agent/state')) {
+      return Response.json({
+        settings: { model: VPS_QWEN_MODEL, effortLive: 'low', effortRoutine: 'medium' },
+        vpsQwenAvailable: true,
+      }, { headers: { 'x-hydra-settings-only': '1' } });
+    }
+    calls.push({ route, options });
+    if (route === '/api/agent/turn/stop') return outstandingStop.promise;
+    assert.equal(route, '/api/agent/turn/pinned');
+    return new Response(new ReadableStream({ pull() { admitted.resolve(); } }), {
+      headers: { 'content-type': 'text/event-stream', 'x-hydra-food-log': '1' },
+    });
+  } };
+  const watch = createSettingsWatch({ api });
+  Object.assign(f.st, {
+    agentSettings: watch, hydraKey: 'fixture', hydraHttp: api, notePairing: () => 'native-test-pair',
+    localSync: { threadId, rememberThread: () => assert.fail('Stopped food must not publish thread metadata') },
+  });
+  f.st.ink.stop = noop;
+  try {
+    await watch.refresh({ fresh: true });
+    const pending = f.enqueue('Log coffee for lunch.', { byVoice: true });
+    await admitted.promise;
+    await wait(0);
+    await f.onMenu('stop', 'web');
+    await pending;
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].route, '/api/agent/turn/stop');
+    assert.equal(calls[1].options.pairBinding, 'native-test-pair');
+    assert.deepEqual(calls[1].options.body, { threadId, turnId: calls[0].options.body.foodLogRequestId });
+    assert.equal(eventsOf(f.ui, 'text').length, 0);
+    assert.equal(f.sent.some(({ type }) => type === 'listen'), false);
+  } finally {
+    outstandingStop.resolve(Response.json({ status: 'stopped' }));
+    watch.stop();
+  }
+});
+
 test('the normal Mac voice turn reads the Hydra page, executes contextual playback, and sends one shell request', async () => {
   const page = '/entertainment/movie/42', action = { kind: 'playMovie', id: 42, current: true };
   const calls = [], shell = [], results = [];
