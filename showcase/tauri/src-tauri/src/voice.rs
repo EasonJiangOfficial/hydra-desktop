@@ -318,8 +318,11 @@ pub(crate) fn play_cmd(msg: &Value) -> Option<Value> {
     }
     let pcm = msg.get("pcm").and_then(Value::as_str).filter(|p| !p.is_empty() && p.len() <= 16_000_000)?;
     let rate = msg.get("rate").and_then(Value::as_f64).filter(|r| (8000.0..=96000.0).contains(r)).unwrap_or(44100.0);
-    let echo = msg.get("nameEcho").and_then(Value::as_bool);
-    Some(json!({ "cmd": "play", "id": id, "pcm": pcm, "rate": rate, "nameEcho": echo }))
+    let mut out = json!({ "cmd": "play", "id": id, "pcm": pcm, "rate": rate });
+    if let Some(echo) = msg.get("nameEcho").and_then(Value::as_bool) {
+        out["nameEcho"] = json!(echo);
+    }
+    Some(out)
 }
 
 /// The orb's spectrum from the helper (24 bands, 0..1) for the Hydra window: cleaned, or None.
@@ -437,6 +440,14 @@ mod tests {
     #[test]
     fn hydras_voice_goes_to_the_helper() {
         assert_eq!(play_cmd(&json!({ "kind": "speech", "id": "s1", "pcm": "AAAB", "rate": 22050 })), Some(json!({ "cmd": "play", "id": "s1", "pcm": "AAAB", "rate": 22050.0 })));
+        for echo in [true, false] {
+            assert_eq!(
+                play_cmd(&json!({ "kind": "speech", "id": "s1", "pcm": "AAAB", "nameEcho": echo })),
+                Some(json!({ "cmd": "play", "id": "s1", "pcm": "AAAB", "rate": 44100.0, "nameEcho": echo })),
+            );
+        }
+        let invalid = play_cmd(&json!({ "kind": "speech", "id": "s1", "pcm": "AAAB", "nameEcho": "true" })).unwrap();
+        assert!(!invalid.as_object().unwrap().contains_key("nameEcho"));
         assert_eq!(play_cmd(&json!({ "kind": "speech", "id": "s1", "pcm": "AAAB" })).unwrap()["rate"], json!(44100.0), "Fish's rate by default");
         assert_eq!(play_cmd(&json!({ "kind": "speech", "stop": true })), Some(json!({ "cmd": "play_stop" })));
         assert_eq!(play_cmd(&json!({ "paused": true })), Some(json!({ "cmd": "play_pause", "on": true })));
