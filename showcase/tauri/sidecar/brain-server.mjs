@@ -38,7 +38,7 @@ import { credentialTurn } from './hardlimits-core.mjs';
 import { SETTINGS_DEFAULTS, brainFor, createSettingsWatch, gptRoute, readRoutineSettings } from './agentsettings.mjs';
 import { FinalText } from './reply.mjs';
 import { VPS_QWEN_MODEL, vpsQwenError } from './vps-model.mjs';
-import { createVpsQwen } from './vps-ollama.mjs';
+import { createVpsQwen, relayDocumentClient } from './vps-ollama.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Claude Code's own tools, every one disallowed (tools: ['ToolSearch'] already leaves them out; this is the second
@@ -245,7 +245,7 @@ export function createBrainTurn({ hydraTools, api = null, executable, findClaude
     const pinned = pinnedRelayModel(turn);
     if (pinned?.model === VPS_QWEN_MODEL) {
       if (!vpsQwen) throw vpsQwenError('vps_qwen_offline', 'Qwen3.5 4B is offline. Try again when the VPS model is available.');
-      return vpsQwen.run(turn, h);
+      return vpsQwen.run(turn, h, relayDocumentClient(api, turn));
     }
     if (turn.model === VPS_QWEN_MODEL) throw vpsQwenError('vps_qwen_unsupported', 'Qwen3.5 4B supports text chat and voice transcripts.');
     if (pinned && pinned.provider !== 'anthropic') {

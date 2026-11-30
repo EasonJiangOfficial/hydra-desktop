@@ -213,6 +213,7 @@ export const PHONE_MAC_TOOLS = Object.freeze([
 export const RELAY_WORKER_FRESH_MS = 45_000;
 export const TURN_HEADER = "x-hydra-turn";
 export const TURN_CLAIM_HEADER = "x-hydra-turn-claim";
+export const LOCAL_ARTIFACT_HEADER = "x-hydra-local-artifact";
 export const toolTurnIdSchema = z.uuid().transform((id) => id.toLowerCase());
 export const capabilitiesSchema = z.preprocess(
   (v) => {
@@ -289,6 +290,7 @@ export const slotSchema = z.enum(["live", "routine"]);
 export const localTurnSchema = z.object({
   user: z.string().min(1).max(8000),
   assistant: z.string().max(32000),
+  turnId: z.uuid().optional(),
   threadId: z.uuid().optional(),
   at: z.iso.datetime({ offset: true }).optional(),
 });
