@@ -412,11 +412,14 @@ export function createVpsQwen({
               throw vpsQwenError('vps_qwen_failed', READ_FAILURE);
             }
             const bounded = content.length <= READ_RESULT_LIMIT ? content : `${content.slice(0, READ_RESULT_LIMIT)}\n[Hydra result truncated.]`;
+            messages[0] = { role: 'system', content: READ_SYSTEM };
             messages.push({ role: 'assistant', content: '', tool_calls: [call] }, { role: 'tool', tool_name: name, content: bounded });
             continue;
           }
         }
         if (format) {
+          // A model exposed to app records cannot authorize a new file publish.
+          if (reads > 0) throw documentFailed();
           try {
             const contract = await documentRequest(format, active);
             if (contract?.format !== format || contract.schema?.type !== 'object') throw documentFailed();
