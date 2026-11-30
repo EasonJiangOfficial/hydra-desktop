@@ -203,6 +203,14 @@ pub(crate) fn play_background(app: &AppHandle, volume: u64) {
     });
 }
 
+pub(crate) fn play_bundled_one_shot(wav: &Path, volume: f64) {
+    let deadline = Deadline {
+        monotonic: Instant::now() + PLAYBACK_WAIT,
+        wall: SystemTime::now() + PLAYBACK_WAIT,
+    };
+    spawn_player(wav, volume, deadline);
+}
+
 fn finish(app: &AppHandle, id: u32, status: &str) {
     REQUEST.lock().unwrap().active = None;
     super::answer(app, id, json!({ "status": status }));
@@ -221,6 +229,10 @@ fn play(wav: &Path, volume: f64, deadline: Deadline) -> bool {
     let Some(deadline) = player_deadline(Instant::now(), SystemTime::now(), deadline) else {
         return false;
     };
+    spawn_player(wav, volume, deadline)
+}
+
+fn spawn_player(wav: &Path, volume: f64, deadline: Deadline) -> bool {
     let child = Command::new("/usr/bin/afplay")
         .arg("-v")
         .arg(volume.to_string())

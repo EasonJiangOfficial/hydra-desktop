@@ -1,3 +1,5 @@
+import { notificationCompletionKey } from './appsounds.mjs';
+
 // Desktop notifications are claimed by the authenticated Web endpoint. A lost response is
 // deliberately at-most-once, like push. The inbox remains available on every surface.
 export const DESKTOP_NOTIFICATIONS = '/api/agent/notifications?desktop=1';
@@ -101,6 +103,7 @@ function bannersFor(rows) {
 
 export function createNotificationPull({
   api, pairing, awake, voiceBusy, sound, canSpeak, banner, cue, speak,
+  completionCovered = () => false, rememberCompletionCue = () => {},
   previewed = () => false, knownTest = () => false, unidentifiedPreview = () => false,
   testReceipts = async () => ({ known: true, covered: [] }), authLost = () => {}, log = () => {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout,
 }) {
@@ -127,7 +130,9 @@ export function createNotificationPull({
     if (!binding || pairing() !== binding) return clearAudio();
     const at = now();
     if (!sound() || at - lastCueAt < CUE_GAP_MS) pendingCue.clear();
-    for (const [id, { until, test }] of pendingCue) if (at > until || (test && previewed(id))) pendingCue.delete(id);
+    for (const [id, { until, test, completion }] of pendingCue) {
+      if (at > until || (test && previewed(id)) || completionCovered(completion)) pendingCue.delete(id);
+    }
     speech = speech.filter(({ created }) => at - created <= MAX_AGE_MS);
     if (!pendingCue.size && !speech.length) return;
     if (voiceBusy()) {
@@ -135,6 +140,7 @@ export function createNotificationPull({
       return;
     }
     if (pendingCue.size) {
+      for (const { completion } of pendingCue.values()) rememberCompletionCue(completion);
       pendingCue.clear();
       lastCueAt = at;
       cue();
@@ -175,7 +181,7 @@ export function createNotificationPull({
         // preview expires. Ordinary rows and explicitly identified tests still ring.
         const covered = previewed(row.id) || (receipts.known && receipts.covered.includes(row.id));
         const ambiguous = testsOnly && unidentifiedPreview() && !knownTest(row.id);
-        if (!test || (!covered && !ambiguous)) pendingCue.set(row.id, { until: at + CUE_WAIT_MS, test });
+        if (!test || (!covered && !ambiguous)) pendingCue.set(row.id, { until: at + CUE_WAIT_MS, test, completion: notificationCompletionKey(row) });
       }
     }
     if (canSpeak()) {

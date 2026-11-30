@@ -248,3 +248,31 @@ for (const delay of [2000, WINDOW_MS]) {
   assert.equal(await first, pending, 'a late answer reaches only its own promise');
 }
 console.log('bridgequeue: ok');
+
+// A completion uses the Mac's sound settings. The bridge sends only a named event and
+// an optional UUID, and never lets an expired event out after a congested queue.
+{
+  let now = 1000;
+  const p = page({ mac: true, now: () => now });
+  const entity = '03e8aebb-5a66-429e-9150-000000000022';
+  assert.equal(typeof p.bridge.playCompletionSound, 'function');
+  p.bridge.playCompletionSound('notify');
+  p.bridge.playCompletionSound('task', entity);
+  p.bridge.playCompletionSound('workout', '../done.wav');
+  assert.equal(p.navs.length, 0);
+  p.bridge.playCompletionSound('workout', entity);
+  const call = parse(p.navs[0][0]);
+  assert.equal(call.cmd, 'app-completion');
+  assert.equal(call.q.get('kind'), 'workout');
+  assert.equal(call.q.get('entity'), entity);
+  p.bridge.playCompletionSound('goal', entity);
+  now += 1300;
+  p.win.__hydraDesktopPush({ ack: Number(call.id) });
+  assert.equal(p.navs.length, 1);
+  p.bridge.playCompletionSound('task');
+  assert.equal(parse(p.navs[1][0]).q.get('kind'), 'task');
+  p.win.__hydraDesktopPush({ ack: Number(parse(p.navs[1][0]).id) });
+  assert.equal(page({ mac: false }).bridge.playCompletionSound, undefined);
+  assert.equal(page({ mac: true, framed: true }).bridge, undefined);
+  assert.equal(page({ mac: true, origin: 'https://example.invalid' }).bridge, undefined);
+}

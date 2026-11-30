@@ -162,7 +162,7 @@ pub fn bridge_token() -> &'static str {
 /// What a bridge call does: tell the sidecar something, open a link in the default browser, or (version 3, answered
 /// through the push channel with the call's id) report setup or ask macOS for a permission.
 #[derive(Debug, PartialEq)]
-pub(crate) enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64, test_id: Option<String> }, OpenDesktopSettings, SetAppearance(Appearance), NotificationTest { id: u32, preview_ids: Vec<String>, pull: bool }, Page { path: String, document_id: Option<String> } }
+pub(crate) enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64, test_id: Option<String> }, OpenDesktopSettings, AppCompletion { kind: String, entity: Option<String> }, SetAppearance(Appearance), NotificationTest { id: u32, preview_ids: Vec<String>, pull: bool }, Page { path: String, document_id: Option<String> } }
 
 pub(super) fn is_settings_page(url: &Url) -> bool {
     is_hydra(url) && matches!(url.path(), "/settings" | "/settings/")
@@ -250,6 +250,16 @@ pub(crate) fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<Br
         "context-usage" if url.path().is_empty() && url.fragment().is_none() && url.username().is_empty()
             && url.password().is_none() && url.port().is_none()
             && url.query_pairs().count() == 2 && id().is_some_and(|n| n > 0) => req("contextUsage", json!({})),
+        "app-completion" if url.path().is_empty() && url.fragment().is_none()
+            && url.username().is_empty() && url.password().is_none() && url.port().is_none() => {
+            let kind = param("kind").filter(|kind| matches!(kind.as_str(), "workout" | "task" | "goal"))?;
+            let entity = param("entity");
+            if !id().is_some_and(|n| n > 0) || url.query_pairs().count() != 3 + usize::from(entity.is_some())
+                || entity.as_deref().is_some_and(|entity| kind == "task" || !notification_uuid(entity)) {
+                return None;
+            }
+            Some(BridgeAct::AppCompletion { kind, entity })
+        }
         "test-notification-sound"
             if url.path().is_empty() && url.fragment().is_none() && url.username().is_empty()
                 && url.password().is_none() && url.port().is_none() =>
@@ -469,6 +479,11 @@ const BRIDGE_JS: &str = r#"(() => {
     beginChatTurn: () => { const id = ++n; call('chat-start', '', id); return id; },
     endChatTurn: (id) => { if (Number.isInteger(id) && id > 0 && id <= 999999999) call('chat-end', '&turn=' + id); },
     ...(hasDesktopSettings ? {
+      playCompletionSound(kind, entity) {
+        if (!['workout', 'task', 'goal'].includes(kind)
+          || (entity !== undefined && (kind === 'task' || !notificationTestId(entity)))) return;
+        call('app-completion', '&kind=' + kind + (entity === undefined ? '' : '&entity=' + entity), ++n, Date.now() + 1200);
+      },
       chatSpeechVersion: 1,
       queueChatSpeech: (id, text) => {
         if (!Number.isInteger(id) || id <= 0 || id > 999999999 || typeof text !== 'string' || !text.trim() || Array.from(text).length > 1000) return;
@@ -601,12 +616,29 @@ const BRIDGE_JS: &str = r#"(() => {
   }, true);
 })();"#;
 
+#[cfg(target_os = "macos")]
+fn request_app_sound(app: &AppHandle, kind: &str, entity: Option<&str>) {
+    if !crate::app_sounds::window_ready(app, kind) {
+        return;
+    }
+    let Some(deadline) = crate::app_sounds::now_ms().and_then(|now| now.checked_add(crate::app_sounds::WINDOW_MS)) else {
+        return;
+    };
+    crate::to_sidecar(app, &json!({ "type": "app_sound_request", "kind": kind, "entity": entity, "deadline": deadline }));
+}
+
 /// Opens the main window, or brings it back.
 pub fn open_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(MAIN_LABEL) {
+        #[cfg(target_os = "macos")]
+        let was_hidden = w.is_visible().ok() == Some(false);
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        #[cfg(target_os = "macos")]
+        if was_hidden && w.is_visible().ok() == Some(true) {
+            request_app_sound(app, "reopen", None);
+        }
         return;
     }
     let nav_app = app.clone();
@@ -659,6 +691,10 @@ pub fn open_main(app: &AppHandle) {
                         crate::to_sidecar(&nav_app, &json!({ "type": "bridge_req", "cmd": cmd, "id": id, "previewIds": preview_ids }));
                     }
                     Some(BridgeAct::NotificationTest { .. }) => {}
+                    #[cfg(target_os = "macos")]
+                    Some(BridgeAct::AppCompletion { kind, entity }) => request_app_sound(&nav_app, &kind, entity.as_deref()),
+                    #[cfg(not(target_os = "macos"))]
+                    Some(BridgeAct::AppCompletion { .. }) => {}
                     Some(BridgeAct::Page { path, document_id }) => {
                         if let Some(msg) = current.as_ref().and_then(|here| page_report(&path, here, document_id.as_deref())) {
                             crate::to_sidecar(&nav_app, &msg);
@@ -1351,6 +1387,26 @@ mod tests {
         for suffix in ["", "&id=0", "&id=14#fragment", "&id=14&url=/planning", "&id=14&volume=100", "&id=14&preview=forged"] {
             let forged: Url = format!("hydra-desktop://notifications-changed?t={t}{suffix}").parse().unwrap();
             assert_eq!(bridge_action(&forged, t, true), None, "{suffix}");
+        }
+    }
+
+    #[test]
+    fn app_completion_bridge_cannot_select_a_path_or_reopen() {
+        let token = "secret";
+        let entity = "03e8aebb-5a66-429e-9150-000000000022";
+        let url = u(&format!("hydra-desktop://app-completion?t={token}&id=1&kind=workout&entity={entity}"));
+        assert_eq!(bridge_action(&url, token, true), Some(BridgeAct::AppCompletion {
+            kind: "workout".into(), entity: Some(entity.into()),
+        }));
+        assert_eq!(bridge_action(&url, token, false), None);
+        assert_eq!(bridge_action(&url, "wrong", true), None);
+        for params in [
+            "kind=reopen", "kind=routine", "kind=notify", "kind=task&kind=goal",
+            "kind=goal&volume=100", "kind=workout&entity=..%2Fdone.wav",
+            "kind=task&entity=03e8aebb-5a66-429e-9150-000000000022",
+        ] {
+            let forged = u(&format!("hydra-desktop://app-completion?t={token}&id=1&{params}"));
+            assert_eq!(bridge_action(&forged, token, true), None, "{params}");
         }
     }
 

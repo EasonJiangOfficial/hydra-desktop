@@ -4,6 +4,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(target_os = "macos")]
+mod app_sounds;
+#[cfg(target_os = "macos")]
 mod fullscreen;
 mod hydra;
 #[cfg(target_os = "macos")]
@@ -2172,6 +2174,8 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         Some("listen") => to_voice(app, &json!({ "cmd": "listen", "wait": msg.get("wait").cloned().unwrap_or(Value::Null), "via": msg.get("via").cloned().unwrap_or(Value::Null), "capture": msg.get("capture"), "afterVoice": msg.get("afterVoice").and_then(Value::as_bool) == Some(true) })),
         Some("voice_approval_scope") => to_voice(app, &json!({ "cmd": "approval_scope", "lane": msg.get("lane"), "token": msg.get("token") })),
         Some("chat_listen_cancel") => to_voice(app, &json!({ "cmd": "cancel_chat", "take": msg.get("take"), "capture": msg.get("capture") })),
+        #[cfg(target_os = "macos")]
+        Some("app_sound") => app_sounds::handle(app, &msg),
         // Hydra's cues, played by the voice helper (voice/cue.swift): the wake chime, and the
         // soft loop while a spoken turn works.
         // The startup sound goes through the once-per-launch latch, with its level (v, 0..1) in the message. The app

@@ -1,3 +1,4 @@
+import { createAppSounds } from './appsounds.mjs';
 import { attachedTurnContent } from './turn-attachments.mjs';
 // Sidekick brain: a gg-agent Agent with tools whose calls drive the sidekick's animations.
 // Talks to the Tauri shell over stdio, one JSON object per line. stdout is the protocol, so all
@@ -564,11 +565,15 @@ const previewFile = path.join(DATA_DIR, 'notification-previews.json');
 const notificationPreviews = MAC ? createNotificationPreviewLedger({
   load: readJson(previewFile), save: (saved) => writeJson(previewFile, saved, { verify: true }), log: logLine,
 }) : null;
+const appSounds = createAppSounds();
+const nativeNotificationVoiceBusy = () => voiceBusy || busy || queued > 0 || saidPending || heardTrack.playing
+  || !!localChatTurn?.active || chatVoice?.snapshot()?.playing || !!askTake || !!intro
+  || speech.synthesizing || queuedSpeechUntil > Date.now();
 const notificationPull = MAC ? createNotificationPull({
   api: hydraHttp, pairing: notePairing, awake: () => !power.asleep,
-  voiceBusy: () => voiceBusy || busy || queued > 0 || saidPending || heardTrack.playing
-    || !!localChatTurn?.active || chatVoice?.snapshot()?.playing || !!askTake || !!intro
-    || speech.synthesizing || queuedSpeechUntil > Date.now(),
+  voiceBusy: nativeNotificationVoiceBusy,
+  completionCovered: appSounds.covered,
+  rememberCompletionCue: appSounds.remember,
   sound: () => !!config.sound && volumeNow() > 0,
   canSpeak: () => !power.asleep && !voiceMuted && VOICE_ON(),
   banner: (banners) => send({ type: 'notify', banners }),
@@ -5191,6 +5196,10 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (typeof m.deafened === 'boolean') setVoiceDeafened(m.deafened);
   }
   else if (m.type === 'bridge_page') hydraPage.report(m.path, m.windowUi === true, m.documentId);
+  else if (m.type === 'app_sound_request' && MAC) {
+    const cue = appSounds.request(m, { sound: config.sound, volume: volumeNow(), voiceBusy: nativeNotificationVoiceBusy() });
+    if (cue) send(cue);
+  }
   else if (m.type === 'bridge_req') onBridge(m).catch((e) => console.error('bridge', e.message));
   else if (m.type === 'voice_barge_available') { bargeUnavailable = false; panel(); }
   else if (m.type === 'voice_barge_unavailable') { bargeUnavailable = true; logLine('barge', { unavailable: true }); panel(); }

@@ -54,36 +54,53 @@ try {
     ];
     let errors = '';
     child.stderr.on('data', (chunk) => { errors += chunk; });
-    const reply = Promise.withResolvers();
-    const seen = [], speechVolumes = [], helperVolumes = [];
+    const ready = Promise.withResolvers(), reply = Promise.withResolvers();
+    const seen = [], speechVolumes = [], helperVolumes = [], appSounds = [];
     const lines = createInterface({ input: child.stdout });
     lines.on('line', (line) => {
       let message;
       try { message = JSON.parse(line); } catch (error) { reply.reject(error); return; }
       if (message.type === 'ui' && message.msg.kind === 'volume') speechVolumes.push(message.msg);
       if (message.type === 'voice_play' && message.msg.cueVolume !== undefined) helperVolumes.push(message.msg);
+      if (message.type === 'app_sound') appSounds.push(message);
       if (message.type !== 'notification_sound_volume') return;
+      if (message.id === 6) { ready.resolve(); return; }
       seen.push(message);
       if (message.id === 11) reply.resolve();
     });
-    child.on('error', reply.reject);
-    exited.then(() => reply.reject(new Error(errors || 'Sidecar exited before answering the notification test')));
+    const reject = (error) => { ready.reject(error); reply.reject(error); };
+    child.on('error', reject);
+    exited.then(() => reject(new Error(errors || 'Sidecar exited before answering the notification test')));
+    // A fault while awaiting the readiness handshake is reported via ready.
+    reply.promise.catch(() => {});
+
     const write = (message) => child.stdin.write(JSON.stringify(message) + '\n');
     const testSound = (id) => write({ type: 'bridge_req', id, cmd: 'testNotificationSound', volume: 100, file: '/bad.wav' });
-    const timeout = setTimeout(() => reply.reject(new Error(errors || 'Sidecar did not answer the notification test')), 4000);
+    const timeout = setTimeout(() => reject(new Error(errors || 'Sidecar did not answer the notification test')), 4000);
     try {
+      testSound(6);
+      await ready.promise;
+      const appSound = (kind) => write({ type: 'app_sound_request', kind, deadline: Date.now() + 1200 });
+      appSound('reopen');
       testSound(7);
       write({ type: 'menu', id: 'sound' });
+      appSound('reopen');
       testSound(8);
       write({ type: 'menu', id: 'volume:0' });
+      appSound('task');
       testSound(9);
       write({ type: 'menu', id: 'volume:37' });
+      appSound('task');
       write({ type: 'bridge_voice', muted: true });
       testSound(10);
       write({ type: 'bridge_voice', muted: false });
       testSound(11);
       await reply.promise;
       assert.deepEqual(seen, expected);
+      assert.deepEqual(appSounds.map(({ kind, volume }) => ({ kind, volume })), [
+        { kind: 'reopen', volume: 65 },
+        { kind: 'task', volume: 37 },
+      ]);
       assert.ok(speechVolumes.some((m) => m.v === 0.37 && m.speechV === 0), 'Mute affects only overlay speech');
       assert.ok(helperVolumes.some((m) => m.volume === 0 && m.cueVolume === 0.37), 'Mute affects only native speech');
     } finally {
