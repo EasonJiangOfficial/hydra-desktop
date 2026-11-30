@@ -1548,7 +1548,7 @@ final class Voice {
     }
 
     private func startWake(_ now: Double) {
-        wakeRetryAt = now + 5 // if the mic won't open, try again in a moment rather than every frame
+        // startAudio sets the retry delay only on failure. A working recognizer can re-arm after brief playback.
         phase = .wake
         best = ""; wakeText = ""; wakeMiss = nil; woke = false; wakeLoud = 0
         wakeAt = now; heardAt = now; voiceAt = now
@@ -1689,13 +1689,14 @@ final class Voice {
                 // Uncancelled playback retires this recogniser and schedules fresh input after the output drains.
                 guard self.rec === mine else { return }
                 if self.phase == .finishing { self.finalize() }
-                else if self.phase == .handsFree, self.takeVia == "barge_name" {
-                    // The legacy engine can finish precisely on the name. Keep the take open for the next sentence.
+                else if self.phase == .handsFree, self.takeVia == "phrase" || self.takeVia == "barge_name" {
+                    // Legacy speech can finish on the wake words alone. Listen for the command on the same take,
+                    // without replaying those words or restarting the take's timeout.
                     if !self.best.isEmpty { self.finish(recognizerDone: true); return }
+                    guard self.authorized(), let next = self.makeRecognizer() else { self.cancel(); return }
                     self.woke = false
-                    self.feed.set(nil)
-                    self.rec = self.makeRecognizer()
-                    self.feed.set(self.rec)
+                    self.rec = next
+                    self.feed.set(next)
                 }
             },
             onError: { [weak self] err in guard let self, self.rec === mine else { return }; self.onError(err) },

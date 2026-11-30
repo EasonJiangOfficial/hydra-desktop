@@ -30,7 +30,8 @@ struct ClapCandidateAudio {
 
     func window(center: Double) -> [Float]? {
         let length = Int((Self.duration * rate).rounded())
-        let start = Int(((center - Self.duration / 2) * rate).rounded())
+        let nominal = Int((center * rate).rounded())
+        let start = impactCenter(near: nominal) - length / 2
         let at = max(0, start)
         guard at >= end - ring.count, start + length <= end else { return nil }
         let index = at % ring.count
@@ -42,6 +43,32 @@ struct ClapCandidateAudio {
         audio.append(contentsOf: ring.prefix(count - beforeWrap))
         return audio
     }
+    // Locate the impact inside the detector's nearby 10 ms frames so the classifier sees it
+    // at the same position when the engine starts a few samples earlier or later.
+    private func impactCenter(near nominal: Int) -> Int {
+        let width = max(1, Int((rate * 0.002).rounded()))
+        let span = Int((rate * 0.02).rounded())
+        let first = max(0, end - ring.count, nominal - span)
+        let last = min(end - width, nominal + span)
+        guard first < last else { return nominal }
+
+        func power(at i: Int) -> Double {
+            let sample = Double(ring[i % ring.count])
+            return sample * sample
+        }
+        var energy = (first ..< first + width).reduce(0) { $0 + power(at: $1) }
+        var bestEnergy = energy
+        var best = first
+        for start in first + 1 ... last {
+            energy += power(at: start + width - 1) - power(at: start - 1)
+            if energy > bestEnergy {
+                bestEnergy = energy
+                best = start
+            }
+        }
+        return best + width / 2
+    }
+
 }
 
 /// A short bright impact can match a clap's timing or a click's. Compare the two attacks in small

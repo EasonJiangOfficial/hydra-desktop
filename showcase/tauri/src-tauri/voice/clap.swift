@@ -940,6 +940,18 @@ enum ClapTest {
         ramp.withUnsafeBufferPointer { window.append($0.baseAddress!, count: $0.count) }
         check("a wrapped window contains the exact samples around a peak", window.window(center: 2.2) == Array(ramp[20 ..< 25]) ? 1 : 0, 1)
         check("an overwritten window cannot be classified", window.window(center: 0.5) == nil ? 1 : 0, 1)
+        func classifiedImpact(delayedBy frames: Int) -> [Float]? {
+            let rate = 48_000.0
+            var audio = ClapCandidateAudio(rate: rate)
+            var samples = [Float](repeating: 0, count: Int(rate * 2))
+            let start = Int(rate) - 350 + frames
+            for i in start ..< start + Int(rate * 0.002) { samples[i] = 1 }
+            samples.withUnsafeBufferPointer { audio.append($0.baseAddress!, count: $0.count) }
+            return audio.window(center: 1)
+        }
+        let aligned = classifiedImpact(delayedBy: 0)
+        check("starting on a different tap frame keeps the clap in the same classification window",
+              aligned != nil && aligned == classifiedImpact(delayedBy: 240) ? 1 : 0, 1)
         return bad == 0 ? 0 : 1
     }
 
