@@ -266,10 +266,44 @@ test('neither scoped trigger can accept words from the successor reply', () => {
     r.onVoice({ type: 'voice_state', state: 'idle', take: 'old-take' });
     assert.deepEqual(r.speechActions, []);
     assert.deepEqual(r.spoken, []);
-    assert.deepEqual(r.hushed, []);
+    assert.deepEqual(r.hushed, [false]);
     assert.equal(r.state.voiceBusy, false);
     assert.equal(r.state.speech.playbackId, 'second-reply');
     assert.equal(r.sent.filter((msg) => msg.type === 'chat_listen_cancel' && msg.take === 'old-take').length, 1);
+  }
+});
+
+test('a declined clap replacement releases only the hold it inherited from generic barge-in', () => {
+  for (const newerTake of [false, true]) {
+    const r = sidecar({ busy: true });
+    r.power.wake('phrase');
+    r.power.talked();
+    r.state.speech.playbackId = 'first-reply';
+    r.onVoice({ type: 'voice_take_started', take: 'generic-take' });
+    r.onVoice({ type: 'voice_state', state: 'listening', via: 'barge', take: 'generic-take' });
+    assert.equal(r.state.voiceBusy, true);
+    assert.deepEqual(r.hushed, [true]);
+
+    r.state.speech.playbackId = 'successor';
+    r.onVoice({ type: 'voice_take_started', take: 'clap-replacement' });
+    r.onVoice({ type: 'voice_state', state: 'listening', via: 'barge_clap', take: 'clap-replacement', playback: 'first-reply' });
+    r.onVoice({ type: 'voice_state', state: 'idle', take: 'generic-take', cancelled: true });
+    r.onVoice({ type: 'voice_state', state: 'idle', cancelled: true });
+    assert.equal(r.state.voiceBusy, true);
+    assert.deepEqual(r.hushed, [true]);
+
+    if (newerTake) {
+      r.onVoice({ type: 'voice_take_started', take: 'newer-take' });
+      r.onVoice({ type: 'voice_state', state: 'listening', via: 'clap', take: 'newer-take' });
+    }
+    const holds = r.hushed.length;
+    const declinedIdle = { type: 'voice_state', state: 'idle', take: 'clap-replacement', cancelled: true };
+    r.onVoice(declinedIdle);
+    r.onVoice(declinedIdle);
+    assert.equal(r.state.voiceBusy, newerTake);
+    assert.deepEqual(r.hushed.slice(holds), newerTake ? [] : [false]);
+    assert.deepEqual(r.speechActions, []);
+    assert.equal(r.state.speech.playbackId, 'successor');
   }
 });
 

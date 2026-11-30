@@ -3593,8 +3593,9 @@ function onVoice(m) {
   }
   if (take?.playbackDeclined) {
     if (m.type === 'voice') discardVoiceArea(m.area);
-    if (m.type === 'voice_state' && m.state === 'idle') voicePairing = null;
-    return;
+    if (takeID !== take.takeID || m.type !== 'voice_state' || m.state !== 'idle') return;
+    // A replacement can inherit a generic barge hold. Let only its own idle run the normal cleanup.
+    emptyTake = false;
   }
   if (listening && take && !m.onboarding) {
     take.via ??= m.via;
