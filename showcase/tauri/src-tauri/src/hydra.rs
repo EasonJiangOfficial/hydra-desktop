@@ -1392,6 +1392,7 @@ mod tests {
 
     #[test]
     fn app_completion_bridge_cannot_select_a_path_or_reopen() {
+        let u = |raw: &str| Url::parse(raw).unwrap();
         let token = "secret";
         let entity = "03e8aebb-5a66-429e-9150-000000000022";
         let url = u(&format!("hydra-desktop://app-completion?t={token}&id=1&kind=workout&entity={entity}"));
