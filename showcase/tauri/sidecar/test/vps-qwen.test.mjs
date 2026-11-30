@@ -838,24 +838,115 @@ test('unsupported planner mutation reports status before a current or older peer
   }
 });
 
-test('paired ordinary conversation streams text before native generation finishes, without an app catalogue', async () => {
-  let feed;
-  let streamed;
-  const firstText = new Promise((resolve) => { streamed = resolve; });
-  const encoder = new TextEncoder();
-  const response = new ReadableStream({ start(controller) { feed = controller; } });
+test('paired, self-contained conversation streams before generation finishes', async (t) => {
+  for (const input of ['Hi', 'Explain how rainbows form', 'Explain how photosynthesis works', 'Tell me a joke']) {
+    await t.test(input, async () => {
+      let feed;
+      let streamed;
+      const firstText = new Promise((resolve) => { streamed = resolve; });
+      const encoder = new TextEncoder();
+      const response = new ReadableStream({ start(controller) { feed = controller; } });
+      const worker = createVpsQwen({ fetchImpl: async (url, options) => {
+        if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+        assert.equal(JSON.parse(options.body).tools, undefined);
+        return new Response(response);
+      } });
+      const run = worker.run({ ...chat, input: { text: input } }, {
+        emit: (event) => { if (event.type === 'text') streamed(event.delta); },
+      }, { list: async () => assert.fail('Ordinary chat does not require tool discovery') });
+      feed.enqueue(encoder.encode(JSON.stringify(chunk('Hello!', false)) + '\n'));
+      const first = await Promise.race([firstText, delay(500).then(() => 'timed out')]);
+      feed.enqueue(encoder.encode(JSON.stringify(chunk('', true)) + '\n'));
+      feed.close();
+      await run;
+      assert.equal(first, 'Hello!');
+    });
+  }
+});
+
+test('ambiguous and personal questions keep the authorized app reads by default', async (t) => {
+  const requestCases = [
+    { words: 'How many calories have I eaten today?', kind: 'get_nutrition_day' },
+    { words: 'Show me today’s food log', kind: 'get_nutrition_day', spoken: true },
+    { words: 'What do I have due tomorrow?', kind: 'get_planning' },
+    { words: 'Anything left before Friday?', kind: 'get_planning', spoken: true },
+    { words: 'And yesterday?', kind: 'get_nutrition_day',
+      history: [{ role: 'user', text: 'What did I log at lunch?' }, { role: 'assistant', text: 'You logged coffee.' }] },
+    { words: 'Explain how deadlines work', kind: 'get_planning',
+      history: [{ role: 'user', text: 'What is due soon?' }, { role: 'assistant', text: 'Your appointment is due tomorrow.' }] },
+  ];
+  for (const { words, kind, spoken, history } of requestCases) {
+    await t.test(words, async () => {
+      const readLog = [];
+      const { worker, toolRunner, inference } = authorizedReadFixture(kind, readLog);
+      const events = [];
+      await worker.run({ ...chat, history, input: spoken ? { audioTranscript: words } : { text: words } }, {
+        emit: (event) => events.push(event),
+      }, toolRunner);
+      assert.deepEqual((inference[0].tools ?? []).map(({ function: tool }) => tool.name), ['get_nutrition_day', 'get_planning']);
+      assert.deepEqual(readLog, [kind]);
+      assert.deepEqual(events, [receipt, { type: 'text', delta: 'Result from verified owner records.' }]);
+    });
+  }
+});
+
+test('a personal addition obtains the normal read catalogue after a fast-path greeting', async () => {
+  const reads = [];
+  const { worker, toolRunner, inference } = authorizedReadFixture('get_planning', reads, true);
+  const events = [];
+  let closedRounds = 0;
+  await worker.run({ ...chat, input: { text: 'Hi' } }, {
+    emit: (event) => events.push(event),
+    done: async () => closedRounds++ === 0 ? ['What do I have due tomorrow?'] : [],
+  }, toolRunner);
+  assert.equal(inference[0].tools, undefined);
+  assert.deepEqual((inference[1].tools ?? []).map(({ function: tool }) => tool.name), ['get_nutrition_day', 'get_planning']);
+  assert.deepEqual(reads, ['get_planning']);
+  assert.deepEqual(events, [receipt, { type: 'text', delta: 'Hello!' }, { type: 'text', delta: 'Result from verified owner records.' }]);
+});
+
+test('a referential addition keeps the admitted reads after a verified answer', async () => {
+  const reads = [];
+  const { worker, toolRunner, inference } = authorizedReadFixture('get_nutrition_day', reads);
+  let round = 0;
+  let discoveries = 0;
+  const events = [];
+  await worker.run({ ...chat, input: { audioTranscript: 'How many calories have I eaten today?' } }, {
+    emit: (event) => events.push(event),
+    done: async () => round++ === 0 ? ['And yesterday?'] : [],
+  }, { ...toolRunner, list: (...args) => { discoveries++; return toolRunner.list(...args); } });
+  assert.equal(discoveries, 1);
+  assert.deepEqual(reads, ['get_nutrition_day', 'get_nutrition_day']);
+  const addition = inference.find(({ messages }) => messages.at(-1)?.content === 'And yesterday?');
+  assert.ok(addition?.messages.some(({ role }) => role === 'tool'));
+  assert.deepEqual((addition?.tools ?? []).map(({ function: tool }) => tool.name), ['get_nutrition_day', 'get_planning']);
+  assert.deepEqual(events, [receipt, { type: 'text', delta: 'Result from verified owner records.' },
+    { type: 'text', delta: 'Result from verified owner records.' }]);
+});
+
+function authorizedReadFixture(kind, readLog, greet = false) {
+  const inference = [];
+  const frame = (event) => new Response(JSON.stringify(event) + '\n');
   const worker = createVpsQwen({ fetchImpl: async (url, options) => {
     if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
-    assert.equal(JSON.parse(options.body).tools, undefined);
-    return new Response(response);
+    const request = JSON.parse(options.body);
+    inference.push(request);
+    if (greet && inference.length === 1) return frame(chunk('Hello!', true));
+    if (request.messages.at(-1).role === 'tool') return frame(chunk('Result from verified owner records.', true));
+    if (!request.tools?.length) return frame(chunk('This answer is an unverified guess.', true));
+    return frame({ done: true, message: { role: 'assistant', content: '',
+      tool_calls: [{ type: 'function', function: { name: kind, arguments: {} } }] } });
   } });
-  const run = worker.run({ ...chat, input: { text: 'Hi' } }, {
-    emit: (event) => { if (event.type === 'text') streamed(event.delta); },
-  }, { list: async () => assert.fail('Ordinary chat does not require tool discovery') });
-  feed.enqueue(encoder.encode(JSON.stringify(chunk('Hello!', false)) + '\n'));
-  const first = await Promise.race([firstText, delay(500).then(() => 'timed out')]);
-  feed.enqueue(encoder.encode(JSON.stringify(chunk('', true)) + '\n'));
-  feed.close();
-  await run;
-  assert.equal(first, 'Hello!');
-});
+  const toolRunner = {
+    list: async (_signal, action) => {
+      assert.equal(action, 'read');
+      return ['get_nutrition_day', 'get_planning'].map((name) => ({ name, description: 'Authorized read.', inputSchema: { type: 'object' } }));
+    },
+    read: async (name) => {
+      readLog.push(name);
+      return { isError: false, content: [{ type: 'text', text: '<data>{"fixture":true}</data>' }] };
+    },
+    write: async () => assert.fail('A read request cannot write'),
+  };
+  return { worker, toolRunner, inference };
+}
