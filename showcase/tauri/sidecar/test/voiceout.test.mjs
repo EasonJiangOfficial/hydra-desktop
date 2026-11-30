@@ -69,7 +69,7 @@ const bursty = (p, id, t0) => { for (let i = 0; i < 40; i++) p.at(t0 + i * 0.1 +
   assert.equal(p.out.lead(), 0.12);
 }
 { // Only actual non-muted, non-native Web Audio reports an owned reply and its sounding echo risk.
-  const { out, at, clock } = player(false);
+  const { out, at, clock, gains } = player(false);
   at(0, 'reply', false);
   assert.equal(typeof out.interruptionAudio, 'function');
   assert.equal(out.interruptionAudio(), null, 'scheduled audio has not begun');
@@ -78,9 +78,14 @@ const bursty = (p, id, t0) => { for (let i = 0; i < 40; i++) p.at(t0 + i * 0.1 +
   assert.equal(out.interruptionAudio().nameEcho, false);
   at(0.135, 'reply'); // An untagged incoming chunk must block before it starts.
   assert.equal(out.interruptionAudio().nameEcho, true);
+  const heardBeforeNative = out.played();
   out.setNative(true);
+  assert.equal(gains[1].gain.value, 0, 'the local shadow PCM must be inaudible during native playback');
+  clock.t = 0.17;
+  assert.ok(out.played() > heardBeforeNative, 'the silent overlay clock still advances');
   assert.equal(out.interruptionAudio(), null, 'shadow PCM is not Web Audio playback');
   out.setNative(false);
+  assert.equal(gains[1].gain.value, 1, 'only a return to Web Audio restores its configured gain');
   out.setVolume(0);
   assert.equal(out.interruptionAudio(), null, 'mute is silent');
   out.setVolume(1);
