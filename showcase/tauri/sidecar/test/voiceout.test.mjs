@@ -9,12 +9,18 @@ const src = fs.readFileSync(new URL('../../../roamies/voice-out.js', import.meta
 const chunk = Buffer.alloc(4410 * 2).toString('base64'); // 0.1 s at 44.1 kHz
 // A player with its own clock; starts: when each chunk was scheduled to play.
 function player(linux) {
-  const clock = { t: 0 }, starts = [], sources = [], timers = [];
+  const clock = { t: 0 }, starts = [], sources = [], timers = [], gains = [];
+  let suspended = 0;
   class AudioContext {
     constructor() { this.state = 'running'; this.destination = {}; }
     get currentTime() { return clock.t; }
-    resume() {}
-    createGain() { return { gain: { value: 1, cancelScheduledValues: noop, setValueAtTime: noop, linearRampToValueAtTime: noop }, connect: noop }; }
+    resume() { this.state = 'running'; return Promise.resolve(); }
+    suspend() { suspended++; this.state = 'suspended'; return Promise.resolve(); }
+    createGain() {
+      const node = { gain: { value: 1, cancelScheduledValues: noop, setValueAtTime: noop, linearRampToValueAtTime: noop }, connect: noop };
+      gains.push(node);
+      return node;
+    }
     createAnalyser() { return { connect: noop, getFloatTimeDomainData: noop }; }
     createBuffer(_c, n, rate) { return { duration: n / rate, getChannelData: () => new Float32Array(n) }; }
     createBufferSource() {
@@ -29,7 +35,7 @@ function player(linux) {
   const at = (t, id, nameEcho) => { clock.t = t; out.handle({ id, rate: 44100, pcm: chunk, nameEcho }); return starts.at(-1).at - t; };
   // Silence between chunks, from the nth one on.
   const gaps = (from) => { let g = 0; for (let i = from + 1; i < starts.length; i++) g += Math.max(0, starts[i].at - (starts[i - 1].at + starts[i - 1].d)); return g; };
-  return { out, at, gaps, starts, clock, sources, timers };
+  return { out, at, gaps, starts, clock, sources, timers, gains, get suspended() { return suspended; } };
 }
 const bursty = (p, id, t0) => { for (let i = 0; i < 40; i++) p.at(t0 + i * 0.1 + (i % 2 ? 0.25 : 0), id); };
 
@@ -122,5 +128,20 @@ const bursty = (p, id, t0) => { for (let i = 0; i < 40; i++) p.at(t0 + i * 0.1 +
   at(1.01, 'successor', false);
   timers.shift().fn();
   assert.deepEqual(acknowledged, [['reply', 'current-take']], 'a replacement starting during drain suppresses the old acknowledgement');
+}
+{
+  const p = player(false);
+  p.out.pause(true);
+  p.at(0, 'first-pcm', false);
+  p.clock.t = 0.13;
+  assert.equal(p.suspended, 1, 'a context created during the hold must suspend immediately');
+  assert.equal(p.gains[1].gain.value, 0, 'output is silent even while the context is suspending');
+  assert.equal(p.out.playing(), false);
+  p.out.setVolume(0.5);
+  p.out.setNative(false);
+  assert.equal(p.gains[1].gain.value, 0, 'volume and route changes cannot unmute a hold');
+  p.out.pause(false);
+  assert.equal(p.gains[1].gain.value, 0.5);
+  assert.equal(p.out.interruptionAudio().id, 'first-pcm', 'resume retains the original reply and queued PCM');
 }
 console.log('voiceout tests: passed');

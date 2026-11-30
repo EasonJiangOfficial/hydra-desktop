@@ -3587,6 +3587,15 @@ function onVoice(m) {
     if (m.type === 'voice') discardVoiceArea(m.area);
     return;
   }
+  if (playbackInterrupt && (typeof m.playback !== 'string' || m.playback !== speech.playbackId)) {
+    if (take.playbackDeclined !== true) send({ type: 'chat_listen_cancel', take: takeID });
+    take.playbackDeclined = true;
+  }
+  if (take?.playbackDeclined) {
+    if (m.type === 'voice') discardVoiceArea(m.area);
+    if (m.type === 'voice_state' && m.state === 'idle') voicePairing = null;
+    return;
+  }
   if (listening && take && !m.onboarding) {
     take.via ??= m.via;
     const claim = chatVoice?.claim(m);
@@ -3687,7 +3696,8 @@ function onVoice(m) {
     logLine('trigger', { via: m.via });
   }
   else if (listening && m.via === 'clap') {
-    // An idle clap has no playback owner. A new producer may have started while its state was in flight.
+    // Hold first PCM if this clap opened while the agent was still thinking. Idle releases the hold.
+    hush(true);
     addOnTake = whileBusy({ busy }) === 'add_on';
     takeVia = null;
     cutTake = false;

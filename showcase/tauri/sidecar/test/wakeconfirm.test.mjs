@@ -253,32 +253,42 @@ test('a current named interruption retires speech and autoplay, leaving work and
   }
 });
 
-test('a named take from the old playback cannot cut a newly starting reply', () => {
-  const r = sidecar({ busy: true });
-  r.power.wake('phrase');
-  r.power.talked();
-  r.state.speech.playbackId = 'second-reply';
-  r.onVoice({ type: 'voice_take_started', take: 'named-take' });
-  r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'barge_name', take: 'named-take', playback: 'first-reply' });
-  assert.deepEqual(r.speechActions, []);
-  assert.equal(r.state.voiceBusy, true);
-  r.onVoice({ type: 'voice', text: 'open Finder', take: 'named-take' });
-  r.onVoice({ type: 'voice', text: 'duplicate', take: 'named-take' });
-  r.onVoice({ type: 'voice_state', state: 'idle', take: 'named-take' });
-  assert.deepEqual(r.spoken, ['open Finder']);
-  assert.equal(r.state.speech.playbackId, 'second-reply');
-});
-
-test('an idle clap cannot stop the reply that started while its state was in flight', () => {
-  for (const busy of [false, true]) {
-    const r = sidecar({ busy });
+test('neither scoped trigger can accept words from the successor reply', () => {
+  for (const via of ['barge_name', 'barge_clap']) {
+    const r = sidecar({ busy: true });
     r.power.wake('phrase');
     r.power.talked();
-    r.state.speech.playbackId = 'successor';
-    r.onVoice({ type: 'voice_take_started', take: 'idle-clap' });
-    r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'clap', take: 'idle-clap' });
+    r.state.speech.playbackId = 'second-reply';
+    r.onVoice({ type: 'voice_take_started', take: 'old-take' });
+    r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via, take: 'old-take', playback: 'first-reply' });
+    r.onVoice({ type: 'voice_partial', text: 'successor reply', take: 'old-take' });
+    r.onVoice({ type: 'voice', text: 'successor reply', take: 'old-take' });
+    r.onVoice({ type: 'voice_state', state: 'idle', take: 'old-take' });
     assert.deepEqual(r.speechActions, []);
-    assert.equal(r.state.speech.playbackId, 'successor');
+    assert.deepEqual(r.spoken, []);
+    assert.deepEqual(r.hushed, []);
+    assert.equal(r.state.voiceBusy, false);
+    assert.equal(r.state.speech.playbackId, 'second-reply');
+    assert.equal(r.sent.filter((msg) => msg.type === 'chat_listen_cancel' && msg.take === 'old-take').length, 1);
+  }
+});
+
+test('an ordinary clap holds audio through its take without stopping a successor', () => {
+  for (const busy of [false, true]) {
+    for (const startsEarly of [false, true]) {
+      const r = sidecar({ busy });
+      r.power.wake('phrase');
+      r.power.talked();
+      r.onVoice({ type: 'voice_take_started', take: 'idle-clap' });
+      if (startsEarly) r.state.speech.playbackId = 'successor';
+      r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'clap', take: 'idle-clap' });
+      if (!startsEarly) r.state.speech.playbackId = 'successor';
+      assert.deepEqual(r.hushed, [true]);
+      r.onVoice({ type: 'voice_state', state: 'idle', take: 'idle-clap' });
+      assert.deepEqual(r.hushed, [true, false]);
+      assert.deepEqual(r.speechActions, []);
+      assert.equal(r.state.speech.playbackId, 'successor');
+    }
   }
 });
 

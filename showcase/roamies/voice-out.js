@@ -35,8 +35,9 @@
       out = ac.createGain();
       meter = ac.createAnalyser(); meter.fftSize = 512; buf = new Float32Array(meter.fftSize);
       // The volume setting comes after the meter, so a quiet voice still moves the mouth fully.
-      vol = ac.createGain(); vol.gain.value = native ? 0 : volume;
+      vol = ac.createGain(); updateOutputVolume();
       out.connect(meter); meter.connect(vol); vol.connect(ac.destination);
+      if (paused && ac.state === 'running') ac.suspend().catch(() => {});
     }
     if (ac.state !== 'running' && !paused) ac.resume().catch(() => {});
     return ac;
@@ -96,6 +97,7 @@
   };
 
   let vol = null, volume = 1, paused = false, native = false;
+  const updateOutputVolume = () => { if (vol) vol.gain.value = native || paused ? 0 : volume; };
   // An ask's question said (its mark, sent after its last chunk): reported (onPlayed) once everything scheduled before
   // it has played here, by the audio clock (a pause stops it), and only when this player is the one heard: with the
   // Mac's voice helper playing (native), the helper reports it. Keep shadow marks so switching to the overlay
@@ -117,10 +119,10 @@
     /** (reply id, mark): set by host.js, which tells the sidecar (voice_played). */
     onPlayed: null,
     onInterrupted: null,
-    setVolume(v) { volume = Number.isFinite(Number(v)) ? Math.max(0, Math.min(1, Number(v))) : 1; if (vol) vol.gain.value = native ? 0 : volume; },
+    setVolume(v) { volume = Number.isFinite(Number(v)) ? Math.max(0, Math.min(1, Number(v))) : 1; updateOutputVolume(); },
     setNative(on) {
       native = !!on;
-      if (vol) vol.gain.value = native ? 0 : volume;
+      updateOutputVolume();
       if (!native && marks.length && !markTimer) checkMarks();
     },
     setGuideEpoch(epoch) {
@@ -164,7 +166,7 @@
       }
       if (m.pcm && m.id !== interruptedReply) play(m);
     },
-    playing: () => !!ac && ac.state === 'running' && live.length > 0 && ac.currentTime < endAt + 0.05,
+    playing: () => !paused && !!ac && ac.state === 'running' && live.length > 0 && ac.currentTime < endAt + 0.05,
     interruptionAudio() {
       if (!id || native || paused || volume <= 0 || !this.playing()) return null;
       const t = ac.currentTime;
@@ -215,7 +217,7 @@
     },
     stop,
     // While the owner talks over Hydra, hold the voice where it is.
-    pause(on) { paused = !!on; if (!ac) return; (paused ? ac.suspend() : ac.resume()).catch(() => {}); },
+    pause(on) { paused = !!on; updateOutputVolume(); if (!ac) return; (paused ? ac.suspend() : ac.resume()).catch(() => {}); },
     // Make the audio context ahead of the first reply (host.js calls it when a request starts), so the first
     // chunk doesn't pay for creating it.
     warm() { try { ctx(); } catch { /* no audio */ } },

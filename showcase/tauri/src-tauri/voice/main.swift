@@ -847,6 +847,11 @@ final class Voice {
     /// reference), opening the mic for it when it can; else on an output-only engine.
     func play(id: String, pcm: Data, rate: Double, nameEcho: Bool?) {
         guard out.accepts(id) else { return }
+        // A producer can send first PCM before Sidekick receives the take's listening state.
+        if playbackSensitiveTake {
+            if takeVia == "clap" { out.pause(true) }
+            else { cancel() }
+        }
         if phase == .barge, bargeReply?.id != id || bargeReply?.route == .overlay { endBarge("new playback") }
         var mac14 = false
         if #available(macOS 14, *) { mac14 = true }
@@ -901,6 +906,7 @@ final class Voice {
             let age = Date().timeIntervalSince1970 - (sampledAt ?? 0) / 1000
             overlayUpdatedAt = age >= 0 ? uptime() - age : 0
             overlayNameEcho = nameEcho || age < 0 || age >= Self.overlayStatusMaxAge
+            if playbackSensitiveTake, age >= 0, age < Self.overlayStatusMaxAge { cancel() }
         }
         feed.setPlayback(speaking, at: uptime())
     }
@@ -1425,6 +1431,10 @@ final class Voice {
     /// The take a wake opens (via 'wake'): if it hears nothing, Hydra just stays awake, with no "I didn't hear anything".
     private var quietEmpty = false
     private var takeVia = ""
+    private var playbackSensitiveTake: Bool {
+        (phase == .handsFree || phase == .holding || phase == .finishing) &&
+            (takeVia == "clap" || takeVia == "barge_name" || takeVia == "barge_clap")
+    }
     /// The take open now is one an ask opened (listen via 'ask'): only that one is closed by the ask's cancel (only
     /// "ask"). Any other take (the owner's keys, a clap, the phrase) clears it, as does the owner taking this one over.
     private var askTake = false
