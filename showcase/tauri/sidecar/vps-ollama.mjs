@@ -168,14 +168,17 @@ export function createVpsQwen({
       clearTimeout(expiry);
       if (warm === job) warm = null;
     };
-    const cancel = () => {
-      if (controller.signal.aborted || job.owner) return;
-      controller.abort();
-      if (job.loaded) {
-        // A matching turn arriving during teardown waits only for its bounded cleanup request.
+    const release = () => {
+      if (!job.releasing) {
         job.releasing = true;
         job.done = releaseWarmRunner(AbortSignal.timeout(WARM_RELEASE_TIMEOUT_MS)).finally(dispose);
       }
+      return job.done;
+    };
+    const cancel = () => {
+      if (controller.signal.aborted || job.owner) return;
+      controller.abort();
+      if (job.loaded) void release();
     };
     job.cancel = cancel;
     outer?.addEventListener('abort', cancel, { once: true });
@@ -200,12 +203,10 @@ export function createVpsQwen({
       // The pinned Ollama sends this after the runner is ready and before generation begins.
       if (!response.ok) { void response.body?.cancel().catch(() => {}); return; }
       const body = await response.json();
-      if (body?.done_reason !== 'load' || signal.aborted) return;
-      if (!job.owner && !await hasWarmReserve(signal) && !job.owner) {
-        job.releasing = true;
-        await releaseWarmRunner(AbortSignal.timeout(WARM_RELEASE_TIMEOUT_MS));
-      } else if (!signal.aborted) {
-        job.loaded = true;
+      if (body?.done_reason !== 'load') return;
+      job.loaded = true;
+      if (!job.owner && (signal.aborted || !await hasWarmReserve(signal)) && !job.owner) {
+        await release();
       }
     })().catch(() => {
       // Speculation must not set the health cache or produce turn events.
@@ -213,9 +214,10 @@ export function createVpsQwen({
       if (!job.loaded || job.owner) dispose();
     });
     job.dispose = dispose;
+    job.release = release;
   }
 
-  async function adoptPreload(signal) {
+  async function adoptPreload(signal, waitMs) {
     const job = warm;
     if (!job) return;
     if (!job.started) { cancelPreload(); return; }
@@ -228,11 +230,16 @@ export function createVpsQwen({
     job.adopt();
     const stop = () => job.controller.abort();
     signal.addEventListener('abort', stop, { once: true });
+    // Acknowledged loads can be used while the idle memory check is still reading.
+    // An unacknowledged speculative load gets only part of the real turn's budget.
+    const abandon = !job.loaded && !job.releasing ? setTimeout(stop, waitMs) : undefined;
     try {
       signal.throwIfAborted();
-      await job.done;
+      if (!job.loaded || job.releasing) await job.done;
     } finally {
+      clearTimeout(abandon);
       signal.removeEventListener('abort', stop);
+      if (signal.aborted && job.loaded) await job.release();
       job.dispose();
     }
   }
@@ -301,12 +308,14 @@ export function createVpsQwen({
     if (!['web', 'phone', 'desktop'].includes(turn.surface) || turn.parentTurnId ||
       turn.input?.attachmentIds?.length || turn.attachments?.length || turn.allowedTools?.length ||
       typeof said !== 'string' || !said.trim()) throw unsupported();
-    const limit = AbortSignal.timeout(Math.max(1, Math.min(turnLimitMs, Number.isFinite(deadline) ? deadline - now() - 2_000 : turnLimitMs)));
+    const budgetMs = Math.max(1, Math.min(turnLimitMs, Number.isFinite(deadline) ? deadline - now() - 2_000 : turnLimitMs));
+    const limit = AbortSignal.timeout(budgetMs);
     const active = signal ? AbortSignal.any([signal, limit]) : limit;
     foreground++;
     try {
       active.throwIfAborted();
-      await adoptPreload(active);
+      await adoptPreload(active, Math.min(WARM_SELECTION_MS, Math.floor(budgetMs / 4)));
+      active.throwIfAborted();
       if (!await available()) throw offline();
       active.throwIfAborted();
       const tools = toolRunner ? advertisedTools(await toolRunner.list(active).catch(() => [])) : [];

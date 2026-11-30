@@ -457,7 +457,7 @@ test('Stop releases a warm Qwen stream before the relay can take another turn', 
   assert.deepEqual(requests, ['15s', 0]);
 });
 
-function selectionFixture({ now = Date.now, headroom = 7 * 1024 * 1024, limit = 4608 * 1024, enabled = true } = {}) {
+function selectionFixture({ now = Date.now, headroom = 7 * 1024 * 1024, limit = 4608 * 1024, enabled = true, turnLimitMs, readMemory } = {}) {
   const offer = { id: randomUUID(), expiresAt: new Date(now() + 15_000).toISOString() };
   const requests = [];
   let loaded;
@@ -465,7 +465,7 @@ function selectionFixture({ now = Date.now, headroom = 7 * 1024 * 1024, limit = 
   let began;
   const started = new Promise((resolve) => { began = resolve; });
   const worker = createVpsQwen({
-    allowWarmReuse: enabled, now, headroomKiB: async () => headroom, limitKiB: async () => limit,
+    allowWarmReuse: enabled, now, turnLimitMs, headroomKiB: readMemory ?? (async () => headroom), limitKiB: async () => limit,
     fetchImpl: async (url, options) => {
       if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
       const body = JSON.parse(options.body);
@@ -755,4 +755,42 @@ test('typed and spoken Qwen meal calls publish only the verified server receipt'
       if (manual) assert.ok(events.some((event) => event.type === 'confirm' && event.id === id && event.summary === 'Log two coffees for lunch?'));
     });
   }
+});
+
+test('a stalled adopted preload relinquishes Ollama while the first foreground still has time to reply', async (t) => {
+  const { worker, offer, started, requests } = selectionFixture({ turnLimitMs: 200 });
+  const run = createBrainTurn({ vpsQwen: worker });
+  const keepEventLoopOpen = setTimeout(() => {}, 400);
+  t.after(() => clearTimeout(keepEventLoopOpen));
+  worker.preload(offer);
+  await started;
+  const emitted = [];
+  await assert.doesNotReject(run(chat, { emit: (event) => emitted.push(event) }));
+  assert.deepEqual(emitted, [receipt, { type: 'text', delta: 'Ready' }]);
+  assert.deepEqual(requests.map(({ body }) => body.messages.length), [0, 2]);
+  assert.equal(requests[0].signal.aborted, true);
+  assert.equal(requests[1].signal.aborted, false);
+});
+
+test('selecting away during the post-load reserve check releases the idle runner exactly once', async () => {
+  let unblockReserve, observeReserve;
+  const readingReserve = new Promise((resolve) => { observeReserve = resolve; });
+  const reserve = new Promise((resolve) => { unblockReserve = resolve; });
+  let checks = 0;
+  const { worker, offer, started, finishLoad, requests } = selectionFixture({
+    readMemory: () => {
+      if (++checks === 1) return 7 * 1024 * 1024;
+      observeReserve();
+      return reserve;
+    },
+  });
+  worker.preload(offer);
+  await started;
+  finishLoad();
+  await readingReserve;
+  worker.cancelPreload();
+  unblockReserve(7 * 1024 * 1024);
+  await delay(0);
+  assert.deepEqual(requests.map(({ url }) => url), [LOOPBACK + '/api/chat', LOOPBACK + '/api/generate']);
+  assert.equal(requests[1].body.keep_alive, 0);
 });
