@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
+import vm from 'node:vm';
 import { openOwnerFinder } from '../owner-finder.mjs';
+import { ASK, SAFE, checkOpen, isPasswordApp } from '../safety.mjs';
 
 const session = '00000000-0000-4000-8000-000000000001';
 
@@ -58,4 +62,37 @@ test('a forged viewer ID or uncertain open result never emits a success receipt'
   state.result = 'The owner is still in control.';
   await assert.rejects(run());
   assert.deepEqual(state.events.map((event) => event.status), ['start']);
+});
+
+test('the approved remote Finder uses the system launcher and keeps ordinary app launches intact', async () => {
+  const source = readFileSync(new URL('../tools.mjs', import.meta.url), 'utf8');
+  const start = source.indexOf('execute: async ({ target, app }, ctx) => {');
+  const end = source.indexOf('\n      },', start);
+  assert.ok(start >= 0 && end > start);
+  const body = source.slice(start + 'execute: '.length, end + '\n      }'.length);
+  const questions = [], launches = [], events = [];
+  let approved = false;
+  const execute = vm.runInNewContext(`(${body})`, {
+    process: { platform: 'darwin' }, path, HOME: '/tmp/finder-fixture',
+    userName: 'Fixture owner', lastShot: null, checkOpen, isPasswordApp, ASK,
+    allowed: (verdict) => assert.equal(verdict.level, SAFE),
+    confirm: async (question) => { questions.push(question); return approved; },
+    run: async (cmd, args) => { launches.push({ cmd, args: [...args] }); return { err: null }; },
+  });
+  const context = {
+    open: execute, alive: async () => true, safeSession: (id) => id === session, signal: new AbortController().signal,
+    emit: (event) => events.push(event), done: async () => [],
+  };
+  await assert.rejects(openOwnerFinder({ ownerFinderSession: session }, context), /said no/);
+  assert.deepEqual(launches, []);
+  assert.deepEqual(events.map((event) => event.status), ['start']);
+  approved = true;
+  await openOwnerFinder({ ownerFinderSession: session }, context);
+  assert.deepEqual(questions, ['Open the app Finder?', 'Open the app Finder?']);
+  assert.deepEqual(launches, [{ cmd: '/usr/bin/open', args: ['-a', '/System/Library/CoreServices/Finder.app'] }]);
+  assert.deepEqual(events.slice(-2).map((event) => [event.type, event.summary ?? event.delta]), [
+    ['tool', 'Opened Finder.'], ['text', 'Opened Finder.'],
+  ]);
+  await execute({ target: 'Notes' }, {});
+  assert.deepEqual(launches.at(-1), { cmd: 'open', args: ['-a', 'Notes'] });
 });

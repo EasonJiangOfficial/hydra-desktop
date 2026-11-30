@@ -1625,7 +1625,7 @@ A drawing stays on screen until the user closes it. Every drawing is saved to th
         const inApp = app && ['darwin', 'win32'].includes(process.platform) && (isUrl || isPath) ? ['-a', String(app)] : [];
         if (process.platform === 'darwin') {
           const args = isUrl || isPath ? [...inApp, isPath ? expand(t) : t] : ['-a', systemFinder ? '/System/Library/CoreServices/Finder.app' : t];
-          r = await run('open', args, { signal: ctx?.signal });
+          r = await run(systemFinder ? '/usr/bin/open' : 'open', args, { signal: ctx?.signal });
         }
         else if (process.platform === 'win32') r = await winOpen(isPath ? expand(t) : t, app && (isUrl || isPath) ? String(app) : '');
         // Linux: links and files go to xdg-open; a plain name is an app, found by its .desktop file.
