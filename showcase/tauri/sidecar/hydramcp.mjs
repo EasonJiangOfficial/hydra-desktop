@@ -186,12 +186,12 @@ export const DANGER = /delete|remove|trash|cancel|pay|send|transfer|archive|unpa
 
 /** Polls the relay's approval endpoint until the owner answers: 'approved', 'declined' or 'expired'. */
 // Until Hydra says the approval expired (15 min for a live turn, 24 h for a routine's: W3 contract-fixes 5).
-export async function waitApproval(api, id, { signal, every = 2000, maxMs = 25 * 3600_000, sleep = delay, pairBinding } = {}) {
+export async function waitApproval(api, id, { signal, every = 2000, maxMs = 25 * 3600_000, sleep = delay, pairBinding, redirect } = {}) {
   const until = Date.now() + maxMs;
   while (Date.now() < until) {
     if (signal?.aborted) return 'expired';
     try {
-      const r = await api.req(`/api/agent/relay/approval?id=${encodeURIComponent(id)}`, { signal, timeout: 15_000, pairBinding });
+      const r = await api.req(`/api/agent/relay/approval?id=${encodeURIComponent(id)}`, { signal, timeout: 15_000, pairBinding, redirect });
       if (r.ok) {
         const s = (await r.json().catch(() => ({})))?.status;
         if (s === 'approved' || s === 'declined' || s === 'expired') return s;

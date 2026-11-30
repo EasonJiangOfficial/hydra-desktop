@@ -175,14 +175,15 @@ test('the claimed Linux worker calls only advertised reads and sends the real re
   const requests = [], calls = [];
   const api = hydraApi({
     base: 'https://fake-hydra.invalid', getKey: async () => KEY,
-    fetchImpl: async (_url, options) => {
+    fetchImpl: async (url, options) => {
+      if (url.endsWith('/relay/meal')) return new Response(null, { status: 404 });
       assert.equal(options.headers.Authorization, `Bearer ${KEY}`);
       assert.equal(options.headers[TURN_HEADER], id);
       assert.equal(options.headers[TURN_CLAIM_HEADER], claimId);
       assert.equal(options.redirect, 'error');
       const body = JSON.parse(options.body);
       requests.push(body);
-      const result = body.method === 'tools/list' ? { tools: [
+      const result = body.method === 'tools/list' ? { _meta: { 'hydra/qwenReads': 1 }, tools: [
         { name: 'get_nutrition_day', description: 'Read food and water for an owner day.', inputSchema: { type: 'object', properties: { day: { type: 'string' } } } },
         { name: 'log_food', description: 'Write a meal.', inputSchema: { type: 'object' } },
       ] } : { isError: false, content: [{ type: 'text', text: resultText }] };
@@ -229,9 +230,10 @@ test('the Linux worker fails closed on unadvertised calls, excess rounds, failed
   ]) await t.test(scenario.name, async () => {
     const ctrl = new AbortController();
     let key = KEY, reads = 0, requests = 0;
-    const api = hydraApi({ base: 'https://fake-hydra.invalid', getKey: async () => key, fetchImpl: async (_url, options) => {
+    const api = hydraApi({ base: 'https://fake-hydra.invalid', getKey: async () => key, fetchImpl: async (url, options) => {
+      if (url.endsWith('/relay/meal')) return new Response(null, { status: 404 });
       const { id, method } = JSON.parse(options.body);
-      if (method === 'tools/list') return json({ jsonrpc: '2.0', id, result: { tools: [
+      if (method === 'tools/list') return json({ jsonrpc: '2.0', id, result: { _meta: { 'hydra/qwenReads': 1 }, tools: [
         { name: 'get_planning', description: 'Read planning', inputSchema: { type: 'object', properties: {} } },
       ] } });
       reads++;
@@ -679,4 +681,74 @@ test('an unrelated live claim cancels speculative Qwen before starting a runner'
   assert.deepEqual(await runner, [cl.model, true]);
   await relay.stop();
   assert.equal(requests.length, 1);
+});
+
+test('typed and spoken Qwen meal calls publish only the verified server receipt', async (t) => {
+  for (const scenario of ['typed auto', 'lost commit response', 'voice owner approved', 'no receipt', 'wrong receipt', 'owner declines', 'stop while waiting', 'legacy Web']) {
+    await t.test(scenario, async () => {
+      const id = randomUUID(), claimId = randomUUID(), ctrl = new AbortController();
+      const input = { name: 'plain coffee', meal: 'lunch', servings: 2, day: '2026-11-30' };
+      const expected = 'Logged 2 × 1 cup (8 fl oz) of Coffee, brewed under Lunch for 2026-11-30.';
+      const manual = ['voice owner approved', 'owner declines', 'stop while waiting'].includes(scenario);
+      const legacy = scenario === 'legacy Web';
+      const phases = [];
+      const api = hydraApi({ base: 'https://fake-hydra.invalid', getKey: async () => KEY, fetchImpl: async (url, options) => {
+        assert.equal(options.headers.Authorization, `Bearer ${KEY}`);
+        if (url.includes('/relay/approval?')) {
+          assert.equal(new URL(url).searchParams.get('id'), id);
+          phases.push('check-approval');
+          if (scenario === 'stop while waiting') ctrl.abort();
+          return json({ status: scenario === 'owner declines' ? 'declined' : 'approved' });
+        }
+        const body = JSON.parse(options.body);
+        if (!url.endsWith('/relay/meal')) return json({ jsonrpc: '2.0', id: body.id, result: { tools: [
+          { name: 'get_planning', description: 'Read planning', inputSchema: { type: 'object', properties: {} } },
+          { name: 'log_food', description: 'Different provider tool', inputSchema: { type: 'object', properties: {} } },
+        ] } });
+        assert.equal(options.redirect, 'error');
+        assert.equal(body.turnId, id);
+        assert.equal(body.claimId, claimId);
+        phases.push(body.kind);
+        if (legacy) return new Response(null, { status: 404 });
+        if (body.kind === 'catalog') return json({ tool: { name: 'log_catalog_meal', description: 'Log a catalog meal.',
+          inputSchema: { type: 'object', properties: Object.fromEntries(Object.keys(input).map((key) => [key, {}])), required: ['name', 'meal'] } } });
+        if (body.kind === 'propose') {
+          assert.deepEqual(body.input, input);
+          if (scenario === 'lost commit response' && phases.filter((phase) => phase === 'propose').length === 1) {
+            return new Response(null, { status: 503 });
+          }
+          if (manual) return json({ status: 'pending', approvalId: id, summary: 'Log two coffees for lunch?' });
+        }
+        if (scenario === 'no receipt') return json({ status: 'done', text: expected });
+        return json({ status: 'done', actionId: scenario === 'wrong receipt' ? randomUUID() : id, text: expected });
+      } });
+      const fetchImpl = async (url, options) => {
+        if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+        const { tools } = JSON.parse(options.body);
+        if (legacy) {
+          assert.equal(tools, undefined);
+          return new Response(JSON.stringify(chunk('I cannot log a meal here.', true)) + '\n');
+        }
+        assert.deepEqual(tools.map((tool) => tool.function.name), ['log_catalog_meal']);
+        const modelEvent = { done: true, message: { role: 'assistant', content: 'Unverified model claim.',
+          tool_calls: [{ type: 'function', function: { index: 0, name: 'log_catalog_meal', arguments: input } }] } };
+        return new Response(JSON.stringify(modelEvent) + '\n');
+      };
+      const run = createBrainTurn({ api, vpsQwen: createVpsQwen({ fetchImpl }) });
+      const events = [];
+      const wording = 'For lunch on November 30 I had two plain coffees. Could you record those in Fitness?';
+      const op = run({ ...chat, id, claimId, input: manual ? { audioTranscript: wording } : { text: wording } }, {
+        emit: (event) => events.push(event), signal: ctrl.signal, pairBinding: await api.pairBinding(), alive: async () => true,
+      });
+      if (scenario === 'stop while waiting') await assert.rejects(op, { code: 'vps_qwen_stopped' });
+      else if (['no receipt', 'wrong receipt'].includes(scenario)) await assert.rejects(op, { code: 'vps_qwen_failed' });
+      else await op;
+      const success = ['typed auto', 'lost commit response', 'voice owner approved'].includes(scenario);
+      assert.equal(events.some((event) => event.delta === expected), success);
+      assert.ok(events.every((event) => event.delta !== 'Unverified model claim.'));
+      assert.equal(phases.includes('finish'), scenario === 'voice owner approved');
+      assert.equal(phases.filter((phase) => phase === 'propose').length, legacy ? 0 : scenario === 'lost commit response' ? 2 : 1);
+      if (legacy) assert.equal(events.at(-1).delta, 'I cannot log a meal here.');
+    });
+  }
 });

@@ -31,7 +31,7 @@ import { fileURLToPath } from 'node:url';
 import { ClaudeCodeAgent, NOT_CLAUDE_AI, claudeAiEnv, connectorTool } from './claudecode.mjs';
 import { z } from 'zod';
 import { negotiatedDefaultRoutine, routineModelPick, routineSettingsUnavailable, runRoutineModel } from './routine-model.mjs';
-import { HYDRA_ORIGIN, createHydraTools, delay, hydraApi, mcpCall, pairDevice, relayLayoutUi, relayMcpHooks, showTool } from './hydramcp.mjs';
+import { HYDRA_ORIGIN, createHydraTools, delay, hydraApi, mcpCall, pairDevice, relayLayoutUi, relayMcpHooks, showTool, waitApproval } from './hydramcp.mjs';
 import { askSummary, authStale, connectorGroup, connectorLevel, createRelay, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
 import { LIMITS, subturnResultSchema } from './relayschema.mjs';
 import { SAFE, credentialArgs, deletesCall, moneyCall } from './safety.mjs';
@@ -39,7 +39,14 @@ import { credentialTurn } from './hardlimits-core.mjs';
 import { SETTINGS_DEFAULTS, brainFor, createSettingsWatch, gptRoute, readRoutineSettings } from './agentsettings.mjs';
 import { FinalText } from './reply.mjs';
 import { VPS_QWEN_MODEL, vpsQwenError } from './vps-model.mjs';
-import { createVpsQwen } from './vps-ollama.mjs';
+import { createVpsQwen, MEAL_TOOL } from './vps-ollama.mjs';
+
+const qwenMealResult = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('pending'), approvalId: z.uuid(), summary: z.string().min(1).max(500) }),
+  z.object({ status: z.literal('done'), actionId: z.uuid(), text: z.string().min(1).max(500) }),
+  z.object({ status: z.literal('clarify'), text: z.string().min(1).max(500) }),
+  z.object({ status: z.enum(['declined', 'expired']) }),
+]);
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Claude Code's own tools, every one disallowed (tools: ['ToolSearch'] already leaves them out; this is the second
@@ -249,26 +256,74 @@ export function createBrainTurn({ hydraTools, api = null, executable, findClaude
       const { pairBinding } = h;
       if (!api || !pairBinding || !turn.id || !turn.claimId || !h.alive) return vpsQwen.run(turn, h);
       const claim = { pairBinding, toolTurn: { turnId: turn.id, claimId: turn.claimId } };
-      const beforeRead = async (active) => {
+      const beforeTool = async (active) => {
         active.throwIfAborted();
         const pending = Promise.withResolvers();
         const listener = addAbortListener(active, () => pending.reject(active.reason));
         try {
-          if (!(await Promise.race([alive(), pending.promise]))) throw new Error('Read unavailable for this turn.');
+          if (!(await Promise.race([alive(), pending.promise]))) throw new Error('Tool unavailable for this turn.');
         } finally {
           listener[Symbol.dispose]();
         }
         active.throwIfAborted();
         const ownerWords = `${turn.input?.text ?? turn.input?.audioTranscript ?? ''}\n${h.ownerAdditions?.() ?? ''}`;
-        if (turn.hard === 'credential' || turn.input?.hard === 'credential' || credentialTurn(ownerWords)) throw new Error('Read unavailable for this turn.');
+        if (turn.hard === 'credential' || turn.input?.hard === 'credential' || credentialTurn(ownerWords)) throw new Error('Tool unavailable for this turn.');
+      };
+      let mealAdvertised = false;
+      const meal = async (kind, active, input) => {
+        const response = await api.req('/api/agent/relay/meal', {
+          method: 'POST', body: { ...claim.toolTurn, kind, ...(input && { input }) },
+          signal: active, pairBinding, timeout: 10_000, redirect: 'error',
+        });
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          if (response.status >= 500) throw new Error('Meal receipt request failed.');
+          return null;
+        }
+        return response.json();
+      };
+      const requestMeal = async (kind, active, input) => {
+        await beforeTool(active);
+        try {
+          return await meal(kind, active, input);
+        } catch {
+          // The request may have committed. Replay only the same operation on the same live claim.
+          await beforeTool(active);
+          return meal(kind, active, input);
+        }
       };
       return vpsQwen.run(turn, h, {
-        list: async (active) => (await mcpCall(api, 'tools/list', {}, active, claim)).tools,
+        list: async (active) => {
+          const [catalog, write] = await Promise.all([
+            mcpCall(api, 'tools/list', {}, active, claim).catch(() => null),
+            meal('catalog', active).catch(() => null),
+          ]);
+          mealAdvertised = write?.tool?.name === MEAL_TOOL;
+          const reads = catalog?._meta?.['hydra/qwenReads'] === 1 && Array.isArray(catalog.tools)
+            ? catalog.tools.filter((tool) => tool?.name !== MEAL_TOOL) : [];
+          return [...reads, ...(mealAdvertised ? [write.tool] : [])];
+        },
         read: async (name, input, active) => {
-          await beforeRead(active);
+          await beforeTool(active);
           const response = await mcpCall(api, 'tools/call', { name, arguments: input }, active, claim);
-          await beforeRead(active);
+          await beforeTool(active);
           return response;
+        },
+        write: async (input, active) => {
+          if (!mealAdvertised) return null;
+          let result = qwenMealResult.safeParse(await requestMeal('propose', active, input));
+          active.throwIfAborted();
+          if (result.success && result.data.status === 'pending' && result.data.approvalId === turn.id) {
+            emit({ type: 'text', delta: `Hydra needs your yes. ${result.data.summary}\n` });
+            const approval = await waitApproval(api, result.data.approvalId, { signal: active, pairBinding, redirect: 'error' });
+            active.throwIfAborted();
+            if (approval !== 'approved') return { status: approval };
+            result = qwenMealResult.safeParse(await requestMeal('finish', active));
+          }
+          active.throwIfAborted();
+          if (!result.success || result.data.status === 'pending') return null;
+          if (result.data.status === 'done' && result.data.actionId !== turn.id) return null;
+          return result.data;
         },
       });
     }
