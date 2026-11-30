@@ -579,7 +579,9 @@ const relay = createRelay({
   modelRoute: true,
 });
 // The owner's own turns here (voice or typed) in his shared Hydra thread, so the web and phone see them too.
-const localSync = createLocalSync({ api: hydraHttp, pairing: notePairing, log: (k, d) => logLine(k, d) });
+const localSync = createLocalSync({ api: hydraHttp, pairing: notePairing, log: (k, d) => logLine(k, d),
+  onArtifacts: (savedLocalTurn) => pushWeb({ savedLocalTurn }),
+});
 // A relay turn's asks (relayTurn below): set while its Mac tools and connector calls run, so ask() turns a yes/no into
 // a server approval the owner answers on any surface, and never shows the local Allow bubble.
 const relayAsk = new AsyncLocalStorage();
@@ -2284,7 +2286,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     } });
   pendingVoice = own ? voice : null; answerSaid = false; pendingNow();
   let stalled = false, watch = null, learnAfter = false, rated = false, learn = null, hitMax = false, endLine = '';
-  let retryEnd = null;
+  let retryEnd = null, completedArtifactTurnId, providerStopReason;
   let writing = null; // the beat timer while a tool call is being written
   const doneWriting = () => { clearTimeout(writing); writing = null; };
   let runFrom = -1, runTag = null; // where this request's own messages start in the agent's history; its first one's tag
@@ -2296,7 +2298,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     // Bind tool calls to the serial local run while it owns the current request.
     const localRequest = localRequestPair.getStore();
     localMcpTurn = {
-      receipt: { turnId: localRequest?.turnId, pairBinding: drawPair },
+      receipt: { turnId: localRequest?.turnId, pairBinding: drawPair, ...(own && drawPair && { localArtifact: true }) },
       windowSequence: localRequest?.windowSequence,
     };
     // Voice: a short first line before a tool ("On it, checking Paris.") is a beat: it's spoken, but not
@@ -2413,6 +2415,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         reply.push(t); if (fresh) { lastReply = ''; fresh = false; } lastReply += t;
       }
       else if (e.type === 'turn_end') {
+        providerStopReason = e.stopReason;
         doneWriting();
         if (hold != null) { hold += echo.flush(); if (e.stopReason !== 'tool_use') release(); }
         if (e.stopReason !== 'tool_use') progress.pause(); // the answer: no progress line over it (resumed if the run works on)
@@ -2452,10 +2455,13 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         releaseBeat(true);
         if (!voiceMuted) voice?.beat(); // a tool starts and nothing was said yet: a filler, so it's never silent
         use.tools++;
+        const artifact = ['hydra_create_artifact', 'hydra_return_attachment', 'hydra_generate_agent_image', 'hydra_generate_agent_video'].includes(e.name);
+        if (artifact) localMcpTurn.artifactStarted = true;
+        const toolArgs = artifact ? {} : redactArgs(e.name, e.args ?? {});
         noteTool(e.name);
-        logLine('tool', { turn, id: e.toolCallId, name: e.name, args: redactArgs(e.name, e.args ?? {}) });
+        logLine('tool', { turn, id: e.toolCallId, name: e.name, args: toolArgs });
         toolNames.set(e.toolCallId, e.name);
-        if (process.env.ROAMIES_USAGE) { toolT.set(e.toolCallId, Date.now()); console.error(`[tool] ${e.name} ${JSON.stringify(e.args ?? {}).slice(0, 160)}`); }
+        if (process.env.ROAMIES_USAGE) { toolT.set(e.toolCallId, Date.now()); console.error(`[tool] ${e.name} ${JSON.stringify(toolArgs).slice(0, 160)}`); }
         ui({ kind: 'agent', e: { type: 'tool', id: e.toolCallId, anim: anim(e.name, e.args ?? {}) } });
         if (activity.start(e.toolCallId, e.name, e.args ?? {})) panel();
       } else if (e.type === 'tool_call_end') {
@@ -2505,6 +2511,9 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     rated = !stalled && !controller.signal.aborted && !!turnWords && learn.ok + learn.bad > 0;
     const rate = rated && learningOn();
     if (ending.line && cutOff) { endLine = ending.line; logLine('turn_note', { turn, how }); }
+    if (how === 'end' && answered && ['end_turn', 'stop_sequence'].includes(providerStopReason)) {
+      completedArtifactTurnId = localMcpTurn.receipt.turnId;
+    }
     ui({ kind: 'agent', e: ending.line && cutOff ? { type: 'error', message: ending.line, speech: (ending.spoken && !voiceInterrupted() && sayAside(ending.line)) || (voice?.id ?? null) } : { type: 'done', speech: voice?.id ?? null, ...(listen ? { listen } : {}), ...(rate ? { rate } : {}) } });
     logUsage({ ...use, ms: Date.now() - use.t });
     learnAfter = !config.lite && shouldLearn({ on: config.learnSkills !== false, okTools: learn.ok, errors: learn.bad, aborted: stalled || controller.signal.aborted, system: !turnWords, saved: learn.saved });
@@ -2518,7 +2527,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     // A usage limit: note when it resets, and carry the request on with the next model that's free. The next model
     // opens its reply by saying so (the handoff note), so they're told in its own voice.
     const responsesFailure = err?.openAIResponsesFailure;
-    const lim = sharedTurn || responsesFailure?.noReplay || responsesFailure?.reason || controller.signal.aborted || stalled || config.provider === 'local' || !(config.hybrid || config.backups)
+    const lim = sharedTurn || localMcpTurn?.artifactStarted || responsesFailure?.noReplay || responsesFailure?.reason || controller.signal.aborted || stalled || config.provider === 'local' || !(config.hybrid || config.backups)
       ? null : limitFrom(openAIResponseSummary(err) ?? err);
     if (lim) {
       // A model that's gone from the account is skipped on its own; anything else takes its whole platform out for a while.
@@ -2594,7 +2603,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     if (!pairingSignal.aborted && drawPair && drawPair === notePairing() && turnWords && !retryNext) {
       const c = new CueFilter();
       const shown = stripEmotes(`${c.push(lastReply)}${c.flush() ?? ''}`).trim();
-      localSync.record({ user: turnWords, assistant: [shown, endLine].filter(Boolean).join('\n'), pairBinding: drawPair });
+      localSync.record({ user: turnWords, assistant: [shown, endLine].filter(Boolean).join('\n'), turnId: !lastFailed && !controller.signal.aborted ? completedArtifactTurnId : undefined, pairBinding: drawPair });
     }
     if (stalled) agent = null; // the next request starts on a fresh connection, from the saved conversation
     // No count from Claude Code (the API route, an older CLI): our estimate of the chat.

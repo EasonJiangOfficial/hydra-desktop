@@ -1535,7 +1535,8 @@ test('the local voice entry point binds app actions to its own fresh turn ID', a
   for (const { toolTurn, mcpUi, pairBinding } of calls) {
     assert.equal(mcpUi, true);
     assert.equal(pairBinding, 'synthetic-pair-binding');
-    assert.deepEqual(Object.keys(toolTurn), ['turnId']);
+    assert.deepEqual(Object.keys(toolTurn), ['turnId', 'localArtifact']);
+    assert.equal(toolTurn.localArtifact, true);
     assert.match(toolTurn.turnId, /^[0-9a-f-]{36}$/);
   }
   assert.deepEqual(shown, [
@@ -1619,6 +1620,58 @@ test('a queued request with its area stays with the pairing that accepted it', a
   assert.deepEqual(eventsOf(f.ui, 'error').map((e) => e.message), ['The device pairing changed. Ask again.']);
   await f.enqueue('Second owner fixture');
   assert.equal(f.runs.length, 1, 'the new pairing can submit its own request');
+});
+
+test('a native local completion sends its trusted MCP turn ID only after a normal provider stop', async () => {
+  const calls = [], posts = [];
+  let refusal = false;
+  const f = fixture({ script: async function* ({ tools, signal }) {
+    const create = tools.find((tool) => tool.name === 'hydra_create_artifact');
+    await create.execute({}, { signal });
+    if (refusal) {
+      yield { type: 'turn_end', stopReason: 'refusal', usage: {} };
+      yield { type: 'agent_done', totalUsage: {} };
+    } else yield* reply('Created the report.');
+  } });
+  f.st.hydraKey = 'synthetic-test-device-key';
+  f.st.notePairing = () => 'synthetic-pair-binding';
+  f.st.localSync = { record: (record) => posts.push(record) };
+  f.st.hydraTools = createHydraTools({ api: { async req(_url, opts) {
+    const { id, method } = opts.body;
+    if (method === 'tools/call') calls.push(opts);
+    const result = method === 'tools/list' ? { tools: [{ name: 'create_artifact' }] }
+      : { content: [{ type: 'text', text: 'Prepared the report.' }] };
+    return Response.json({ jsonrpc: '2.0', id, result });
+  } } });
+  await f.st.hydraTools.refresh();
+  await f.enqueue('Make this report as a PDF', { byVoice: true });
+  assert.equal(posts[0].turnId, calls[0].toolTurn.turnId);
+  assert.match(posts[0].turnId, /^[0-9a-f-]{36}$/);
+  refusal = true;
+  await f.enqueue('Make another report as a PDF', { byVoice: true });
+  assert.notEqual(calls[1].toolTurn.turnId, calls[0].toolTurn.turnId);
+  assert.equal(posts[1].turnId, undefined);
+});
+
+test('local file receipt is signalled only for the current pairing and matching thread', async () => {
+  const threadId = randomUUID(), otherThread = randomUUID(), turnId = randomUUID(), id = randomUUID();
+  const receipts = [], calls = [];
+  let pair = 'device-a';
+  const sync = createLocalSync({ pairing: () => pair, onArtifacts: (details) => receipts.push(details), sleep: async () => {}, api: {
+    async req(_url, { body }) {
+      calls.push(body);
+      if (calls.length === 1) return new Response(null, { status: 503 });
+      const receipt = { threadId, attachments: [{ id, threadId: calls.length === 3 ? otherThread : threadId }] };
+      if (calls.length === 4) pair = 'device-b';
+      return Response.json(receipt);
+    },
+  } });
+  await sync.record({ user: 'Create a bounded file', assistant: 'Created.', turnId });
+  assert.deepEqual(calls.slice(0, 2).map((body) => body.turnId), [turnId, turnId]);
+  assert.deepEqual(receipts, [{ turnId, threadId }]);
+  await sync.record({ user: 'Wrong attachment thread', turnId: randomUUID() });
+  await sync.record({ user: 'Old pairing receipt', turnId: randomUUID() });
+  assert.deepEqual(receipts, [{ turnId, threadId }]);
 });
 
 test('a queued local thread record cannot retry under a different pairing', async () => {

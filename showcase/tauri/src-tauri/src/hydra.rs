@@ -461,6 +461,11 @@ const BRIDGE_JS: &str = r#"(() => {
     const update = { ...snap, ...m };
     // A later subscriber must not replay one step without having seen the soft navigation that scoped it.
     snap = m?.ui && fence ? { ...update, ui: null } : update;
+    // The saved-file signal is one notification; later subscribers load their thread normally.
+    if (snap.savedLocalTurn) {
+      snap = { ...snap };
+      delete snap.savedLocalTurn;
+    }
     for (const fn of subs) { try { fn({ ...update }); } catch {} }
     window.dispatchEvent(new CustomEvent('hydradesktop', { detail: { ...update } }));
   } });
@@ -798,6 +803,18 @@ pub fn clean_push(msg: &Value) -> Option<Value> {
             out.insert("heard".into(), json!({ "text": t, "final": h.get("final").and_then(Value::as_bool).unwrap_or(false) }));
         },
         None => {}
+    }
+    if let Some(saved) = msg.get("savedLocalTurn") {
+        let uuid = |key: &str| {
+            saved.get(key).and_then(Value::as_str).filter(|id| {
+                id.len() == 36 && id.bytes().enumerate().all(|(i, byte)| {
+                    if [8, 13, 18, 23].contains(&i) { byte == b'-' } else { byte.is_ascii_hexdigit() }
+                })
+            })
+        };
+        if let (Some(turn), Some(thread)) = (uuid("turnId"), uuid("threadId")) {
+            out.insert("savedLocalTurn".into(), json!({ "turnId": turn, "threadId": thread }));
+        }
     }
     if let Some(chat) = msg.get("chatSpeech") {
         if chat.is_null() {
@@ -1327,6 +1344,11 @@ mod tests {
         assert_eq!(p(json!({ "deafened": "true", "stopRevision": 0 })), None);
         assert_eq!(p(json!({ "reply": { "id": "r1", "text": "Hello", "final": true, "extra": 1 } })), Some(json!({ "reply": { "id": "r1", "text": "Hello", "final": true } })));
         assert_eq!(p(json!({ "reply": null })), Some(json!({ "reply": null })));
+        let turn = "acf88499-7d31-4505-9ec1-76793801a2c9";
+        let thread = "af2fc631-efbe-4e91-b6e6-d8a1fa77738c";
+        assert_eq!(p(json!({ "savedLocalTurn": { "turnId": turn, "threadId": thread, "path": "/tmp/private" } })),
+            Some(json!({ "savedLocalTurn": { "turnId": turn, "threadId": thread } })));
+        assert_eq!(p(json!({ "savedLocalTurn": { "turnId": "bogus", "threadId": thread } })), None);
         assert_eq!(p(json!({ "reply": { "text": "no id" } })), None);
         assert_eq!(p(json!({ "heard": { "text": "what's my balance" } })), Some(json!({ "heard": { "text": "what's my balance", "final": false } })));
         let long = "a".repeat(30_000);

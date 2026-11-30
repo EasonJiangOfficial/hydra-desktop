@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { HYDRA_ORIGIN, PLAY_MOVIE } from './movieplayback.mjs';
 import { LAYOUT_TURN_META } from './layout-turn-context.mjs';
-import { CAPABILITIES_HEADER, LIMITS, MOVIE_PAGE_META, PANEL_PARAMS, ROUTINE_CALL_META, SCOPES, TURN_CLAIM_HEADER, TURN_HEADER, scopeSchema, toolTurnIdSchema, uiActionSchema } from './relayschema.mjs';
+import { CAPABILITIES_HEADER, LIMITS, LOCAL_ARTIFACT_HEADER, MOVIE_PAGE_META, PANEL_PARAMS, ROUTINE_CALL_META, SCOPES, TURN_CLAIM_HEADER, TURN_HEADER, scopeSchema, toolTurnIdSchema, uiActionSchema } from './relayschema.mjs';
 
 export { HYDRA_ORIGIN };
 
@@ -60,6 +60,7 @@ export function hydraApi({ base = HYDRA_ORIGIN, getKey, moviePlayback = false, r
       if (!localOrRelay.success) throw new Error('This turn has no valid device turn id.');
       headers[TURN_HEADER] = localOrRelay.data;
       if (isRelay) headers[TURN_CLAIM_HEADER] = claim.data;
+      else if (toolTurn.localArtifact === true) headers[LOCAL_ARTIFACT_HEADER] = '1';
     }
     if (raw !== undefined) headers['Content-Type'] = contentType;
     else if (body !== undefined) headers['Content-Type'] = 'application/json';
