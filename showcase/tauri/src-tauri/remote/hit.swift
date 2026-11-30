@@ -55,9 +55,27 @@ enum Hit {
             return lhs == nil && rhs == nil
         }
 
+        func sameIdentityAndSensitivity(as other: CaptureFocus) -> Bool {
+            Self.sameElement(element, other.element) && pid == other.pid && role == other.role &&
+                subrole == other.subrole && label == other.label && secureInput == other.secureInput
+        }
+
+        func followsWindowMove(from prior: CaptureFocus, before: [Double], after: [Double], on display: CGRect) -> Bool {
+            guard element != nil, role != nil, !secure, !secureInput, sameIdentityAndSensitivity(as: prior),
+                  let old = prior.rect, let rect, old.count == 4, rect.count == 4,
+                  before.count == 4, after.count == 4, before != after, before.suffix(2) == after.suffix(2),
+                  [old, rect, before, after].allSatisfy({ $0.allSatisfy(\.isFinite) && $0[2] > 0 && $0[3] > 0 }) else { return false }
+            let dx = after[0] - before[0], dy = after[1] - before[1]
+            guard rect == [old[0] + dx, old[1] + dy, old[2], old[3]] else { return false }
+            func box(_ value: [Double]) -> CGRect {
+                CGRect(x: value[0], y: value[1], width: value[2], height: value[3])
+            }
+            return display.contains(box(before)) && display.contains(box(after)) &&
+                box(before).contains(box(old)) && box(after).contains(box(rect))
+        }
+
         static func == (lhs: CaptureFocus, rhs: CaptureFocus) -> Bool {
-            sameElement(lhs.element, rhs.element) && lhs.pid == rhs.pid && lhs.role == rhs.role &&
-                lhs.subrole == rhs.subrole && lhs.label == rhs.label && lhs.rect == rhs.rect && lhs.secureInput == rhs.secureInput
+            lhs.sameIdentityAndSensitivity(as: rhs) && lhs.rect == rhs.rect
         }
     }
 

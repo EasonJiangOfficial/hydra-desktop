@@ -128,6 +128,7 @@ final class Remote {
     private var windowsObservedAt: UInt64 = 0
     private var windowsReadable = false
     private var windowsList: [[String: Any]] = []
+    private var confirmedDragLayout: Int?
     fileprivate var captureFocus: Hit.CaptureFocus?
     fileprivate var focusGen = 0
     private var focusShieldGen = 0
@@ -135,6 +136,17 @@ final class Remote {
     private var focusObservedAt: UInt64 = 0
     private var focusObservedRevision: UInt64?
     private var focusWatch: CaptureFocusWatch?
+    private var focusRectIndependent = false
+    private var waitingForFocusTranslation = false
+    private struct FocusTranslation {
+        let drag: Hit.WindowDrag
+        let windows: Int
+        let capture: Int
+        let shields: Int
+        let videoSwitch: Int
+        let videoEpoch: UInt32
+    }
+    private var focusTranslation: FocusTranslation?
     // Window id to owner pid, from the last list (for a key focus held by a password app's window).
     var windowPids: [Int: Int] = [:]
     // Display points, as the sidecar sends them: turned into frame pixels at paint time, so shields that came before
@@ -237,6 +249,7 @@ final class Remote {
                   let policy = m["screenPolicy"] as? Int, policy > 0, policy >= screenPolicy else { return }
             shieldsGen = gen
             focusShieldGen = focusGen
+            focusRectIndependent = m["focusRectIndependent"] as? Bool == true
             screenPolicy = policy
             if (video != nil || pendingVideo != nil), let epoch = m["videoEpoch"] as? UInt32, epoch > videoEpoch {
                 if video != nil { videoEpoch = epoch } else { pendingVideo?.epoch = epoch }
@@ -254,6 +267,7 @@ final class Remote {
                 discardCaptureSamples()
             }
             cap.setExclude(exclude)
+            if waitingForFocusTranslation { pollCaptureFocus() }
             refreshSampleFence()
             startWhenShielded()
             if blacked { blacked = false; needKey = true }
@@ -423,6 +437,10 @@ final class Remote {
         credits = 0; pending = nil; frameGap = Pace.gap
         captureFocus = nil
         focusObservedRevision = nil
+        focusRectIndependent = false
+        waitingForFocusTranslation = false
+        focusTranslation = nil
+        confirmedDragLayout = nil
         discardCaptureSamples()
         refine = Refine()
     }
@@ -493,7 +511,8 @@ final class Remote {
     }
 
     private var focusReady: Bool {
-        captureFocus != nil && focusShieldGen == focusGen && focusObservedRevision == cap.sampleFence.focusRevision
+        !waitingForFocusTranslation && captureFocus != nil && focusShieldGen == focusGen &&
+            focusObservedRevision == cap.sampleFence.focusRevision
     }
 
     func inputDisplayMatches(_ generation: Int?) -> Bool {
@@ -506,6 +525,7 @@ final class Remote {
         guard let list = Windows.list(skip: [pill?.windowID ?? -1]) else {
             cap.sampleFence.clear()
             windowsReadable = false
+            confirmedDragLayout = nil
             approvals.removeAll()
             discardCaptureSamples()
             return
@@ -513,6 +533,7 @@ final class Remote {
         let key = Windows.key(list)
         guard force || !windowsReadable || key != windowsKey else { return }
         cap.sampleFence.clear()
+        let priorLayout = windowsReadable ? windowsList : []
         windowsReadable = true
         approvals.removeAll()
         discardCaptureSamples()
@@ -520,10 +541,16 @@ final class Remote {
         windowsKey = key
         windowsList = list
         windowsGen += 1
+        confirmedDragLayout = nil
+        if !force, let drag = windowDrag, let id = drag.windowID, let move = drag.lastMove,
+           Windows.confirmsMove(priorLayout, list, id: id, pid: drag.target.pid, from: move.before, to: move.after) {
+            confirmedDragLayout = windowsGen
+        }
         windowsAt = clock()
         windowsObservedAt = mach_absolute_time()
         refreshSampleFence()
         Out.event(["ev": "windows", "gen": windowsGen, "list": list])
+        if waitingForFocusTranslation { pollCaptureFocus() }
     }
 
     func pollFocus() {
@@ -542,8 +569,12 @@ final class Remote {
     /// ones already queued for encoding. Only the same generation's redaction decision can reopen the capture gate.
     private func pollCaptureFocus() {
         let evidence = readCaptureFocus()
-        if evidence?.0 == captureFocus && evidence?.1 == focusObservedRevision { return }
+        if !waitingForFocusTranslation, evidence?.0 == captureFocus && evidence?.1 == focusObservedRevision { return }
+        if let (current, revision) = evidence, keepFocusAcrossTranslation(current, revision: revision) { return }
         cap.sampleFence.clear()
+        waitingForFocusTranslation = false
+        focusTranslation = nil
+        focusRectIndependent = false
         captureFocus = evidence?.0
         focusObservedRevision = evidence?.1
         focusGen += 1
@@ -552,6 +583,49 @@ final class Remote {
         discardCaptureSamples()
         if let current = captureFocus {
             Out.event(["ev": "captureFocus", "gen": focusGen].merging(current.event) { key, _ in key })
+        }
+    }
+
+    private func keepFocusAcrossTranslation(_ current: Hit.CaptureFocus, revision: UInt64) -> Bool {
+        let display = displayFrame
+        guard let translation = focusTranslation, windowDrag === translation.drag, let receipt = windowMoveReceipt,
+              leaseValid(), !paused, !switching, focusRectIndependent, focusShieldGen == focusGen,
+              revision == focusObservedRevision, CGDisplayIsActive(displayID) != 0,
+              translation.drag.target.screen == displayID, translation.drag.target.bounds == display,
+              windowsReadable, captureRevision == translation.capture, shieldRevision == translation.shields,
+              videoSwitch == translation.videoSwitch, videoEpoch == translation.videoEpoch,
+              let prior = captureFocus, let move = translation.drag.lastMove, let element = current.element,
+              current.pid == Int(translation.drag.target.pid),
+              current.followsWindowMove(from: prior, before: move.before, after: move.after, on: display),
+              let window = Hit.containingWindow(element), CFEqual(window, translation.drag.target.window.element),
+              revision == cap.sampleFence.focusRevision, leaseValid() else { return false }
+        let confirmed = windowsGen == translation.windows + 1 && confirmedDragLayout == windowsGen
+        guard windowsGen == translation.windows || confirmed else { return false }
+        if confirmed && shieldsGen == windowsGen {
+            captureFocus = current
+            waitingForFocusTranslation = false
+            focusTranslation = nil
+            refreshSampleFence()
+        } else if !waitingForFocusTranslation {
+            // A focus rect can get ahead of the WindowServer. No old source can publish while the current layout
+            // or its complete mask decision is pending. The existing move receipt bounds this hold.
+            waitingForFocusTranslation = true
+            cap.sampleFence.clear()
+            approvals.removeAll()
+            discardCaptureSamples()
+            watchForTranslatedLayout(receipt.movedAt)
+        }
+        return true
+    }
+
+    private func watchForTranslatedLayout(_ movedAt: UInt64) {
+        guard waitingForFocusTranslation, windowsGen == focusTranslation?.windows,
+              windowMoveReceipt?.movedAt == movedAt else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1 / Double(Pace.maximumFPS)) { [weak self] in
+            guard let self, self.waitingForFocusTranslation, self.windowsGen == self.focusTranslation?.windows,
+                  self.windowMoveReceipt?.movedAt == movedAt, self.leaseActive() else { return }
+            self.pollWindows()
+            self.watchForTranslatedLayout(movedAt)
         }
     }
 
@@ -860,6 +934,11 @@ final class Remote {
         let deadline = DispatchTime.now() + 2 * Pace.gap
         let timeout = DispatchWorkItem { [weak self] in self?.finishWindowMove() }
         windowMoveReceipt = (n, movedAt, captureRevision, timeout)
+        focusTranslation = nil
+        if let drag = windowDrag, drag.windowID != nil, focusReady, focusRectIndependent {
+            focusTranslation = FocusTranslation(drag: drag, windows: windowsGen, capture: captureRevision, shields: shieldRevision,
+                                                videoSwitch: videoSwitch, videoEpoch: videoEpoch)
+        }
         DispatchQueue.main.asyncAfter(deadline: deadline, execute: timeout)
         pollWindows()
     }
@@ -871,6 +950,8 @@ final class Remote {
         }
         receipt.timeout.cancel()
         windowMoveReceipt = nil
+        focusTranslation = nil
+        if displayed == nil && dragContinues && waitingForFocusTranslation { pollCaptureFocus() }
         Out.event(["ev": "done", "n": receipt.input, "dragged": dragContinues])
     }
 
@@ -1325,6 +1406,25 @@ enum SelfTest {
         check(!confirms([background, translated]), "ordering changes cannot earn the pre-write retry")
         check(!confirms([translated.merging(["title": "Changed"]) { _, new in new }, background]), "a changed window title still fences")
         check(!confirms([translated.merging(["bounds": [136.0, 90.0, 451.0, 332.0]]) { _, new in new }, background]), "resize cannot be a confirmation of the prior translation")
+        let testElement = AXUIElementCreateApplication(42)
+        func field(_ label: String, _ rect: [Double]?, secureInput: Bool = false,
+                   element: AXUIElement = testElement) -> Hit.CaptureFocus {
+            Hit.CaptureFocus(element: element, pid: 42, role: "AXTextField", subrole: nil,
+                             label: label, rect: rect, secureInput: secureInput)
+        }
+        let ordinary = field("Subject", [110, 95, 100, 24])
+        let movedOrdinary = field("Subject", [146, 105, 100, 24])
+        let display = CGRect(x: 0, y: 0, width: 1_000, height: 800)
+        func follows(_ current: Hit.CaptureFocus, on bounds: CGRect = display) -> Bool {
+            current.followsWindowMove(from: ordinary, before: oldBounds, after: newBounds, on: bounds)
+        }
+        check(follows(movedOrdinary), "a known ordinary control follows precisely the original window translation")
+        check(!follows(field("Subject", [147, 105, 100, 24])), "independent control movement still fences")
+        check(!follows(field("Password", movedOrdinary.rect)), "a changed label cannot reuse the ordinary decision")
+        check(!follows(field("Subject", nil)), "unreadable geometry cannot reuse focus")
+        check(!follows(field("Subject", movedOrdinary.rect, secureInput: true)), "entering secure mode cannot reuse focus")
+        check(!follows(field("Subject", movedOrdinary.rect, element: AXUIElementCreateApplication(43))), "a replacement AX identity cannot reuse focus")
+        check(!follows(movedOrdinary, on: CGRect(x: 0, y: 0, width: 550, height: 800)), "a change in display clipping cannot reuse focus")
         check(Input.plan(["t": "scroll", "x": 0.5, "y": 0.5, "dx": 0.0, "dy": -300.0], frame: f, held: false)?.last == .scroll(CGPoint(x: 600, y: 400), -300, 0), "scroll at a point, in pixels")
         check(Input.plan(["t": "key", "k": "cmd+shift+z"], frame: f, held: false) == [.key(6, [.maskCommand, .maskShift])], "a key carries all its modifiers")
         check(Input.plan(["t": "key", "k": "cmd+nope"], frame: f, held: false) == nil, "an unknown key is not pressed")

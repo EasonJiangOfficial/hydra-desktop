@@ -60,8 +60,32 @@ test('the current same-window focus stamp owns shield and input decisions', asyn
   assert.deepEqual(helper.last('shields').rects[0], [120, 160, 320, 24], 'an app-defined secure subrole remains redacted');
   helper.emit(focus(6, { label: 'Subject' }));
   await clock.advance(600);
-  assert.deepEqual(helper.last('shields'), { cmd: 'shields', gen: layout, rects: [], exclude: [], focusGen: 6 });
+  assert.deepEqual(helper.last('shields'), { cmd: 'shields', gen: layout, rects: [], exclude: [], focusRectIndependent: true, focusGen: 6 });
   peer.phone({ t: 'move', n: 2, ...point([160, 170]) });
   await flush();
   assert.equal(helper.last('input').focusGen, 6, 'each eventual input carries the authoritative decision stamp');
+});
+
+test('only a readable ordinary focus earns a rect-independent policy decision', async (t) => {
+  const { helper } = await open(t);
+  helper.emit(focus(1, { label: 'Subject' }));
+  assert.equal(helper.last('shields').focusRectIndependent, true);
+  helper.emit(focus(2, { label: 'Password' }));
+  assert.equal(helper.last('shields').focusRectIndependent, undefined);
+  assert.deepEqual(helper.last('shields').rects[0], [120, 160, 320, 24]);
+  helper.emit(focus(3, { label: 'Subject', secureInput: true }));
+  assert.equal(helper.last('shields').focusRectIndependent, undefined);
+  helper.emit(focus(4, { label: 'Subject', rect: undefined }));
+  assert.equal(helper.last('shields').focusRectIndependent, undefined);
+  helper.emit(focus(5, { label: '' }));
+  assert.equal(helper.last('shields').focusRectIndependent, undefined);
+  helper.emit(focus(6, { label: 'Subject', subrole: 'AXCustomSecureInput' }));
+  assert.equal(helper.last('shields').focusRectIndependent, undefined);
+  helper.emit(focus(7, { label: 'Subject' }));
+  helper.emit({ ev: 'windows', gen: 1, list: [
+    { id: 8, pid: 100, app: '1Password', bundle: 'com.1password.1password', title: 'Vault', bounds: [10, 15, 100, 100], front: true },
+  ] });
+  assert.equal(helper.last('shields').focusRectIndependent, undefined, 'a protected owner cannot attest an ordinary relocation');
+  helper.emit({ ev: 'windows', gen: 2, list: [] });
+  assert.equal(helper.last('shields').focusRectIndependent, true);
 });

@@ -7,7 +7,7 @@
 import { spawn, execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { CHUNK_MAX, phoneMessageSchema, macSessionSchema, ASK_MS, BEAT_S, ICE_WAIT_MS, SCR_FLAGS, SCR_HEADER, SWEEP_S, VID_VERSION, VID_HEADER, VID_MAX, VID_TTL, VID_REFINE_VERSION, VID_REFINE_HEADER, VID_REFINE_MAX } from './remoteschema.mjs';
-import { checkInput, movesCursor, shieldsFor, cardTail, editTail, focusHidden, keyChar, payCtx } from './remotepolicy.mjs';
+import { checkInput, movesCursor, shieldsFor, ordinaryFocusGeometry, cardTail, editTail, focusHidden, keyChar, payCtx } from './remotepolicy.mjs';
 
 const POLL = '/api/agent/remote/mac';
 const STEPS = [[0.6, 1], [0.4, 0.75], [0.3, 0.5]]; // [quality, scale]
@@ -256,7 +256,7 @@ export function createRemoteView({
       maxCredits: WINDOW, creditLimit: WINDOW, motionFps: NORMAL_FPS, motionSince: null, motionAt: null, rateRetryAt: 0, frameBytes: 0, screenKey: false,
       frameArea: 0, pressureAcks: 0, pressureAt: null, motionQuality: false, motionArea: 0, probingUntil: 0, probeAfter: 0,
       winGen: 0, winList: [], ids: [], shieldsCur: [], exclude: [], frontSecret: false, secretSeen: false, focusSent: null, dragFrom: null, dragged: false, linger: [], lingerTimer: null, shieldsDisplay: [], focus: {}, tail: '', moved: false, tails: new Map(),
-      captureFocusGen: null, captureFocus: null,
+      captureFocusGen: null, captureFocus: null, focusRectIndependent: false,
       screenCommit: false, screenPolicy: 0, screenPolicyKey: null, screenDecision: 0, stagedScreen: null,
       sent: new Map(), busySent: null, beatOk: false, beating: false, warned: false,
       asks: new Map(), hits: new Map(), hitSeq: 0, queue: Promise.resolve(), lastPoint: null, control: false, taking: false,
@@ -869,6 +869,8 @@ export function createRemoteView({
     for (const r of me.shieldsCur ?? []) if (!fresh.has(key(r))) me.linger.push({ r, until: now + LINGER_MS });
     me.linger = me.linger.filter((l) => l.until > now && !fresh.has(key(l.r)));
     me.shieldsCur = rects; me.exclude = sh.exclude; me.ids = sh.ids; me.frontSecret = sh.frontSecret;
+    me.focusRectIndependent = ordinaryFocusGeometry(me.captureFocus) && !sh.frontSecret &&
+      !list.some(w => w.pid === me.captureFocus.pid && sh.ids.includes(w.id));
     sendShields(me);
     scheduleLinger(me);
   }
@@ -904,6 +906,7 @@ export function createRemoteView({
     }
     me.helper.send({ cmd: 'shields', gen: me.winGen, rects, exclude: me.exclude ?? [],
       ...(me.screenCommit ? { screenPolicy: me.screenPolicy } : {}),
+      ...(me.focusRectIndependent ? { focusRectIndependent: true } : {}),
       ...(me.captureFocusGen === null ? {} : { focusGen: me.captureFocusGen }), ...(me.video ? { videoEpoch: me.video.epoch } : {}) });
     if (me.live) ctl(me, { t: 'shield', rects: rects.slice(0, 64).map((r) => toFrame(me, r)) });
   }

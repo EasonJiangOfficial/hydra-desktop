@@ -205,6 +205,15 @@ const money = (label, app) => ({ do: 'ask', why: 'money', label: String(label).s
 // A3's credentialField with cardForm: the phone cannot see a field's form, so an expiry field counts as a card's.
 const credOf = (c) => c?.secure === true || /secure/i.test(String(c?.role ?? '')) || credentialField({ role: c?.role, subrole: c?.subrole, label: c?.label ?? '', secure: c?.secure === true }, { cardForm: true });
 
+/** An identified, readable ordinary control has the same redaction decision at every position. */
+export function ordinaryFocusGeometry(focus) {
+  const rect = focus?.rect;
+  return !!focus && Number.isSafeInteger(focus.pid) && focus.pid > 0 &&
+    typeof focus.role === 'string' && !!focus.role && focus.role !== 'AXUnknown' &&
+    typeof focus.label === 'string' && !!focus.label.trim() && focus.secureInput === false && !credOf(focus) &&
+    Array.isArray(rect) && rect.length === 4 && rect.every(Number.isFinite) && rect[2] > 0 && rect[3] > 0;
+}
+
 /** Keys (with all their modifiers, "shift+cmd+v") as { key, mods }. */
 const parseKey = (k) => { const parts = String(k ?? '').toLowerCase().replace(/\s+/g, '').split('+'); return { key: parts.at(-1), mods: parts.slice(0, -1) }; };
 /** The one character a key types, or '' (a chord, or a named key like tab). For the card tail. */
