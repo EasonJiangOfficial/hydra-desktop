@@ -12,6 +12,8 @@ import { checkInput, movesCursor, shieldsFor, cardTail, editTail, focusHidden, k
 const POLL = '/api/agent/remote/mac';
 const STEPS = [[0.6, 1], [0.4, 0.75], [0.3, 0.5]]; // [quality, scale]
 const WINDOW = 2, SEND_MAX = 256 * 1024, MAX_LONG = 1920;
+const NATIVE_FRAME_MAX = MAX_LONG ** 2 * 4;
+const NATIVE_FRAGMENTS_MAX = Math.ceil(NATIVE_FRAME_MAX / CHUNK_MAX) + 12; // raw frame bytes and at most 12 patch tails
 const NORMAL_FPS = 30, FPS_STEP = 15, FAST_FPS = 60, FAST_CREDITS = 4;
 const WARM_ACK_MS = 58, FAST_ACK_MS = 40, DOWN_ACK_MS = 78, SLOW_ACK_MS = 105;
 const RATE_STABLE_MS = 240, RATE_RETRY_MS = 1_500, MOTION_GAP_MS = 110;
@@ -51,6 +53,12 @@ export function spawnRemoteHelper(bin = process.env.ROAMIES_REMOTE, launch = spa
     if (type === 2) return scr(Buffer.from(payload));
     if (type === 3) return vid(Buffer.from(payload));
     if (type === 4) return refinement(Buffer.from(payload));
+    if (type === 5) {
+      const decision = payload.at(-1);
+      if (decision !== 0 && decision !== 1) return;
+      try { ev({ ...JSON.parse(payload.subarray(0, -1).toString('utf8')), ev: decision === 1 ? 'screenCommit' : 'screenAbort' }); } catch { /* a broken decision */ }
+      return;
+    }
     try { ev(JSON.parse(payload.toString('utf8'))); } catch { /* a broken line */ }
   }));
   p.on('exit', (code) => exit(code));
@@ -245,6 +253,7 @@ export function createRemoteView({
       frameArea: 0, pressureAcks: 0, pressureAt: null, motionQuality: false, motionArea: 0, probingUntil: 0, probeAfter: 0,
       winGen: 0, winList: [], ids: [], shieldsCur: [], exclude: [], frontSecret: false, secretSeen: false, focusSent: null, dragFrom: null, dragged: false, linger: [], lingerTimer: null, shieldsDisplay: [], focus: {}, tail: '', moved: false, tails: new Map(),
       captureFocusGen: null, captureFocus: null,
+      screenCommit: false, screenPolicy: 0, screenPolicyKey: null, screenDecision: 0, stagedScreen: null,
       sent: new Map(), busySent: null, beatOk: false, beating: false, warned: false,
       asks: new Map(), hits: new Map(), hitSeq: 0, queue: Promise.resolve(), lastPoint: null, control: false, taking: false,
       pendingMotion: null, motionRevision: 0, motionMode: null, motionReceipt: null, motionUncertain: false,
@@ -414,7 +423,7 @@ export function createRemoteView({
   function advanceVideo(me) {
     if (!me.video) return;
     const epoch = ++me.videoEpoch;
-    me.video = { epoch, last: 0, lastDrawn: 0, lastActivity: 0, needsKey: true };
+    me.video = { epoch, last: 0, lastDrawn: 0, lastActivity: 0, needsKey: true, keyRequested: false };
     ctl(me, { t: 'videoEpoch', epoch, gen: me.gen });
     clock.clearTimeout(me.videoTimer);
     me.videoTimer = clock.setTimeout(() => stopVideo(me), VIDEO_FIRST_DRAW_MS);
@@ -457,11 +466,12 @@ export function createRemoteView({
     me.videoTimer ??= clock.setTimeout(() => stopVideo(me), VIDEO_FIRST_DRAW_MS);
     return true;
   }
-  function onVid(me, b) {
+  function onVid(me, b, committed = false) {
     const v = me.video;
     if (!v || !me.live || !leaseActive(me) || !displayReady(me) || b.length <= VID_HEADER || b.length > VID_MAX ||
         b[0] !== VID_VERSION || b[1] !== me.gen || b[2] > 1 || b[3] !== 0 || b.readUInt32BE(8) !== v.epoch) return;
     const id = b.readUInt32BE(4), key = b[2] === 1;
+    if (!committed) return stageNativeScreen(me, b, 3, id, true, forwardVid);
     if (!noteVideoActivity(me, id) || (!key && (v.needsKey || id !== v.last + 1))) return;
     if ((me.peer.videoBuffered?.() ?? VIDEO_MAX_PENDING) + b.length > VIDEO_MAX_PENDING) {
       v.needsKey = true;
@@ -474,16 +484,27 @@ export function createRemoteView({
       return;
     }
     v.needsKey = false;
+    v.keyRequested = false;
     v.last = id;
     me.stats.bytes += b.length;
     me.stats.frames++;
   }
 
-  function onVideoRefinement(me, b) {
+  function forwardVid(me, b) { onVid(me, b, true); }
+  function requestNativeVideoKey(me) {
+    const v = me.video;
+    if (!v) return;
+    v.needsKey = true;
+    if (v.keyRequested) return;
+    v.keyRequested = true;
+    me.helper.send({ cmd: 'videoKey', epoch: v.epoch });
+  }
+  function onVideoRefinement(me, b, committed = false) {
     const v = me.video;
     if (!v || !me.live || !leaseActive(me) || !displayReady(me) || b.length <= VID_REFINE_HEADER ||
         b.length > VID_REFINE_HEADER + VID_REFINE_MAX || b[0] !== VID_REFINE_VERSION || b[1] !== me.gen ||
         b.readUInt32BE(SCR_HEADER) !== v.epoch || b.readUInt32BE(4) <= v.last) return;
+    if (!committed) return stageNativeScreen(me, b, 4, b.readUInt32BE(4), true, forwardVideoRefinement);
     const bytes = b.length - VID_REFINE_HEADER;
     if (b.length + me.peer.bufferedAmount() > SEND_MAX) return;
     for (let at = 0; at < bytes; at += CHUNK_MAX) {
@@ -497,6 +518,8 @@ export function createRemoteView({
     }
     me.stats.frames++;
   }
+
+  function forwardVideoRefinement(me, b) { onVideoRefinement(me, b, true); }
 
   // ---------- the pull chain ----------
   function pump(me, key = false) {
@@ -513,6 +536,46 @@ export function createRemoteView({
   }
   function onScr(me, b) {
     if (!me.live || !leaseActive(me) || !displayReady(me) || me.video || me.waitingJpeg || b.length < SCR_HEADER || b[1] !== me.gen) return;
+    if (me.screenCommit) {
+      const end = SCR_FLAGS.lastChunk | SCR_FLAGS.lastPatch;
+      return stageNativeScreen(me, b, 2, b.readUInt32BE(4), (b.readUInt16BE(2) & end) === end, forwardScr);
+    }
+    forwardScr(me, b);
+  }
+  function stageNativeScreen(me, b, kind, frame, last, forward) {
+    if (frame <= me.screenDecision) return;
+    me.stagedScreen ??= { frame, kind, last: false, packets: [], bytes: 0, rejected: false, forward };
+    const staged = me.stagedScreen;
+    if (staged.frame !== frame || staged.kind !== kind || staged.rejected) return;
+    if (staged.last || staged.packets.length >= NATIVE_FRAGMENTS_MAX || staged.bytes + b.length > NATIVE_FRAME_MAX) {
+      staged.rejected = true;
+      staged.packets = [];
+      return;
+    }
+    staged.packets.push(b);
+    staged.bytes += b.length;
+    staged.last = last;
+  }
+  function settleNativeScreen(me, e) {
+    if (!me.screenCommit || !Number.isInteger(e.frame) || e.frame <= me.screenDecision || e.frame > 0xffffffff ||
+        !Number.isInteger(e.gen) || e.gen < 0 || e.gen > 255 || (e.kind !== 2 && e.kind !== 3 && e.kind !== 4)) return;
+    me.screenDecision = e.frame;
+    const staged = me.stagedScreen;
+    me.stagedScreen = null;
+    // A native abort retained its JPEG credit or reset its own video prediction.
+    if (e.ev === 'screenAbort' || !me.live || !displayReady(me) || e.gen !== me.gen) return;
+    if (e.kind === 2 ? (me.video || me.waitingJpeg || me.asked === 0) : !me.video) return;
+    if (e.policy === me.screenPolicy && staged?.frame === e.frame && staged.kind === e.kind && staged.last && !staged.rejected) {
+      for (const b of staged.packets) staged.forward(me, b);
+    } else if (e.kind === 2) {
+      me.asked -= 1;
+      pump(me, true);
+    } else if (e.kind === 3) {
+      // A helper commit can arrive after the broker first fenced newly classified content.
+      requestNativeVideoKey(me);
+    }
+  }
+  function forwardScr(me, b) {
     me.peer.sendScr(b);
     me.stats.bytes += b.length;
     me.frameBytes += b.length;
@@ -641,8 +704,9 @@ export function createRemoteView({
       case 'ready':
         if (me.ready || !validGeometry(me, e, me.gen)) return end(me, 'error', { by: 'display' });
         if (e.motion?.fps === FAST_FPS && e.motion.credits === FAST_CREDITS) me.maxCredits = FAST_CREDITS;
+        me.screenCommit = e.screenCommit === true;
         me.display = e.display; me.frame = { w: e.w, h: e.h }; me.gen = e.gen ?? 0; me.ready = true;
-        me.videoCapable = e.video === VID_VERSION && !!me.helper.onVid;
+        me.videoCapable = me.screenCommit && e.video === VID_VERSION && !!me.helper.onVid;
         shields(me, me.winList); // before any `next`: the helper reads stdin in order
         tryLive(me); break;
       case 'geom':
@@ -654,6 +718,7 @@ export function createRemoteView({
         if (e.resume === me.resuming) me.resuming = null;
         me.display = e.display; me.frame = { w: e.w, h: e.h }; me.gen = e.gen;
         me.inflight.clear(); me.lost.clear(); me.asked = 0;
+        me.stagedScreen = null;
         me.frameBytes = 0;
         resetFramePace(me);
         me.frameArea = 0; me.pressureAcks = 0; me.pressureAt = null; me.lowSince = null;
@@ -672,6 +737,8 @@ export function createRemoteView({
         me.winGen = e.gen ?? me.winGen; me.winList = Array.isArray(e.list) ? e.list : [];
         if (me.ready) shields(me, me.winList); // before ready the helper holds every pixel (no shields for its gen)
         break;
+      case 'screenCommit':
+      case 'screenAbort': settleNativeScreen(me, e); break;
       case 'focus': setFocus(me, e); break;
       case 'captureFocus':
         if (!Number.isSafeInteger(e.gen) || e.gen <= (me.captureFocusGen ?? 0) ||
@@ -819,7 +886,16 @@ export function createRemoteView({
     me.shieldsDisplay = rects;
     const nextStamp = JSON.stringify([rects, me.exclude]);
     if (nextStamp !== me.videoShieldStamp) { me.videoShieldStamp = nextStamp; advanceVideo(me); }
+    if (me.screenCommit) {
+      const key = JSON.stringify([me.winGen, me.captureFocusGen, rects, me.exclude]);
+      if (key !== me.screenPolicyKey) {
+        me.screenPolicyKey = key;
+        me.screenPolicy += 1;
+        me.stagedScreen = null;
+      }
+    }
     me.helper.send({ cmd: 'shields', gen: me.winGen, rects, exclude: me.exclude ?? [],
+      ...(me.screenCommit ? { screenPolicy: me.screenPolicy } : {}),
       ...(me.captureFocusGen === null ? {} : { focusGen: me.captureFocusGen }), ...(me.video ? { videoEpoch: me.video.epoch } : {}) });
     if (me.live) ctl(me, { t: 'shield', rects: rects.slice(0, 64).map((r) => toFrame(me, r)) });
   }
@@ -902,6 +978,7 @@ export function createRemoteView({
     if (me.switchingDisplay !== null || me.resuming !== null) { me.queuedDisplay = id; return; }
     if (id === me.display) return;
     me.displayRevision += 1; me.switchingDisplay = id;
+    me.stagedScreen = null;
     me.helper.send({ cmd: 'display', id });
   }
   function onPhone(me, text) {
@@ -945,6 +1022,7 @@ export function createRemoteView({
         if (me.paused) break;
         stopVideo(me, true);
         me.paused = true; me.resuming = null; me.displayRevision += 1; me.asks.clear(); me.helper.send({ cmd: 'pause' });
+        me.stagedScreen = null;
         clock.clearTimeout(me.holdTimer); me.holdTimer = null;
         me.dragFrom = null; me.lastPoint = null; me.dragged = false; me.windowDrag = false; me.pressRequest = null;
         me.hiddenTimer = later(me, () => end(me, 'hidden'), HIDDEN_MS);
@@ -1208,6 +1286,7 @@ export function createRemoteView({
   function close(me, { reason, extra = {} } = {}) {
     if (me.ended) return;
     me.ended = true;
+    me.stagedScreen = null;
     me.cancel.abort();
     clock.clearTimeout(me.leaseTimer);
     clock.clearTimeout(me.holdTimer);

@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { createRemoteView, frameReader, spawnRemoteHelper } from '../remoteview.mjs';
 import { createViewGate } from '../viewgate.mjs';
-import { CHUNK_MAX, macMessageSchema, macPostSchema, VID_HEADER, VID_VERSION } from '../remoteschema.mjs';
+import { CHUNK_MAX, macMessageSchema, macPostSchema, VID_HEADER, VID_VERSION, VID_REFINE_HEADER, VID_REFINE_VERSION } from '../remoteschema.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
@@ -59,18 +59,28 @@ function rig({ enabled = true, perms = { screen: true, ax: true }, busy = false,
   assert.equal(typeof helper.onRefinement, 'function');
   helper.onVid((bytes) => received.push(['video', ...bytes]));
   helper.onRefinement((bytes) => received.push(['still', ...bytes]));
+  helper.onEvent((event) => received.push([event.ev, event.kind, event.frame]));
   p.stdout.write(Buffer.from([0, 0, 0, 2, 3, 5]));
   assert.deepEqual(received, []);
   p.stdout.write(Buffer.from([6, 0, 0, 0, 1, 4, 7]));
   assert.deepEqual(received, [['video', 5, 6], ['still', 7]]);
+  const identity = Buffer.from(JSON.stringify({ frame: 9, gen: 0, kind: 4, policy: 1 }));
+  const header = Buffer.alloc(5);
+  header.writeUInt32BE(identity.length + 1, 0);
+  header[4] = 5;
+  p.stdout.write(Buffer.concat([header, identity]));
+  assert.equal(received.length, 2, 'certificate header without the atomic decision is incomplete');
+  p.stdout.write(Buffer.from([1]));
+  assert.deepEqual(received[2], ['screenCommit', 4, 9]);
   p.stdout.destroy();
   p.stdin.destroy();
 }
 
 async function codecRig({ acknowledge = true } = {}) {
-  const r = rig();
-  const helper = r.helper;
+  const r = rig({ auto: false });
+  const helper = fakeHelper({ auto: false, screenCommit: true });
   let vid = () => {};
+  let refinement = () => {};
   let opened = true;
   const sent = [];
   let buffered = 0;
@@ -78,6 +88,7 @@ async function codecRig({ acknowledge = true } = {}) {
     ...helper,
     onEvent: (read) => helper.onEvent((event) => read(event.ev === 'ready' ? { ...event, video: VID_VERSION } : event)),
     onVid: (read) => { vid = read; },
+    onRefinement: (read) => { refinement = read; },
   };
   r.peer.videoOpen = () => opened;
   r.peer.videoBuffered = () => buffered;
@@ -88,7 +99,11 @@ async function codecRig({ acknowledge = true } = {}) {
   const start = () => r.peer.phone({ t: 'videoStart', v: VID_VERSION });
   start();
   const epoch = r.peer.of('videoEpoch').at(-1).epoch;
-  const offer = (id, { gen = 0, useEpoch = epoch } = {}) => {
+  const policy = () => r.helper.last('shields').screenPolicy;
+  const certify = (id, { gen = 0, current = policy(), kind = 3, commit = true } = {}) => {
+    helper.emit({ ev: commit ? 'screenCommit' : 'screenAbort', frame: id, gen, kind, policy: current });
+  };
+  const offer = (id, { gen = 0, useEpoch = epoch, commit = true } = {}) => {
     const buffer = Buffer.alloc(VID_HEADER + 1);
     buffer[0] = VID_VERSION;
     buffer[1] = gen;
@@ -96,10 +111,49 @@ async function codecRig({ acknowledge = true } = {}) {
     buffer.writeUInt32BE(id, 4);
     buffer.writeUInt32BE(useEpoch, 8);
     vid(buffer);
+    if (commit) certify(id, { gen });
+  };
+  const still = (id) => {
+    const buffer = Buffer.alloc(VID_REFINE_HEADER + 1);
+    buffer[0] = VID_REFINE_VERSION;
+    buffer.writeUInt32BE(id, 4);
+    buffer.writeUInt16BE(1000, 12);
+    buffer.writeUInt16BE(800, 14);
+    buffer.writeUInt32BE(epoch, 16);
+    refinement(buffer);
   };
   offer(1);
   if (acknowledge) r.peer.phone({ t: 'videoDraw', epoch, f: 1 });
-  return { ...r, sent, epoch, offer, congested: () => { buffered = 70_000; }, restart: () => { opened = true; start(); } };
+  return { ...r, sent, epoch, offer, still, certify, policy, congested: () => { buffered = 70_000; }, restart: () => { opened = true; start(); } };
+}
+
+// Neither the AVC unit nor the idle JPEG may reach the peer before its current commit.
+{
+  const r = await codecRig();
+  const oldPolicy = r.policy();
+  r.offer(2, { commit: false });
+  assert.equal(r.sent.length, 1);
+  r.helper.emit({ ev: 'windows', gen: 2, list: [] });
+  assert.ok(r.policy() > oldPolicy);
+  r.certify(2, { current: oldPolicy });
+  assert.equal(r.sent.length, 1, 'an earlier policy cannot authorize even a complete AVC unit');
+  assert.equal(r.helper.last('videoKey').epoch, r.epoch);
+
+  r.offer(3, { commit: false });
+  r.certify(3, { commit: false });
+  assert.equal(r.sent.length, 1, 'native abort does not forward an AVC unit');
+  r.offer(4);
+  assert.equal(r.sent.length, 2, 'a fresh key settles the new prediction chain');
+
+  const oldJpeg = r.peer.scr.length;
+  r.still(5);
+  assert.equal(r.peer.scr.length, oldJpeg);
+  r.certify(5, { kind: 4, commit: false });
+  assert.equal(r.peer.scr.length, oldJpeg, 'native abort does not forward an idle JPEG');
+  r.still(6);
+  r.certify(6, { kind: 4 });
+  assert.equal(r.peer.scr.length, oldJpeg + 1, 'an idle JPEG sends only after the complete certificate');
+  r.view.stop();
 }
 
 // Continuous, authorized source changes must recover even if no frame reached the wire.

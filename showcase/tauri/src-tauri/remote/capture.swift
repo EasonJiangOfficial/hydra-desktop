@@ -56,7 +56,14 @@ final class CaptureSampleFence {
         }
     }
 
-    func isCurrent(_ stamp: Stamp) -> Bool { lock.withLock { decision?.stamp == stamp } }
+    func whileCurrent<T>(_ stamp: Stamp, _ action: () -> T) -> T? {
+        lock.withLock {
+            guard decision?.stamp == stamp else { return nil }
+            return action()
+        }
+    }
+
+    func isCurrent(_ stamp: Stamp) -> Bool { whileCurrent(stamp) { true } ?? false }
 }
 
 /// Owns an immutable BGRA snapshot. ScreenCaptureKit can report damage between identical complete samples.

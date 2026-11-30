@@ -11,6 +11,10 @@ import IOKit.pwr_mgt
 
 enum Out {
     static let q = DispatchQueue(label: "remote.out")
+    static func configure() -> Bool {
+        let flags = fcntl(STDOUT_FILENO, F_GETFL)
+        return flags >= 0 && fcntl(STDOUT_FILENO, F_SETFL, flags | O_NONBLOCK) >= 0
+    }
     private static func packet(_ type: UInt8, _ payload: Data) -> Data {
         var d = Data(count: 5)
         let n = UInt32(payload.count)
@@ -23,25 +27,64 @@ enum Out {
             var off = 0
             while off < b.count {
                 let w = write(1, b.baseAddress! + off, b.count - off)
-                if w <= 0 { if errno == EINTR { continue }; exit(0) } // the sidecar is gone
+                if w <= 0 {
+                    if errno == EINTR { continue }
+                    if errno == EAGAIN { waitForPipe(); continue }
+                    exit(0) // the sidecar is gone
+                }
                 off += w
             }
         }
     }
+    private static func waitForPipe() {
+        var fd = pollfd(fd: STDOUT_FILENO, events: Int16(POLLOUT), revents: 0)
+        while poll(&fd, 1, -1) < 0 { if errno != EINTR { exit(0) } }
+        if fd.revents & Int16(POLLOUT) == 0 { exit(0) }
+    }
+    private static func eventPacket(_ object: [String: Any]) -> Data? {
+        (try? JSONSerialization.data(withJSONObject: object)).map { packet(1, $0) }
+    }
     static func event(_ o: [String: Any]) {
-        if let d = try? JSONSerialization.data(withJSONObject: o) {
-            let framed = packet(1, d)
+        if let framed = eventPacket(o) {
             q.async { writePacket(framed) }
         }
     }
-    /// Recheck after waiting in the output queue and before writing any chunk of the image.
-    static func screen(_ messages: [Data], type: UInt8 = 2, permitted: @escaping () -> Bool, complete: @escaping (Bool) -> Void) {
+    /// The sidecar stages complete pipe records and publishes nothing until this atomic marker arrives.
+    static func screen(_ messages: [Data], type: UInt8 = 2, frame: UInt32, geometry: UInt8, policy: Int,
+                       fence: CaptureSampleFence, source: CaptureSampleFence.Stamp, complete: @escaping (Bool) -> Void) {
         let packets = messages.map { packet(type, $0) }
+        let identity: [String: Any] = ["frame": frame, "gen": geometry, "kind": type, "policy": policy]
+        guard var certificate = try? JSONSerialization.data(withJSONObject: identity) else { complete(false); return }
+        certificate.append(0)
+        let marker = packet(5, certificate).dropLast()
         q.async {
-            let sent = permitted()
-            if sent { packets.forEach(writePacket) }
+            var written = 0
+            for data in packets {
+                guard AXIsProcessTrusted(), fence.isCurrent(source) else { break }
+                // Finish a started pipe record even after invalidation so the next framed event stays readable.
+                writePacket(data)
+                written += 1
+            }
+            writePacket(Data(marker))
+            let sent = written == packets.count && writeCommit(fence: fence, source: source)
+            if !sent { writePacket(Data([0])) }
             DispatchQueue.main.async { complete(sent) }
         }
+    }
+    private static func writeCommit(fence: CaptureSampleFence, source: CaptureSampleFence.Stamp) -> Bool {
+        // The child stdout may be a stream socket. Only the final, single byte is the atomic decision.
+        while AXIsProcessTrusted() {
+            guard let (written, error) = fence.whileCurrent(source, {
+                var accepted: UInt8 = 1
+                let count = write(STDOUT_FILENO, &accepted, 1)
+                return (count, errno)
+            }) else { return false }
+            if written == 1 { return true }
+            if written < 0, error == EINTR { continue }
+            if written < 0, error == EAGAIN { waitForPipe(); continue }
+            exit(0)
+        }
+        return false
     }
     static func flush() { q.sync {} }
 }
@@ -87,6 +130,7 @@ final class Remote {
     fileprivate var captureFocus: Hit.CaptureFocus?
     fileprivate var focusGen = 0
     private var focusShieldGen = 0
+    private var screenPolicy = 0
     private var focusObservedAt: UInt64 = 0
     private var focusObservedRevision: UInt64?
     private var focusWatch: CaptureFocusWatch?
@@ -175,6 +219,11 @@ final class Remote {
             } else if m["enabled"] as? Bool == false {
                 stopVideo()
             }
+        case "videoKey":
+            guard let video, m["epoch"] as? UInt32 == videoEpoch else { return }
+            video.invalidatePrediction()
+            needKey = true
+            pump()
         case "next":
             guard video == nil else { return }
             credits = min(Pace.maximumCredits, credits + 1)
@@ -183,9 +232,11 @@ final class Remote {
             pump()
         case "shields":
             let gen = (m["gen"] as? Int) ?? 0
-            guard gen == windowsGen, gen >= shieldsGen, captureFocus != nil, m["focusGen"] as? Int == focusGen else { return }
+            guard gen == windowsGen, gen >= shieldsGen, captureFocus != nil, m["focusGen"] as? Int == focusGen,
+                  let policy = m["screenPolicy"] as? Int, policy > 0, policy >= screenPolicy else { return }
             shieldsGen = gen
             focusShieldGen = focusGen
+            screenPolicy = policy
             if (video != nil || pendingVideo != nil), let epoch = m["videoEpoch"] as? UInt32, epoch > videoEpoch {
                 if video != nil { videoEpoch = epoch } else { pendingVideo?.epoch = epoch }
                 video?.invalidatePrediction()
@@ -386,7 +437,10 @@ final class Remote {
             if !first { geomGen &+= 1 }
             Out.event(["ev": "displays", "list": displays()])
             var geometry: [String: Any] = ["ev": first ? "ready" : "geom", "gen": Int(geomGen), "display": Int(id), "w": size.width, "h": size.height]
-            if first { geometry["motion"] = ["fps": Int(Pace.maximumFPS), "credits": Pace.maximumCredits] }
+            if first {
+                geometry["motion"] = ["fps": Int(Pace.maximumFPS), "credits": Pace.maximumCredits]
+                geometry["screenCommit"] = true
+            }
             #if arch(arm64)
             if first, size.width > 1, size.height > 1 { geometry["video"] = Int(RemoteVideo.version) }
             #endif
@@ -612,17 +666,17 @@ final class Remote {
             Out.event(["ev": "videoError"])
             return
         }
-        let capture = captureRevision, appliedShields = shieldStamp, epoch = videoEpoch
+        let capture = captureRevision, appliedShields = shieldStamp, epoch = videoEpoch, policy = screenPolicy
         let displayed = frameDisplayedAt
-        let id = frameId &+ 1
+        let id = frameId &+ 1, gen = geomGen
         let changed = wholeDirty || !dirty.isEmpty
         let masks = shieldPixels(shields, k: k)
-        guard video.submit(source, masks: masks, gen: geomGen, epoch: epoch, id: id, complete: { [weak self, weak video] outcome in
+        guard video.submit(source, masks: masks, gen: gen, epoch: epoch, id: id, complete: { [weak self, weak video] outcome in
             guard let self, let video, self.video === video, self.leaseActive() else { return }
             let current = self.captureRevision == capture
             if current && !self.paused { self.pollWindows(); self.pollCaptureFocus() }
             let allowed = current && self.captureReady() && self.shieldStamp == appliedShields &&
-                self.videoEpoch == epoch && self.cap.sampleFence.isCurrent(stamp)
+                self.videoEpoch == epoch && self.screenPolicy == policy && self.cap.sampleFence.isCurrent(stamp)
             if case .failure = outcome {
                 self.stopVideo()
                 Out.event(["ev": "videoError"])
@@ -632,8 +686,8 @@ final class Remote {
                 // Keep one access unit outstanding until the pipe decides whether it can publish.
                 // If that queued frame is revoked, later AVC must not reference it.
                 self.videoOutputPending = true
-                let fence = self.cap.sampleFence
-                Out.screen([bytes], type: 3, permitted: { AXIsProcessTrusted() && fence.isCurrent(stamp) }) { [weak self, weak video] sent in
+                Out.screen([bytes], type: 3, frame: id, geometry: gen, policy: policy, fence: self.cap.sampleFence,
+                           source: stamp) { [weak self, weak video] sent in
                     guard let self, let video, self.video === video, self.leaseActive() else { return }
                     self.videoOutputPending = false
                     if sent {
@@ -679,7 +733,7 @@ final class Remote {
         pollWindows(); pollCaptureFocus()
         guard observed == windowsGen, focus == focusGen, captureReady(), cap.sampleFence.isCurrent(stamp) else { return }
         let capture = captureRevision, masks = shieldPixels(shields, k: k), appliedShields = shieldStamp
-        let changed = lastChange, epoch = videoEpoch
+        let changed = lastChange, epoch = videoEpoch, policy = screenPolicy
         let rect = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         videoRefining = true
         enc.async { [weak self, weak video] in
@@ -694,7 +748,7 @@ final class Remote {
                 guard let video, self.video === video else { return }
                 guard self.leaseActive(), self.captureRevision == capture else { self.videoRefining = false; return }
                 self.pollWindows(); self.pollCaptureFocus()
-                guard self.captureReady(), self.shieldStamp == appliedShields, self.videoEpoch == epoch,
+                guard self.captureReady(), self.shieldStamp == appliedShields, self.videoEpoch == epoch, self.screenPolicy == policy,
                       self.cap.sampleFence.isCurrent(stamp), changed == self.lastChange, let jpeg, jpeg.count <= 250_000 else {
                     self.videoRefining = false
                     return
@@ -705,8 +759,8 @@ final class Remote {
                 var networkEpoch = epoch.bigEndian
                 Swift.withUnsafeBytes(of: &networkEpoch) { bytes.append(contentsOf: $0) }
                 bytes.append(jpeg)
-                let fence = self.cap.sampleFence
-                Out.screen([bytes], type: 4, permitted: { AXIsProcessTrusted() && fence.isCurrent(stamp) }) { [weak self, weak video] _ in
+                Out.screen([bytes], type: 4, frame: self.frameId, geometry: self.geomGen, policy: policy,
+                           fence: self.cap.sampleFence, source: stamp) { [weak self, weak video] _ in
                     if let self, let video, self.video === video { self.videoRefining = false }
                 }
                 // The idle JPEG uses the next frame id. Start a fresh video chain when motion returns.
@@ -755,7 +809,7 @@ final class Remote {
         if act != .black { needKey = false }
         frameId &+= 1
         let kk = k, id = frameId, gen = geomGen, sh = shieldPixels(shields, k: kk), scale = Pace.outputScale(p.scale, for: act)
-        let capture = captureRevision, appliedShields = shieldStamp, jpegEpoch = videoSwitch
+        let capture = captureRevision, appliedShields = shieldStamp, policy = screenPolicy, jpegEpoch = videoSwitch
         let displayed = frameDisplayedAt
         encoding = true
         let fl = flags
@@ -767,7 +821,8 @@ final class Remote {
                 guard let me = self, me.leaseActive() else { return }
                 let current = me.captureRevision == capture && me.videoSwitch == jpegEpoch
                 if current && !me.paused { me.pollWindows(); me.pollCaptureFocus() }
-                let allowed = current && me.captureReady() && me.shieldStamp == appliedShields && me.cap.sampleFence.isCurrent(source)
+                let allowed = current && me.captureReady() && policy == me.screenPolicy &&
+                    me.shieldStamp == appliedShields && me.cap.sampleFence.isCurrent(source)
                 let complete = { [weak me] (sent: Bool) in
                     guard let me, me.leaseActive() else { return }
                     if me.captureRevision == capture && me.videoSwitch == jpegEpoch {
@@ -785,8 +840,7 @@ final class Remote {
                     me.pump()
                 }
                 guard allowed, let msgs else { complete(false); return }
-                let sampleFence = me.cap.sampleFence
-                Out.screen(msgs, permitted: { AXIsProcessTrusted() && sampleFence.isCurrent(source) }, complete: complete)
+                Out.screen(msgs, frame: id, geometry: gen, policy: policy, fence: me.cap.sampleFence, source: source, complete: complete)
             }
         }
     }
@@ -1115,31 +1169,31 @@ enum SelfTest {
             remote.windowsGen = 4
             remote.captureFocus = Hit.CaptureFocus(element: nil, pid: nil, role: nil, subrole: nil, label: "", rect: nil, secureInput: false)
             remote.focusGen = 8
-            remote.handle(#"{"cmd":"shields","gen":4,"focusGen":8,"rects":[[100,50,120,80]]}"#)
+            remote.handle(#"{"cmd":"shields","screenPolicy":1,"gen":4,"focusGen":8,"rects":[[100,50,120,80]]}"#)
             let encodedWithShield = remote.shieldStamp, capturedWithShield = mach_absolute_time()
             remote.frame = marker; remote.needKey = false
-            remote.handle(#"{"cmd":"shields","gen":3,"focusGen":8,"rects":[]}"#)
+            remote.handle(#"{"cmd":"shields","screenPolicy":1,"gen":3,"focusGen":8,"rects":[]}"#)
             check(remote.frame === marker && !remote.needKey && remote.shieldStamp == encodedWithShield,
                   "an older shield generation cannot change the cached frame")
-            remote.handle(#"{"cmd":"shields","gen":4,"focusGen":7,"rects":[]}"#)
+            remote.handle(#"{"cmd":"shields","screenPolicy":1,"gen":4,"focusGen":7,"rects":[]}"#)
             check(remote.frame === marker && !remote.needKey && remote.shieldStamp == encodedWithShield,
                   "an older focus decision cannot remove the current shield")
-            remote.handle(#"{"cmd":"shields","gen":4,"rects":[]}"#)
+            remote.handle(#"{"cmd":"shields","screenPolicy":1,"gen":4,"rects":[]}"#)
             check(remote.frame === marker && !remote.needKey && remote.shieldStamp == encodedWithShield,
                   "a shield decision without the current focus cannot change the cached frame")
-            remote.handle(#"{"cmd":"shields","gen":4,"focusGen":8,"rects":[[100,50,120,80]]}"#)
+            remote.handle(#"{"cmd":"shields","screenPolicy":1,"gen":4,"focusGen":8,"rects":[[100,50,120,80]]}"#)
             check(remote.frame === marker && !remote.needKey && remote.shieldStamp == encodedWithShield,
                   "an unchanged shield does not disrupt an idle frame")
-            remote.handle(#"{"cmd":"shields","gen":4,"focusGen":8,"rects":[]}"#)
+            remote.handle(#"{"cmd":"shields","screenPolicy":1,"gen":4,"focusGen":8,"rects":[]}"#)
             check(remote.frame == nil && remote.needKey, "removing the shield drops cached pixels and requests a key frame")
             check(remote.shieldStamp != encodedWithShield && capturedWithShield < remote.shieldsAfter,
                   "a same-generation change invalidates previously captured and encoded frames")
             remote.frame = marker; remote.needKey = false
-            remote.handle(#"{"cmd":"shields","gen":4,"focusGen":8,"rects":[[100,50,120,80]]}"#)
+            remote.handle(#"{"cmd":"shields","screenPolicy":1,"gen":4,"focusGen":8,"rects":[[100,50,120,80]]}"#)
             check(remote.frame == nil && remote.needKey, "adding a shield requests a key frame even without screen damage")
             remote.frame = marker; remote.needKey = false
             let filteredStamp = remote.shieldStamp
-            remote.handle(#"{"cmd":"shields","gen":4,"focusGen":8,"rects":[[100,50,120,80]],"exclude":[91]}"#)
+            remote.handle(#"{"cmd":"shields","screenPolicy":1,"gen":4,"focusGen":8,"rects":[[100,50,120,80]],"exclude":[91]}"#)
             check(remote.frame == nil && remote.needKey && remote.shieldStamp != filteredStamp, "a same-generation exclusion change also erases cached and in-flight pixels")
             for _ in 0..<6 { remote.handle(#"{"cmd":"next","fps":60}"#) }
             check(remote.credits == 4 && remote.frameGap == 1.0 / 60, "the helper honors 60 fps and caps the credit window at four")
@@ -1327,6 +1381,7 @@ if argv.contains("--probe") {
 }
 @available(macOS 14.0, *)
 func serve() {
+    guard Out.configure() else { exit(1) }
     // A hung app answers no AX call for about 6 s by default, which would freeze the pill's End, quit and input:
     // every AX call here waits 0.25 s at most (as the hands and voice helpers do).
     AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.25)
