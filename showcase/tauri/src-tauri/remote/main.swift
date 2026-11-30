@@ -129,6 +129,7 @@ final class Remote {
     private var windowsReadable = false
     private var windowsList: [[String: Any]] = []
     private var confirmedDragLayout: Int?
+    private var lastDragAuthorization: (windows: Int, focus: Int, revision: UInt64?, shields: Int)?
     fileprivate var captureFocus: Hit.CaptureFocus?
     fileprivate var focusGen = 0
     private var focusShieldGen = 0
@@ -921,9 +922,10 @@ final class Remote {
         }
     }
 
-    func refuse(_ n: Any, _ why: String, windowDragLost: Bool = false) {
+    func refuse(_ n: Any, _ why: String, windowDragLost: Bool = false, windowDragRetry: Bool = false) {
         var event: [String: Any] = ["ev": "refused", "n": n, "why": why]
         if windowDragLost { event["windowDragLost"] = true }
+        if windowDragRetry { event["windowDragRetry"] = true }
         Out.event(event)
     }
 
@@ -934,6 +936,7 @@ final class Remote {
         let deadline = DispatchTime.now() + 2 * Pace.gap
         let timeout = DispatchWorkItem { [weak self] in self?.finishWindowMove() }
         windowMoveReceipt = (n, movedAt, captureRevision, timeout)
+        lastDragAuthorization = (windowsGen, focusGen, focusObservedRevision, shieldRevision)
         focusTranslation = nil
         if let drag = windowDrag, drag.windowID != nil, focusReady, focusRectIndependent {
             focusTranslation = FocusTranslation(drag: drag, windows: windowsGen, capture: captureRevision, shields: shieldRevision,
@@ -955,23 +958,23 @@ final class Remote {
         Out.event(["ev": "done", "n": receipt.input, "dragged": dragContinues])
     }
 
-    func canMoveWindow(_ target: Hit.Target, at point: CGPoint, generation: Int?, continuing drag: Hit.WindowDrag? = nil) -> Hit.WindowDrag.Permission {
-        let previous = windowsList
-        let observed = windowsGen
+    func canMoveWindow(_ target: Hit.Target, at point: CGPoint, generation: Int?, focus: Int?,
+                       continuing drag: Hit.WindowDrag? = nil) -> Hit.WindowDrag.Permission {
         pollWindows()
         pollCaptureFocus()
         let display = displayFrame
         let local = CGPoint(x: point.x - display.minX, y: point.y - display.minY)
-        guard leaseValid(), !paused, !switching, windowsReadable, focusReady, let expected = captureCheck,
+        guard leaseValid(), !paused, !switching, windowsReadable, focusReady, focus == focusGen, let expected = captureCheck,
               displayMatches(expected), !Hit.locked(),
               target.screen == displayID, target.bounds == display, display.contains(point),
               !shields.contains(where: { $0.contains(local) }),
               !Hit.focusExcluded(Int(target.pid), exclude: cap.exclude, pids: windowPids) else { return .deny }
         if generation == windowsGen && shieldsGen == windowsGen { return .allow }
         // The sidecar still has to classify the new layout before a retry can write anything.
-        guard let drag, let id = drag.windowID, let last = drag.lastMove,
-              generation == observed, shieldsGen == observed, windowsGen == observed + 1,
-              Windows.confirmsMove(previous, windowsList, id: id, pid: target.pid, from: last.before, to: last.after) else { return .deny }
+        guard let drag, windowDrag === drag, let last = lastDragAuthorization,
+              generation == last.windows, windowsGen == last.windows + 1, confirmedDragLayout == windowsGen,
+              last.focus == focusGen, last.revision == focusObservedRevision, last.shields == shieldRevision,
+              shieldsGen == last.windows || shieldsGen == windowsGen else { return .deny }
         return .retry
     }
 
@@ -980,8 +983,23 @@ final class Remote {
         defer { _ = leaseActive() }
         let n = m["n"] ?? 0, t = m["t"] as? String ?? ""
         if t == "up" && windowDrag != nil {
-            windowDrag = nil
+            cancelPress()
             return Out.event(["ev": "done", "n": n])
+        }
+        let generation = m["shieldsGen"] as? Int, focus = m["focusGen"] as? Int
+        let isOwnedMove = (m["windowDrag"] as? Bool) == true
+        if t == "move", isOwnedMove || windowDrag != nil {
+            if isOwnedMove, let drag = windowDrag, windowMoveReceipt == nil {
+                let p = point(m)
+                switch drag.move(to: p, permit: { self.canMoveWindow(drag.target, at: p, generation: generation, focus: focus, continuing: drag) }) {
+                case .moved: return awaitWindowMoveFrame(n)
+                case .retry where (m["windowDragRetried"] as? Bool) != true:
+                    return refuse(n, "changed", windowDragRetry: true)
+                case .retry, .lost: break
+                }
+            }
+            cancelPress()
+            return refuse(n, "changed", windowDragLost: true)
         }
         let needsTarget = ["key", "text", "click", "down", "up", "scroll"].contains(t)
         // The window list as it is now, not as the last 100 ms poll saw it: a cmd+tab to a password manager just
@@ -993,28 +1011,12 @@ final class Remote {
         // Even an unproved release must clear a held press, without delivering a click or drop to a new target.
         var completed = false
         defer { if !completed && (t == "up" || t == "click") { cancelPress() } }
-        let generation = m["shieldsGen"] as? Int
-        if t == "move" && (m["windowDrag"] as? Bool) == true && windowDrag == nil {
-            return refuse(n, "changed", windowDragLost: true)
-        }
         // The window list changed after the sidecar checked this input (or a display switch is under way): its
         // shields may be stale.
-        if m["focusGen"] as? Int != focusGen || !inputDisplayMatches(generation) { return refuse(n, "changed") }
+        if focus != focusGen || !inputDisplayMatches(generation) { return refuse(n, "changed") }
         if Hit.locked() { return refuse(n, "locked") }
         let p = point(m)
-        if let drag = windowDrag {
-            if t == "move" {
-                guard windowMoveReceipt == nil else { return refuse(n, "changed") }
-                switch drag.move(to: p, permit: { self.canMoveWindow(drag.target, at: p, generation: generation, continuing: drag) }) {
-                case .moved: return awaitWindowMoveFrame(n)
-                case .retry: return refuse(n, "changed")
-                case .lost:
-                    windowDrag = nil
-                    return refuse(n, "changed", windowDragLost: true)
-                }
-            }
-            windowDrag = nil
-        }
+        if windowDrag != nil { cancelPress() }
         let pointTarget: CGPoint? = t == "key" || t == "text" ? nil : p
         let approved = (m["approved"] as? Bool) == true
         if needsTarget {
@@ -1070,7 +1072,7 @@ final class Remote {
             return inputDisplayMatches(generation) && !Hit.locked() && leaseValid()
         }
         if let target = approval?.target, target.windowDrag {
-            guard !held, permit(), canMoveWindow(target, at: p, generation: generation) == .allow else { return refuse(n, "changed") }
+            guard !held, permit(), canMoveWindow(target, at: p, generation: generation, focus: focus) == .allow else { return refuse(n, "changed") }
             let id = Windows.matchingWindow(windowsList, pid: target.pid, frame: target.window.rect)
             windowDrag = Hit.WindowDrag(target: target, point: p, windowID: id)
             completed = true
@@ -1122,6 +1124,8 @@ final class Remote {
 
     func cancelPress() {
         windowDrag = nil
+        lastDragAuthorization = nil
+        confirmedDragLayout = nil
         finishWindowMove(dragContinues: false)
         guard held else { return }
         held = false; dragged = false

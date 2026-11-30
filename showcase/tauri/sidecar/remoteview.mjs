@@ -770,6 +770,9 @@ export function createRemoteView({
       case 'hit': { const w = me.hits.get(e.id); if (w) { me.hits.delete(e.id); w(e); } break; }
       case 'done': {
         const was = me.sent.get(e.n); me.sent.delete(e.n);
+        if (was?.windowDrag && !was.late && (e.dragged !== true || e.partial === true || e.dropped === true)) {
+          retireOwnedDrag(me, was);
+        }
         if (was?.press && was.press === me.dragFrom && !was.late) {
           me.motionReceipt = e.dragged === true && e.partial !== true && e.dropped !== true
             ? { press: was.press, input: was.m } : null;
@@ -788,16 +791,16 @@ export function createRemoteView({
         // retry runs before any later input (a down retried after its up would hold the Mac's button down).
         const was = me.sent.get(e.n);
         me.sent.delete(e.n);
-        if (e.windowDragLost === true && was?.windowDrag && !was.late) {
-          me.deadPress = true;
-          me.dragFrom = null;
-          me.lastPoint = null;
-          me.dragged = false;
-          me.windowDrag = false;
-          me.motionReceipt = null;
-          invalidateMotion(me);
+        if (was?.windowDrag && !was.late) {
+          if (!was.retried && was.press === me.dragFrom && e.why === 'changed' &&
+              e.windowDragRetry === true && e.windowDragLost !== true &&
+              me.winGen === was.windows + 1 && me.captureFocusGen === was.focus && me.displayRevision === was.display) {
+            was.done('retry');
+            break;
+          }
+          retireOwnedDrag(me, was, e.windowDragLost === true);
           was.done('refused');
-          if (!was.reported) refused(me, e.n, 'changed');
+          if (!was.reported) refused(me, e.n, e.why);
           break;
         }
         if (e.why === 'changed' && was && !was.proof && !was.retried && !was.late) { was.done('retry'); break; }
@@ -912,7 +915,7 @@ export function createRemoteView({
   }
 
   // ---------- the phone ----------
-  function cancelPress(me) {
+  function cancelPress(me, notifyHelper = true) {
     if (!leaseActive(me)) return;
     me.deadPress = true;
     me.dragFrom = null;
@@ -927,7 +930,14 @@ export function createRemoteView({
       }
     }
     me.pressRequest = null;
-    me.helper.send({ cmd: 'cancelPress' });
+    if (notifyHelper) me.helper.send({ cmd: 'cancelPress' });
+  }
+
+  function retireOwnedDrag(me, was, nativeCleared = false) {
+    if (!was.press || was.press !== me.dragFrom) return;
+    me.motionReceipt = null;
+    invalidateMotion(me);
+    cancelPress(me, !nativeCleared);
   }
 
   function queuePressCancel(me) {
@@ -1162,7 +1172,12 @@ export function createRemoteView({
   async function input(me, m, displayRevision, retried = false, motionCurrent) {
     if (!me.live || !leaseActive(me)) return;
     const unchangedDisplay = () => displayReady(me) && me.displayRevision === displayRevision;
-    if (!unchangedDisplay() || (motionCurrent && !motionCurrent())) return refused(me, m.n, 'changed');
+    const ownedPress = m.t === 'move' && me.windowDrag ? me.dragFrom : null;
+    const changed = () => {
+      if (ownedPress) retireOwnedDrag(me, { press: ownedPress });
+      return refused(me, m.n, 'changed');
+    };
+    if (!unchangedDisplay() || (motionCurrent && !motionCurrent())) return changed();
     if (m.t === 'up') me.pressRequest = null;
     // The rest of a press that was refused or is waiting for a yes: never a drag or a button up on its own.
     if (me.deadPress && (m.t === 'move' || m.t === 'up')) {
@@ -1212,7 +1227,7 @@ export function createRemoteView({
     const needsTarget = POINT_TARGET.has(m.t) || m.t === 'key' || m.t === 'text';
     const otherCommit = m.t === 'up' || m.t === 'scroll';
     const commitRefusal = otherCommit && target && checkInput({ ...sent, t: 'click', b: 'l' }, ctxFor(me, target, sent));
-    if (!unchangedDisplay()) return refused(me, m.n, 'changed');
+    if (!unchangedDisplay()) return changed();
     if (needsTarget && (target?.proved !== true || (commitRefusal && commitRefusal.do !== 'allow'))) {
       if (m.t === 'down') me.deadPress = true;
       if (m.t === 'up') await act(me, sent, true); // without proof this only cancels an already-held drag
@@ -1267,11 +1282,13 @@ export function createRemoteView({
     if (me.sent.size > 64) me.sent.delete(me.sent.keys().next().value);
     return new Promise((resolve) => {
       const windowDrag = m.t === 'move' && me.windowDrag;
-      const was = { m, retried, proof, windowDrag, press: m.t === 'move' ? me.dragFrom : null, late: false, done: (r) => { clock.clearTimeout(t); resolve(r); } };
+      const was = { m, retried, proof, windowDrag, windows: me.winGen, focus: me.captureFocusGen, display: me.displayRevision,
+        press: m.t === 'move' ? me.dragFrom : null, late: false, done: (r) => { clock.clearTimeout(t); resolve(r); } };
       // No answer in time (a helper stuck in an AX call): the queue goes on; a late 'changed' is not retried then.
       const t = later(me, () => {
         was.late = true;
         me.motionUncertain = true;
+        if (windowDrag) retireOwnedDrag(me, was);
         inputReceipt(me, was, 'unknown');
         resolve('late');
       }, INPUT_MS);
@@ -1279,7 +1296,7 @@ export function createRemoteView({
       // The tail rides along (this input in it): the helper checks a paste's clipboard with it when the field's value
       // cannot be read, and, once the cursor moved, counts its digits then (remote/card.swift).
       me.helper.send({ cmd: 'input', ...m, shieldsGen: me.winGen, ...(me.captureFocusGen === null ? {} : { focusGen: me.captureFocusGen }),
-        ...(proof == null ? {} : { proof }), ...(approved ? { approved: true } : {}), ...(windowDrag ? { windowDrag: true } : {}), ...(me.tail ? { tail: me.tail } : {}), ...(me.moved && (m.t === 'text' || m.t === 'key') ? { moved: true } : {}) });
+        ...(proof == null ? {} : { proof }), ...(approved ? { approved: true } : {}), ...(windowDrag ? { windowDrag: true, ...(retried ? { windowDragRetried: true } : {}) } : {}), ...(me.tail ? { tail: me.tail } : {}), ...(me.moved && (m.t === 'text' || m.t === 'key') ? { moved: true } : {}) });
     });
   }
 
