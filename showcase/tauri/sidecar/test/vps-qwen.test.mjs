@@ -72,6 +72,33 @@ test('the paired settings keep the account selection and its separate routine mo
   assert.notEqual(watch.current.model, pin.model);
 });
 
+test('a later failed settings read keeps Qwen offline until a fresh read reconnects', async () => {
+  const up = () => json({ settings, vpsQwenAvailable: true }, { headers: { 'x-hydra-settings-only': '1' } });
+  const offline = () => new Response(null, { status: 503 });
+  const oldResponse = Promise.withResolvers();
+  let next = up;
+  const watch = createSettingsWatch({ api: { req: () => next() } });
+  assert.equal(await watch.refresh({ fresh: true }), true);
+  next = offline;
+  assert.equal(await watch.refresh({ fresh: true }), false);
+  assert.equal(watch.vpsQwenAvailable, false);
+  assert.equal(watch.current.model, VPS_QWEN_MODEL, 'failed reads retain the last confirmed model');
+
+  next = () => oldResponse.promise;
+  const olderTurnRead = watch.refreshForTurn();
+  next = offline;
+  assert.equal(await watch.refresh({ fresh: true }), false);
+  oldResponse.resolve(up());
+  const olderConfirmed = await olderTurnRead;
+  assert.equal(watch.vpsQwenAvailable, false, 'an earlier response must not reoffer the unavailable VPS');
+  assert.equal(olderConfirmed, false, 'a superseded response cannot authorize a turn');
+
+  next = up;
+  assert.equal(await watch.refresh({ fresh: true }), true);
+  assert.equal(watch.vpsQwenAvailable, true);
+  watch.stop();
+});
+
 test('the server brain streams loopback Qwen for a pinned typed or spoken turn and answers additions without tools', async (t) => {
   const calls = [];
   const base = await withServer(t, async (req, res) => {

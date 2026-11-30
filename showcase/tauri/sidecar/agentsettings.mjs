@@ -163,9 +163,11 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
   async function read({ signal, timeout = 20_000 } = {}) {
     const at = generation, seq = ++sequence, edit = edits;
     signal = signal ? AbortSignal.any([signal, life.signal]) : life.signal;
+    const isCurrentRead = () => !signal.aborted && at === generation && seq > accepted && edit === edits && !saving;
     const unavailable = () => {
-      if (signal.aborted || at !== generation || seq <= accepted || edit !== edits || saving || !vpsQwenAvailable) return;
+      if (!isCurrentRead()) return;
       accepted = seq;
+      if (!vpsQwenAvailable) return;
       vpsQwenAvailable = false;
       onChange(current, current);
     };
@@ -173,12 +175,10 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
       const r = await api.req('/api/agent/state?settingsOnly=1', { timeout, signal });
       if (!r.ok) { unavailable(); log('agent_settings', { status: r.status }); return false; }
       const body = await r.json();
-      if (at !== generation || signal?.aborted) return false;
-      if (seq > accepted && edit === edits && !saving) {
-        accepted = seq;
-        settingsOnly = r.headers?.get('x-hydra-settings-only') === '1';
-        take(body, true);
-      }
+      if (!isCurrentRead()) return false;
+      accepted = seq;
+      settingsOnly = r.headers?.get('x-hydra-settings-only') === '1';
+      take(body, true);
       return !saving && edit === edits && !!sharedModelProvider(settingsOf(body).model);
     } catch (e) {
       unavailable();

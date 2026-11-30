@@ -1115,20 +1115,23 @@ test('a linked native voice turn picks the current shared selection before speak
 });
 
 test('a native-only pick only yields to a new shared selection and a shared route refuses a failed refresh', async () => {
-  let current = { model: 'claude-opus-5-5', effortLive: 'low' };
-  const { f, voiceClaude } = await linkedVoiceFixture({
-    config: { modelMode: 'native', lastSharedModel: current.model, provider: 'gemini', model: 'gemini-3.8-flash' },
-    settings: () => current,
-  });
-  await f.prompt(request);
-  assert.deepEqual(f.runs.map(({ provider, model }) => [provider, model]), [['gemini', 'gemini-3.8-flash']]);
-  current = { model: 'claude-haiku-5-5', effortLive: 'medium' };
-  await f.prompt(request);
-  assert.deepEqual(voiceClaude.map(({ model, thinking }) => [model, thinking]), [['claude-haiku-5-5', 'medium']]);
-  current = null;
-  await f.prompt(request);
-  assert.equal(voiceClaude.length, 1);
-  assert.match(f.sent.findLast(({ msg }) => msg?.kind === 'say')?.msg.text, /could not check your selected model/);
+  for (const baseline of ['claude-opus-5-5', VPS_QWEN_MODEL]) {
+    let current = { model: baseline, effortLive: 'low' };
+    const { f, voiceClaude } = await linkedVoiceFixture({
+      config: { modelMode: 'native', lastSharedModel: current.model, provider: 'gemini', model: 'gemini-3.8-flash' },
+      settings: () => current,
+    });
+    await f.prompt(request);
+    assert.deepEqual(f.runs.map(({ provider, model }) => [provider, model]), [['gemini', 'gemini-3.8-flash']]);
+    current = { model: 'claude-haiku-5-5', effortLive: 'medium' };
+    await f.prompt(request);
+    assert.deepEqual(voiceClaude.map(({ model, thinking }) => [model, thinking]), [['claude-haiku-5-5', 'medium']]);
+    current = null;
+    await f.prompt(request);
+    assert.equal(voiceClaude.length, 1);
+    assert.match(f.sent.findLast(({ msg }) => msg?.kind === 'say')?.msg.text, /could not check your selected model/);
+    f.st.agentSettings.stop();
+  }
 });
 
 test('shared selection changes during credential preparation affect the next native turn only', async () => {
@@ -1226,6 +1229,55 @@ test('a parenthesized owner addition stays with the held turn across a settings 
   assert.equal(f.runs.length, 1);
   assert.equal(voiceClaude.length, 0);
   assert.equal(f.st.turnWords, `${request}\n(And tomorrow?)`);
+});
+
+test('a legacy Mac uses an already selected Qwen account for Ask and voice', async () => {
+  const settings = { model: VPS_QWEN_MODEL, effortLive: 'low', routineModel: 'claude-opus-5-5' };
+  for (const failedFirstRefresh of [false, true]) {
+    let online = true;
+    const { f, voiceClaude } = await linkedVoiceFixture({
+      config: { provider: 'gemini', model: 'gemini-3.8-flash' },
+      settings: () => online ? Response.json({ settings, vpsQwenAvailable: true }, { headers: { 'x-hydra-settings-only': '1' } }) : null,
+    });
+    const calls = [], localRecords = [], threadId = randomUUID(), turnId = randomUUID();
+    f.st.hydraHttp = { req: async (route, options) => {
+      assert.equal(route, '/api/agent/turn/pinned');
+      assert.equal(options.pairBinding, 'synthetic-pairing');
+      calls.push(options.body);
+      const events = [
+        { type: 'thread', threadId }, { type: 'turn', turnId },
+        { type: 'model', model: VPS_QWEN_MODEL, effort: 'low' }, { type: 'text', delta: 'Private reply.' }, { type: 'done' },
+      ];
+      return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } });
+    } };
+    f.st.localSync = { threadId: null, rememberThread(id) { this.threadId = id; }, record: (...args) => localRecords.push(args) };
+    f.st.speech.prewarm = noop;
+    f.st.ask = async () => request;
+
+    if (failedFirstRefresh) {
+      online = false;
+      await f.typeToAsk();
+      await f.st.running;
+      assert.equal(f.runs.length, 0, 'an unconfirmed refresh must not fall back from known Qwen to a paid model');
+      assert.equal(calls.length, 0);
+      assert.match(f.sent.findLast(({ msg }) => msg?.kind === 'say')?.msg.text, /could not check your selected model/);
+      online = true;
+    }
+    await f.typeToAsk();
+    await f.st.running;
+    await f.onSpoken('A spoken follow-up.', null);
+    await f.st.running;
+    assert.deepEqual(f.runs.map(({ provider }) => provider), [], 'legacy Gemini must not consume the request');
+    assert.deepEqual(voiceClaude, []);
+    assert.deepEqual(localRecords, [], 'the pinned server turn owns its thread');
+    assert.deepEqual(calls.map(({ input, expectedModel }) => [input, expectedModel]), [
+      [{ text: request }, { model: VPS_QWEN_MODEL, effort: 'low' }],
+      [{ audioTranscript: 'A spoken follow-up.' }, { model: VPS_QWEN_MODEL, effort: 'low' }],
+    ]);
+    assert.deepEqual(eventsOf(f.ui, 'text').map(({ text }) => text), ['Private reply.', 'Private reply.']);
+    assert.equal(f.st.config.modelMode, 'shared');
+    f.st.agentSettings.stop();
+  }
 });
 
 test('legacy native defaults survive a stable shared choice and still work through an unavailable settings request', async () => {

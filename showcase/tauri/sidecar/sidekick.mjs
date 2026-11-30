@@ -840,7 +840,8 @@ const textOnly = (p) => getModelsForProvider(p).filter((m) => !seesImages(p, m.i
 function migrateNativeDefault() {
   if (routed || config.modelMode || !legacyNativeDefault(config)) return;
   config.modelMode = 'native';
-  if (agentSettings.modelServed) config.lastSharedModel = agentSettings.current.model;
+  // An already selected Qwen account is not the legacy local model's baseline.
+  if (agentSettings.modelServed && agentSettings.current.model !== VPS_QWEN_MODEL) config.lastSharedModel = agentSettings.current.model;
   saveConfig();
 }
 
@@ -2166,7 +2167,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const fresh = await agentSettings.refreshForTurn(prepSignal);
     if (pairingChanged() || (guide && guide !== intro)) return;
     if (!prepSignal.aborted && fresh) syncSharedModel();
-    else settingsUnavailable = config.modelMode !== 'native';
+    else settingsUnavailable = config.modelMode !== 'native' || accountModel()?.model === VPS_QWEN_MODEL;
   }
   if (retrying) { retryInfo = retrying; agent = null; }
   if (own && !retrying && !settingsUnavailable && !prepSignal.aborted && accountModel()?.model === VPS_QWEN_MODEL) {
