@@ -255,3 +255,48 @@ test('the actual paired Linux startup polls without Claude when enabled and keep
   child.kill('SIGTERM');
   assert.deepEqual(await exit, [0, null]);
 });
+
+test('Qwen privately prepares an owner-requested workbook on the same provider and publishes its bounded recipe', async (t) => {
+  const file = { name: 'inventory.xlsx', recipe: { format: 'xlsx', sheets: [{ name: 'Inventory', rows: [['Count'], [7]] }] } };
+  const schema = { type: 'object', properties: { name: { type: 'string' }, recipe: { type: 'object' } } };
+  const chats = [], posts = [], events = [];
+  const base = await withServer(t, async (req, res) => {
+    if (req.url === '/api/tags') return res.end(JSON.stringify({ models: [{ name: TAG }] }));
+    assert.equal(req.url, '/api/chat');
+    const body = await readBody(req);
+    chats.push(body);
+    assert.equal(body.model, TAG);
+    assert.equal(body.tools, undefined);
+    if (!body.format) {
+      ndjson(res, chunk('[HYDRA_'));
+      ndjson(res, chunk('XLSX]'));
+    } else {
+      assert.deepEqual(body.format, schema);
+      ndjson(res, chunk(JSON.stringify(file)));
+    }
+    ndjson(res, chunk('', true));
+    res.end();
+  });
+  const id = randomUUID(), claimId = randomUUID();
+  const brain = createBrainTurn({ vpsQwen: createVpsQwen({ fetchImpl: fakeOllama(base) }),
+    query: () => assert.fail('a different provider started'),
+    hydraTools: { tools: () => assert.fail('Qwen entered unrestricted MCP') },
+    api: { req: async (url, options) => {
+      assert.equal(url, '/api/agent/relay/document-output');
+      assert.equal(options.redirect, 'error');
+      posts.push(options.body);
+      return options.body.file ? json({ id: randomUUID() }, { status: 201 }) : json({ format: 'xlsx', schema });
+    } },
+  });
+  const request = { ...chat, id, claimId, input: { text: 'Put these six items plus one spare into a workbook for me.' } };
+  await brain(request, { emit: (event) => events.push(event), done: async () => [], alive: async () => true });
+  assert.deepEqual(events, [receipt, { type: 'text', delta: 'I prepared the Excel workbook.' }]);
+  assert.deepEqual(posts, [{ turnId: id, claimId, format: 'xlsx' }, { turnId: id, claimId, format: 'xlsx', file }]);
+  assert.equal(chats.length, 2);
+  assert.equal(chats[1].messages.at(-1).content, request.input.text);
+  posts.length = 0;
+  events.length = 0;
+  await assert.rejects(brain(request, { emit: (event) => events.push(event), alive: async () => false }), { code: 'vps_qwen_document_failed' });
+  assert.deepEqual(posts, [{ turnId: id, claimId, format: 'xlsx' }]);
+  assert.deepEqual(events, [receipt]);
+});
