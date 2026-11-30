@@ -45,8 +45,10 @@ const side = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
 // ---- the wiring
 {
   assert.match(side, /else if \(m\.type === 'voice_state' && m\.state === 'listening'\) \{ addOnTake = false; const via = takeVia && Date\.now\(\) - takeVia\.at < 3000 \? takeVia\.via : ''; takeVia = null; cutTake = overReply\(\{ saying: saidPending, voiceOn: VOICE_ON\(\), via \}\) === 'hold'; if \(cutTake\) hush\(true\); else speech\.stop\(\);/,
-    'a talk-over check holds the reply still being said; a clap and any other take cut it');
-  assert.match(side, /if \(via === 'clap'\) \{ takeVia = null; speech\.stop\(\); \}/, 'a clap while a turn is open still cuts the speech');
+    'the generic talk-over check still holds the reply; other generic take paths retain their stop');
+  // wakeconfirm.test.mjs runs the actual owner-bound stop, stale successor and pre-playback clap cases.
+  assert.match(side, /else if \(listening && m\.via === 'clap'\) \{\s+\/\/[^\n]+\n\s+hush\(true\);/,
+    'a pre-playback clap holds first PCM until its owning take ends');
   const trigger = side.match(/^  else if \(m\.type === 'voice_trigger'[^\n]+$/m)?.[0];
   assert.ok(trigger, 'the production voice trigger receives the take source');
   function runTrigger(via, { enabled = true, reset = null } = {}) {
@@ -60,10 +62,10 @@ const side = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
     vm.runInNewContext('if (false) {}\n' + trigger, state);
     return JSON.parse(JSON.stringify({ source: state.takeVia, interrupted: state.interrupted, logs, seen }));
   }
-  for (const via of ['phrase', 'clap']) {
+  for (const via of ['phrase', 'clap', 'barge']) {
     assert.deepEqual(runTrigger(via), {
-      source: { via, at: 100 }, interrupted: via === 'clap',
-      logs: [['trigger', { via }]], seen: [{ kind: 'woke', from: via }],
+      source: { via, at: 100 }, interrupted: via === 'barge',
+      logs: [['trigger', { via }]], seen: via === 'barge' ? [] : [{ kind: 'woke', from: via }],
     }, 'the enabled helper records what opened the take');
     const rejected = { source: null, interrupted: false, logs: [], seen: [] };
     assert.deepEqual(runTrigger(via, { enabled: false }), rejected, 'deafen blocks the trigger');

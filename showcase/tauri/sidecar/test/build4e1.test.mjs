@@ -120,7 +120,7 @@ function fakeClock() {
   assert.equal(working(), false, 'a canceled submission does not hold idle sleep after draining');
   assert.equal(idleRestarts, 2, 'draining the canceled submission restarts idle timing');
   assert.equal(queuedPrompts.length, 2, 'the canceled submission never starts');
-  assert.match(side, /state === 'listening' && whileBusy\(\{ busy \}\) === 'add_on'\) \{\n\s+addOnTake = true;[\s\S]*?else hush\(true\);/, 'Hydra holds its voice while the owner talks; a clap cuts it');
+  assert.match(side, /state === 'listening' && whileBusy\(\{ busy \}\) === 'add_on'\) \{\n\s+addOnTake = true;\n\s+const via = [^\n]+\n\s+hush\(true\);/, 'Hydra holds its voice during an ordinary busy add-on');
   assert.match(side, /m\.state === 'idle'\) \{ voicePairing = null; addOnTake = false; hush\(false\);/, 'a take that ends (heard nothing) clears the add-on and lets the voice go on');
 }
 
