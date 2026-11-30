@@ -911,7 +911,10 @@ export function createRemoteView({
       case 'videoDraw':
         if (me.video?.epoch === m.epoch && m.f > me.video.lastDrawn && m.f <= me.video.last) {
           me.video.lastDrawn = m.f;
-          clock.clearTimeout(me.videoTimer); me.videoTimer = null;
+          clock.clearTimeout(me.videoTimer);
+          // A delayed acknowledgement can establish progress without covering a
+          // newer source sample, including one that was dropped before sending.
+          me.videoTimer = m.f < me.video.lastActivity ? clock.setTimeout(() => stopVideo(me), VIDEO_FIRST_DRAW_MS) : null;
         }
         break;
       case 'jpegReady':

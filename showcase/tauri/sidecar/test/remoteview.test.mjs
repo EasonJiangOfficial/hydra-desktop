@@ -67,7 +67,7 @@ function rig({ enabled = true, perms = { screen: true, ax: true }, busy = false,
   p.stdin.destroy();
 }
 
-async function codecRig() {
+async function codecRig({ acknowledge = true } = {}) {
   const r = rig();
   const helper = r.helper;
   let vid = () => {};
@@ -98,7 +98,7 @@ async function codecRig() {
     vid(buffer);
   };
   offer(1);
-  r.peer.phone({ t: 'videoDraw', epoch, f: 1 });
+  if (acknowledge) r.peer.phone({ t: 'videoDraw', epoch, f: 1 });
   return { ...r, sent, epoch, offer, congested: () => { buffered = 70_000; }, restart: () => { opened = true; start(); } };
 }
 
@@ -128,6 +128,36 @@ for (const trouble of ['transport', 'encoder']) {
   await r.clock.advance(2000);
   assert.equal(r.helper.count('next'), jpegAtEnd);
   assert.equal(r.peer.of('videoOff').length, 1);
+}
+
+// A delayed old draw cannot retire a newer unpresented source sample.
+for (const congested of [false, true]) {
+  const r = await codecRig({ acknowledge: false });
+  if (congested) r.congested();
+  r.offer(2);
+  assert.equal(r.sent.length, congested ? 1 : 2);
+  await r.clock.advance(300);
+  r.peer.phone({ t: 'videoDraw', epoch: r.epoch, f: 1 });
+  await r.clock.advance(1199);
+  assert.equal(r.peer.of('videoOff').length, 0, 'old draw registers real progress');
+  await r.clock.advance(1);
+  assert.equal(r.peer.of('videoOff').length, 1, 'newer activity still needs a draw');
+  r.view.stop();
+}
+
+// Steady advancing draws remain healthy even if the latest source is ahead at each receipt.
+{
+  const r = await codecRig({ acknowledge: false });
+  for (let id = 2; id < 15; id++) {
+    r.offer(id);
+    await r.clock.advance(300);
+    r.peer.phone({ t: 'videoDraw', epoch: r.epoch, f: id - 1 });
+  }
+  assert.equal(r.peer.of('videoOff').length, 0);
+  r.peer.phone({ t: 'videoDraw', epoch: r.epoch, f: 14 });
+  await r.clock.advance(3000);
+  assert.equal(r.peer.of('videoOff').length, 0, 'last draw settles the truly idle stream');
+  r.view.stop();
 }
 
 // An ordinary pause/resume can renegotiate, using changed geometry and a fresh epoch.
