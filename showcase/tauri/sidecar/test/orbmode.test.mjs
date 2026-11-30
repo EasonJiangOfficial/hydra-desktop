@@ -34,7 +34,7 @@ assert.match(side, /ui\(\{ kind: 'orb_mode', detached: orbDetached\(\) \}\); sen
 assert.match(panel, /toggle\('Detached orb'[\s\S]{0,300}act\(h\.detached \? 'orb:attach' : 'orb:detach'\)/, 'panel switch');
 // The overlay: attached by default, no orb to hit, and right-click only on a floating orb.
 assert.match(host, /if \(Roamie\.orbAttached == null\) Roamie\.orbAttached = true;/);
-assert.match(host, /m\.kind === 'orb_mode'\) \{ Roamie\.orbAttached = !m\.detached;/);
+assert.match(host, /m\.kind === 'orb_mode'\)\s*\{\s*Roamie\.orbAttached = !m\.detached;/);
 assert.match(core, /R\.orbAttached\) continue;/);
 // Right-click, "Attach to Hydra" (owner: "right clicking and hitting attach to hydra doesnt wokr"): the overlay answers
 // a choice's first button with 'yes', not its label, so the offer must read that answer as a yes. Run the real branch.

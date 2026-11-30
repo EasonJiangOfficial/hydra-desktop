@@ -633,7 +633,12 @@
     if (m.kind === 'notch') { if (Roamie.notch) { Roamie.notch.enabled = !!m.on; if (m.style) Roamie.notch.style = m.style; if (!m.on) Roamie.notch.close(); } return; }
     if (m.kind === 'sound') { if (Roamie.sfx) Roamie.sfx.enabled = m.on; return; }
     // Hydra asleep (5 minutes without talk, or the sleep word) or awake: the orb holds still and pale while asleep.
-    if (m.kind === 'orb_mode') { Roamie.orbAttached = !m.detached; pushOrb(true); return; }
+    if (m.kind === 'orb_mode') {
+      Roamie.orbAttached = !m.detached;
+      if (Roamie.orbAttached) window.__roamieOrbDrop(undefined, undefined, true);
+      pushOrb(true);
+      return;
+    }
     if (m.kind === 'wake_phrase') { wakePhrase = !!m.on; pushOrb(true); return; }
     // Its chimes play once: only in the overlay that holds Hydra (every overlay gets these messages).
     if (m.kind === 'power') { Roamie.asleep = !!m.asleep; if (m.asleep && m.sound && getAgent()) Roamie.sfx?.play('sleep');

@@ -1191,7 +1191,7 @@ fn move_sidekick_to(app: &AppHandle, x: f64, y: f64) {
     let Some(w) = app.get_webview_window(&label) else { return };
     let Ok(Some(mon)) = app.monitor_from_point(x, y) else { return };
     if let Ok(Some(now)) = w.current_monitor() {
-        if now.position() == mon.position() && now.size() == mon.size() {
+        if now.position() == mon.position() && now.size() == mon.size() && now.scale_factor() == mon.scale_factor() {
             return;
         }
     }
@@ -1640,13 +1640,16 @@ fn pump_cursor(app: AppHandle) {
             was_down = false;
         }
         // The orb dragged out of the Hydra window: let go, it drops there; let go over the Hydra window, it goes back in.
-        if ORB_DRAG.load(Ordering::Relaxed) && !left_button_down() {
-            ORB_DRAG.store(false, Ordering::Relaxed);
+        if ORB_DRAG.load(Ordering::Relaxed) && !left_button_down() && ORB_DRAG.swap(false, Ordering::Relaxed) {
             let release = cursor_global(&app);
             if release.is_some_and(|point| over_main_window(&app, point)) {
                 to_overlays(&app, &json!({ "kind": "orb_drop", "reattach": true }));
                 to_sidecar(&app, &json!({ "type": "orb_set", "detached": false, "from": "drop" }));
             } else {
+                if let Some((x, y)) = release {
+                    // The cursor can have crossed to another display since the carry began.
+                    move_sidekick_to(&app, x, y);
+                }
                 for (label, w) in app.webview_windows() {
                     if !is_overlay(&label) {
                         continue;
@@ -1969,6 +1972,9 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         }
         Some("ui") => {
             if let Some(m) = msg.get("msg") {
+                if m.get("kind").and_then(Value::as_str) == Some("orb_mode") && m.get("detached").and_then(Value::as_bool) == Some(false) {
+                    ORB_DRAG.store(false, Ordering::Relaxed);
+                }
                 to_overlays(app, m);
             }
         }

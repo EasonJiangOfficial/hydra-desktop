@@ -170,6 +170,40 @@ for (const type of ['pointercancel', 'lostpointercapture']) {
   assert.equal(docks.get('hydra.orb.1020x700'), '[930,628]', 'returning to the main window preserves the desktop dock');
   assert.equal(agent.pos.x, 930);
   assert.equal(agent.pos.y, 628);
+
+  R.orbDrag = true;
+  agent.carry(true, 1000, 350);
+  sandbox.held = { q: [] };
+  window.__roamieOrbDrop(150, 350); // the native shell has mapped the point into the destination overlay
+  sandbox.innerWidth = 1440;
+  sandbox.innerHeight = 900;
+  sandbox.devicePixelRatio = 1;
+  R.setSafe({ left: 0, right: 19, bottom: 43 });
+  overlay.dispatchEvent(new Event('resize'));
+  const [crossed] = sandbox.held.q;
+  sandbox.held = null;
+  window.__roamieOrbDrop(crossed.x, crossed.y, crossed.reattach);
+  assert.equal(docks.get('hydra.orb.1440x900'), '[150,350]', 'buffered release uses the destination viewport and local point');
+  assert.equal(docks.get('hydra.orb.1020x700'), '[930,628]', 'crossing to a different size preserves the origin dock');
+
+  docks.set('hydra.orb.1440x900', '[300,280]');
+  const orbMode = host.match(/    if \(m\.kind === 'orb_mode'\) \{[\s\S]*?(?=\n    if \(m\.kind === 'wake_phrase'\))/)[0];
+  sandbox.pushOrb = noop;
+  vm.runInContext(`window.applyMode = (m) => { ${orbMode} }`, sandbox);
+  window.applyMode({ kind: 'orb_mode', detached: true });
+  agent.carry(true, 500, 400);
+  R.orbDrag = true;
+  window.applyMode({ kind: 'orb_mode', detached: false });
+  window.__roamieOrbDrop(600, 700);
+  assert.equal(docks.get('hydra.orb.1440x900'), '[300,280]', 'a stale outside release after explicit attach cannot save a dock');
+  assert.equal(R.orbDrag, false);
+  assert.equal(R.tiles[0].creature.mover.dragging, false);
+  assert.equal(agent.pos.x, 300);
+  assert.equal(agent.pos.y, 280);
+
+  window.applyMode({ kind: 'orb_mode', detached: true });
+  window.__roamieOrbDrop(600, 700);
+  assert.equal(docks.get('hydra.orb.1440x900'), '[300,280]', 'attaching then detaching does not restore a canceled carry');
 }
 
 console.log('floating orb drag tests: passed');
