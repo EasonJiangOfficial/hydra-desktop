@@ -1681,6 +1681,21 @@ test('local file receipt is signalled only for the current pairing and matching 
   assert.deepEqual(receipts, [{ turnId, threadId }]);
 });
 
+test('a handoff-only local receipt refreshes its exact thread after trusted completion', async () => {
+  const threadId = randomUUID(), turnId = randomUUID();
+  const receipts = [];
+  let hasImageHandoff = true;
+  const sync = createLocalSync({ onArtifacts: (details) => receipts.push(details), api: {
+    async req() { return Response.json({ threadId, hasImageHandoff }); },
+  } });
+  assert.ok(isHydraArtifactTool('hydra_prepare_chatgpt_image_prompt'));
+  await sync.record({ user: 'Make an image in ChatGPT', turnId });
+  await sync.record({ user: 'An ordinary reply' });
+  hasImageHandoff = 'true';
+  await sync.record({ user: 'A malformed receipt', turnId: randomUUID() });
+  assert.deepEqual(receipts, [{ turnId, threadId }]);
+});
+
 test('a queued local thread record cannot retry under a different pairing', async () => {
   let pair = 'device-a';
   const calls = [];

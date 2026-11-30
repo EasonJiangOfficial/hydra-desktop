@@ -28,7 +28,7 @@ export function capabilitiesNow({ routineModels = false, phoneMacChoice = false,
     : CAPABILITIES;
 }
 export const PREFIX = 'hydra_';
-const ARTIFACT_TOOLS = new Set(['hydra_create_artifact', 'hydra_return_attachment', 'hydra_generate_agent_image', 'hydra_generate_agent_video']);
+const ARTIFACT_TOOLS = new Set(['hydra_create_artifact', 'hydra_return_attachment', 'hydra_prepare_chatgpt_image_prompt', 'hydra_generate_agent_video']);
 export const isHydraArtifactTool = (name) => ARTIFACT_TOOLS.has(name);
 const MCP_PATH = '/api/mcp/agent';
 

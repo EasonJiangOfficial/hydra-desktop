@@ -786,8 +786,9 @@ export function createLocalSync({ api, pairing = () => undefined, onArtifacts = 
           lastAt = now();
         }
         const files = receipt?.attachments;
-        if (t.turnId && z.uuid().safeParse(id).success && Array.isArray(files) && files.length > 0 && files.length <= MAX_LOCAL_ARTIFACTS
-          && files.every((file) => file?.threadId === id && z.uuid().safeParse(file.id).success)) {
+        const hasFiles = Array.isArray(files) && files.length > 0 && files.length <= MAX_LOCAL_ARTIFACTS
+          && files.every((file) => file?.threadId === id && z.uuid().safeParse(file.id).success);
+        if (t.turnId && z.uuid().safeParse(id).success && (hasFiles || receipt?.hasImageHandoff === true)) {
           onArtifacts({ turnId: t.turnId, threadId: id });
         }
         log('relay_local', { ok: true });
