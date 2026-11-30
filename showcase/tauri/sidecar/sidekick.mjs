@@ -1726,7 +1726,9 @@ async function checkLocalHistory(pairBinding, signal) {
   if (pairBinding !== notePairing()) throw new Error('The device pairing changed. Ask again.');
   const stamp = session?.sharedHistory;
   const history = pairBinding ? await localSync.readHistory({
-    pairBinding, signal, threadId: stamp?.pairBinding === pairBinding ? stamp.threadId : undefined, fresh: !!session?.startsIndependent,
+    pairBinding, signal, threadId: stamp?.pairBinding === pairBinding ? stamp.threadId : undefined,
+    lastAt: stamp?.lastAt ?? session?.lastActiveAt, fresh: !!session?.startsIndependent, independentIfUnbound: true,
+    requireLocalOrigin: !stamp && !!session?.messages.length,
   }) : undefined;
   signal?.throwIfAborted();
   if (!history) {
@@ -1737,7 +1739,17 @@ async function checkLocalHistory(pairBinding, signal) {
   if (stamp?.pairBinding === pairBinding && stamp.threadId === history.threadId
     && history.historyRevision < stamp.historyRevision) throw new Error('Hydra returned an older conversation. Ask again.');
   if (matchesLocalHistory(stamp, history, pairBinding) && !session.needsHistoryRefresh) return history;
-  if (!session || (stamp && (stamp.threadId !== history.threadId || stamp.pairBinding !== pairBinding))) freshSession();
+  // Keep an unstamped local transcript when its active, known destination has no deletions.
+  if (!stamp && session && history.threadId && history.historyRevision === 0 && !session.needsHistoryRefresh) {
+    session.sharedHistory = { pairBinding, threadId: history.threadId, historyRevision: 0, lastAt: session.lastActiveAt };
+    saveSession(session);
+    return history;
+  }
+  if (!session || (!stamp && session.messages.length)
+    || (stamp && (stamp.threadId !== history.threadId || stamp.pairBinding !== pairBinding))) {
+    if (session) saveSession(session);
+    freshSession();
+  }
   replaceLocalHistory(session, history, pairBinding);
   delete session.needsHistoryRefresh;
   agent = null;
@@ -2386,13 +2398,33 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     } });
   pendingVoice = own ? voice : null; answerSaid = false; pendingNow();
   let stalled = false, watch = null, learnAfter = false, rated = false, learn = null, hitMax = false, endLine = '';
-  let retryEnd = null, completedArtifactTurnId, providerStopReason;
+  let retryEnd = null, completedArtifactTurnId, providerStopReason, replySaveStarted = false;
   let writing = null; // the beat timer while a tool call is being written
   const doneWriting = () => { clearTimeout(writing); writing = null; };
   let runFrom = -1, runTag = null; // where this request's own messages start in the agent's history; its first one's tag
   let lastSeen = 0; // the newest call's whole prompt (cache log): tools, system prompt and chat
   let usageReport = null;
   let drawTurn = null; // this request's number, so its drawings' note is ended even when it throws (finally)
+  const saveReply = (signal) => {
+    replySaveStarted = true;
+    const c = new CueFilter();
+    const shown = stripEmotes(`${c.push(lastReply)}${c.flush() ?? ''}`).trim();
+    const receipt = !lastFailed && !controller.signal.aborted ? completedArtifactTurnId : undefined;
+    const savedSession = session;
+    const sent = localSync.record({ user: turnWords, assistant: [shown, endLine].filter(Boolean).join('\n'), turnId: history ? request.turnId : receipt,
+      ...(history && { artifacts: !!receipt, history, signal }), pairBinding: drawPair });
+    if (!history) return sent;
+    return sent.then((result) => {
+      if (session !== savedSession || !matchesLocalHistory(savedSession?.sharedHistory, history, drawPair)) return result;
+      if (!result?.ok) savedSession.needsHistoryRefresh = true;
+      else {
+        savedSession.sharedHistory = { ...savedSession.sharedHistory, threadId: result.threadId, lastAt: Date.now() };
+        delete savedSession.startsIndependent;
+      }
+      saveSession(savedSession);
+      return result;
+    });
+  };
   try {
     // A warm Claude Code bridge can outlive the async scope in which it was built.
     // Bind tool calls to the serial local run while it owns the current request.
@@ -2522,7 +2554,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         fresh = true;
         { const t = echo.flush(); if (!launched) { reply.push(t); lastReply += t; } }
         reply.endTurn();
-        spoken?.flush();
+        if (!history || e.stopReason === 'tool_use') spoken?.flush();
         releaseBeat(false);
         trail.settle();
         // Cache health, for the log: how much of each call was read from the prompt cache.
@@ -2594,6 +2626,27 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     // Not `note`: that is the snap's note (the parameter), read above for an image turn (audit 06 A3).
     const ending = endNote({ how, answered, message: stalled ? stallMessage() : '', voice: !!voice });
     if (ending.line && !cutOff) { const n = lastReply.trim() ? `\n${ending.line}` : ending.line; reply.push(n); lastReply += n; logLine('turn_note', { turn, how }); }
+    if (localMcpTurn.artifactStarted && how === 'end' && answered && ['end_turn', 'stop_sequence'].includes(providerStopReason)) {
+      completedArtifactTurnId = localMcpTurn.receipt.turnId;
+    }
+    if (history && turnWords && !cutOff) {
+      watch?.stop();
+      progress.stop();
+      const signal = AbortSignal.any([controller.signal, pairingSignal, AbortSignal.timeout(8_000)]);
+      const saved = await saveReply(signal);
+      if (!saved?.ok) {
+        request.historyInvalidated = true;
+        pendingFold = null;
+      }
+      controller.signal.throwIfAborted();
+      if (pairingChanged()) { voice?.abort(); return; }
+      if (!saved?.ok) {
+        const message = saved?.stale
+          ? 'The conversation changed. Hydra did not save this request or reply. Ask again.'
+          : 'Hydra could not confirm the save for this request and reply. Check the conversation before asking again.';
+        throw Object.assign(new Error(message), { code: 'local_history_save' });
+      }
+    }
     reply.finish();
     const held = cues?.flush(); if (held) showText(held);
     releaseBeat(false);
@@ -2611,9 +2664,6 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     rated = !stalled && !controller.signal.aborted && !!turnWords && learn.ok + learn.bad > 0;
     const rate = rated && learningOn();
     if (ending.line && cutOff) { endLine = ending.line; logLine('turn_note', { turn, how }); }
-    if (localMcpTurn.artifactStarted && how === 'end' && answered && ['end_turn', 'stop_sequence'].includes(providerStopReason)) {
-      completedArtifactTurnId = localMcpTurn.receipt.turnId;
-    }
     ui({ kind: 'agent', e: ending.line && cutOff ? { type: 'error', message: ending.line, speech: (ending.spoken && !voiceInterrupted() && sayAside(ending.line)) || (voice?.id ?? null) } : { type: 'done', speech: voice?.id ?? null, ...(listen ? { listen } : {}), ...(rate ? { rate } : {}) } });
     logUsage({ ...use, ms: Date.now() - use.t });
     learnAfter = !config.lite && shouldLearn({ on: config.learnSkills !== false, okTools: learn.ok, errors: learn.bad, aborted: stalled || controller.signal.aborted, system: !turnWords, saved: learn.saved });
@@ -2623,11 +2673,12 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     lastFailed = true;
     hatchOff();
     // A live voice ends after the line that says why (below), so that line is said in it.
-    if (controller.signal.aborted) voice?.abort(); else spoken?.flush();
+    const historyFailed = err?.code === 'local_history_save' || request?.historyInvalidated;
+    if (controller.signal.aborted || historyFailed) voice?.abort(); else spoken?.flush();
     // A usage limit: note when it resets, and carry the request on with the next model that's free. The next model
     // opens its reply by saying so (the handoff note), so they're told in its own voice.
     const responsesFailure = err?.openAIResponsesFailure;
-    const lim = sharedTurn || localMcpTurn?.artifactStarted || responsesFailure?.noReplay || responsesFailure?.reason || controller.signal.aborted || stalled || config.provider === 'local' || !(config.hybrid || config.backups)
+    const lim = historyFailed || sharedTurn || localMcpTurn?.artifactStarted || responsesFailure?.noReplay || responsesFailure?.reason || controller.signal.aborted || stalled || config.provider === 'local' || !(config.hybrid || config.backups)
       ? null : limitFrom(openAIResponseSummary(err) ?? err);
     if (lim) {
       // A model that's gone from the account is skipped on its own; anything else takes its whole platform out for a while.
@@ -2649,15 +2700,15 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     else {
       const exhausted = retryEnd && !rvTurn.signal.aborted;
       const how = stalled ? 'stall' : controller.signal.aborted ? (quiet ? 'sleep' : exhausted ? 'retry' : 'stop') : 'error';
-      const message = how === 'retry' ? retryEnd.message : how === 'stall' ? stallMessage() : how === 'error' ? aloud(problem('reply', err, { who: PROVIDER_LABELS[config.provider] })) : '';
+      const message = how === 'retry' ? retryEnd.message : how === 'stall' ? stallMessage() : how === 'error' ? (historyFailed ? err.message : aloud(problem('reply', err, { who: PROVIDER_LABELS[config.provider] }))) : '';
       const ending = endNote({ how, message, voice: !!voice });
-      const msg = `${ending.line}${unansweredNote(agent?.unanswered?.())}`;
+      const msg = historyFailed ? ending.line : `${ending.line}${unansweredNote(agent?.unanswered?.())}`;
       endLine = msg;
-      if (how === 'error') console.error('prompt failed', responseFailureDiagnostic(err) ?? err);
+      if (how === 'error' && !historyFailed) console.error('prompt failed', responseFailureDiagnostic(err) ?? err);
       logLine('turn_note', { turn: requestNo, how });
       let sid = voice?.id ?? null;
-      if (ending.spoken && !controller.signal.aborted) voice.say(msg); else if (ending.spoken && !voiceInterrupted()) sid = sayAside(msg) || sid;
-      if (!controller.signal.aborted) voice?.end();
+      if (ending.spoken && !controller.signal.aborted && !historyFailed) voice.say(msg); else if (ending.spoken && !voiceInterrupted()) sid = sayAside(msg) || sid;
+      if (!controller.signal.aborted && !historyFailed) voice?.end();
       ui({ kind: 'agent', e: { type: 'error', message: msg, speech: sid } });
     }
   } finally {
@@ -2682,11 +2733,11 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     for (const id of activity.stopped()) ui({ kind: 'agent', e: { type: 'tool_end', id, isError: true } });
     if (!guide || (guide === intro && !pairingSignal.aborted)) {
       if (session && !retryNext) session.contextUsage = usageReport;
-      syncSession(retryNext ? runStart(agent?.getMessages?.() ?? [], runTag, runFrom) : undefined);
+      syncSession(retryNext || request?.historyInvalidated ? runStart(agent?.getMessages?.() ?? [], runTag, runFrom) : undefined);
       contextChanged();
     }
     // Its history is saved without the run the retry repeats: no later sync may write that run back.
-    if (retryNext) agent = null;
+    if (retryNext || request?.historyInvalidated) agent = null;
     // This request's turns, once they're in the session: the skill pass may learn from them (after their next message).
     let req = null;
     if ((learnAfter || rated) && session) {
@@ -2698,24 +2749,9 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       }
     }
     lastRequest = rateTarget(lastRequest, { req, rated: !!req, theirs: !!turnWords });
-    // Their words and the reply (as shown: no voice cues) to the shared thread, with why it ended when it gave no
-    // answer (a stop, sleep, an error); never waited on.
-    if (!pairingSignal.aborted && drawPair && drawPair === notePairing() && turnWords && !retryNext && !request?.historyInvalidated) {
-      const c = new CueFilter();
-      const shown = stripEmotes(`${c.push(lastReply)}${c.flush() ?? ''}`).trim();
-      const receipt = !lastFailed && !controller.signal.aborted ? completedArtifactTurnId : undefined;
-      const savedSession = session;
-      const sent = localSync.record({ user: turnWords, assistant: [shown, endLine].filter(Boolean).join('\n'), turnId: history ? request.turnId : receipt,
-        ...(history && { artifacts: !!receipt, history }), pairBinding: drawPair });
-      if (history) sent.then((result) => {
-        if (session !== savedSession || !matchesLocalHistory(savedSession?.sharedHistory, history, drawPair)) return;
-        if (!result?.ok) savedSession.needsHistoryRefresh = true;
-        else if (history.threadId === null) {
-          savedSession.sharedHistory = { ...savedSession.sharedHistory, threadId: result.threadId };
-          delete savedSession.startsIndependent;
-        }
-        saveSession(savedSession);
-      });
+    // Legacy sends and unsuccessful turns keep using the background sender.
+    if (!replySaveStarted && !pairingSignal.aborted && drawPair && drawPair === notePairing() && turnWords && !retryNext && !request?.historyInvalidated) {
+      saveReply();
     }
     if (stalled) agent = null; // the next request starts on a fresh connection, from the saved conversation
     // No count from Claude Code (the API route, an older CLI): our estimate of the chat.

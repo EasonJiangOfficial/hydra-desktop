@@ -1785,7 +1785,7 @@ test('a native local completion sends its trusted MCP turn ID only after a norma
   assert.equal(posts[2].turnId, undefined);
 });
 
-test('native voice and typed turns post their checked chat revision through the paired local sender', async () => {
+for (const byVoice of [true, false]) test(`a stale native ${byVoice ? 'voice' : 'typed'} turn reports failure and the next turn saves`, async () => {
   const threadId = randomUUID(), calls = [];
   let revision = 3, run = 0;
   const f = fixture({ script: async function* () {
@@ -1807,16 +1807,23 @@ test('native voice and typed turns post their checked chat revision through the 
         : Response.json({ error: 'history_changed' }, { status: 409 });
     },
   } });
+  f.st.localSync.rememberThread(threadId, f.st.notePairing());
   Object.assign(f.st, { resumed: Promise.resolve(), checkLocalHistory: f.checkedHistory, matchesLocalHistory, replaceLocalHistory,
     session: { id: 'native-fixture', messages: [] }, liveBlocks: new Map() });
-  await f.enqueue('Synthetic voice request', { byVoice: true });
-  await f.enqueue('Synthetic typed request', { byVoice: false });
+  await f.enqueue('Synthetic voice request', { byVoice });
+  const rejected = 'The conversation changed. Hydra did not save this request or reply. Ask again.';
+  assert.deepEqual(eventsOf(f.ui, 'error').map(({ message }) => message), [rejected]);
+  assert.equal(eventsOf(f.ui, 'done').length, 0, 'a rejected shared receipt cannot publish success');
+  assert.ok(f.spoken.includes(rejected), 'the voice outcome explains what happened');
+  assert.ok(!f.spoken.includes('Synthetic native reply.'), 'a buffered reply is discarded after a stale receipt');
+  await f.enqueue('Synthetic typed request', { byVoice: !byVoice });
   await f.st.localSync.readHistory({ pairBinding: f.st.notePairing() }); // drain the last asynchronous receipt
   assert.deepEqual(calls.map(({ user, threadId, historyRevision }) => ({ user, threadId, historyRevision })), [
     { user: 'Synthetic voice request', threadId, historyRevision: 3 },
     { user: 'Synthetic typed request', threadId, historyRevision: 4 },
   ]);
   assert.notEqual(calls[0].turnId, calls[1].turnId);
+  assert.equal(eventsOf(f.ui, 'done').length, 1);
 });
 
 test('local file receipt is signalled only for the current pairing and matching thread', async () => {

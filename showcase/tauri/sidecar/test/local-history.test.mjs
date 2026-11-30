@@ -179,3 +179,86 @@ test('a legacy cache with no stamp is rebuilt as empty when its deleted chat has
   assert.ok(matchesLocalHistory(session.sharedHistory, empty, 'pair'));
   assert.equal(matchesLocalHistory(session.sharedHistory, empty, 'other device'), false);
 });
+
+test('unbound, quiet-expired and deleted destination checks cannot adopt an unrelated revision-zero thread', async () => {
+  const calls = [];
+  let now = 1_000;
+  let missing = false;
+  const sync = createLocalSync({ pairing: () => 'pair', now: () => now, quietMs: 300, api: {
+    async req(path) {
+      calls.push(path);
+      if (path.endsWith(first)) {
+        return missing ? Response.json({ error: 'thread_not_found' }, { status: 404 }) : Response.json(snapshot(first, 0));
+      }
+      return Response.json(snapshot(second, 0));
+    },
+  } });
+  const opts = { pairBinding: 'pair', independentIfUnbound: true };
+  const empty = { threadId: null, historyRevision: 0, history: [] };
+  assert.deepEqual(await sync.readHistory(opts), empty);
+  sync.rememberThread(first, 'pair'); // Qwen or another sender is not the unstamped local transcript's provenance
+  assert.deepEqual(await sync.readHistory({ ...opts, requireLocalOrigin: true }), empty);
+  sync.rememberThread(first, 'pair', true);
+  assert.deepEqual(await sync.readHistory({ ...opts, requireLocalOrigin: true }), snapshot(first, 0));
+  now += 300;
+  assert.deepEqual(await sync.readHistory({ ...opts, threadId: first, lastAt: 1_000 }), empty);
+  missing = true;
+  assert.deepEqual(await sync.readHistory({ ...opts, threadId: first, lastAt: now }), empty);
+  assert.deepEqual(calls.map((path) => path.split('?')[1] ?? null), [null, null, `threadId=${first}`, null, `threadId=${first}`, null]);
+});
+
+test('the Mac archives an uncertain legacy transcript and keeps it in an active unmodified thread', async () => {
+  const original = () => ({ id: 'legacy', lastActiveAt: 1, messages: [{ role: 'user', content: 'Existing native context' }] });
+  const initial = original();
+  let available = { threadId: null, historyRevision: 0, history: [] };
+  const saved = new Map();
+  const fn = () => {};
+  const scope = {
+    resumed: Promise.resolve(), notePairing: () => 'pair',
+    localSync: { readHistory: async (options) => { assert.ok(options.independentIfUnbound); return available; } },
+    session: initial, agent: {}, ccResume: null, closeSpare: fn, dropLearn: fn, contextChanged: fn,
+    liveBlocks: new Map(), foldImages: null, pendingFold: null, lastInput: null, lastRequest: null,
+    freshSession: () => { scope.session = { id: 'independent', messages: [] }; },
+    saveSession: (s) => saved.set(s.id, structuredClone(s)), matchesLocalHistory, replaceLocalHistory,
+  };
+  const check = sidekickFunction('async function checkLocalHistory(', '// The low-priority', scope);
+  await check('pair');
+  assert.deepEqual(saved.get('legacy'), initial);
+  assert.deepEqual(scope.session.messages, []);
+  assert.equal(scope.session.id, 'independent');
+
+  available = snapshot(first, 0);
+  const established = original();
+  scope.session = established;
+  await check('pair');
+  assert.deepEqual(scope.session.messages, [{ role: 'user', content: 'Existing native context' }]);
+  assert.equal(scope.session.sharedHistory.threadId, first);
+
+  available = snapshot(first, 3);
+  scope.session = original();
+  await check('pair');
+  assert.deepEqual(saved.get('legacy').messages, [{ role: 'user', content: 'Existing native context' }]);
+  assert.deepEqual(scope.session.messages, [{ role: 'user', content: 'Surviving message' }]);
+  assert.equal(scope.session.sharedHistory.historyRevision, 3);
+});
+
+
+test('Stop releases a guarded receipt wait and never sends that queued turn late', async () => {
+  const gate = Promise.withResolvers();
+  const calls = [];
+  const sync = createLocalSync({ pairing: () => 'pair', api: { async req(_path, options) {
+    if (options.method !== 'POST') return Response.json(snapshot());
+    calls.push(options.body.user);
+    return gate.promise;
+  } } });
+  const history = await sync.readHistory({ pairBinding: 'pair' });
+  const earlier = sync.record({ user: 'Prior background turn', pairBinding: 'pair' });
+  const controller = new AbortController();
+  const guarded = sync.record({ user: 'Stopped guarded turn', turnId: second, pairBinding: 'pair', history, signal: controller.signal });
+  controller.abort();
+  assert.deepEqual(await guarded, { ok: false });
+  gate.resolve(Response.json({ threadId: first }));
+  await earlier;
+  await sync.readHistory({ pairBinding: 'pair' });
+  assert.deepEqual(calls, ['Prior background turn']);
+});

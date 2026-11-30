@@ -775,31 +775,39 @@ const localHistorySchema = z.object({
 const historyUnavailable = () => Object.assign(new Error('Hydra could not check this conversation. Try again when this Mac can reach Hydra.'), { code: 'local_history_unavailable' });
 
 export function createLocalSync({ api, pairing = () => undefined, onArtifacts = () => {}, log = () => {}, sleep = delay, retry = RETRY, quietMs = LOCAL_QUIET_MS, now = Date.now }) {
-  let thread = null, threadPair, lastAt = 0, revision = 0, chain = Promise.resolve();
+  let thread = null, threadPair, threadLocal = false, lastAt = 0, revision = 0, chain = Promise.resolve();
   const snapshots = new WeakMap();
   const current = () => (threadPair === pairing() && thread && now() - lastAt < quietMs ? thread : null);
-  const rememberThread = (id, pairBinding) => {
+  const rememberThread = (id, pairBinding, locallyPosted = false) => {
     if (pairBinding === pairing() && z.uuid().safeParse(id).success) {
-      thread = id; threadPair = pairBinding; lastAt = now(); revision++;
+      thread = id; threadPair = pairBinding; threadLocal = locallyPosted; lastAt = now(); revision++;
     }
   };
-  async function readHistory({ pairBinding, signal, threadId, fresh = false, exact = false } = {}) {
-    // A read following the previous direct turn must see that turn's receipt or its terminal failure.
+  async function readHistory({ pairBinding, signal, threadId, lastAt: boundAt, fresh = false, exact = false, independentIfUnbound = false, requireLocalOrigin = false } = {}) {
+    // Allow a preceding local receipt to settle, but bound the entire read including the queue wait.
     signal?.throwIfAborted();
+    const deadline = AbortSignal.timeout(5_000);
+    const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
     const cancelled = Promise.withResolvers();
-    const abort = () => cancelled.reject(signal.reason);
-    signal?.addEventListener('abort', abort, { once: true });
+    const abort = () => cancelled.reject(active.reason);
+    active.addEventListener('abort', abort, { once: true });
     try { await Promise.race([chain, cancelled.promise]); }
-    finally { signal?.removeEventListener('abort', abort); }
+    catch {
+      signal?.throwIfAborted();
+      throw historyUnavailable();
+    } finally { active.removeEventListener('abort', abort); }
     signal?.throwIfAborted();
+    if (deadline.aborted) throw historyUnavailable();
     if (!pairBinding || pairBinding !== pairing()) throw historyUnavailable();
     const started = revision;
-    const fallback = z.uuid().safeParse(threadId).success ? threadId : null;
-    const tid = fresh ? null : ((exact ? null : current()) ?? fallback);
+    const recent = boundAt === undefined || (boundAt <= now() && now() - boundAt < quietMs);
+    const fallback = recent && z.uuid().safeParse(threadId).success ? threadId : null;
+    const tid = fresh ? null : ((exact || (requireLocalOrigin && !threadLocal) ? null : current()) ?? fallback);
+    let independent = fresh || (independentIfUnbound && !tid);
     const read = async (id) => {
       try {
         const r = await api.req(LOCAL_HISTORY_PATH + (id ? `?threadId=${id}` : ''), {
-          signal, timeout: 5_000, accept: 'application/json', pairBinding,
+          signal: active, timeout: 5_000, accept: 'application/json', pairBinding,
         });
         const json = await r.json().catch(() => null);
         return { r, json };
@@ -812,17 +820,18 @@ export function createLocalSync({ api, pairing = () => undefined, onArtifacts = 
     let { r, json } = await read(tid);
     if (!exact && tid && r.status === 404 && json?.error === 'thread_not_found') {
       expected = null;
+      independent = independentIfUnbound;
       ({ r, json } = await read(null));
     } else if (r.status === 404 && json === null && r.headers.get('content-type')?.includes('text/html')) {
-      if (pairBinding === pairing() && revision === started) return undefined;
+      signal?.throwIfAborted();
+      if (!deadline.aborted && pairBinding === pairing() && revision === started) return undefined;
     }
     signal?.throwIfAborted();
-    if (pairBinding !== pairing() || revision !== started || !r.ok) throw historyUnavailable();
+    if (deadline.aborted || pairBinding !== pairing() || revision !== started || !r.ok) throw historyUnavailable();
     const parsed = localHistorySchema.safeParse(json);
     if (!parsed.success || (expected && parsed.data.threadId !== expected)) throw historyUnavailable();
-    // Explicit New conversation starts independently. The GET still negotiates support with older
-    // servers, but the guarded write creates a fresh row and never appends to the returned thread.
-    const history = fresh ? { threadId: null, historyRevision: 0, history: [] } : parsed.data;
+    // The GET still negotiates with older servers. An independent turn only writes to a new row.
+    const history = independent ? { threadId: null, historyRevision: 0, history: [] } : parsed.data;
     snapshots.set(history, { pairBinding, revision: started, threadId: history.threadId, historyRevision: history.historyRevision });
     return history;
   }
@@ -837,9 +846,9 @@ export function createLocalSync({ api, pairing = () => undefined, onArtifacts = 
 
     if (!localTurnSchema.safeParse(body).success || (bound && !t.turnId)) { log('relay_local', { dropped: 'invalid' }); return { ok: false }; }
     for (let i = 0; ; i++) {
-      if (t.pairBinding === null || t.pairBinding !== pairing()) return { ok: false };
+      if (t.signal?.aborted || t.pairBinding === null || t.pairBinding !== pairing()) return { ok: false };
       let r = null;
-      try { r = await api.req('/api/agent/relay/local', { method: 'POST', body, timeout: 20_000, pairBinding: t.pairBinding }); }
+      try { r = await api.req('/api/agent/relay/local', { method: 'POST', body, timeout: 20_000, signal: t.signal, pairBinding: t.pairBinding }); }
       catch (e) { if (e?.code === 'unpaired' || e?.code === 'pair_changed') return { ok: false }; }
       if (r?.ok) {
         const receipt = await r.json().catch(() => null);
@@ -847,7 +856,7 @@ export function createLocalSync({ api, pairing = () => undefined, onArtifacts = 
         const id = receipt?.threadId;
         if (bound && (!z.uuid().safeParse(id).success || (tid && tid !== id))) return { ok: false };
         if (started === revision) {
-          rememberThread(id, t.pairBinding);
+          rememberThread(id, t.pairBinding, true);
           lastAt = now();
         }
         const files = receipt?.attachments;
@@ -867,9 +876,16 @@ export function createLocalSync({ api, pairing = () => undefined, onArtifacts = 
         log('relay_local', { thread: 'gone' });
         continue;
       }
-      if (!again(r)) { log('relay_local', { dropped: r.status }); return { ok: false }; }
+      if (!again(r)) {
+        log('relay_local', { dropped: r.status });
+        if (bound && (r.status === 404 || r.status === 409)) {
+          const error = (await r.json().catch(() => null))?.error;
+          if (error === 'history_changed' || error === 'thread_not_found') return { ok: false, stale: true };
+        }
+        return { ok: false };
+      }
       if (i >= retry.length) { log('relay_local', { dropped: r?.status ?? 'offline' }); return { ok: false }; }
-      await sleep(retryAfterMs(r, retry[i])).catch(() => {});
+      await sleep(retryAfterMs(r, retry[i]), t.signal).catch(() => {});
     }
   }
   return {
@@ -878,17 +894,22 @@ export function createLocalSync({ api, pairing = () => undefined, onArtifacts = 
     rememberThread,
     readHistory,
     forgetThread() { thread = null; revision++; },
-    /** One finished turn and its pairing. Returns a promise for tests; callers never wait on it. */
-    record({ user, assistant = '', turnId, pairBinding = pairing(), history, artifacts = true } = {}) {
+    /** One finished turn and its pairing. Version-bound callers may await the exact receipt. */
+    record({ user, assistant = '', turnId, pairBinding = pairing(), history, artifacts = true, signal } = {}) {
       const u = String(user ?? '').trim().slice(0, USER_MAX);
       if (!u) return Promise.resolve();
-      const t = { user: u, assistant: String(assistant ?? '').trim().slice(0, REPLY_MAX), at: new Date(now()).toISOString(), turnId, pairBinding, history, artifacts };
+      const t = { user: u, assistant: String(assistant ?? '').trim().slice(0, REPLY_MAX), at: new Date(now()).toISOString(), turnId, pairBinding, history, artifacts, signal };
       const p = chain.then(() => send(t)).catch((e) => {
         log('relay_local', { error: String(e?.message ?? e).slice(0, 120) });
         return { ok: false };
       });
       chain = p;
-      return p;
+      if (!signal) return p;
+      if (signal.aborted) return Promise.resolve({ ok: false });
+      const cancelled = Promise.withResolvers();
+      const abort = () => cancelled.resolve({ ok: false });
+      signal.addEventListener('abort', abort, { once: true });
+      return Promise.race([p, cancelled.promise]).finally(() => signal.removeEventListener('abort', abort));
     },
   };
 }
