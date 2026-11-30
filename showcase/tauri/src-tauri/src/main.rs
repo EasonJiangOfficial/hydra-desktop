@@ -6,6 +6,8 @@
 #[cfg(target_os = "macos")]
 mod fullscreen;
 mod hydra;
+#[cfg(target_os = "macos")]
+mod notify;
 #[cfg(target_os = "linux")]
 mod linux;
 mod sidecar;
@@ -1938,6 +1940,22 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
             }
         }
         #[cfg(target_os = "macos")]
+        Some("notify") => notify::show(app, &msg),
+        #[cfg(target_os = "macos")]
+        Some("notify_clear") => notify::clear(),
+        #[cfg(target_os = "macos")]
+        Some("notification_delivery_status") => notify::report_permission(app, &msg),
+        #[cfg(target_os = "macos")]
+        Some("notification_test_receipts") => notify::test_receipts(app, &msg),
+        #[cfg(target_os = "macos")]
+        Some("notify_cue") => {
+            if let Some(volume) = msg.get("volume").and_then(Value::as_u64).filter(|v| (1..=100).contains(v)) {
+                if !voice::notification_cue(app) {
+                    hydra::notification_sound::play_background(app, volume);
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
         Some("notification_sound_volume") => hydra::notification_sound::play_with_volume(app, &msg),
         #[cfg(target_os = "macos")]
         Some(kind @ ("movie_page" | "movie_play")) => hydra::movie_request(app, kind, &msg),
@@ -2226,6 +2244,7 @@ fn main() {
                 app.set_activation_policy(tauri::ActivationPolicy::Regular);
                 // The standard app menu: it gives text fields Cmd+V/C/X/A/Z and the window Cmd+W/M/Q.
                 app.set_menu(Menu::default(app.handle())?)?;
+                notify::install(app.handle());
             }
 
             let starting = MenuItem::with_id(app, "status", "Starting Hydra…", false, None::<&str>)?;

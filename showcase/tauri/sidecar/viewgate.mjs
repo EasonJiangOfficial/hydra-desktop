@@ -3,9 +3,22 @@
 // is told to look again; after 75 s the tool returns "still in control" and the turn ends cleanly. Stop rejects the
 // wait. While a session is live (tap set), each Mac tool and each helper step sends a caption, never typed text.
 import { describe } from './activity.mjs';
+import { CHOOSE_MAC_MESSAGE, MAC_SCREEN_TOOLS, PORTABLE_NATIVE_TOOLS } from './relayschema.mjs';
 
 // Tools that look at or act on the screen. ponytail: named here; a new screen tool must be added to wait too.
-export const MAC_TOOLS = new Set(['take_screenshot', 'list_windows', 'read_window', 'act_in_app', 'draw', 'open', 'manage_app']);
+export const MAC_TOOLS = new Set(MAC_SCREEN_TOOLS);
+export const nativeToolNeedsMac = (name) => !PORTABLE_NATIVE_TOOLS.includes(name);
+
+/** Keep the native tool's intent visible to the phone, without running it on an ambiguous Mac. */
+export function guardPhoneMacTool(turn, tool, choose) {
+  if (turn.surface !== 'phone' || turn.parentTurnId || turn.context?.phoneMacChoiceRequired !== true || !nativeToolNeedsMac(tool.name)) return tool;
+  return { ...tool, timeoutMs: Math.max(tool.timeoutMs ?? 0, 240_000), execute: async (...args) => {
+    if (!choose) return CHOOSE_MAC_MESSAGE;
+    const device = await choose();
+    args[1]?.signal?.throwIfAborted();
+    return device.local ? tool.execute(...args) : device.text;
+  } };
+}
 export const HANDBACK_LINE = (s) => `The owner took control for ${s} s and handed back. The screen may have changed. Look again before you go on.`;
 export const STILL_LINE = 'The owner is still in control. Stop here.';
 const LIMIT_MS = 75_000, AFTER_MS = 3_000;

@@ -7,12 +7,13 @@ import { attachedTurnContent } from './turn-attachments.mjs';
 // out: {type:'menu', items} {type:'ui', msg} {type:'overlays', ids}
 import { baseDir, CONFIG_PATH, DATA_DIR, OLDER_DATA, ROAMIES_DIR } from './datadir.mjs';
 import { noSystemMute, MUTE_NOTICE } from './nosystemmute.mjs';
+import { createNotificationPreviewLedger, createNotificationPull, notificationTestPreview } from './notifypull.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { loginChatGPTWithLocalCallback } from './chatgpt-login.mjs';
 import { ClaudeCodeAgent, claudeAiEnv, claudeCodeInstaller, closeSpare, connectorTool } from './claudecode.mjs';
 import { HYDRA_ORIGIN, createHydraTools, createWindowSequence, hydraApi, pairDevice, pairingBinding, relayLayoutUi, relayMcpHooks, setCapabilities, showTool, watchHydraTools } from './hydramcp.mjs';
 import { MOVIE_PROMPT, createMoviePlayerBridge, isHydraPlayerUrl, relayMoviePlayback } from './movieplayback.mjs';
-import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, requestContext, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
+import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, nativePhoneMacChoice, pinnedRelayModel, relaySession, requestContext, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
 import { fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, routineModelPick, routineSettingsUnavailable, routineUnavailable, runRoutineModel } from './routine-model.mjs';
 import { avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
 import { BLOCK, SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, approveAllSays, credentialArgs, deletesCall, isYes, moneyCall, redactArgs } from './safety.mjs';
@@ -82,7 +83,7 @@ import { whatsNewOnStart } from './whatsnew.mjs';
 import { createMcp, createMcpTools } from './mcp.mjs';
 // RV: the phone's view of this Mac (remoteview.mjs) and the agent's gate for it (viewgate.mjs). Lazy: config, the
 // device key and the log are read when used.
-import { createViewGate } from './viewgate.mjs';
+import { createViewGate, guardPhoneMacTool, nativeToolNeedsMac } from './viewgate.mjs';
 import { createRemoteView } from './remoteview.mjs';
 import { createPhoneViewConsent } from './phoneview-consent.mjs';
 import { setHandsStep } from './tools.mjs';
@@ -112,6 +113,7 @@ let intro = null; // the get-to-know-you chat, while it's on
 // 0 to 100: my voice and sounds (#136). A missing or broken value is full volume, never silence.
 const volumeNow = () => (Number.isFinite(Number(config.volume)) ? Math.max(0, Math.min(100, Math.round(Number(config.volume)))) : 100);
 let chatVoice = null;
+let queuedSpeechUntil = 0;
 let pendingVoice = null, answerSaid = false, pendingSent = false, phaseSent = '', approvalOpen = 0, emptyTake = false; // pendingNow() below
 // A request waiting for the fold under way (prompt, before busy): Stop and the sleep word end the wait and the request.
 // foldWaitOwn: it's the owner's own (ownTurn), the only kind that gets the pending sound meanwhile.
@@ -128,10 +130,12 @@ const ui = (msg) => {
   if (msg.kind === 'speech') {
     if (!msg.guideEpoch) chatVoice?.output(msg);
     if (msg.stop) {
+      queuedSpeechUntil = 0;
       send({ type: 'onboard', msg }); nativeSpeech(msg); send({ type: 'ui', msg });
       voiceOnOverlay = false; nativeNow();
       return;
     }
+    if (msg.pcm) queuedSpeechUntil = Math.max(Date.now(), queuedSpeechUntil) + pcmSecs(msg) * 1000;
     if (msg.guideEpoch) {
       if (msg.guideEpoch === guideEpoch) send({ type: 'onboard', msg });
       return;
@@ -441,7 +445,8 @@ const power = createPower({
     menu();
     // Every wake listens at once (E4, wakeActions): the wake chime and a take, no greeting. Woken by the key phrase, the
     // phrase's own take is already listening (the owner is mid-sentence). A clap or the phrase: the orb's wake burst.
-    if (!asleep) refreshHydraTools();
+    if (asleep) notificationPull?.pause();
+    else { notificationPull?.wake(); refreshHydraTools(); }
     if (!asleep && voiceInputEnabled()) {
       const notifyWake = () => {
         pushWeb({ woke: { at: Date.now(), from: why } });
@@ -523,7 +528,7 @@ let pairingLife = new AbortController(), pairingChanges = Promise.resolve(), cha
 let guideEpoch = randomUUID();
 const notePairing = () => hydraRevoked ? null : pairingBinding(hydraKey);
 const localRequestPair = new AsyncLocalStorage();
-const hydraHttp = hydraApi({ base: HYDRA_ORIGIN, moviePlayback: MAC, routineModels: true, getKey: async () => {
+const hydraHttp = hydraApi({ base: HYDRA_ORIGIN, moviePlayback: MAC, routineModels: true, phoneMacChoice: MAC, getKey: async () => {
   const request = localRequestPair.getStore();
   return request && (request.pairingSignal.aborted || !request.pairBinding || request.pairBinding !== notePairing()) ? null : hydraKey;
 } });
@@ -536,11 +541,39 @@ const agentSettings = createSettingsWatch({ api: hydraHttp, log: (k, d) => logLi
 });
 const approveAll = () => agentSettings.current.approveAll === true;
 const autoYes = (opts) => approveAllSays(approveAll(), opts);
+const previewFile = path.join(DATA_DIR, 'notification-previews.json');
+const notificationPreviews = MAC ? createNotificationPreviewLedger({
+  load: readJson(previewFile), save: (saved) => writeJson(previewFile, saved, { verify: true }), log: logLine,
+}) : null;
+const notificationPull = MAC ? createNotificationPull({
+  api: hydraHttp, pairing: notePairing, awake: () => !power.asleep,
+  voiceBusy: () => voiceBusy || busy || queued > 0 || saidPending || heardTrack.playing
+    || !!localChatTurn?.active || chatVoice?.snapshot()?.playing || !!askTake || !!intro
+    || speech.synthesizing || queuedSpeechUntil > Date.now(),
+  sound: () => !!config.sound && volumeNow() > 0,
+  canSpeak: () => !power.asleep && !voiceMuted && VOICE_ON(),
+  banner: (banners) => send({ type: 'notify', banners }),
+  cue: () => send({ type: 'notify_cue', volume: volumeNow() }),
+  speak: (lines) => sayAside(lines.map((line) => stripEmotes(line, true)).join(' ')),
+  previewed: (id) => notificationPreviews.has(id),
+  knownTest: (id) => notificationPreviews.isKnownTest(id),
+  unidentifiedPreview: () => notificationPreviews.hasUnidentifiedPreview(),
+  testReceipts: async (ids) => {
+    const reply = await shellCall({ type: 'notification_test_receipts', ids }, 2000);
+    const known = reply.known === true;
+    const confirmed = known && Array.isArray(reply.covered) ? ids.filter((id) => reply.covered.includes(id)) : [];
+    if (confirmed.length) void notificationPreviews.remember(confirmed);
+    return { known, covered: confirmed };
+  },
+  authLost: (status) => pairingAuth(false, status),
+  log: logLine,
+}) : null;
 const relay = createRelay({
   api: hydraHttp, runTurn: (t, h) => relayTurn(t, { ...h, signal: AbortSignal.any([h.signal, pairingLife.signal]) }), log: (k, d) => logLine(k, d),
   // The turns this Mac stopped, kept across restarts so a stopped turn is never run twice.
   stateFile: path.join(DATA_DIR, 'relay-stopped.json'),
   onAuth: pairingAuth,
+  onReconnect: () => notificationPull?.wake(),
   modelRoute: true,
 });
 // The owner's own turns here (voice or typed) in his shared Hydra thread, so the web and phone see them too.
@@ -4260,6 +4293,8 @@ async function onGuide(m) {
 
 // ---------- Hydra: pairing, the relay brain, connectors ----------
 function revokePairing() {
+  notificationPull?.stop();
+  if (MAC) send({ type: 'notify_clear' });
   chatVoice?.reset();
   pairingLife.abort();
   pairingLife = new AbortController();
@@ -4351,6 +4386,7 @@ function hydraOnline() {
   if (!config.hydraUrl) { config.hydraUrl = HYDRA_ORIGIN; saveConfig(); }
   hydraLink.setKey(hydraKey);
   relay.start();
+  notificationPull?.start();
   remoteView.start(); // RV: polls only while Phone View is on and both permissions hold
   if (hydraToolsWatch === pairingLife.signal) refreshHydraTools();
   else {
@@ -4517,6 +4553,7 @@ async function relayTurn(turn, h) {
   // Busy for the whole turn, including a permitted model fallback. Stop from the phone aborts both attempts.
   const vt = viewGate.turn(h.signal), signal = vt.signal;
   h = { ...h, signal };
+  const chooseMac = !isSubturn(turn) && turn.context?.phoneMacChoiceRequired === true && nativePhoneMacChoice({ api: hydraHttp, turn, signal, pairBinding: h.pairBinding ?? drawPair });
   const prepare = async (route) => {
     const runModel = route.model, provider = route.provider ?? sharedModelProvider(runModel) ?? 'anthropic';
     let cc = null;
@@ -4557,11 +4594,12 @@ async function relayTurn(turn, h) {
     };
     const inRelay = (fn) => relayAsk.run(asking, fn);
     // A turn the server tagged hard "money" (A3): every Mac tool that acts asks first, a money ask (moneyTools).
-    const macTools = moneyTools(tools.filter((t) => may('mac', t.name)), { money: h.money ?? moneyTurn(turn), ask: asking.ask, reads: MAC_READS, no: (n) => `${userName} said no, so ${n} didn't run.` });
+    const macTools = moneyTools(tools.filter((t) => may('mac', t.name)), { money: h.money ?? moneyTurn(turn), ask: asking.ask, reads: MAC_READS, no: (n) => `${userName} said no, so ${n} didn't run.` }).map((tool) => guardPhoneMacTool(turn, tool, chooseMac));
     const appUi = relayMcpHooks(turn, emit, h.pairBinding ?? drawPair);
     const list = [
       ...macTools.map((t) => ({ ...t, execute: async (a, ctx) => {
-        if (!MAC_READS.has(t.name) && !(await alive())) throw new Error(TURN_OVER);
+        const phoneAction = turn.surface === 'phone' && nativeToolNeedsMac(t.name);
+        if ((phoneAction || !MAC_READS.has(t.name)) && !(await alive())) throw new Error(TURN_OVER);
         return inRelay(() => t.execute(a, ctx));
       } })),
       ...hydraTools.tools({ ...appUi, onConfirm: (c) => emit({ type: 'confirm', ...c }), beforeRun: alive, routineCall,
@@ -4598,6 +4636,7 @@ async function relayTurn(turn, h) {
         } }),
       });
     const names = new Map();
+    const localToolNames = new Set(macTools.filter((tool) => nativeToolNeedsMac(tool.name)).map((tool) => tool.name));
     logLine('relay_request', { surface: turn.surface, chars: said.said.length, history: said.history, model: runModel, thinking, sub: isSubturn(turn) });
     // Only the final answer is the reply, without emote tags (W5 contract 7).
     const reply = new FinalText((t) => emit({ type: 'text', delta: t }));
@@ -4612,7 +4651,12 @@ async function relayTurn(turn, h) {
           if ((e.type === 'text_delta' && e.text) || ['tool_call_start', 'server_tool_call'].includes(e.type)) markWork();
           if (e.type === 'text_delta') reply.push(e.text);
           else if (e.type === 'turn_end') reply.turnEnd(e.stopReason);
-          else if (e.type === 'tool_call_start') { reply.tool(); names.set(e.toolInvocationId ?? e.toolCallId, e.name); emit({ type: 'tool', name: e.name, status: 'start', summary: words(e.name), ...callFields(e) }); }
+          else if (e.type === 'tool_call_start') {
+            reply.tool();
+            names.set(e.toolInvocationId ?? e.toolCallId, e.name);
+            const macLocal = turn.context?.phoneMacEvents === 1 && localToolNames.has(e.name);
+            emit({ type: 'tool', name: e.name, status: 'start', summary: words(e.name), ...callFields(e), ...(macLocal && { macLocal: true }) });
+          }
           else if (e.type === 'tool_call_end') { const n = names.get(e.toolInvocationId ?? e.toolCallId) ?? 'tool'; emit({ type: 'tool', name: n, status: e.isError ? 'error' : 'done', summary: e.isError ? resultText(e.result).slice(0, 160) : words(n), ...callFields(e) }); }
         },
       });
@@ -4682,8 +4726,18 @@ async function onBridge(m) {
     } else if (m.cmd === 'signInChatGPT') answer(await signInChatGPTFromSettings());
     else if (m.cmd === 'unpair') { await unpairHere(); answer(null); }
     else if (m.cmd === 'testNotificationSound' && MAC) {
-      // Read the live local settings. Only the shell picks the sound and reports playback to the page.
-      send({ type: 'notification_sound_volume', id, volume: config.sound ? volumeNow() : 0 });
+      if (m.testId) void notificationPreviews.identify(m.testId);
+      send(notificationTestPreview(id, !!notePairing(), config.sound ? volumeNow() : 0, m.testId));
+    } else if (m.cmd === 'notificationPreview' && MAC) {
+      const saved = await notificationPreviews.remember(Array.isArray(m.previewIds) ? m.previewIds : []);
+      answer({ saved });
+    } else if (m.cmd === 'notificationsChanged' && MAC) {
+      const previousPairing = notePairing();
+      await notificationPreviews.remember(Array.isArray(m.previewIds) ? m.previewIds : []);
+      if (!previousPairing || notePairing() !== previousPairing) return answer({ status: 'unpaired' });
+      const status = await notificationPull.testSent();
+      if (status !== 'ready') return answer({ status });
+      send({ type: 'notification_delivery_status', id });
     }
   } catch (e) { answer({ ok: false, error: String(e?.message ?? e).slice(0, 200) }); }
 }
@@ -4763,6 +4817,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'voice_played') { chatVoice?.played(m.mark); askPlayed(String(m.mark ?? '')); }
   else if (m.type?.startsWith('voice')) onVoice(m);
   else if (m.type === 'snap') areaSnap();
+  else if (m.type === 'notification_system_wake') notificationPull?.wake();
+  else if (m.type === 'notification_preview_played') void notificationPreviews?.recordPlayback(m.testId);
   else if (m.type === 'write_tap') onWriteTap();
   // The take after a wake (an older overlay still asks for it): listen, silently, unless something runs.
   else if (m.type === 'auto_listen' && m.turn === 'wake') { if (voiceInputEnabled() && !power.asleep && !busy) send({ type: 'listen', via: 'wake', wait: 8 }); }
@@ -4846,7 +4902,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   // Copy details: the last error someone saw, with the version and OS, scrubbed (never other text).
   else if (m.type === 'copy_problem') copyProblem(m.from).catch((e) => console.error('copy problem', e));
   // The shell's answers to what tools asked of it (Linux screenshots and copying).
-  else if (m.type === 'screenshot_done' || m.type === 'clipboard_done') shellAnswer(m);
+  else if (m.type === 'screenshot_done' || m.type === 'clipboard_done' || m.type === 'notification_test_receipts_done') shellAnswer(m);
   // A second launch with a flag (roamies --talk and friends, bound to keys on Wayland); --summon and --panel the shell does itself.
   else if (m.type === 'cli') onCli(String(m.action ?? '')).catch((e) => console.error('cli', e));
   else if (m.type === 'login_item_status') onLoginStatus(m);

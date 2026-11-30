@@ -170,6 +170,13 @@ pub(crate) fn to_voice(app: &AppHandle, msg: &Value) {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn notification_cue(app: &AppHandle) -> bool {
+    let mut slot = app.state::<Voice>().0.lock().unwrap();
+    slot.as_mut().and_then(|worker| worker.child.stdin.as_mut())
+        .is_some_and(|stdin| writeln!(stdin, r#"{{"cmd":"cue","name":"notify"}}"#).is_ok())
+}
+
 /// Tell the voice helper to drop a talk-chord press that turned out to be the show/hide shortcut.
 fn cancel_voice(app: &AppHandle) {
     to_voice(app, &json!({ "cmd": "cancel" }));

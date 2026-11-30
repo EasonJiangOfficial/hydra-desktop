@@ -3,10 +3,38 @@
 // call cleanly, Stop rejects the wait and runs the Stop path once; captions per tool and per step, never typed text;
 // with no session live the wrapper sends nothing. Run: npm test
 import assert from 'node:assert/strict';
-import { createViewGate, stepCaption, HANDBACK_LINE, STILL_LINE } from '../viewgate.mjs';
+import { createViewGate, guardPhoneMacTool, stepCaption, HANDBACK_LINE, STILL_LINE } from '../viewgate.mjs';
 import { fakeClock, flush } from './fakeremote.mjs';
 
 const tool = (name, fn = async () => `${name} done`) => ({ name, description: '', parameters: null, execute: fn });
+
+{
+  const ambiguous = { surface: 'phone', context: { phoneMacChoiceRequired: true } };
+  let ran = 0;
+  for (const name of ['open', 'manage_app', 'act_in_app', 'take_screenshot', 'write_file', 'restore_deleted', 'show_list', 'send_agent', 'save_skill', 'update_job', 'future_native_tool']) {
+    const mac = tool(name, async () => { ran++; });
+    assert.match(await guardPhoneMacTool(ambiguous, mac).execute(), /Choose a Mac in Computer/);
+    assert.equal(guardPhoneMacTool({ surface: 'phone', context: {} }, mac), mac);
+    assert.equal(guardPhoneMacTool({ ...ambiguous, surface: 'desktop' }, mac), mac);
+  }
+  assert.equal(ran, 0, 'a tool offered so Hydra can identify the intent never runs before a device is selected');
+  const ordinary = tool('about_roamies');
+  assert.equal(guardPhoneMacTool(ambiguous, ordinary), ordinary);
+  let allow;
+  const choice = new Promise((resolve) => { allow = resolve; });
+  const local = guardPhoneMacTool(ambiguous, tool('open', async () => ++ran), () => choice).execute();
+  assert.equal(ran, 0, 'opening waits for an exact owner choice');
+  allow({ local: true });
+  assert.equal(await local, 1);
+  const remote = await guardPhoneMacTool(ambiguous, tool('send_agent', async () => ++ran), async () => ({ text: 'Done on the selected Mac.' })).execute();
+  assert.equal(remote, 'Done on the selected Mac.');
+  assert.equal(ran, 1, 'another Mac’s result cannot run the original local tool');
+  const selectedChild = { ...ambiguous, parentTurnId: 'synthetic-parent' };
+  const selectedTool = guardPhoneMacTool(selectedChild, tool('open', async () => ++ran), () => {
+    throw new Error('an already selected child must never ask for another Mac');
+  });
+  assert.equal(await selectedTool.execute(), 2, 'the selected child invokes its normal native tool');
+}
 
 // ---- T-D3-1 take over, hand back, 75 s ----
 {

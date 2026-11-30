@@ -102,7 +102,7 @@ pub fn bridge_token() -> &'static str {
 /// What a bridge call does: tell the sidecar something, open a link in the default browser, or (version 3, answered
 /// through the push channel with the call's id) report setup or ask macOS for a permission.
 #[derive(Debug, PartialEq)]
-pub enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64 }, OpenDesktopSettings, Page { path: String, document_id: Option<String> } }
+pub enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64, test_id: Option<String> }, OpenDesktopSettings, NotificationTest { id: u32, preview_ids: Vec<String>, pull: bool }, Page { path: String, document_id: Option<String> } }
 
 pub(super) fn is_settings_page(url: &Url) -> bool {
     is_hydra(url) && matches!(url.path(), "/settings" | "/settings/")
@@ -111,6 +111,12 @@ pub(super) fn is_settings_page(url: &Url) -> bool {
 /// A call's request id (the page's counter, 1 to 9 digits), or None.
 pub fn call_id(url: &Url) -> Option<u32> {
     url.query_pairs().find(|(n, _)| n == "id").and_then(|(_, v)| parse_call_id(&v))
+}
+
+pub(crate) fn notification_uuid(value: &str) -> bool {
+    value.len() == 36 && value.bytes().enumerate().all(|(i, byte)| {
+        if matches!(i, 8 | 13 | 18 | 23) { byte == b'-' } else { byte.is_ascii_hexdigit() }
+    })
 }
 
 fn parse_call_id(v: &str) -> Option<u32> {
@@ -186,14 +192,28 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
             && url.query_pairs().count() == 2 && id().is_some_and(|n| n > 0) => req("contextUsage", json!({})),
         "test-notification-sound"
             if url.path().is_empty() && url.fragment().is_none() && url.username().is_empty()
-                && url.password().is_none() && url.port().is_none() && url.query_pairs().count() == 3 =>
+                && url.password().is_none() && url.port().is_none() =>
         {
             let id = id().filter(|n| *n > 0)?;
             let deadline = param("deadline")?;
             if !(1..=16).contains(&deadline.len()) || !deadline.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
-            Some(BridgeAct::TestNotificationSound { id, deadline_ms: deadline.parse().ok()? })
+            let test_id = param("test");
+            let expected_params = if test_id.is_some() { 4 } else { 3 };
+            if url.query_pairs().count() != expected_params || test_id.as_deref().is_some_and(|id| !notification_uuid(id)) { return None; }
+            Some(BridgeAct::TestNotificationSound { id, deadline_ms: deadline.parse().ok()?, test_id })
+        }
+        cmd @ ("notifications-changed" | "notification-preview") if url.path().is_empty() && url.fragment().is_none()
+            && url.username().is_empty() && url.password().is_none() && url.port().is_none() => {
+            let previews = param("preview");
+            let expected_params = if previews.is_some() { 3 } else { 2 };
+            if url.query_pairs().count() != expected_params { return None; }
+            let preview_ids: Vec<String> = previews.as_deref().map(|value| value.split(',').map(str::to_owned).collect()).unwrap_or_default();
+            if preview_ids.len() > 64 || preview_ids.iter().any(|id| !notification_uuid(id)) { return None; }
+            let pull = cmd == "notifications-changed";
+            if !pull && preview_ids.is_empty() { return None; }
+            Some(BridgeAct::NotificationTest { id: id().filter(|n| *n > 0)?, preview_ids, pull })
         }
         "desktop-settings" if url.path().is_empty() && url.fragment().is_none()
             && url.username().is_empty() && url.password().is_none() && url.port().is_none()
@@ -265,7 +285,35 @@ const BRIDGE_JS: &str = r#"(() => {
   let reportedPath = '', softAnchor = null;
   let snap = { state: 'Asleep', wake: 'off', micLevel: 0, outputLevel: 0, detached: false, muted: false, paused: false, deafened: false, reply: null, heard: null, chatSpeech: null, ui: null };
   let notificationSoundClick = null;
+  let latestNotificationTest = null;
   const hasDesktopSettings = __HYDRA_DESKTOP_SETTINGS__;
+  const notificationTestId = (id) => typeof id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
+  const testPreviewPrefix = 'hydra:notify-test-cue:'; // Exact shipped WebKit preview keys.
+  const previewArg = (ids) => ids.length ? '&preview=' + encodeURIComponent(ids.join(',')) : '';
+  function savedTestPreviews() {
+    try {
+      return Object.keys(localStorage).filter((key) => key.startsWith(testPreviewPrefix))
+        .map((key) => [key.slice(testPreviewPrefix.length), Number(localStorage.getItem(key))])
+        .filter(([id, expires]) => notificationTestId(id) && Number.isFinite(expires) && expires > Date.now())
+        .sort((a, b) => a[1] - b[1]).slice(-64).map(([id]) => id);
+    } catch { return []; }
+  }
+  if (hasDesktopSettings) {
+    Object.defineProperty(window, '__hydraNotificationTestReceipts', { value: (ids) => {
+      if (!Array.isArray(ids) || ids.length > 20) return null;
+      try {
+        const now = Date.now();
+        return ids.filter((id) => notificationTestId(id) && Number(localStorage.getItem(testPreviewPrefix + id)) > now);
+      } catch { return null; }
+    } });
+    window.addEventListener?.('hydra:notification-test-sent', () => {
+      latestNotificationTest = ask('notifications-changed', previewArg(savedTestPreviews()), 15000)
+        .catch(() => ({ status: 'unavailable' }));
+    });
+    // Carry any earlier preview marker across restart before the Settings page is opened.
+    const saved = savedTestPreviews();
+    if (saved.length) setTimeout(() => ask('notification-preview', previewArg(saved), 3000).catch(() => {}), 0);
+  }
   let settingsFocus = null;
   Object.defineProperty(window, '__hydraDesktopSettingsClosed', { value: () => {
     const prior = settingsFocus;
@@ -362,7 +410,13 @@ const BRIDGE_JS: &str = r#"(() => {
     signInChatGPT: () => ask('chatgpt', '', 600000),
     requestPermission: (kind) => ask('perm', '&kind=' + encodeURIComponent(String(kind)), 150000),
     unpair: () => ask('unpair').then(() => undefined),
-    async testNotificationSound() {
+    ...(hasDesktopSettings ? {
+      rememberNotificationTestPreview: (id) => notificationTestId(id)
+        ? ask('notification-preview', previewArg([id]), 3000)
+        : Promise.resolve({ saved: false }),
+      notificationDeliveryStatus: () => latestNotificationTest ?? Promise.resolve({ status: 'unavailable' }),
+    } : {}),
+    async testNotificationSound(testId) {
       // The trusted click must still be dispatching (including keyboard activation of the button).
       if (!notificationSoundClick?.event.eventPhase) return { status: 'unavailable' };
       const { deadline } = notificationSoundClick;
@@ -370,7 +424,8 @@ const BRIDGE_JS: &str = r#"(() => {
       const remaining = Math.min(__HYDRA_NOTIFICATION_WINDOW_MS__, deadline - Date.now());
       if (remaining <= 0) return { status: 'unavailable' };
       try {
-        const result = await ask('test-notification-sound', '&deadline=' + deadline, remaining, deadline);
+        const test = notificationTestId(testId) ? '&test=' + encodeURIComponent(testId) : '';
+        const result = await ask('test-notification-sound', '&deadline=' + deadline + test, remaining, deadline);
         if (result?.status === 'played' || result?.status === 'muted') return { status: result.status };
       } catch {}
       return { status: 'unavailable' };
@@ -478,12 +533,18 @@ pub fn open_main(app: &AppHandle) {
                     Some(BridgeAct::Setup(id)) => crate::bridge_setup(&nav_app, id),
                     Some(BridgeAct::Permission(id, kind)) => crate::bridge_permission(&nav_app, id, kind),
                     #[cfg(target_os = "macos")]
-                    Some(BridgeAct::TestNotificationSound { id, deadline_ms }) => notification_sound::request(&nav_app, id, deadline_ms),
+                    Some(BridgeAct::TestNotificationSound { id, deadline_ms, test_id }) => notification_sound::request(&nav_app, id, deadline_ms, test_id.as_deref()),
                     #[cfg(not(target_os = "macos"))]
                     Some(BridgeAct::TestNotificationSound { id, .. }) => answer(&nav_app, id, json!({ "status": "unavailable" })),
                     #[cfg(target_os = "macos")]
                     Some(BridgeAct::OpenDesktopSettings) if current.as_ref().is_some_and(is_settings_page) => desktop_settings::open(&nav_app),
                     Some(BridgeAct::OpenDesktopSettings) => {}
+                    #[cfg(target_os = "macos")]
+                    Some(BridgeAct::NotificationTest { id, preview_ids, pull }) if !pull || current.as_ref().is_some_and(is_settings_page) => {
+                        let cmd = if pull { "notificationsChanged" } else { "notificationPreview" };
+                        crate::to_sidecar(&nav_app, &json!({ "type": "bridge_req", "cmd": cmd, "id": id, "previewIds": preview_ids }));
+                    }
+                    Some(BridgeAct::NotificationTest { .. }) => {}
                     Some(BridgeAct::Page { path, document_id }) => {
                         if let Some(msg) = current.as_ref().and_then(|here| page_report(&path, here, document_id.as_deref())) {
                             crate::to_sidecar(&nav_app, &msg);
@@ -586,7 +647,7 @@ fn page_report(path: &str, current: &Url, document_id: Option<&str>) -> Option<V
     Some(json!({ "type": "bridge_page", "path": is_internal_href(path).then_some(path),
         "windowUi": document_id.is_some(), "documentId": document_id }))
 }
-fn is_internal_href(h: &str) -> bool {
+pub(crate) fn is_internal_href(h: &str) -> bool {
     if h.chars().count() > 500 || !h.starts_with('/') || h.starts_with("//")
         || h.chars().any(|c| c == '\\' || c.is_whitespace() || c.is_control() || c == '\u{feff}') { return false; }
     let Ok(base) = Url::parse("https://hydra.invalid") else { return false };
@@ -648,6 +709,16 @@ fn window_path(url: &Url) -> Option<&str> {
     (is_hydra(url) && is_internal_href(url.path())).then(|| url.path())
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn settings_layout_tab(url: &Url) -> Option<String> {
+    if !is_settings_page(url) { return None; }
+    let selected = url.query_pairs().find(|(key, _)| key == "tab").map(|(_, value)| value);
+    Some(match selected {
+        Some(tab) if matches!(tab.as_ref(), "businesses" | "general" | "notifications" | "agent" | "entertainment" | "fitness" | "connections") => tab.into_owned(),
+        _ => "businesses".to_owned(),
+    })
+}
+
 #[cfg(target_os = "macos")]
 pub fn movie_request(app: &AppHandle, kind: &str, msg: &Value) {
     let Some(id) = msg.get("id").and_then(Value::as_u64).filter(|n| *n > 0) else { return };
@@ -655,8 +726,9 @@ pub fn movie_request(app: &AppHandle, kind: &str, msg: &Value) {
     let window = app.get_webview_window(MAIN_LABEL);
     let current = window.as_ref().and_then(|window| window.url().ok());
     if kind == "movie_page" {
-        if let Some(path) = current.as_ref().and_then(window_path) {
-            answer["pathname"] = json!(path);
+        if let Some(current) = current.as_ref() {
+            if let Some(path) = window_path(current) { answer["pathname"] = json!(path); }
+            if let Some(tab) = settings_layout_tab(current) { answer["layoutTab"] = json!(tab); }
         }
     } else {
         // Sidecar output is dispatched on the main thread, so the page check and navigation are one step.
@@ -1101,11 +1173,30 @@ mod tests {
     }
 
     #[test]
+    fn notifications_changed_only_accepts_a_token_and_request_id() {
+        let t = "0123456789abcdef0123456789abcdef";
+        let valid: Url = format!("hydra-desktop://notifications-changed?t={t}&id=14").parse().unwrap();
+        assert_eq!(bridge_action(&valid, t, true), Some(BridgeAct::NotificationTest { id: 14, preview_ids: vec![], pull: true }));
+        assert_eq!(bridge_action(&valid, t, false), None);
+        assert_eq!(bridge_action(&valid, "guessed", true), None);
+        let preview = "03e8aebb-5a66-429e-9150-000000000001";
+        let recorded: Url = format!("hydra-desktop://notification-preview?t={t}&id=14&preview={preview}").parse().unwrap();
+        assert_eq!(bridge_action(&recorded, t, true), Some(BridgeAct::NotificationTest { id: 14, preview_ids: vec![preview.to_owned()], pull: false }));
+        for suffix in ["", "&id=0", "&id=14#fragment", "&id=14&url=/planning", "&id=14&volume=100", "&id=14&preview=forged"] {
+            let forged: Url = format!("hydra-desktop://notifications-changed?t={t}{suffix}").parse().unwrap();
+            assert_eq!(bridge_action(&forged, t, true), None, "{suffix}");
+        }
+    }
+
+    #[test]
     fn notification_sound_accepts_only_a_request_id_from_hydras_bridge() {
         let t = "0123456789abcdef0123456789abcdef";
         let u = |s: &str| s.parse::<Url>().unwrap();
         let valid = u(&format!("hydra-desktop://test-notification-sound?t={t}&id=14&deadline=1700000001000"));
-        assert_eq!(bridge_action(&valid, t, true), Some(BridgeAct::TestNotificationSound { id: 14, deadline_ms: 1700000001000 }));
+        assert_eq!(bridge_action(&valid, t, true), Some(BridgeAct::TestNotificationSound { id: 14, deadline_ms: 1700000001000, test_id: None }));
+        let test_id = "03e8aebb-5a66-429e-9150-000000000001".to_owned();
+        let identified = u(&format!("hydra-desktop://test-notification-sound?t={t}&id=14&deadline=1700000001000&test={test_id}"));
+        assert_eq!(bridge_action(&identified, t, true), Some(BridgeAct::TestNotificationSound { id: 14, deadline_ms: 1700000001000, test_id: Some(test_id) }));
         assert_eq!(bridge_action(&valid, t, false), None);
         assert_eq!(bridge_action(&valid, "guessed", true), None);
         for suffix in [
@@ -1119,6 +1210,7 @@ mod tests {
             "&id=1000000000&deadline=1700000001000",
             "&id=14&id=15&deadline=1700000001000",
             "&id=14&volume=1&deadline=1700000001000",
+            "&id=14&test=bogus&deadline=1700000001000",
             "&id=14&url=file%3A%2F%2F%2Fsecret.wav&deadline=1700000001000",
             "&id=14&deadline=1700000001000#anything",
         ] {
@@ -1184,6 +1276,23 @@ mod tests {
         assert_eq!(window_path(&parse(&format!("{HYDRA_ORIGIN}/login"))), None);
         assert_eq!(window_path(&parse(&format!("{HYDRA_ORIGIN}/entertainment/play/movie/42"))), None);
         assert_eq!(window_path(&parse("https://outside.example/content/brand")), None);
+    }
+
+    #[test]
+    fn current_window_settings_context_only_reports_a_known_tab_from_the_main_origin() {
+        let parse = |url: &str| url.parse::<Url>().unwrap();
+        let official = |url: &str| parse(&format!("{HYDRA_ORIGIN}{url}"));
+        for tab in ["businesses", "general", "notifications", "agent", "entertainment", "fitness", "connections"] {
+            let path = format!("/settings/?token=private&tab={tab}&tab=unexpected#private");
+            let current = official(&path);
+            assert_eq!(window_path(&current), Some("/settings/"));
+            assert_eq!(settings_layout_tab(&current).as_deref(), Some(tab));
+        }
+        for path in ["/settings", "/settings?tab=private", "/settings?tab=private&tab=fitness", "/settings?token=private"] {
+            assert_eq!(settings_layout_tab(&official(path)).as_deref(), Some("businesses"));
+        }
+        assert_eq!(settings_layout_tab(&official("/planning?tab=general")), None);
+        assert_eq!(settings_layout_tab(&parse("https://outside.example/settings?tab=general")), None);
     }
 
     #[test]

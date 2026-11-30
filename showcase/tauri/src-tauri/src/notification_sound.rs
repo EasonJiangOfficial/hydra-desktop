@@ -104,7 +104,7 @@ fn is_focused(app: &AppHandle) -> bool {
     })
 }
 
-pub(super) fn request(app: &AppHandle, id: u32, deadline_ms: u64) {
+pub(super) fn request(app: &AppHandle, id: u32, deadline_ms: u64, test_id: Option<&str>) {
     if !is_focused(app) {
         super::answer(app, id, json!({ "status": "unavailable" }));
         return;
@@ -118,7 +118,7 @@ pub(super) fn request(app: &AppHandle, id: u32, deadline_ms: u64) {
     match start {
         Begin::Started => crate::to_sidecar(
             app,
-            &json!({ "type": "bridge_req", "id": id, "cmd": "testNotificationSound" }),
+            &json!({ "type": "bridge_req", "id": id, "cmd": "testNotificationSound", "testId": test_id }),
         ),
         Begin::Busy => super::answer(app, id, json!({ "status": "unavailable" })),
         Begin::Replay => {}
@@ -136,6 +136,11 @@ pub(crate) fn play_with_volume(app: &AppHandle, msg: &Value) {
     let Some(deadline) = REQUEST.lock().unwrap().claim(id, Instant::now()) else {
         return;
     };
+    if msg.get("deferred").and_then(Value::as_bool) == Some(true) {
+        // A cached page understands this legacy reply. It submits the test, and its
+        // existing post-success event brings the row through native delivery.
+        return finish(app, id, "unavailable");
+    }
     let level = msg
         .get("volume")
         .and_then(Value::as_u64)
@@ -158,10 +163,19 @@ pub(crate) fn play_with_volume(app: &AppHandle, msg: &Value) {
         return;
     };
     let wav = dir.join("sounds").join("notify.wav");
+    let test_id = msg
+        .get("testId")
+        .and_then(Value::as_str)
+        .filter(|id| super::notification_uuid(id))
+        .map(str::to_owned);
     let worker_app = app.clone();
     if thread::Builder::new()
         .spawn(move || {
             let status = if play(&wav, level as f64 / 100.0, deadline) {
+                crate::to_sidecar(
+                    &worker_app,
+                    &json!({ "type": "notification_preview_played", "testId": test_id }),
+                );
                 "played"
             } else {
                 "unavailable"
@@ -172,6 +186,21 @@ pub(crate) fn play_with_volume(app: &AppHandle, msg: &Value) {
     {
         finish(app, id, "unavailable");
     }
+}
+
+// The voice helper is off when voice input is disabled. Play the same one-shot without starting the mic.
+pub(crate) fn play_background(app: &AppHandle, volume: u64) {
+    let Ok(dir) = app.path().resource_dir() else {
+        return;
+    };
+    let wav = dir.join("sounds").join("notify.wav");
+    let deadline = Deadline {
+        monotonic: Instant::now() + Duration::from_secs(3),
+        wall: SystemTime::now() + Duration::from_secs(3),
+    };
+    thread::spawn(move || {
+        play(&wav, volume as f64 / 100.0, deadline);
+    });
 }
 
 fn finish(app: &AppHandle, id: u32, status: &str) {

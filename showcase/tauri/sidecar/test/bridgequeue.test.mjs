@@ -16,18 +16,19 @@ const TOKEN = '0123456789abcdef0123456789abcdef';
 const WINDOW_MS = Number(rs.match(/const NOTIFICATION_TEST_WINDOW_MS: u64 = (\d+);/)?.[1]);
 assert.ok(js.startsWith('(() => {') && js.includes('__HYDRA_TOKEN__'));
 
-function page({ origin = 'https://hydra-olive-one.vercel.app', framed = false, now = Date.now, timers = setTimeout } = {}) {
+function page({ origin = 'https://hydra-olive-one.vercel.app', framed = false, mac = process.platform === 'darwin', local = {}, now = Date.now, timers = setTimeout } = {}) {
   const navs = [];
   const location = { origin, set href(v) { navs.push([v, Date.now()]); }, get href() { return origin + '/'; } };
   // No document.createElement: a frame transport would throw here.
   const events = new Map();
   const document = { addEventListener(type, fn) { events.set(type, fn); } };
-  const win = { location, document, Date: { now }, setTimeout: timers, clearTimeout, CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } }, dispatchEvent() {} };
+  const windowEvents = new Map();
+  const win = { location, document, localStorage: Object.assign(local, { getItem: (key) => local[key] ?? null }), addEventListener: (type, fn) => windowEvents.set(type, fn), Date: { now }, setTimeout: timers, clearTimeout, CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } }, dispatchEvent(e) { windowEvents.get(e.type)?.(e); } };
   win.window = win; win.top = framed ? {} : win;
   vm.createContext(win);
   const script = js.replace('__HYDRA_TOKEN__', TOKEN)
     .replaceAll('__HYDRA_NOTIFICATION_WINDOW_MS__', String(WINDOW_MS))
-    .replace('__HYDRA_DESKTOP_SETTINGS__', String(process.platform === 'darwin'));
+    .replaceAll('__HYDRA_DESKTOP_SETTINGS__', String(mac));
   vm.runInContext(script, win);
   return {
     win, navs, bridge: win.hydraDesktop,
@@ -113,6 +114,61 @@ const firsts = [Number(calls[0].id)];
 for (let i = 0; i < 3; i++) { const p = page(); p.bridge.wake(); firsts.push(Number(parse(p.navs[0][0]).id)); }
 assert.ok(new Set(firsts).size > 1, `random starting ids: ${firsts}`);
 assert.ok(firsts.every((n) => n < 1e9), 'ids stay 9 digits');
+
+
+// Both the shipped and new web page announce a successful POST with this event.
+// The new method reads the result and does not request a second pull.
+{
+  const local = {};
+  const p = page({ mac: true, local });
+  const uuid = '03e8aebb-5a66-429e-9150-000000000001';
+  assert.equal((await p.bridge.rememberNotificationTestPreview('bad')).saved, false);
+  assert.equal((await p.bridge.notificationDeliveryStatus()).status, 'unavailable');
+  assert.equal(p.navs.length, 0);
+  const preview = p.click(() => p.bridge.testNotificationSound());
+  const preflight = parse(p.navs[0][0]);
+  assert.equal(preflight.cmd, 'test-notification-sound');
+  p.win.__hydraDesktopPush({ ack: Number(preflight.id) });
+  p.win.__hydraDesktopPush({ res: { id: Number(preflight.id), result: { status: 'unavailable' } } });
+  assert.equal((await preview).status, 'unavailable');
+  // The shipped Web writes this exact localStorage key before announcing an accepted POST.
+  local['hydra:notify-test-cue:' + uuid] = String(Date.now() + 60_000);
+  local['hydra:notify-test-cue:invalid'] = String(Date.now() + 60_000);
+  const otherId = '03e8aebb-5a66-429e-9150-000000000002';
+  local['hydra:notify-test-cue:' + otherId] = String(Date.now() - 1);
+  assert.deepEqual([...p.win.__hydraNotificationTestReceipts([uuid, otherId, 'invalid'])], [uuid]);
+  const read = local.getItem;
+  local.getItem = () => { throw new Error('storage denied'); };
+  assert.equal(p.win.__hydraNotificationTestReceipts([uuid]), null);
+  local.getItem = read;
+  p.win.dispatchEvent({ type: 'hydra:notification-test-sent' });
+  const call = parse(p.navs[1][0]);
+  assert.equal(call.cmd, 'notifications-changed');
+  assert.deepEqual([...call.q.keys()], ['t', 'id', 'preview']);
+  assert.equal(call.q.get('preview'), uuid);
+  p.win.__hydraDesktopPush({ ack: Number(call.id) });
+  const report = p.bridge.notificationDeliveryStatus();
+  p.win.__hydraDesktopPush({ res: { id: Number(call.id), result: { status: 'permission_denied' } } });
+  assert.equal((await report).status, 'permission_denied');
+  assert.equal(p.navs.length, 2);
+  const write = p.bridge.rememberNotificationTestPreview(uuid);
+  const writeCall = parse(p.navs[2][0]);
+  assert.equal(writeCall.cmd, 'notification-preview');
+  assert.equal(writeCall.q.get('preview'), uuid);
+  p.win.__hydraDesktopPush({ ack: Number(writeCall.id) });
+  p.win.__hydraDesktopPush({ res: { id: Number(writeCall.id), result: { saved: true } } });
+  assert.equal((await write).saved, true);
+  const exactPreview = p.click(() => p.bridge.testNotificationSound(uuid));
+  const exactCall = parse(p.navs[3][0]);
+  assert.equal(exactCall.q.get('test'), uuid);
+  p.win.__hydraDesktopPush({ ack: Number(exactCall.id) });
+  p.win.__hydraDesktopPush({ res: { id: Number(exactCall.id), result: { status: 'unavailable' } } });
+  assert.equal((await exactPreview).status, 'unavailable');
+  const other = page({ mac: false });
+  other.win.dispatchEvent({ type: 'hydra:notification-test-sent' });
+  assert.equal(other.bridge.notificationDeliveryStatus, undefined);
+  assert.equal(other.navs.length, 0);
+}
 
 // Send a test is optional on older shells and can run only once inside a trusted click.
 {

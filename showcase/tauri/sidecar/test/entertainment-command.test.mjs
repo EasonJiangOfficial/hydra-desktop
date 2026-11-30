@@ -158,6 +158,25 @@ test('the shell can report unavailable or stale context without claiming playbac
   await assert.rejects(bridge.page(stop.signal), /aborted/);
 });
 
+test('Settings context forwards only a recognized semantic tab from the native main window', async () => {
+  let snapshot;
+  const bridge = createMoviePlayerBridge(({ type, id }) => bridge.answer({ request: type, id, ...snapshot }));
+  for (const [input, path] of [
+    [{ pathname: '/settings', layoutTab: 'fitness' }, '/settings?tab=fitness'],
+    [{ pathname: '/settings/', layoutTab: 'businesses' }, '/settings'],
+    [{ pathname: '/settings' }, null],
+    [{ pathname: '/settings', layoutTab: 'private-string' }, null],
+    [{ pathname: '/settings?token=private', layoutTab: 'general' }, null],
+    [{ pathname: '/planning', layoutTab: 'general' }, '/planning'],
+  ]) {
+    snapshot = input;
+    assert.deepEqual(await bridge.context(), { path, movie: null });
+  }
+  snapshot = { pathname: title, layoutTab: 'general' };
+  assert.deepEqual(await bridge.page(), { path: title, id: 42 });
+  assert.deepEqual(await bridge.context(), { path: title, movie: { path: title, id: 42 } });
+});
+
 test('relay routes a live playback intent to its initiating upgraded surface only once', () => {
   const events = [];
   const emit = (event) => events.push(relayEventSchema.parse(event));

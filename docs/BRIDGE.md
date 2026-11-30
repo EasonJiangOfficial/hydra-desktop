@@ -80,7 +80,9 @@ interface HydraDesktop {
   unpair(): Promise<void>; // forgets the device key here (the web revokes it on the server, after asking)
   refreshSettings?(): void; // version 3, added (W5): the agent settings changed (PATCH /api/agent/state); the Mac reads
                             // them again now instead of at its next 60 s read
-  testNotificationSound?(): Promise<{ status: 'played' | 'muted' | 'unavailable' }>;
+  rememberNotificationTestPreview?(id: string): Promise<{ saved: boolean }>;
+  notificationDeliveryStatus?(): Promise<{ status: "ready" | "permission_pending" | "permission_denied" | "unpaired" | "unavailable" }>;
+  testNotificationSound?(testId?: string): Promise<{ status: 'played' | 'muted' | 'unavailable' }>;
   page?(pathname: string, windowUi?: 1): void; // AC7. Pass an empty string to clear the last pathname.
 }
 declare global { interface Window { hydraDesktop?: HydraDesktop } }
@@ -136,12 +138,21 @@ that call and is not merged into the state. `setup` and `requestPermission` are 
 and the sidecar (pairing, Claude); `pair`, `signInClaude` and `unpair` by the sidecar. The pairing code is letters,
 digits and dashes (6 to 20); the device key it is traded for goes to the Keychain only and never to the page.
 
-Call `testNotificationSound()` synchronously from the trusted click on Settings → Send a test. The focused Mac
-window plays the bundled notification bell using Hydra's local Sound and volume settings. `played` means the player
-completed successfully. `muted` means the local settings silence it. If the method is missing, or returns
-`unavailable`, the Mac could not play the bell through this bridge. The queue, local settings check, and playback
-share a five-second window from the click. The caller requests a silent test push to
-avoid a second chime and handles notification delivery separately.
+Call `testNotificationSound()` synchronously from the trusted click on Settings → Send a test. On an unpaired or older
+Mac, the focused window uses the bundled cue at the live Sound and volume settings, inside a five-second window.
+`played` means the player completed successfully. `muted` means the local settings silence it. A Mac with paired native
+delivery defers the preview and returns the legacy `unavailable` status. On a successful test insert, both existing
+and newer Settings emit `hydra:notification-test-sent`; newer Macs recognize that event on the Settings page and
+request a native pull. When a preview was played locally, newer Settings persist its exact UUID in the native
+receipt ledger before the POST. The Mac also imports the shipped WebKit preview keys for cached Settings clients.
+If the Mac claims a test while the cached client's POST is still in flight, native checks the exact key in the
+same-origin WebKit store before spending a cue. A successful cached-client preview can have no observable receipt.
+For up to one hour, a test-only batch with an unidentified UUID may show its banner silently in that case.
+This can also affect another bare legacy test with no distinguishing receipt. Current Settings supplies the exact
+request UUID to the trusted preflight and sends the same UUID to the server. Ordinary notifications and identified
+current tests remain eligible. The receipt suppresses a repeated cue for the exact row if the Mac is paired later.
+The optional `notificationDeliveryStatus()` reports the authenticated pull and local permission independently
+from test creation. It does not promise an OS banner or sound played.
 
 On `/settings`, render the `button[data-hydra-desktop-settings]` only when `window.hydraDesktop.desktopSettings === true`.
 A trusted activation opens the bundled This Mac sheet attached to the main macOS window. Closing it returns focus to

@@ -22,9 +22,9 @@ let capabilityExtra = {};
 export function setCapabilities(extra) {
   capabilityExtra = extra?.signedIn?.length ? { signedIn: extra.signedIn } : {};
 }
-export function capabilitiesNow({ routineModels = false, ui = false } = {}) {
-  return routineModels || ui || Object.keys(capabilityExtra).length
-    ? JSON.stringify({ approveAllDeletionTags: 1, hardTags: 1, ...capabilityExtra, ...(routineModels && { routineModels: 1 }), ...(ui && { ui: 1 }) })
+export function capabilitiesNow({ routineModels = false, phoneMacChoice = false, ui = false } = {}) {
+  return routineModels || phoneMacChoice || ui || Object.keys(capabilityExtra).length
+    ? JSON.stringify({ approveAllDeletionTags: 1, hardTags: 1, ...capabilityExtra, ...(routineModels && { routineModels: 1 }), ...(phoneMacChoice && { phoneMacChoice: 1 }), ...(ui && { ui: 1 }) })
     : CAPABILITIES;
 }
 export const PREFIX = 'hydra_';
@@ -35,7 +35,7 @@ export function pairingBinding(key) {
   return typeof key === 'string' && key ? createHash('sha256').update('hydra-device-pairing\0').update(key).digest('hex') : null;
 }
 
-export function hydraApi({ base = HYDRA_ORIGIN, getKey, moviePlayback = false, routineModels = false, fetchImpl = (...a) => fetch(...a) }) {
+export function hydraApi({ base = HYDRA_ORIGIN, getKey, moviePlayback = false, routineModels = false, phoneMacChoice = false, fetchImpl = (...a) => fetch(...a) }) {
   /** fetch() on Hydra with the device key. Throws code 'unpaired' when there is no key. body is sent as JSON; raw
    *  (a Buffer) as it is, with contentType. */
   async function req(path, { method = 'GET', body, raw, contentType = 'application/octet-stream', signal, timeout = 30_000, accept, pairBinding, relayFiles = false, modelRoute = false, mcpUi, toolTurn, redirect } = {}) {
@@ -45,7 +45,7 @@ export function hydraApi({ base = HYDRA_ORIGIN, getKey, moviePlayback = false, r
     if (pairBinding !== undefined && pairingBinding(key) !== pairBinding) throw Object.assign(new Error('The device pairing changed.'), { code: 'pair_changed' });
     // E2: every request (relay ones too, GET /relay/next included: a poll without it clears it) declares that this build
     // tags deletions, as the web contract reads it: x-hydra-capabilities: {"approveAllDeletionTags":1}.
-    const headers = { Authorization: `Bearer ${key}`, [CAPABILITIES_HEADER]: capabilitiesNow({ routineModels, ui: path === MCP_PATH && mcpUi === true }) };
+    const headers = { Authorization: `Bearer ${key}`, [CAPABILITIES_HEADER]: capabilitiesNow({ routineModels, phoneMacChoice, ui: path === MCP_PATH && mcpUi === true }) };
     if (relayFiles || modelRoute || moviePlayback) headers[CAPABILITIES_HEADER] = JSON.stringify({
       ...JSON.parse(headers[CAPABILITIES_HEADER]), ...(relayFiles && { attachments: 1 }), ...(modelRoute && { modelRoute: 1 }),
       ...(moviePlayback && { moviePlayback: 1 }),
