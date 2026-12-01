@@ -1616,11 +1616,17 @@ A drawing stays on screen until the user closes it. Every drawing is saved to th
         // asks under Approve all too (a hard ask; nothing of it is read here).
         const vault = isPasswordApp(app) || (!isLink && isPasswordApp(path.basename(t)));
         if (!(await confirm(question, ctx, { secret: !!ov.secret || vault, approvalTarget }))) throw new Error(`${userName} said no, so I didn't open ${t}.`);
+        const systemFinder = process.platform === 'darwin' && t === 'Finder' && !app && typeof ctx?.beforeOwnerFinderOpen === 'function';
+        if (systemFinder) await ctx.beforeOwnerFinderOpen();
+        ctx?.signal?.throwIfAborted();
         // mailto: has no //, but it's a link too (it used to be taken for an app name and fail).
         const isUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(t) || /^mailto:/i.test(t);
         let r;
         const inApp = app && ['darwin', 'win32'].includes(process.platform) && (isUrl || isPath) ? ['-a', String(app)] : [];
-        if (process.platform === 'darwin') r = await run('open', isUrl || isPath ? [...inApp, isPath ? expand(t) : t] : ['-a', t]);
+        if (process.platform === 'darwin') {
+          const args = isUrl || isPath ? [...inApp, isPath ? expand(t) : t] : ['-a', systemFinder ? '/System/Library/CoreServices/Finder.app' : t];
+          r = await run(systemFinder ? '/usr/bin/open' : 'open', args, { signal: ctx?.signal });
+        }
         else if (process.platform === 'win32') r = await winOpen(isPath ? expand(t) : t, app && (isUrl || isPath) ? String(app) : '');
         // Linux: links and files go to xdg-open; a plain name is an app, found by its .desktop file.
         else if (isUrl || isPath) r = await launch('xdg-open', [isPath ? expand(t) : t]);

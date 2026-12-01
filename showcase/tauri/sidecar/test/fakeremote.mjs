@@ -44,7 +44,7 @@ export function scrMsg({ gen = 0, flags = 3, frame = 1, x = 0, y = 0, w = 10, h 
 /** The remote helper: records every command; answers `next` with one frame when auto is on, `hit` from hits, and
  *  `focus` (a live read) with the last focus event emitted plus `buttons`. windows: a first window list, sent as the
  *  real helper does (main.swift start(): pill, windows gen 1, then displays and ready). */
-export function fakeHelper({ auto = true, displays = [{ id: 1, name: 'Built-in', x: 0, y: 0, w: 1000, h: 800, main: true }], windows } = {}) {
+export function fakeHelper({ auto = true, displays = [{ id: 1, name: 'Built-in', x: 0, y: 0, w: 1000, h: 800, main: true }], windows, motion, screenCommit } = {}) {
   let ev = () => {}, scr = () => {}, exit = () => {}, frame = 0, gen = 0, display = 1;
   const proofs = new Map();
   const identityOf = (target) => target.identity === null ? null : JSON.stringify(target.identity ?? [target.app, target.role, target.label, target.defaultButton]);
@@ -60,7 +60,7 @@ export function fakeHelper({ auto = true, displays = [{ id: 1, name: 'Built-in',
     focus: { role: 'AXTextArea', label: '', secure: false, secureInput: false }, buttons: undefined,
     send(o) {
       h.cmds.push(o);
-      if (o.cmd === 'start') queueMicrotask(() => { ev({ ev: 'pill', at: 1 }); if (windows) ev({ ev: 'windows', gen: 1, list: windows }); ev({ ev: 'displays', list: displays }); ev({ ev: 'ready', display: 1, w: 1000, h: 800, gen: 0 }); });
+      if (o.cmd === 'start') queueMicrotask(() => { ev({ ev: 'pill', at: 1 }); if (windows) ev({ ev: 'windows', gen: 1, list: windows }); ev({ ev: 'displays', list: displays }); ev({ ev: 'ready', display: 1, w: 1000, h: 800, gen: 0, motion, screenCommit }); });
       if (o.cmd === 'focus') queueMicrotask(() => read(o, { ...h.focus, ...(h.buttons ? { buttons: h.buttons } : {}) }));
       if (o.cmd === 'next' && h.auto) queueMicrotask(() => h.frame());
       if (o.cmd === 'hit') queueMicrotask(() => read(o, hit()));
@@ -71,7 +71,8 @@ export function fakeHelper({ auto = true, displays = [{ id: 1, name: 'Built-in',
           proofs.delete(o.proof);
           if (identity !== identityOf(o.t === 'key' || o.t === 'text' ? h.focus : hit())) return ev({ ev: 'refused', n: o.n, why: 'changed' });
         }
-        ev({ ev: 'done', n: o.n });
+        // A successfully applied native window move carries the positive hold receipt from finishWindowMove.
+        ev({ ev: 'done', n: o.n, ...(o.t === 'move' && o.windowDrag === true ? { dragged: true } : {}) });
       });
       if (o.cmd === 'display') display = o.id;
       if (o.cmd === 'resume' && h.resumeGeometry !== false) queueMicrotask(() => h.emit({ ev: 'geom', gen: (gen + 1) & 255, display, w: 1000, h: 800, resume: o.id }));
@@ -80,7 +81,14 @@ export function fakeHelper({ auto = true, displays = [{ id: 1, name: 'Built-in',
     onEvent: (f) => { ev = f; }, onScr: (f) => { scr = f; }, onExit: (f) => { exit = f; },
     kill() { h.killed = true; h.alive = false; },
     emit: (e) => { if (e?.ev === 'focus') { const { ev: _, ...f } = e; h.focus = f; } if (e?.ev === 'geom') gen = e.gen; ev(e); },
-    frame(flags = 3, generation = gen) { frame += 1; scr(scrMsg({ frame, flags, gen: generation })); return frame; },
+    rawScreen: (b) => scr(b),
+    frame(flags = 3, generation = gen, chunks = [100], rect = {}) {
+      frame += 1;
+      for (const [i, bytes] of chunks.entries()) {
+        scr(scrMsg({ frame, flags: i === chunks.length - 1 ? flags : flags & ~3, gen: generation, bytes, ...rect }));
+      }
+      return frame;
+    },
     count: (cmd) => h.cmds.filter((c) => c.cmd === cmd).length,
     last: (cmd) => h.cmds.filter((c) => c.cmd === cmd).at(-1),
   };

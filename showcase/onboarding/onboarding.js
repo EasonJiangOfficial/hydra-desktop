@@ -1139,7 +1139,7 @@
       if (at('chat') && !$('chat-talk').classList.contains('on')) poseFn = thinking ? POSE.think() : asking ? POSE.wait() : null;
       $('chat-facts').hidden = st !== 'done' || !chat.facts.length;
       $('chat-facts-list').replaceChildren(...chat.facts.map((f) => {
-        const b = el('button', { className: 'link', type: 'button', textContent: 'Remove' });
+        const b = el('button', { className: 'link danger', type: 'button', textContent: 'Remove' });
         b.setAttribute('aria-label', `Forget: ${f.text}`);
         b.onclick = () => { send({ type: 'chat_forget', id: f.id, guideEpoch: state?.guideEpoch }); chat.facts = chat.facts.filter((x) => x.id !== f.id); chat.render(); };
         return el('li', { className: 'px row fact-row' }, el('span', { className: 'fact', textContent: f.text, title: f.text }), b);

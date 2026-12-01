@@ -185,7 +185,7 @@ function piece(from, to, names, st) {
   const block = side.slice(side.indexOf('const wait = foldWait = new AbortController();'), side.indexOf('const prep = modelWait = {};'));
   assert.match(block, /const line = endNote\(\{ how: wait\.signal\.reason === 'sleep' \? 'sleep' : 'stop' \}\)\.line;/, 'never the stale quiet flag');
   assert.doesNotMatch(block, /quiet/);
-  assert.match(block, /toThread\(turnWords, line, drawPair\);\n      return;/, 'written to the originating thread');
+  assert.match(block, /toThread\(turnWords, line, drawPair, history, request\?\.turnId\);\n      return;/, 'written to the originating thread');
   const records = [];
   const { toThread } = piece('function toThread(', 'const STALL_MS', ['toThread'], {
     notePairing: () => 'current', localSync: { record: (record) => records.push(record) },

@@ -23,6 +23,7 @@ import { MOVIE_PROMPT, relayMoviePlayback } from './movieplayback.mjs';
 // The environment must not pick another account or provider: run refuses to start with ANTHROPIC_*, CLAUDE_CODE_OAUTH*,
 // CLAUDE_CODE_USE_*, AWS_BEARER_TOKEN_BEDROCK, ENABLE_CLAUDEAI_MCP_SERVERS or CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC
 // set (connectors only load on a full claude.ai login, never a setup-token).
+import { addAbortListener } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,7 +31,7 @@ import { fileURLToPath } from 'node:url';
 import { ClaudeCodeAgent, NOT_CLAUDE_AI, claudeAiEnv, connectorTool } from './claudecode.mjs';
 import { z } from 'zod';
 import { negotiatedDefaultRoutine, routineModelPick, routineSettingsUnavailable, runRoutineModel } from './routine-model.mjs';
-import { HYDRA_ORIGIN, createHydraTools, delay, hydraApi, pairDevice, relayLayoutUi, relayMcpHooks, showTool } from './hydramcp.mjs';
+import { HYDRA_ORIGIN, createHydraTools, delay, hydraApi, mcpCall, pairDevice, relayLayoutUi, relayMcpHooks, showTool, waitApproval } from './hydramcp.mjs';
 import { askSummary, authStale, connectorGroup, connectorLevel, createRelay, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
 import { LIMITS, subturnResultSchema } from './relayschema.mjs';
 import { SAFE, credentialArgs, deletesCall, moneyCall } from './safety.mjs';
@@ -38,7 +39,14 @@ import { credentialTurn } from './hardlimits-core.mjs';
 import { SETTINGS_DEFAULTS, brainFor, createSettingsWatch, gptRoute, readRoutineSettings } from './agentsettings.mjs';
 import { FinalText } from './reply.mjs';
 import { VPS_QWEN_MODEL, vpsQwenError } from './vps-model.mjs';
-import { createVpsQwen, relayDocumentClient } from './vps-ollama.mjs';
+import { createVpsQwen, MEAL_TOOL, relayDocumentClient } from './vps-ollama.mjs';
+
+const qwenMealResult = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('pending'), approvalId: z.uuid(), summary: z.string().min(1).max(500) }),
+  z.object({ status: z.literal('done'), actionId: z.uuid(), text: z.string().min(1).max(500) }),
+  z.object({ status: z.literal('clarify'), text: z.string().min(1).max(500) }),
+  z.object({ status: z.enum(['declined', 'expired']) }),
+]);
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Claude Code's own tools, every one disallowed (tools: ['ToolSearch'] already leaves them out; this is the second
@@ -245,7 +253,82 @@ export function createBrainTurn({ hydraTools, api = null, executable, findClaude
     const pinned = pinnedRelayModel(turn);
     if (pinned?.model === VPS_QWEN_MODEL) {
       if (!vpsQwen) throw vpsQwenError('vps_qwen_offline', 'Qwen3.5 4B is offline. Try again when the VPS model is available.');
-      return vpsQwen.run(turn, h, relayDocumentClient(api, turn));
+      const { pairBinding } = h;
+      const documentRequest = relayDocumentClient(api, turn);
+      if (!api || !pairBinding || !turn.id || !turn.claimId || !h.alive) return vpsQwen.run(turn, h, undefined, documentRequest);
+      const claim = { pairBinding, toolTurn: { turnId: turn.id, claimId: turn.claimId } };
+      const beforeTool = async (active) => {
+        active.throwIfAborted();
+        const pending = Promise.withResolvers();
+        const listener = addAbortListener(active, () => pending.reject(active.reason));
+        try {
+          if (!(await Promise.race([alive(), pending.promise]))) throw new Error('Tool unavailable for this turn.');
+        } finally {
+          listener[Symbol.dispose]();
+        }
+        active.throwIfAborted();
+        const ownerWords = `${turn.input?.text ?? turn.input?.audioTranscript ?? ''}\n${h.ownerAdditions?.() ?? ''}`;
+        if (turn.hard === 'credential' || turn.input?.hard === 'credential' || credentialTurn(ownerWords)) throw new Error('Tool unavailable for this turn.');
+      };
+      let mealAdvertised = false;
+      const meal = async (kind, active, input) => {
+        const response = await api.req('/api/agent/relay/meal', {
+          method: 'POST', body: { ...claim.toolTurn, kind, ...(input && { input }) },
+          signal: active, pairBinding, timeout: 10_000, redirect: 'error',
+        });
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          if (response.status >= 500) throw new Error('Meal receipt request failed.');
+          return null;
+        }
+        return response.json();
+      };
+      const requestMeal = async (kind, active, input) => {
+        await beforeTool(active);
+        try {
+          return await meal(kind, active, input);
+        } catch {
+          // The request may have committed. Replay only the same operation on the same live claim.
+          await beforeTool(active);
+          return meal(kind, active, input);
+        }
+      };
+      return vpsQwen.run(turn, h, {
+        list: async (active, kind) => {
+          if (kind === 'meal') {
+            const catalog = await meal('catalog', active).catch(() => null);
+            mealAdvertised = catalog?.tool?.name === MEAL_TOOL;
+            return mealAdvertised ? [catalog.tool] : [];
+          }
+          const catalog = await mcpCall(api, 'tools/list', {}, active, claim).catch(() => null);
+          return catalog?._meta?.['hydra/qwenReads'] === 1 && Array.isArray(catalog.tools) ? catalog.tools : [];
+        },
+        read: async (name, input, active) => {
+          await beforeTool(active);
+          const response = await mcpCall(api, 'tools/call', { name, arguments: input }, active, claim);
+          await beforeTool(active);
+          return response;
+        },
+        write: async (input, active) => {
+          if (!mealAdvertised) return null;
+          let result = qwenMealResult.safeParse(await requestMeal('propose', active, input));
+          active.throwIfAborted();
+          if (result.success && result.data.status === 'pending' && result.data.approvalId === turn.id) {
+            emit({ type: 'confirm', id: result.data.approvalId, summary: result.data.summary, danger: false });
+            if (turn.surface === 'desktop') {
+              emit({ type: 'text', delta: `Hydra needs your yes. ${result.data.summary} Approve it in Hydra.\n` });
+            }
+            const approval = await waitApproval(api, result.data.approvalId, { signal: active, pairBinding, redirect: 'error' });
+            active.throwIfAborted();
+            if (approval !== 'approved') return { status: approval };
+            result = qwenMealResult.safeParse(await requestMeal('finish', active));
+          }
+          active.throwIfAborted();
+          if (!result.success || result.data.status === 'pending') return null;
+          if (result.data.status === 'done' && result.data.actionId !== turn.id) return null;
+          return result.data;
+        },
+      }, documentRequest);
     }
     if (turn.model === VPS_QWEN_MODEL) throw vpsQwenError('vps_qwen_unsupported', 'Qwen3.5 4B supports text chat and voice transcripts.');
     if (pinned && pinned.provider !== 'anthropic') {
@@ -351,7 +434,9 @@ export async function main(argv, { env = process.env, out = (s) => console.log(s
     return 0;
   }
   if (cmd === 'run') {
-    const vpsQwen = env.HYDRA_VPS_QWEN === '1' ? createVpsQwen({ fetchImpl: vpsFetchImpl }) : undefined;
+    const vpsQwen = env.HYDRA_VPS_QWEN === '1' ? createVpsQwen({
+      fetchImpl: vpsFetchImpl, allowWarmReuse: env.HYDRA_VPS_QWEN_WARM_REUSE === '1',
+    }) : undefined;
     const bad = forbiddenEnv(env);
     if (bad.length) { err(`Refusing to start: ${bad.join(', ')} ${bad.length > 1 ? 'are' : 'is'} set. Hydra's server runs only on the owner's claude.ai login.`); return 2; }
     // Not set up yet (just deployed): say what is missing once, then look again every 30 s instead of exiting.
@@ -378,9 +463,9 @@ export async function main(argv, { env = process.env, out = (s) => console.log(s
     let lastWrite = 0;
     const relay = createRelay({
       api, log: logLine, stateFile: p.stopped,
-      modelRoute: true, vpsQwenAvailable: vpsQwen?.available, ...(findClaude && { qwenOnly: () => !findClaude() }),
+      modelRoute: true, vpsQwenAvailable: vpsQwen?.available, qwenPreload: vpsQwen?.preload ? vpsQwen : undefined, ...(findClaude && { qwenOnly: () => !findClaude() }),
       runTurn: async (turn, h) => {
-        // This pinned text route uses only localhost; it needs neither the tool catalog nor Claude's runner.
+        // Pinned Qwen loads its own claim-bound read catalogue and needs no Claude runner.
         if (turn.modelRoute?.model === VPS_QWEN_MODEL || turn.model === VPS_QWEN_MODEL || (findClaude && !findClaude())) return turnRun(turn, h);
         // Hydra's tool list now and then (it can change with a deploy); a failed load leaves the last one.
         if (!hydraTools.count || Date.now() - toolsAt > 10 * 60_000) {

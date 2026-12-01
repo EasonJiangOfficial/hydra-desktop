@@ -98,14 +98,24 @@ enum Patches {
 
 /// What to do when the phone has asked for a frame (`next`). Pure: the helper passes the clock and its state.
 enum Pace {
-    static let framesPerSecond: Int32 = 30
-    static let gap = 1.0 / Double(framesPerSecond), refineAfter = 0.4, refineQ = 0.85, blackAfter = 1.0
+    static let maximumFPS: Int32 = 60
+    static let maximumCredits = 4
+    static let gap = 1.0 / 30, refineAfter = 0.4, refineQ = 0.85, blackAfter = 1.0
+
+    static func frameGap(_ fps: Int?) -> Double {
+        guard let fps, fps == 45 || fps == Int(maximumFPS) else { return gap }
+        return 1.0 / Double(fps)
+    }
     enum Act: Equatable { case wait(Double), black, key, patches, refine }
+    static func outputScale(_ requested: Double, for act: Act) -> Double {
+        // Give stopped text its original resolution in the one existing refinement pass.
+        act == .refine ? 1 : requested
+    }
     /// windowsGen > shieldsGen: the window list changed and the sidecar has not said what to hide yet, so no pixels
     /// go; after 1 s the whole frame goes black. Otherwise a key frame when asked, the changed patches, or one refine
     /// pass at 0.85 when the screen has been still 400 ms.
     static func next(now: Double, lastSent: Double, lastChange: Double, windowsGen: Int, shieldsGen: Int, windowsAt: Double,
-                     wantKey: Bool, dirty: Bool, lastQ: Double, refined: Bool) -> Act {
+                     wantKey: Bool, dirty: Bool, lastQ: Double, refined: Bool, gap: Double = Pace.gap) -> Act {
         if now - lastSent < gap { return .wait(gap - (now - lastSent)) }
         if windowsGen > shieldsGen { return now - windowsAt >= blackAfter ? .black : .wait(blackAfter - (now - windowsAt)) }
         if wantKey { return .key }

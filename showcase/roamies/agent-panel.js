@@ -8,15 +8,14 @@
 (() => {
   const R = window.Roamie;
   const css = `
-.rp { --bg: #FFFFFF; --panel: #FFFFFF; --ink: #1D1D1F; --ink-2: #424245; --ink-3: #6E6E73; --accent: #1D1D1F; --tint: #F5F5F7;
-  --line: #E5E5EA; --line-hi: #D2D2D7; --ease: cubic-bezier(.2, .8, .2, 1);
-  position: fixed; z-index: 5; width: 380px; display: flex; flex-direction: column;
-  background: #FFFFFF; border: 1px solid var(--line-hi); border-radius: 12px; overflow: hidden; box-sizing: border-box;
+.rp { --ease: cubic-bezier(.2, .8, .2, 1);
+  position: fixed; z-index: 5; width: 380px; max-width: calc(100vw - 16px); display: flex; flex-direction: column;
+  background: var(--panel); border: 1px solid var(--line-hi); border-radius: 12px; overflow: hidden; box-sizing: border-box;
   font: 400 13px/1.55 system-ui, -apple-system, "Helvetica Neue", sans-serif; color: var(--ink);
   opacity: 0; transform: translateX(-8px); transform-origin: top left;
   transition: opacity .2s var(--ease), transform .2s var(--ease); pointer-events: auto; cursor: default; }
 .rp.on { opacity: 1; transform: none; }
-.rp-in { background: #FFFFFF; color: var(--ink); display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.rp-in { background: var(--panel); color: var(--ink); display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .rp-head { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 14px; border-bottom: 1px solid var(--line); cursor: grab; touch-action: none; user-select: none; }
 .rp.drag .rp-head { cursor: grabbing; }
 .rp.drag { transition: none; }

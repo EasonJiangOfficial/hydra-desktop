@@ -81,6 +81,101 @@ async function confirmedDrag(r) {
   assert.deepEqual(posted(r), [1, 2]);
 }
 
+async function ownedDrag(r) {
+  r.helper.hits.next = { role: 'AXWindow', label: 'Fixture', app: 'Finder', windowDrag: true };
+  await confirmedDrag(r);
+  assert.equal(r.events.find(({ cmd }) => cmd.cmd === 'input' && cmd.n === 2).cmd.windowDrag, true);
+}
+
+const ownedMove = (r, n) => r.events.filter(({ cmd }) => cmd.cmd === 'input' && cmd.n === n).map(({ cmd }) => cmd);
+
+for (const change of ["title", "foreground", "owner"]) {
+  test(`owned drag retires when native cannot prove ${change} change was its own move`, async (t) => {
+    const r = await session(t);
+    await ownedDrag(r);
+    r.respond = m => {
+      if (m.n !== 3) return done(m);
+      r.helper.emit({ ev: 'windows', gen: m.shieldsGen + 1, list: [
+        { id: 7, pid: change === 'owner' ? 88 : 42, app: 'Finder', title: change === 'title' ? 'Other' : 'Fixture',
+          front: change !== 'foreground', bounds: [100, 80, 450, 332] },
+      ] });
+      return { ev: 'refused', n: m.n, why: 'changed' };
+    };
+    point(r, 'move', 3, 0.4);
+    await r.clock.advance(300);
+    point(r, 'up', 4);
+    await r.clock.advance(150);
+    assert.deepEqual(ownedMove(r, 3).map(m => m.shieldsGen), [0]);
+    assert.deepEqual(posted(r), [1, 2, 3]);
+    assert.equal(cancelCount(r), 1);
+  });
+}
+
+test('owned drag takes exactly one trusted pre-write retry under the new window generation', async (t) => {
+  const r = await session(t);
+  await ownedDrag(r);
+  r.respond = m => {
+    if (m.n !== 3 || m.windowDragRetried) return done(m);
+    if (m.shieldsGen === 0) r.helper.emit({ ev: 'windows', gen: 1, list: [] });
+    return { ev: 'refused', n: m.n, why: 'changed', windowDragRetry: true };
+  };
+  point(r, 'move', 3, 0.4);
+  await r.clock.advance(300);
+  point(r, 'up', 4);
+  await r.clock.advance(150);
+  assert.deepEqual(ownedMove(r, 3).map(m => [m.shieldsGen, m.windowDragRetried]), [[0, undefined], [1, true]]);
+  assert.deepEqual(posted(r), [1, 2, 3, 3, 4]);
+});
+
+for (const receipt of ['again', 'late', 'partial']) {
+  test(`owned drag's ${receipt} receipt retires the press without another action`, async (t) => {
+    const r = await session(t);
+    await ownedDrag(r);
+    r.respond = m => {
+      if (m.n !== 3) return done(m);
+      if (receipt === 'again') {
+        r.helper.emit({ ev: 'windows', gen: m.shieldsGen + 1, list: [] });
+        return { ev: 'refused', n: m.n, why: 'changed', windowDragRetry: true };
+      }
+      if (receipt === 'partial') return { ev: 'done', n: m.n, partial: true };
+      return null;
+    };
+    point(r, 'move', 3, 0.4);
+    await r.clock.advance(2000);
+    r.helper.emit({ ev: 'done', n: 3, dragged: true });
+    point(r, 'up', 4);
+    await r.clock.advance(150);
+    assert.deepEqual(posted(r), receipt === 'again' ? [1, 2, 3, 3] : [1, 2, 3]);
+    assert.equal(cancelCount(r), 1);
+  });
+}
+
+test('owned drag ignores a pre-write retry without the matching layout and focus evidence', async (t) => {
+  const r = await session(t);
+  await ownedDrag(r);
+  r.respond = m => m.n === 3 ? { ev: 'refused', n: m.n, why: 'changed', windowDragRetry: true } : done(m);
+  point(r, 'move', 3, 0.4);
+  await r.clock.advance(300);
+  point(r, 'up', 4);
+  await r.clock.advance(150);
+  assert.deepEqual(posted(r), [1, 2, 3]);
+  assert.equal(cancelCount(r), 1);
+});
+
+test('owned drag with a stale local display preflight clears the native press before release', async (t) => {
+  const r = await session(t);
+  await ownedDrag(r);
+  point(r, 'move', 3, 0.4);
+  await flush();
+  point(r, 'move', 4, 0.45);
+  r.helper.emit({ ev: 'displays', list: displays });
+  await r.clock.advance(350);
+  point(r, 'up', 5);
+  await r.clock.advance(150);
+  assert.deepEqual(posted(r), [1, 2, 3]);
+  assert.equal(cancelCount(r), 1);
+});
+
 async function pendingMotion(r) {
   point(r, 'move', 3, 0.28);
   await flush(); // the helper has not acknowledged 3

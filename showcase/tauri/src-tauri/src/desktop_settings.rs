@@ -60,13 +60,14 @@ fn attach(main: &WebviewWindow) -> tauri::Result<()> {
         .decorations(false)
         .visible(false)
         .focused(false)
+        .initialization_script(super::appearance_script(main.app_handle()))
         .initialization_script(
             "Object.defineProperty(window, '__hydraDesktopSettingsPanel', { value: true });",
         )
         .on_navigation(is_bundled_settings)
         .on_new_window(|_, _| NewWindowResponse::Deny)
         .incognito(true)
-        .background_color(tauri::window::Color(255, 255, 255, 255))
+        .background_color(super::appearance_background(main.app_handle()))
         .build()?;
     let native = sheet.ns_window()?.cast::<AnyObject>();
     let app = main.app_handle().clone();

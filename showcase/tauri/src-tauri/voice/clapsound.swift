@@ -32,6 +32,31 @@ struct ClapCandidateAudio {
         window(impact: impactCenter(near: Int((center * rate).rounded())))
     }
 
+    /// Inspect both attacks in one window, with at least 25 ms of context on either side.
+    func pairWindow(first: Double, second: Double) -> [Float]? {
+        let a = impactCenter(near: Int((first * rate).rounded()))
+        let b = impactCenter(near: Int((second * rate).rounded()))
+        guard b - a <= Int((Self.duration - 0.05) * rate) else { return nil }
+        return window(impact: (a + b) / 2)
+    }
+
+    /// Use one classifier window even when the measured rhythm exceeds its duration. Retain 250 ms
+    /// centered on each independently matched attack, placing them 250 ms apart only for classification.
+    /// Fade the join so the classifier does not see the cut as a third impact.
+    static func packSeparatedAttacks(_ first: [Float], _ second: [Float], rate: Double) -> [Float] {
+        let split = first.count / 2
+        let start = split - split / 2
+        let fade = max(1, Int((0.01 * rate).rounded()))
+        var pair = Array(first[start ..< start + split])
+        pair.append(contentsOf: second[start ..< start + second.count - split])
+        for i in 0 ..< fade {
+            let gain = Float(i) / Float(fade)
+            pair[split - i - 1] *= gain
+            pair[split + i] *= gain
+        }
+        return pair
+    }
+
     /// Two follow-up views of separate claps. Each source sample belongs to at most one view.
     func fallbackWindows(first: Double, second: Double) -> ([Float], [Float])? {
         guard second - first >= 0.35 else { return nil }

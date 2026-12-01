@@ -25,6 +25,7 @@ import { createLocalSync } from '../relay.mjs';
 import { stripEmotes } from '../reply.mjs';
 import { CueFilter } from '../speech.mjs';
 import { VPS_QWEN_MODEL } from '../vps-model.mjs';
+import { hostedLiveModel, SETTINGS_DEFAULTS } from '../agentsettings.mjs';
 
 const side = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
 const panel = readFileSync(new URL('../../../panel/panel.js', import.meta.url), 'utf8');
@@ -76,6 +77,7 @@ function fakeClock() {
       queuedPrompts.push([text, pair, signal.aborted]);
       return text === 'new pairing' ? newPairingPrompt.promise : retiredPairingPrompt.promise;
     },
+    agentSettings: { current: SETTINGS_DEFAULTS }, hostedLiveModel,
     accountModel: () => null, VPS_QWEN_MODEL, vpsNativeInput: null, addOnTo, agent: { addInput: (text) => { additions.push(text); return true; } },
     turnWords: 'first', turnIntent: 'first', logLine: () => {}, turnProgress: null, maybeCompact: () => {},
   };
@@ -469,8 +471,9 @@ function fakeClock() {
 // The prompt finalizer feeds the real local relay sender. A stopped or failed reply still has
 // its text and ending in the paired thread, with no identity that could reveal an unfinished file.
 {
-  const recordSource = side.match(/^    if \(!pairingSignal\.aborted[^\n]*\) \{\n(?:(?!^    \}).*\n)*?      localSync\.record\([^\n]*\n    \}/m)?.[0];
-  assert.ok(recordSource, 'the prompt finalizer sends the local reply');
+  const saveReplySource = side.match(/^  const saveReply = \(signal\) => \{[\s\S]*?^  \};/m)?.[0];
+  const finalizerSource = side.match(/^    if \(!replySaveStarted && !pairingSignal\.aborted .*\) \{\n      saveReply\(\);\n    \}/m)?.[0];
+  assert.ok(saveReplySource && finalizerSource, 'the guarded prompt finalizer sends the local reply');
   const turnId = randomUUID(), threadId = randomUUID(), recreatedThreadId = randomUUID(), fileId = randomUUID();
   const pairBinding = 'fixture-pair';
   const cases = [
@@ -489,7 +492,8 @@ function fakeClock() {
       pairing: () => currentPair,
       now: () => 0,
       retry: [],
-      api: { async req(url, options) {
+      api: { async req(url, { signal, ...options }) {
+        assert.ok(signal instanceof AbortSignal && !signal.aborted, 'the relay request carries a live deadline');
         posted.push({ url, ...options });
         if (fixture.unavailable) return Response.json({ error: 'reply_unavailable' }, { status: 503 });
         if (fixture.recreated && options.body.threadId) return Response.json({ error: 'not_found' }, { status: 404 });
@@ -502,7 +506,8 @@ function fakeClock() {
       onArtifacts: (receipt) => saved.push(receipt),
     });
     sync.rememberThread(threadId, pairBinding);
-    runInNewContext(recordSource, {
+    runInNewContext([saveReplySource, finalizerSource].join("\n"), {
+      replySaveStarted: false, history: null, session: null, request: null,
       CueFilter, stripEmotes,
       pairingSignal: { aborted: false }, drawPair: pairBinding, notePairing: () => currentPair,
       turnWords: 'Save the draft', lastReply: 'Draft text.', endLine: fixture.endLine, retryNext: false,
@@ -510,7 +515,7 @@ function fakeClock() {
       controller: { signal: { aborted: fixture.aborted === true } },
       localSync: { record: (reply) => {
         assert.equal(reply.pairBinding, pairBinding, `${fixture.title}: explicit producer pairing`);
-        pending = sync.record(reply);
+        return (pending = sync.record(reply));
       } },
     });
     assert.ok(pending, fixture.title);

@@ -1,3 +1,4 @@
+import { createAppSounds } from './appsounds.mjs';
 import { attachedTurnContent } from './turn-attachments.mjs';
 // Sidekick brain: a gg-agent Agent with tools whose calls drive the sidekick's animations.
 // Talks to the Tauri shell over stdio, one JSON object per line. stdout is the protocol, so all
@@ -15,7 +16,8 @@ import { HYDRA_ORIGIN, createHydraTools, createWindowSequence, hydraApi, isHydra
 import { MOVIE_PROMPT, createMoviePlayerBridge, isHydraPlayerUrl, relayMoviePlayback } from './movieplayback.mjs';
 import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, nativePhoneMacChoice, pinnedRelayModel, relaySession, requestContext, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
 import { fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, routineModelPick, routineSettingsUnavailable, routineUnavailable, runRoutineModel } from './routine-model.mjs';
-import { avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
+import { hostedLiveModel, OPENAI_ORG_PROVIDER, avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
+import { matchesLocalHistory, replaceLocalHistory } from './local-history.mjs';
 import { appendVpsChat, streamVpsChat } from './vps-chat.mjs';
 import { VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from './vps-model.mjs';
 import { BLOCK, SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, approveAllSays, credentialArgs, deletesCall, isYes, moneyCall, redactArgs } from './safety.mjs';
@@ -87,6 +89,7 @@ import { createMcp, createMcpTools } from './mcp.mjs';
 // device key and the log are read when used.
 import { createViewGate, guardPhoneMacTool, nativeToolNeedsMac } from './viewgate.mjs';
 import { createRemoteView } from './remoteview.mjs';
+import { openOwnerFinder } from './owner-finder.mjs';
 import { createPhoneViewConsent } from './phoneview-consent.mjs';
 import { setHandsStep } from './tools.mjs';
 
@@ -255,7 +258,7 @@ const OAUTH = {
     return loginChatGPTWithLocalCallback(loginChatGPT, cb, { ...(previous ? { previous } : {}), signal });
   },
 };
-const PROVIDER_LABELS = { ...Object.fromEntries(AUTH_PROVIDERS.map((p) => [p.value, p.label])), local: 'Local models', [VPS_QWEN_PROVIDER]: 'VPS' };
+const PROVIDER_LABELS = { ...Object.fromEntries(AUTH_PROVIDERS.map((p) => [p.value, p.label])), local: 'Local models', [VPS_QWEN_PROVIDER]: 'VPS', [OPENAI_ORG_PROVIDER]: 'OpenAI API' };
 // What a sign-in is called (the product), where the provider's label is the company.
 const SIGNIN_NAMES = { anthropic: 'Claude', openai: 'ChatGPT' };
 const MENU_PROVIDERS = ['anthropic', 'openai', ...AUTH_PROVIDERS.map((p) => p.value), 'local'].filter((v, i, a) => a.indexOf(v) === i);
@@ -391,7 +394,10 @@ function setOrbMode(detached, from = 'panel', drag = null) {
   ui({ kind: 'orb_mode', detached: !!detached });
   send({ type: 'orb_mode', detached: !!detached });
   const x = Number(drag?.x), y = Number(drag?.y);
-  if (detached && drag && Number.isFinite(x) && Number.isFinite(y)) { ui({ kind: 'orb_drag', x, y }); send({ type: 'orb_drag' }); }
+  if (detached && drag && Number.isFinite(x) && Number.isFinite(y)) {
+    ui({ kind: 'orb_drag', x, y });
+    send({ type: 'orb_drag', dock: drag.dock });
+  }
   menu();
 }
 // Paired, Hydra's own settings decide (W6: one source, every surface); an older server that doesn't send a field, or
@@ -559,11 +565,16 @@ const previewFile = path.join(DATA_DIR, 'notification-previews.json');
 const notificationPreviews = MAC ? createNotificationPreviewLedger({
   load: readJson(previewFile), save: (saved) => writeJson(previewFile, saved, { verify: true }), log: logLine,
 }) : null;
+const appSounds = createAppSounds();
+const nativeNotificationVoiceBusy = () => voiceBusy || busy || queued > 0 || saidPending || heardTrack.playing
+  || !!localChatTurn?.active || chatVoice?.snapshot()?.playing || !!askTake || !!intro
+  || speech.synthesizing || queuedSpeechUntil > Date.now();
 const notificationPull = MAC ? createNotificationPull({
   api: hydraHttp, pairing: notePairing, awake: () => !power.asleep,
-  voiceBusy: () => voiceBusy || busy || queued > 0 || saidPending || heardTrack.playing
-    || !!localChatTurn?.active || chatVoice?.snapshot()?.playing || !!askTake || !!intro
-    || speech.synthesizing || queuedSpeechUntil > Date.now(),
+  voiceBusy: nativeNotificationVoiceBusy,
+  completionCovered: appSounds.covered,
+  completionPending: appSounds.pending,
+  rememberCompletionCue: appSounds.remember,
   sound: () => !!config.sound && volumeNow() > 0,
   canSpeak: () => !power.asleep && !voiceMuted && VOICE_ON(),
   banner: (banners) => send({ type: 'notify', banners }),
@@ -589,6 +600,7 @@ const relay = createRelay({
   onAuth: pairingAuth,
   onReconnect: () => notificationPull?.wake(),
   modelRoute: true,
+  ownerFinderOpen: MAC,
 });
 // The owner's own turns here (voice or typed) in his shared Hydra thread, so the web and phone see them too.
 const localSync = createLocalSync({ api: hydraHttp, pairing: notePairing, log: (k, d) => logLine(k, d),
@@ -888,12 +900,12 @@ function migrateNativeDefault() {
   if (routed || config.modelMode || !legacyNativeDefault(config)) return;
   config.modelMode = 'native';
   // An already selected Qwen account is not the legacy local model's baseline.
-  if (agentSettings.modelServed && agentSettings.current.model !== VPS_QWEN_MODEL) config.lastSharedModel = agentSettings.current.model;
+  if (agentSettings.modelServed && !hostedLiveModel(agentSettings.current)) config.lastSharedModel = agentSettings.current.model;
   saveConfig();
 }
 
 function rememberNativeSharedBaseline(model) {
-  if (config.modelMode !== 'native' || config.lastSharedModel || model === VPS_QWEN_MODEL) return;
+  if (config.modelMode !== 'native' || config.lastSharedModel || hostedLiveModel(agentSettings.current)) return;
   config.lastSharedModel = model;
   saveConfig();
 }
@@ -942,18 +954,18 @@ function syncSharedModel() {
   if (!modelServed) return;
   const selected = accountModel();
   const changed = config.lastSharedModel !== current.model;
-  const wasVps = config.modelMode === 'shared' && config.lastSharedModel === VPS_QWEN_MODEL;
+  const hosted = hostedLiveModel(current);
   config.lastSharedModel = current.model;
   if (!selected) { if (changed) saveConfig(); return; }
   const before = defaultPick ?? config;
-  const update = selected.model === VPS_QWEN_MODEL ? !wasVps
+  const update = hosted ? config.modelMode !== 'shared' || changed
     : config.modelMode !== 'shared' || before.provider !== selected.provider || before.model !== selected.model || config.sharedEffort !== current.effortLive;
   if (update) {
     routeBack();
     stickyPick = null;
     config.modelMode = 'shared';
-    // The paired VPS is not a local SDK provider. Keep the previous local route for desktop-only work.
-    if (selected.model !== VPS_QWEN_MODEL) Object.assign(config, selected, { sharedEffort: current.effortLive });
+    // Keep the previous local SDK route for desktop-only work.
+    if (!hosted) Object.assign(config, selected, { sharedEffort: current.effortLive });
     agentStale = true;
   }
   if (changed || update) saveConfig();
@@ -1483,7 +1495,8 @@ function thinkingFor(slot, provider, model) {
 function makeAgent(cc, plan) {
   const { provider, model } = config;
   controller = new AbortController();
-  const prior = forProvider(session?.messages ?? [], session?.provider, config.provider);
+  const sourceSession = session;
+  const prior = forProvider(sourceSession?.messages ?? [], sourceSession?.provider, config.provider);
   if (session) { session.provider = config.provider; session.model = config.model; }
   agentRoute = cc ? 'claude-code' : 'api';
   const common = {
@@ -1492,7 +1505,23 @@ function makeAgent(cc, plan) {
     priorMessages: prior,
     tools: config.lite ? tools.filter((t) => LITE_TOOLS.has(t.name)) : [...tools, ...leanTools(hydraLink.tools()), ...localHydraTools()],
     maxTurns: config.lite ? LITE_TURNS : 24,
-    transformContext: (msgs, o) => {
+    transformContext: async (msgs, o) => {
+      const request = localRequestPair.getStore();
+      if (request?.history?.threadId) {
+        const signal = controller.signal;
+        try {
+          const current = await localSync.readHistory({ pairBinding: request.pairBinding, signal, exact: true, threadId: request.history.threadId });
+          if (sourceSession !== session || current?.historyRevision !== request.history.historyRevision) {
+            throw new Error('This conversation changed. Ask again.');
+          }
+        } catch (error) {
+          if (!signal.aborted) {
+            request.historyInvalidated = true;
+            sourceSession.needsHistoryRefresh = true;
+          }
+          throw error;
+        }
+      }
       const fitted = fitContext(msgs, { budgetTokens: requestBudget(), force: o?.force });
       // Fresh live block every call, on the newest user message; older copies are dropped.
       const out = withLive(fitted);
@@ -1511,13 +1540,17 @@ function makeAgent(cc, plan) {
     });
     return;
   }
+  const sharedHistory = session?.sharedHistory;
+  const cacheKey = session?.id && (sharedHistory
+    ? `roamies-${session.id}-${sharedHistory.threadId ?? 'new'}-${sharedHistory.historyRevision}`
+    : `roamies-${session.id}`);
   agent = new Agent({
     ...common,
     provider,
     // One hour on Anthropic (falls back to 5 min elsewhere); the key keeps one conversation on one cache.
     cacheRetention: 'long',
-    promptCacheKey: session?.id ? `roamies-${session.id}` : undefined,
-    transportSessionId: session?.id ? `roamies-${session.id}` : undefined, // OpenCode Go routes and caches by it
+    promptCacheKey: cacheKey || undefined,
+    transportSessionId: cacheKey || undefined, // OpenCode Go routes and caches by it
     // No native search: the web_search tool works on every provider, and its results don't fill the context.
     resolveCredentials: async () => {
       const c = await (plan ? chatgptCredentials() : credsFor(provider, model));
@@ -1562,7 +1595,7 @@ function enqueue(text, { interrupt = false, image = null, note = '', byVoice = f
       if (--queued === 0) {
         if (pendingNativeModel) settleNativeModel();
         power.busy(); // idle sleep counts from the end of the queued work, including a failed preparation
-        if (accountModel()?.model !== VPS_QWEN_MODEL) maybeCompact();
+        if (!hostedLiveModel(agentSettings.current)) maybeCompact();
       }
     });
   return running;
@@ -1696,6 +1729,66 @@ let contextRevision = 0;
 let contextModel = null;
 const contextChanged = () => pushWeb({ contextRevision: ++contextRevision });
 
+async function checkLocalHistory(pairBinding, signal) {
+  await resumed;
+  signal?.throwIfAborted();
+  if (pairBinding !== notePairing()) throw new Error('The device pairing changed. Ask again.');
+  const stamp = session?.sharedHistory;
+  const history = pairBinding ? await localSync.readHistory({
+    pairBinding, signal, threadId: stamp?.pairBinding === pairBinding ? stamp.threadId : undefined,
+    lastAt: stamp?.lastAt ?? session?.lastActiveAt, fresh: !!session?.startsIndependent,
+    independentIfUnbound: !!stamp || !!session?.messages.length,
+    requireLocalOrigin: !stamp && !!session?.messages.length,
+  }) : undefined;
+  signal?.throwIfAborted();
+  if (!history) {
+    if (pairBinding && stamp) throw new Error('Hydra could not check this conversation. Try again when this Mac can reach Hydra.');
+    if (!pairBinding && stamp) freshSession();
+    return;
+  }
+  if (stamp?.pairBinding === pairBinding && stamp.threadId === history.threadId
+    && history.historyRevision < stamp.historyRevision) throw new Error('Hydra returned an older conversation. Ask again.');
+  if (matchesLocalHistory(stamp, history, pairBinding) && !session.needsHistoryRefresh) return history;
+  // Keep an unstamped local transcript when its active, known destination has no deletions.
+  if (!stamp && history.threadId && history.historyRevision === 0 && !session?.needsHistoryRefresh) {
+    if (!session) freshSession();
+    session.sharedHistory = { pairBinding, threadId: history.threadId, historyRevision: 0, lastAt: session.lastActiveAt };
+    saveSession(session);
+    return history;
+  }
+  if (!session || (!stamp && session.messages.length)
+    || (stamp && (stamp.threadId !== history.threadId || stamp.pairBinding !== pairBinding))) {
+    if (session) saveSession(session);
+    freshSession();
+  }
+  replaceLocalHistory(session, history, pairBinding);
+  delete session.needsHistoryRefresh;
+  agent = null;
+  ccResume = null;
+  closeSpare();
+  liveBlocks.clear();
+  foldImages = null;
+  pendingFold = null;
+  lastInput = null;
+  lastRequest = null;
+  dropLearn();
+  saveSession(session);
+  contextChanged();
+  return history;
+}
+
+// The low-priority passes can run while the owner is away. Recheck their source before
+// sending a previously captured transcript or accepting a result derived from one.
+async function canReplayLocal(s, signal, stamp = s?.sharedHistory) {
+  const pairBinding = notePairing();
+  if (!pairBinding || s?.kind === 'intro') return !stamp && !signal?.aborted;
+  try {
+    const history = await localSync.readHistory({ pairBinding, signal, threadId: stamp?.threadId, exact: !!stamp?.threadId });
+    return !s?.needsHistoryRefresh && (history ? matchesLocalHistory(stamp, history, pairBinding) : !stamp);
+  } catch { return false; }
+}
+
+
 /** Counts only. The web chat and the current Mac voice session retain different histories. */
 function nativeContext() {
   if (!notePairing() || intro) return null;
@@ -1738,13 +1831,16 @@ function maybeCompact() {
   const plan = why ? { ok: false, reason: why } : planFold(session.messages, { trigger, scale: li?.measured && est ? chat / est : 1, foldCap: FOLD_CAP });
   logLine('compact_check', { session: session.id, chat, fixed: li?.fixed ?? null, total: li?.total ?? null, measured: !!li?.measured, trigger, ...(plan.ok ? { fold: plan.end - plan.start, foldTokens: plan.tokens } : { skip: plan.reason }) });
   if (!plan.ok) return;
-  const s = session, t0 = Date.now();
+  const s = session, stamp = s.sharedHistory, t0 = Date.now();
   foldingSession = s;
   contextChanged();
   compacting = (async () => {
     try {
+      const route = await sideRoute();
+      if (s !== session || !await canReplayLocal(s, undefined, stamp) || s !== session) return;
       const facts = liveFacts();
-      const { text, model } = await oneShot({ ...(await sideRoute()), system: foldPrompt(userName), text: foldInput({ facts, summary: plan.summary, turns: transcript(plan.folded, userName, stripNote), name: userName }) });
+      const { text, model } = await oneShot({ ...route, system: foldPrompt(userName), text: foldInput({ facts, summary: plan.summary, turns: transcript(plan.folded, userName, stripNote), name: userName }) });
+      if (s !== session || !await canReplayLocal(s, undefined, stamp) || s !== session) return;
       const out = parseBrain(text, { knownIds: facts.map((f) => f.id), wantSummary: true });
       foldFails = 0;
       // Asked in the background: the fold never waits on the owner's answer.
@@ -1755,6 +1851,7 @@ function maybeCompact() {
       // A request that started meanwhile only appends turns: the fold lands when it's saved.
       if (!busy) applyPendingFold();
     } catch (e) {
+      if (s !== session) return;
       foldFails++; failedAt = chat;
       recordFoldFailure(s);
       logLine('compact_failed', { session: s.id, ms: Date.now() - t0, fails: foldFails, error: responseFailureDiagnostic(e) ?? String(e?.message ?? e).slice(0, 300) });
@@ -1794,15 +1891,16 @@ async function learnFacts(facts, signal) {
   return added;
 }
 async function memoryPass(s, why, signal) {
+  const stamp = s.sharedHistory;
   const turns = transcript(s.messages.filter((m) => !isSummary(m)), userName, stripNote);
   if (!turns.trim() || !config.model) return [];
   const t0 = Date.now();
   try {
     const facts = liveFacts();
     const route = await sideRoute();
-    if (signal?.aborted) return [];
+    if (!await canReplayLocal(s, signal, stamp)) return [];
     const { text, model } = await oneShot({ ...route, system: memoryPrompt(userName), text: memoryInput({ facts, turns }), signal });
-    if (signal?.aborted) return [];
+    if (!await canReplayLocal(s, signal, stamp)) return [];
     const out = parseBrain(text, { knownIds: facts.map((f) => f.id) });
     const learned = await learnFacts(out.facts, signal);
     logLine('memory', { why, session: s.id, model, ms: Date.now() - t0, facts: learned.length, replaced: out.facts.filter((f) => f.replaces).length });
@@ -1819,7 +1917,7 @@ async function memoryPass(s, why, signal) {
 let pendingLearn = null;
 function queueLearn(messages, used) {
   dropLearn();
-  pendingLearn = { messages, used, timer: setTimeout(() => runLearn('quiet'), 3 * 60_000) };
+  pendingLearn = { messages, used, session, stamp: session?.sharedHistory, timer: setTimeout(() => runLearn('quiet'), 3 * 60_000) };
   pendingLearn.timer.unref?.();
 }
 function dropLearn() { if (pendingLearn) { clearTimeout(pendingLearn.timer); pendingLearn = null; } }
@@ -1842,13 +1940,17 @@ async function skillPass(p, why) {
   const t0 = Date.now();
   try {
     const used = p.used.map((n) => readSkill(n)).filter(Boolean);
-    const { text, model } = await oneShot({ ...(await sideRoute()), system: skillPrompt(userName), text: skillInput({ index: skillIndex(), used, turns: transcript(p.messages, userName, stripNote).slice(-12_000) }) });
+    const route = await sideRoute();
+    if (!await canReplayLocal(p.session, undefined, p.stamp)) return;
+    const { text, model } = await oneShot({ ...route, system: skillPrompt(userName), text: skillInput({ index: skillIndex(), used, turns: transcript(p.messages, userName, stripNote).slice(-12_000) }) });
+    if (!await canReplayLocal(p.session, undefined, p.stamp)) return;
     const k = parseSkill(text);
     if (!k) { logLine('skill_learn', { why, model, ms: Date.now() - t0, saved: false }); return; }
     // The background pass only makes new skills: changing one that exists replaces it, which asks the owner first.
     if (skillExists(k.name)) { logLine('skill_learn', { why, model, ms: Date.now() - t0, saved: false, skipped: 'exists' }); return; }
     // A new skill too is saved only with the owner's yes, showing its steps (owner's rule: skill changes ask).
     if (!(await memoryYes(`Save the skill "${k.name}"? ${k.description ?? ''}\n\nIts steps:\n${k.steps ?? ''}`))) { logLine('skill_learn', { why, model, ms: Date.now() - t0, saved: false, skipped: 'declined' }); return; }
+    if (!await canReplayLocal(p.session, undefined, p.stamp)) return;
     const s = await saveSkill(k); // checkSkill and key scrubbing happen here; an unsafe one throws
     activity.learned(s.name, !s.created); panel();
     logLine('skill_learn', { why, model, ms: Date.now() - t0, saved: s.slug, updated: !s.created });
@@ -1895,12 +1997,16 @@ async function lessonPass(r, correction) {
   try {
     const facts = liveFacts();
     const used = r.used.map((n) => readSkill(n)).filter(Boolean);
-    const { text, model } = await oneShot({ ...(await sideRoute()), system: lessonPrompt(userName), text: lessonInput({ facts, index: skillIndex(), used, turns: transcript(r.messages, userName, stripNote).slice(-12_000), correction }) });
+    const route = await sideRoute();
+    if (!await canReplayLocal(r.session, undefined, r.stamp)) return;
+    const { text, model } = await oneShot({ ...route, system: lessonPrompt(userName), text: lessonInput({ facts, index: skillIndex(), used, turns: transcript(r.messages, userName, stripNote).slice(-12_000), correction }) });
+    if (!await canReplayLocal(r.session, undefined, r.stamp)) return;
     const out = parseLesson(text, { knownIds: facts.map((f) => f.id) });
     let skill = null;
     if (out.fact && (await learnFacts([out.fact])).length) activity.noted(out.fact.text);
     // A skill it learned is saved only with the owner's yes, showing its steps (owner's rule: skill changes ask).
     if (out.skill && !skillExists(out.skill.name) && await memoryYes(`Save the skill "${out.skill.name}"? ${out.skill.description ?? ''}\n\nIts steps:\n${out.skill.steps ?? ''}`)) {
+      if (!await canReplayLocal(r.session, undefined, r.stamp)) return;
       try { const s = await saveSkill(out.skill); activity.learned(s.name, !s.created); skill = s.slug; } // checkSkill runs here
       catch (e) { logLine('lesson_skill_refused', { error: String(e?.message ?? e).slice(0, 300) }); }
     }
@@ -2001,7 +2107,8 @@ async function pruneUsage() {
 let lastReply = '', lastFailed = false;
 let vpsNativeInput = null;
 
-async function runVpsNativeTurn(text, { byVoice, listenAfter, pairBinding, signal }) {
+async function runVpsNativeTurn(text, { byVoice, listenAfter, pairBinding, signal, route }) {
+  const org = route?.provider === OPENAI_ORG_PROVIDER;
   const turn = nextTurn();
   requestNo = turn;
   const gate = viewGate.turn();
@@ -2036,12 +2143,16 @@ async function runVpsNativeTurn(text, { byVoice, listenAfter, pairBinding, signa
   }
   vpsNativeInput = (words) => {
     if (active.aborted) return false;
+    if (org) {
+      panelNote('Send those words after the OpenAI API reply finishes.', true);
+      return 'refused';
+    }
     if (turnId) sendAddition(words); else waiting.push(words);
     return true;
   };
   try {
     await streamVpsChat({
-      api: hydraHttp, text, byVoice, threadId: localSync.threadId, pairBinding, signal: active,
+      api: hydraHttp, text, byVoice, threadId: localSync.threadId, pairBinding, signal: active, route,
       onThread: (id) => localSync.rememberThread(id, pairBinding),
       onTurn: (id) => { turnId = id; waiting.splice(0).forEach(sendAddition); },
       onText: (delta) => {
@@ -2137,11 +2248,13 @@ async function waitForModel(signal, current) {
 // About to be asked (talk keys down, the ask bubble open): Claude Code starts now instead of after the words
 // arrive. Queued like a request, so it never swaps the agent under one that's running.
 function warmUp() {
-  if (accountModel()?.model === VPS_QWEN_MODEL) return;
+  if (hostedLiveModel(agentSettings.current)) return;
   const pair = notePairing(), signal = AbortSignal.any([pairingLife.signal, localTurnLife.signal]);
   const current = () => !signal.aborted && pair === notePairing();
   running = running.then(async () => {
     if (busy || !current()) return;
+    await checkLocalHistory(pair, signal);
+    if (!current()) return;
     const ready = await waitForModel(signal, current);
     if (ready && !('error' in ready) && !ready.message && current()) agent?.warm?.();
   }).catch(() => {});
@@ -2208,12 +2321,24 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const fresh = await agentSettings.refreshForTurn(prepSignal);
     if (pairingChanged() || (guide && guide !== intro)) return;
     if (!prepSignal.aborted && fresh) syncSharedModel();
-    else settingsUnavailable = config.modelMode !== 'native' || accountModel()?.model === VPS_QWEN_MODEL;
+    else settingsUnavailable = config.modelMode !== 'native' || hostedLiveModel(agentSettings.current) || agentSettings.routingUnknown;
   }
   if (retrying) { retryInfo = retrying; agent = null; }
-  if (own && !retrying && !settingsUnavailable && !prepSignal.aborted && accountModel()?.model === VPS_QWEN_MODEL) {
-    if (image) return say('Qwen3.5 4B supports text chat and voice transcripts.', 'concerned');
-    return runVpsNativeTurn(turnWords, { byVoice, listenAfter, pairBinding: drawPair, signal: prepSignal });
+  const route = own && !retrying && !settingsUnavailable && !prepSignal.aborted ? accountModel() : null;
+  if (route && (route.model === VPS_QWEN_MODEL || route.provider === OPENAI_ORG_PROVIDER)) {
+    if (image) return say(route.provider === OPENAI_ORG_PROVIDER
+      ? 'OpenAI API chat accepts text and voice. Choose another model for attachments or computer actions.'
+      : 'Qwen3.5 4B supports text chat and voice transcripts.', 'concerned');
+    return runVpsNativeTurn(turnWords, { byVoice, listenAfter, pairBinding: drawPair, signal: prepSignal, route });
+  }
+  let history;
+  if (!guide && !settingsUnavailable && !prepSignal.aborted) {
+    try { history = await checkLocalHistory(drawPair, prepSignal); }
+    catch (error) {
+      if (pairingChanged()) return;
+      if (!prepSignal.aborted) return say(error.message, 'concerned');
+    }
+    if (request) request.history = history;
   }
   if (!settingsUnavailable && !prepSignal.aborted) nextMessageLearn(turnWords);
   const sharedTurn = own && config.modelMode === 'shared';
@@ -2233,7 +2358,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       const line = endNote({ how: wait.signal.reason === 'sleep' ? 'sleep' : 'stop' }).line;
       logLine('turn_note', { how: 'fold_wait_stopped' });
       ui({ kind: 'agent', e: { type: 'error', message: line } });
-      toThread(turnWords, line, drawPair);
+      toThread(turnWords, line, drawPair, history, request?.turnId);
       return;
     }
   }
@@ -2248,7 +2373,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   if (turnSignal.aborted) {
     const line = endNote({ how: turnSignal.reason === 'sleep' ? 'sleep' : 'stop' }).line;
     ui({ kind: 'agent', e: { type: 'error', message: line } });
-    toThread(turnWords, line, drawPair);
+    toThread(turnWords, line, drawPair, history, request?.turnId);
     return;
   }
   const notReady = 'error' in ready ? aloud(problem('reply', ready.error, { who: PROVIDER_LABELS[config.provider] })) : ready.message;
@@ -2257,7 +2382,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   if (notReady) {
     // A retry ends here before its run, and the failed run is already out of the saved conversation: its words (the
     // request and what was added) go to the thread with why, as a fold-wait stop's do.
-    if (retrying) toThread(turnWords, notReady, drawPair);
+    if (retrying) toThread(turnWords, notReady, drawPair, history, request?.turnId);
     return say(notReady, 'concerned');
   }
   busy = true; quiet = false; autoTurn = null; rvTurn?.done(); rvTurn = viewGate.turn(); // RV
@@ -2292,13 +2417,38 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     } });
   pendingVoice = own ? voice : null; answerSaid = false; pendingNow();
   let stalled = false, watch = null, learnAfter = false, rated = false, learn = null, hitMax = false, endLine = '';
-  let retryEnd = null, completedArtifactTurnId, providerStopReason;
+  let retryEnd = null, completedArtifactTurnId, providerStopReason, replySaveStarted = false;
   let writing = null; // the beat timer while a tool call is being written
   const doneWriting = () => { clearTimeout(writing); writing = null; };
   let runFrom = -1, runTag = null; // where this request's own messages start in the agent's history; its first one's tag
   let lastSeen = 0; // the newest call's whole prompt (cache log): tools, system prompt and chat
   let usageReport = null;
   let drawTurn = null; // this request's number, so its drawings' note is ended even when it throws (finally)
+  const saveReply = (signal) => {
+    replySaveStarted = true;
+    const c = new CueFilter();
+    const shown = stripEmotes(`${c.push(lastReply)}${c.flush() ?? ''}`).trim();
+    const receipt = !lastFailed && !controller.signal.aborted ? completedArtifactTurnId : undefined;
+    const savedSession = session;
+    if (history && !signal && savedSession) {
+      savedSession.needsHistoryRefresh = true;
+      saveSession(savedSession);
+    }
+    const sent = localSync.record({ user: turnWords, assistant: [shown, endLine].filter(Boolean).join('\n'), turnId: history ? request.turnId : receipt,
+      ...(history && { artifacts: !!receipt, history, signal }), pairBinding: drawPair });
+    if (!history) return sent;
+    return sent.then((result) => {
+      if (session !== savedSession || !matchesLocalHistory(savedSession?.sharedHistory, history, drawPair)) return result;
+      if (!result?.ok) savedSession.needsHistoryRefresh = true;
+      else {
+        savedSession.sharedHistory = { ...savedSession.sharedHistory, threadId: result.threadId, lastAt: Date.now() };
+        delete savedSession.startsIndependent;
+        delete savedSession.needsHistoryRefresh;
+      }
+      saveSession(savedSession);
+      return result;
+    });
+  };
   try {
     // A warm Claude Code bridge can outlive the async scope in which it was built.
     // Bind tool calls to the serial local run while it owns the current request.
@@ -2428,7 +2578,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         fresh = true;
         { const t = echo.flush(); if (!launched) { reply.push(t); lastReply += t; } }
         reply.endTurn();
-        spoken?.flush();
+        if (!history || e.stopReason === 'tool_use') spoken?.flush();
         releaseBeat(false);
         trail.settle();
         // Cache health, for the log: how much of each call was read from the prompt cache.
@@ -2500,6 +2650,27 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     // Not `note`: that is the snap's note (the parameter), read above for an image turn (audit 06 A3).
     const ending = endNote({ how, answered, message: stalled ? stallMessage() : '', voice: !!voice });
     if (ending.line && !cutOff) { const n = lastReply.trim() ? `\n${ending.line}` : ending.line; reply.push(n); lastReply += n; logLine('turn_note', { turn, how }); }
+    if (localMcpTurn.artifactStarted && how === 'end' && answered && ['end_turn', 'stop_sequence'].includes(providerStopReason)) {
+      completedArtifactTurnId = localMcpTurn.receipt.turnId;
+    }
+    if (history && turnWords && !cutOff) {
+      watch?.stop();
+      progress.stop();
+      const signal = AbortSignal.any([controller.signal, pairingSignal, AbortSignal.timeout(8_000)]);
+      const saved = await saveReply(signal);
+      if (!saved?.ok) {
+        request.historyInvalidated = true;
+        pendingFold = null;
+      }
+      controller.signal.throwIfAborted();
+      if (pairingChanged()) { voice?.abort(); return; }
+      if (!saved?.ok) {
+        const message = saved?.stale
+          ? 'The conversation changed. Hydra did not save this request or reply. Ask again.'
+          : 'Hydra could not confirm the save for this request and reply. Check the conversation before asking again.';
+        throw Object.assign(new Error(message), { code: 'local_history_save' });
+      }
+    }
     reply.finish();
     const held = cues?.flush(); if (held) showText(held);
     releaseBeat(false);
@@ -2517,9 +2688,6 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     rated = !stalled && !controller.signal.aborted && !!turnWords && learn.ok + learn.bad > 0;
     const rate = rated && learningOn();
     if (ending.line && cutOff) { endLine = ending.line; logLine('turn_note', { turn, how }); }
-    if (localMcpTurn.artifactStarted && how === 'end' && answered && ['end_turn', 'stop_sequence'].includes(providerStopReason)) {
-      completedArtifactTurnId = localMcpTurn.receipt.turnId;
-    }
     ui({ kind: 'agent', e: ending.line && cutOff ? { type: 'error', message: ending.line, speech: (ending.spoken && !voiceInterrupted() && sayAside(ending.line)) || (voice?.id ?? null) } : { type: 'done', speech: voice?.id ?? null, ...(listen ? { listen } : {}), ...(rate ? { rate } : {}) } });
     logUsage({ ...use, ms: Date.now() - use.t });
     learnAfter = !config.lite && shouldLearn({ on: config.learnSkills !== false, okTools: learn.ok, errors: learn.bad, aborted: stalled || controller.signal.aborted, system: !turnWords, saved: learn.saved });
@@ -2529,11 +2697,12 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     lastFailed = true;
     hatchOff();
     // A live voice ends after the line that says why (below), so that line is said in it.
-    if (controller.signal.aborted) voice?.abort(); else spoken?.flush();
+    const historyFailed = err?.code === 'local_history_save' || request?.historyInvalidated;
+    if (controller.signal.aborted || historyFailed) voice?.abort(); else spoken?.flush();
     // A usage limit: note when it resets, and carry the request on with the next model that's free. The next model
     // opens its reply by saying so (the handoff note), so they're told in its own voice.
     const responsesFailure = err?.openAIResponsesFailure;
-    const lim = sharedTurn || localMcpTurn?.artifactStarted || responsesFailure?.noReplay || responsesFailure?.reason || controller.signal.aborted || stalled || config.provider === 'local' || !(config.hybrid || config.backups)
+    const lim = historyFailed || sharedTurn || localMcpTurn?.artifactStarted || responsesFailure?.noReplay || responsesFailure?.reason || controller.signal.aborted || stalled || config.provider === 'local' || !(config.hybrid || config.backups)
       ? null : limitFrom(openAIResponseSummary(err) ?? err);
     if (lim) {
       // A model that's gone from the account is skipped on its own; anything else takes its whole platform out for a while.
@@ -2555,15 +2724,15 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     else {
       const exhausted = retryEnd && !rvTurn.signal.aborted;
       const how = stalled ? 'stall' : controller.signal.aborted ? (quiet ? 'sleep' : exhausted ? 'retry' : 'stop') : 'error';
-      const message = how === 'retry' ? retryEnd.message : how === 'stall' ? stallMessage() : how === 'error' ? aloud(problem('reply', err, { who: PROVIDER_LABELS[config.provider] })) : '';
+      const message = how === 'retry' ? retryEnd.message : how === 'stall' ? stallMessage() : how === 'error' ? (historyFailed ? err.message : aloud(problem('reply', err, { who: PROVIDER_LABELS[config.provider] }))) : '';
       const ending = endNote({ how, message, voice: !!voice });
-      const msg = `${ending.line}${unansweredNote(agent?.unanswered?.())}`;
+      const msg = historyFailed ? ending.line : `${ending.line}${unansweredNote(agent?.unanswered?.())}`;
       endLine = msg;
-      if (how === 'error') console.error('prompt failed', responseFailureDiagnostic(err) ?? err);
+      if (how === 'error' && !historyFailed) console.error('prompt failed', responseFailureDiagnostic(err) ?? err);
       logLine('turn_note', { turn: requestNo, how });
       let sid = voice?.id ?? null;
-      if (ending.spoken && !controller.signal.aborted) voice.say(msg); else if (ending.spoken && !voiceInterrupted()) sid = sayAside(msg) || sid;
-      if (!controller.signal.aborted) voice?.end();
+      if (ending.spoken && !controller.signal.aborted && !historyFailed) voice.say(msg); else if (ending.spoken && !voiceInterrupted()) sid = sayAside(msg) || sid;
+      if (!controller.signal.aborted && !historyFailed) voice?.end();
       ui({ kind: 'agent', e: { type: 'error', message: msg, speech: sid } });
     }
   } finally {
@@ -2588,28 +2757,25 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     for (const id of activity.stopped()) ui({ kind: 'agent', e: { type: 'tool_end', id, isError: true } });
     if (!guide || (guide === intro && !pairingSignal.aborted)) {
       if (session && !retryNext) session.contextUsage = usageReport;
-      syncSession(retryNext ? runStart(agent?.getMessages?.() ?? [], runTag, runFrom) : undefined);
+      syncSession(retryNext || request?.historyInvalidated ? runStart(agent?.getMessages?.() ?? [], runTag, runFrom) : undefined);
       contextChanged();
     }
     // Its history is saved without the run the retry repeats: no later sync may write that run back.
-    if (retryNext) agent = null;
+    if (retryNext || request?.historyInvalidated) agent = null;
     // This request's turns, once they're in the session: the skill pass may learn from them (after their next message).
     let req = null;
     if ((learnAfter || rated) && session) {
       const from = session.messages.findLastIndex((m) => m.role === 'user');
       if (from >= 0) {
         const messages = session.messages.slice(from), used = [...skillsUsed];
-        if (rated) req = { messages, used, ok: learn.ok, bad: learn.bad, saved: learn.saved, at: Date.now(), rated: null };
+        if (rated) req = { messages, used, session, stamp: session.sharedHistory, ok: learn.ok, bad: learn.bad, saved: learn.saved, at: Date.now(), rated: null };
         if (learnAfter) queueLearn(messages, used);
       }
     }
     lastRequest = rateTarget(lastRequest, { req, rated: !!req, theirs: !!turnWords });
-    // Their words and the reply (as shown: no voice cues) to the shared thread, with why it ended when it gave no
-    // answer (a stop, sleep, an error); never waited on.
-    if (!pairingSignal.aborted && drawPair && drawPair === notePairing() && turnWords && !retryNext) {
-      const c = new CueFilter();
-      const shown = stripEmotes(`${c.push(lastReply)}${c.flush() ?? ''}`).trim();
-      localSync.record({ user: turnWords, assistant: [shown, endLine].filter(Boolean).join('\n'), turnId: !lastFailed && !controller.signal.aborted ? completedArtifactTurnId : undefined, pairBinding: drawPair });
+    // Legacy sends and unsuccessful turns keep using the background sender.
+    if (!replySaveStarted && !pairingSignal.aborted && drawPair && drawPair === notePairing() && turnWords && !retryNext && !request?.historyInvalidated) {
+      saveReply();
     }
     if (stalled) agent = null; // the next request starts on a fresh connection, from the saved conversation
     // No count from Claude Code (the API route, an older CLI): our estimate of the chat.
@@ -2622,7 +2788,9 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   }
 }
 // A request that ended before its turn began (the fold wait): its words and why, to the shared thread as a turn's are.
-function toThread(user, assistant, pairBinding) { if (pairBinding && pairBinding === notePairing() && user) localSync.record({ user, assistant, pairBinding }); }
+function toThread(user, assistant, pairBinding, history, turnId) {
+  if (pairBinding && pairBinding === notePairing() && user) localSync.record({ user, assistant, pairBinding, ...(history && { history, turnId, artifacts: false }) });
+}
 const STALL_MS = 120_000;
 // A line said on its own voice, for a turn whose voice was cut (the stall watch): its id, or null with replies off.
 function sayAside(line) {
@@ -3235,7 +3403,7 @@ function menu() {
   const selected = menuModel();
   if (contextModel !== selected.model) { contextModel = selected.model; contextChanged(); }
   const isVps = selected.model === VPS_QWEN_MODEL;
-  const current = isVps ? { name: VPS_QWEN_NAME } : getModel(selected.model);
+  const current = isVps ? { name: VPS_QWEN_NAME } : selected.provider === OPENAI_ORG_PROVIDER ? selected : getModel(selected.model);
   const phone = phoneConsent.state();
   const status = busy ? `${lookName()} is working…` : loggingIn ? `Signing in to ${PROVIDER_LABELS[loggingIn]}…` : current ? `${current.name} · ${isVps && !agentSettings.vpsQwenAvailable ? 'Offline' : PROVIDER_LABELS[selected.provider] ?? selected.provider}` : 'Not signed in';
   const items = [
@@ -3326,7 +3494,7 @@ function panelState(settingsOnly = false) {
   const selected = menuModel();
   const isVps = selected.model === VPS_QWEN_MODEL;
   const vpsAvailable = !!notePairing() && agentSettings.vpsQwenAvailable;
-  const current = isVps ? { name: VPS_QWEN_NAME } : getModel(selected.model);
+  const current = isVps ? { name: VPS_QWEN_NAME } : selected.provider === OPENAI_ORG_PROVIDER ? selected : getModel(selected.model);
   const efforts = Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? '']));
   if (selected.effort) efforts.default = selected.effort;
   const doing = activity.doing();
@@ -3335,7 +3503,7 @@ function panelState(settingsOnly = false) {
     // Wayland: shortcuts are commands bound in the desktop's settings (bind), and there's no Cursor size.
     wayland: WAYLAND, bind: HOTKEYS_OK ? null : BIND,
     status: busy ? { state: 'busy', text: doing ?? 'Thinking' } : loggingIn ? { state: 'busy', text: loginStatus || `Signing in to ${PROVIDER_LABELS[loggingIn]}` } : isVps && !vpsAvailable ? { state: 'off', text: 'Offline' } : current ? { state: 'ready', text: 'Ready' } : { state: 'off', text: 'Not signed in' },
-    busy, canNew: !busy && (isVps ? !!localSync.threadId : !!session?.messages.length),
+    busy, canNew: !busy && (isVps || selected.provider === OPENAI_ORG_PROVIDER ? !!localSync.threadId : !!session?.messages.length),
     // The type-to-ask shortcut, for the Ask button's tooltip (none on Wayland).
     askKeys: HOTKEYS_OK ? writeSymbols() || null : null,
     // The Shortcuts page: the talk pairs, and the other shortcuts as people on this computer say them.
@@ -3346,7 +3514,7 @@ function panelState(settingsOnly = false) {
     // The Shortcuts page's type-to-ask pick: the pairs talk isn't using, or off.
     writeKeys: HOTKEYS_OK ? { value: keys().write ? sortMods(keys().write).join('+') : 'off',
       pairs: writeChords(process.platform).filter((c) => !samePair(c, keys().talk)).map((c) => [sortMods(c).join('+'), pairWords(c)]) } : null,
-    model: current ? { provider: selected.provider, id: selected.model, name: current.name, providerLabel: PROVIDER_LABELS[selected.provider] ?? selected.provider, ...(!isVps && selected.effort && { sharedEfforts: sharedEfforts(selected.model) }) } : null,
+    model: current ? { provider: selected.provider, id: selected.model, name: current.name, providerLabel: PROVIDER_LABELS[selected.provider] ?? selected.provider, ...(!isVps && selected.effort && { sharedEfforts: selected.efforts ?? sharedEfforts(selected.model) }) } : null,
     ...(vpsAvailable || isVps ? { vpsModel: { provider: VPS_QWEN_PROVIDER, id: VPS_QWEN_MODEL, name: VPS_QWEN_NAME, label: PROVIDER_LABELS[VPS_QWEN_PROVIDER], available: vpsAvailable } } : {}),
     providers: MENU_PROVIDERS.map((p) => {
       const meta = AUTH_PROVIDERS.find((x) => x.value === p);
@@ -3859,8 +4027,11 @@ async function onMenu(id, via, localTurnId) {
   else if (id === 'voice:deafen') setVoiceDeafened(config.voiceDeafened !== true);
   else if (id === 'new') {
     endIntro();
-    if (menuModel().model === VPS_QWEN_MODEL) localSync.forgetThread();
-    else freshSession('new');
+    if (hostedLiveModel(agentSettings.current) && accountModel()) localSync.forgetThread();
+    else {
+      freshSession('new');
+      session.startsIndependent = true;
+    }
     menu();
     say('Fresh start. What are we doing?', 'happy');
   } else if (id.startsWith('forget:')) { await forgetFact(id.slice(7)); menu(); }
@@ -3903,7 +4074,7 @@ async function onMenu(id, via, localTurnId) {
     if (!SLOTS.includes(slot) || !isSetting(level)) return;
     const shared = slot === 'default' ? accountModel() : null;
     if (shared) {
-      if (sharedEfforts(shared.model).includes(level)) await saveSharedPreference({ effortLive: level }, { forModel: shared.model });
+      if ((shared.efforts ?? sharedEfforts(shared.model)).includes(level)) await saveSharedPreference({ effortLive: level }, { forModel: shared.model });
       return;
     }
     config.efforts = { ...config.efforts, [slot]: level }; agent = null; saveConfig(); menu();
@@ -4233,7 +4404,9 @@ function hush(on) {
 }
 function addOn(text, pairBinding) {
   if (!turnWords || pairBinding !== notePairing() || pairBinding !== requestPair) return false;
-  const into = vpsNativeInput?.(text) ? 'turn' : addOnTo(text, { busy, addInput: (t) => !vpsNativeInput && agent?.addInput?.(t), enqueue });
+  const hosted = vpsNativeInput?.(text);
+  if (hosted === 'refused') return true;
+  const into = hosted ? 'turn' : addOnTo(text, { busy, addInput: (t) => !vpsNativeInput && agent?.addInput?.(t), enqueue });
   if (into === 'turn') {
     turnWords = turnWords ? `${turnWords}\n${text}` : text;
     turnIntent += `\n${text}`;
@@ -4652,6 +4825,27 @@ const resultText = (r) => {
 // the brain, never into the thread.
 async function relayTurn(turn, h) {
   const { emit, approve, alive = async () => true } = h;
+  if (turn.context && Object.hasOwn(turn.context, 'ownerFinderSession')) {
+    const drawPair = notePairing();
+    if (!MAC || !drawPair || drawPair !== h.pairBinding || turn.parentTurnId || !['web', 'phone'].includes(turn.surface)) throw new Error(TURN_OVER);
+    const vt = viewGate.turn(h.signal);
+    const open = tools.find((tool) => tool.name === 'open');
+    try {
+      await relayAsk.run({
+        live: true, turn: nextTurn(), words: '', pairBinding: drawPair, ask: relayAsker(approve), alive,
+      }, () => openOwnerFinder(turn.context, {
+        open: open.execute, signal: vt.signal, alive, emit, done: h.done,
+        safeSession: (session) => drawPair === notePairing() && remoteView.permitsOwnerFinder(session),
+      }));
+    } catch (error) {
+      if (vt.signal.aborted) throw error;
+      emit({ type: 'tool', name: 'open', status: 'error', summary: 'Hydra could not confirm that Finder opened.' });
+      emit({ type: 'error', code: 'computer_command_failed', message: 'Hydra could not confirm that Finder opened.' });
+    } finally {
+      vt.done();
+    }
+    return;
+  }
   const picked = pinnedRelayModel(turn);
   if (picked?.model === VPS_QWEN_MODEL || turn.model === VPS_QWEN_MODEL) {
     throw vpsQwenError('vps_qwen_offline', 'Qwen3.5 4B runs on the VPS. Try again when it is available.');
@@ -4678,6 +4872,9 @@ async function relayTurn(turn, h) {
   const chatgpt = !!oauthOn.get('openai');
   const routine = turn.surface === 'routine' && routineModelPick(turn, routineSettings, { chatgpt });
   const defaultPick = brainFor(agentSettings.current, turn.surface);
+  if (!picked && !routine && agentSettings.current.openAIOrg?.model === defaultPick.model) {
+    throw Object.assign(new Error('Ask again from the OpenAI API route.'), { code: 'openai_org_unsupported' });
+  }
   if (!picked && !routine && defaultPick.model === VPS_QWEN_MODEL) {
     throw vpsQwenError('vps_qwen_offline', 'Qwen3.5 4B runs on the VPS. Try again when it is available.');
   }
@@ -5000,6 +5197,11 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (typeof m.deafened === 'boolean') setVoiceDeafened(m.deafened);
   }
   else if (m.type === 'bridge_page') hydraPage.report(m.path, m.windowUi === true, m.documentId);
+  else if (m.type === 'app_sound_request' && MAC) {
+    const cue = appSounds.request(m, { sound: config.sound, volume: volumeNow(), voiceBusy: nativeNotificationVoiceBusy() });
+    if (cue) send(cue);
+  }
+  else if (m.type === 'app_sound_result' && MAC) appSounds.result(m);
   else if (m.type === 'bridge_req') onBridge(m).catch((e) => console.error('bridge', e.message));
   else if (m.type === 'voice_barge_available') { bargeUnavailable = false; panel(); }
   else if (m.type === 'voice_barge_unavailable') { bargeUnavailable = true; logLine('barge', { unavailable: true }); panel(); }

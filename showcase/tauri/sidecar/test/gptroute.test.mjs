@@ -11,7 +11,7 @@ import vm from 'node:vm';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { AUTH_PROVIDERS, AuthStorage, NotLoggedInError, OPENAI_CHATGPT_KEY, getModel, getSupportedThinkingLevels } from '@kenkaiiii/gg-core';
 import { agentEvents, stallWatch } from '../agentstream.mjs';
-import { brainFor, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel } from '../agentsettings.mjs';
+import { brainFor, createSettingsWatch, gptRoute, hostedLiveModel, OPENAI_ORG_PROVIDER, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel } from '../agentsettings.mjs';
 import { oneShot } from '../brain.mjs';
 import { resolveEffort } from '../effort.mjs';
 import { createBrainTurn } from '../brain-server.mjs';
@@ -33,6 +33,7 @@ import * as voiceTurn from '../voiceturn.mjs';
 import { createViewGate } from '../viewgate.mjs';
 import { oneYesNoAtATime } from '../tools.mjs';
 import { createHydraPage, createWindowUi } from '../webpage.mjs';
+import { matchesLocalHistory, replaceLocalHistory } from '../local-history.mjs';
 import { appendVpsChat, streamVpsChat } from '../vps-chat.mjs';
 import { VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from '../vps-model.mjs';
 
@@ -56,6 +57,8 @@ const outside = new Proxy(function () {}, {
 });
 function sidekick(stubs) {
   stubs.chatVoice ??= null;
+  stubs.checkLocalHistory ??= async () => undefined;
+  stubs.canReplayLocal ??= async (_session, signal) => !signal?.aborted;
   stubs.namedInterruptedVoices ??= new WeakSet();
   stubs.isStandaloneApprovalAnswer ??= voiceTurn.isStandaloneApprovalAnswer;
   const scope = new Proxy(stubs, {
@@ -71,6 +74,7 @@ function sidekick(stubs) {
   const power = source('const power = createPower({', '\n});');
   const startPower = new Function('scope', `with (scope) { ${power}; return power; }`);
   real.startPower = () => startPower(scope);
+  real.checkedHistory = new Function('scope', `with (scope) { ${source('async function checkLocalHistory(')}; return checkLocalHistory; }`)(scope);
   real.routeForTurn = new Function('scope', `with (scope) { ${source('function routeForTurn(')}; return routeForTurn; }`)(scope);
   real.prepareAgent = new Function('scope', `with (scope) { ${source('async function readyAgent(')}; return readyAgent; }`)(scope);
   real.localHydraTools = new Function('scope', `with (scope) { ${source('function localHydraTools(')}; return localHydraTools; }`)(scope);
@@ -145,7 +149,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
     ...voiceTurn, SpeechText, CueFilter, ReplyStream, EchoFilter, FinalText, agentEvents, stallWatch,
     appendVpsChat, streamVpsChat, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError, vpsNativeInput: null,
     openAIResponseSummary, responseFailureDiagnostic, responseFailureFields,
-    brainFor, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
+    brainFor, gptRoute, hostedLiveModel, OPENAI_ORG_PROVIDER, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
     relayMoviePlayback, relayLayoutUi, relayMcpHooks, createWindowSequence, isHydraArtifactTool, pushWindowUi: noop,
     fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, routineModelPick, routineSettingsUnavailable, routineUnavailable, runRoutineModel,
     OPENAI_CHATGPT_KEY, NotLoggedInError, auth: { getCredentials: async (id) => { assert.equal(id, OPENAI_CHATGPT_KEY); }, resolveCredentials: async (id) => {
@@ -193,6 +197,86 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
 }
 const request = 'What is on Thursday?';
 
+test('paired Ask and captured voice use the exact OpenAI API choice, report refusals, and never run a local provider', async () => {
+  const f = localWakeFixture();
+  f.st.config.voice = true;
+  const state = {
+    model: 'gpt-5.4', effortLive: 'xhigh', effortRoutine: 'medium', routineModel: 'claude-opus-5-5',
+    openAIOrg: { model: 'gpt-5.4', name: 'GPT-5.4', efforts: ['low', 'medium', 'high', 'xhigh'] },
+  };
+  const calls = [], writes = [], threadId = randomUUID(), turnId = randomUUID();
+  const returnedModel = 'gpt-5.4-2026-03-05';
+  let result = 'done';
+  const api = { req: async (route, options) => {
+    if (route.startsWith('/api/agent/state')) {
+      if (options.method === 'PATCH') {
+        assert.equal(route, '/api/agent/state?forModel=gpt-5.4');
+        writes.push(options.body);
+        Object.assign(state, options.body);
+      }
+      return Response.json({ settings: state }, { headers: { 'x-hydra-settings-only': '1' } });
+    }
+    assert.equal(route, '/api/agent/turn/pinned');
+    assert.equal(options.pairBinding, 'native-test-pair');
+    assert.equal(options.foodLogReceipt, false);
+    calls.push(options.body);
+    if (result === 'unsupported') return Response.json({ error: 'openai_org_unsupported', message: 'OpenAI API chat accepts text and voice.' }, { status: 409 });
+    const replay = result === 'allowance'
+      ? [{ type: 'error', code: 'openai_org_allowance', requestedModel: state.model, message: 'Token allowance reached.' }]
+      : [{ type: 'thread', threadId }, { type: 'turn', turnId },
+        { type: 'model', model: returnedModel, requestedModel: state.model, effort: state.effortLive, billing: result === 'wrong-billing' ? undefined : 'api' },
+        { type: 'text', delta: 'An API reply.' },
+        ...(result === 'unconfirmed' ? [{ type: 'error', code: 'openai_org_usage_unconfirmed', requestedModel: state.model,
+          message: 'Hydra could not confirm the usage update.' }] : []),
+        { type: 'done', openAIOrgUsage: { requestedModel: state.model, actualModel: returnedModel, status: 'completed' } }];
+    return new Response(replay.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream', ...(result === 'food-receipt' && { 'x-hydra-food-log': '1' }) } });
+  } };
+  const watch = createSettingsWatch({ api });
+  Object.assign(f.st, { agentSettings: watch, hydraKey: 'fixture', hydraHttp: api,
+    notePairing: () => 'native-test-pair', menu: f.trayMenu, loggingIn: null,
+    PROVIDER_LABELS: { ...labels, [OPENAI_ORG_PROVIDER]: 'OpenAI API' },
+    localSync: { threadId: null, rememberThread(id) { this.threadId = id; }, record: () => assert.fail('duplicate local save') },
+  });
+  assert.equal(await watch.refresh({ fresh: true }), true);
+  await f.enqueue('Synthetic typed question');
+  await f.onMenu('effort_default:high');
+  assert.deepEqual(writes, [{ effortLive: 'high' }]);
+  assert.equal(watch.current.effortLive, 'high');
+  assert.deepEqual(brainFor(watch.current, 'routine'), { model: 'claude-opus-5-5', thinking: 'medium' });
+  const take = 'org-native-voice';
+  f.onVoice({ type: 'voice_take_started', take });
+  f.onVoice({ type: 'voice_state', state: 'listening', mode: 'hold', take });
+  f.onVoice({ type: 'voice_state', state: 'processing', mode: 'hold', take });
+  f.onVoice({ type: 'voice', text: 'Synthetic spoken question', take });
+  f.onVoice({ type: 'voice', text: 'Synthetic spoken question', take });
+  f.onVoice({ type: 'voice_state', state: 'idle', take });
+  await f.st.running;
+  assert.deepEqual(calls.map(({ openAIOrgRequestId, ...body }) => body), [
+    { input: { text: 'Synthetic typed question' }, surface: 'desktop', expectedModel: { model: 'gpt-5.4', effort: 'xhigh' } },
+    { input: { audioTranscript: 'Synthetic spoken question' }, surface: 'desktop', threadId, expectedModel: { model: 'gpt-5.4', effort: 'high' } },
+  ]);
+  assert.equal(new Set(calls.map(({ openAIOrgRequestId }) => openAIOrgRequestId)).size, 2);
+  assert.ok(calls.every(({ openAIOrgRequestId }) => /^[0-9a-f-]{36}$/.test(openAIOrgRequestId)));
+  assert.ok(f.sent.some((packet) => packet.type === 'menu' && packet.items.some((item) => item.label === 'GPT-5.4 · OpenAI API')));
+  for (const refusal of ['allowance', 'unsupported', 'wrong-billing', 'unconfirmed', 'food-receipt']) {
+    result = refusal;
+    await f.enqueue('Synthetic refused question');
+  }
+  delete state.openAIOrg;
+  await f.enqueue('Synthetic unattested question');
+  assert.equal(calls.length, 7, 'a missing settings attestation cannot produce a model turn');
+  assert.equal(f.runs.length, 0);
+  assert.deepEqual(eventsOf(f.ui, 'text').map(({ text }) => text), ['An API reply.', 'An API reply.']);
+  assert.deepEqual(eventsOf(f.ui, 'error').map(({ message }) => message), [
+    'Token allowance reached.', 'OpenAI API chat accepts text and voice.',
+    'Hydra could not verify the OpenAI API reply. Check the conversation before sending again.',
+    'Hydra could not confirm the usage update.',
+    'Hydra could not verify the OpenAI API reply. Check the conversation before sending again.',
+  ]);
+  assert.match(f.sent.findLast(({ msg }) => msg?.kind === 'say')?.msg.text, /could not check your selected model/);
+  watch.stop();
+});
+
 test('native model picker uses Qwen for Ask, captured voice and the voice Context report', async () => {
   const f = localWakeFixture();
   f.st.config.voice = true;
@@ -205,6 +289,7 @@ test('native model picker uses Qwen for Ask, captured voice and the voice Contex
     }
     assert.equal(route, '/api/agent/turn/pinned');
     assert.equal(options.pairBinding, 'native-test-pair');
+    assert.equal(options.foodLogReceipt, true);
     calls.push(options.body);
     const events = [
       { type: 'thread', threadId }, { type: 'turn', turnId },
@@ -235,7 +320,10 @@ test('native model picker uses Qwen for Ask, captured voice and the voice Contex
   f.onVoice({ type: 'voice', text: 'You spoke a question', take });
   f.onVoice({ type: 'voice_state', state: 'idle', take });
   await f.st.running;
-  assert.deepEqual(calls, [
+  const requestIds = calls.map(({ foodLogRequestId }) => foodLogRequestId);
+  assert.ok(requestIds.every((id) => /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)));
+  assert.equal(new Set(requestIds).size, calls.length);
+  assert.deepEqual(calls.map(({ foodLogRequestId, ...call }) => call), [
     { input: { text: 'You typed a question' }, surface: 'desktop', expectedModel: { model: VPS_QWEN_MODEL, effort: 'low' } },
     { input: { audioTranscript: 'You spoke a question' }, surface: 'desktop', threadId, expectedModel: { model: VPS_QWEN_MODEL, effort: 'low' } },
   ]);
@@ -260,6 +348,51 @@ test('native model picker uses Qwen for Ask, captured voice and the voice Contex
   assert.equal(f.nativeContext().model, model);
   assert.equal(f.nativeContext().usage.used, 10);
   watch.stop();
+});
+
+test('the native Stop control retires a marked Qwen meal and posts its exact cancellation', { timeout: 5_000 }, async () => {
+  const f = localWakeFixture();
+  const admitted = Promise.withResolvers();
+  const outstandingStop = Promise.withResolvers();
+  const threadId = randomUUID();
+  const calls = [];
+  const api = { req: async (route, options) => {
+    if (route.startsWith('/api/agent/state')) {
+      return Response.json({
+        settings: { model: VPS_QWEN_MODEL, effortLive: 'low', effortRoutine: 'medium' },
+        vpsQwenAvailable: true,
+      }, { headers: { 'x-hydra-settings-only': '1' } });
+    }
+    calls.push({ route, options });
+    if (route === '/api/agent/turn/stop') return outstandingStop.promise;
+    assert.equal(route, '/api/agent/turn/pinned');
+    return new Response(new ReadableStream({ pull() { admitted.resolve(); } }), {
+      headers: { 'content-type': 'text/event-stream', 'x-hydra-food-log': '1' },
+    });
+  } };
+  const watch = createSettingsWatch({ api });
+  Object.assign(f.st, {
+    agentSettings: watch, hydraKey: 'fixture', hydraHttp: api, notePairing: () => 'native-test-pair',
+    localSync: { threadId, rememberThread: () => assert.fail('Stopped food must not publish thread metadata') },
+  });
+  f.st.ink.stop = noop;
+  try {
+    await watch.refresh({ fresh: true });
+    const pending = f.enqueue('Log coffee for lunch.', { byVoice: true });
+    await admitted.promise;
+    await wait(0);
+    await f.onMenu('stop', 'web');
+    await pending;
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].route, '/api/agent/turn/stop');
+    assert.equal(calls[1].options.pairBinding, 'native-test-pair');
+    assert.deepEqual(calls[1].options.body, { threadId, turnId: calls[0].options.body.foodLogRequestId });
+    assert.equal(eventsOf(f.ui, 'text').length, 0);
+    assert.equal(f.sent.some(({ type }) => type === 'listen'), false);
+  } finally {
+    outstandingStop.resolve(Response.json({ status: 'stopped' }));
+    watch.stop();
+  }
 });
 
 test('the normal Mac voice turn reads the Hydra page, executes contextual playback, and sends one shell request', async () => {
@@ -1730,6 +1863,47 @@ test('a native local completion sends its trusted MCP turn ID only after a norma
   standard = true;
   await f.enqueue('What is my name?', { byVoice: true });
   assert.equal(posts[2].turnId, undefined);
+});
+
+for (const byVoice of [true, false]) test(`a stale native ${byVoice ? 'voice' : 'typed'} turn reports failure and the next turn saves`, async () => {
+  const threadId = randomUUID(), calls = [];
+  let revision = 3, run = 0;
+  const f = fixture({ script: async function* () {
+    if (++run === 1) revision = 4; // a web deletion lands after the voice turn's initial snapshot
+    yield* reply('Synthetic native reply.');
+  } });
+  f.st.notePairing = () => 'synthetic-pair-binding';
+  f.st.hydraKey = 'synthetic-test-device-key';
+  f.st.localSync = createLocalSync({ pairing: f.st.notePairing, api: {
+    async req(path, { body, pairBinding }) {
+      assert.equal(pairBinding, f.st.notePairing());
+      if (path.startsWith('/api/agent/relay/local/history')) {
+        return Response.json({ threadId, historyRevision: revision, history: [] });
+      }
+      calls.push(body);
+      assert.equal(path, '/api/agent/relay/local');
+      return body.historyRevision === revision
+        ? Response.json({ threadId })
+        : Response.json({ error: 'history_changed' }, { status: 409 });
+    },
+  } });
+  f.st.localSync.rememberThread(threadId, f.st.notePairing());
+  Object.assign(f.st, { resumed: Promise.resolve(), checkLocalHistory: f.checkedHistory, matchesLocalHistory, replaceLocalHistory,
+    session: { id: 'native-fixture', messages: [] }, liveBlocks: new Map() });
+  await f.enqueue('Synthetic voice request', { byVoice });
+  const rejected = 'The conversation changed. Hydra did not save this request or reply. Ask again.';
+  assert.deepEqual(eventsOf(f.ui, 'error').map(({ message }) => message), [rejected]);
+  assert.equal(eventsOf(f.ui, 'done').length, 0, 'a rejected shared receipt cannot publish success');
+  assert.ok(f.spoken.includes(rejected), 'the voice outcome explains what happened');
+  assert.ok(!f.spoken.includes('Synthetic native reply.'), 'a buffered reply is discarded after a stale receipt');
+  await f.enqueue('Synthetic typed request', { byVoice: !byVoice });
+  await f.st.localSync.readHistory({ pairBinding: f.st.notePairing() }); // drain the last asynchronous receipt
+  assert.deepEqual(calls.map(({ user, threadId, historyRevision }) => ({ user, threadId, historyRevision })), [
+    { user: 'Synthetic voice request', threadId, historyRevision: 3 },
+    { user: 'Synthetic typed request', threadId, historyRevision: 4 },
+  ]);
+  assert.notEqual(calls[0].turnId, calls[1].turnId);
+  assert.equal(eventsOf(f.ui, 'done').length, 1);
 });
 
 test('local file receipt is signalled only for the current pairing and matching thread', async () => {

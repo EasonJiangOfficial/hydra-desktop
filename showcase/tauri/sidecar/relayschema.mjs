@@ -235,6 +235,8 @@ export const capabilitiesSchema = z.preprocess(
       ui: z.literal(1).optional().catch(undefined),
       vpsQwen: z.literal(1).optional().catch(undefined),
       vpsQwenOnly: z.literal(1).optional().catch(undefined),
+      ownerFinderOpen: z.literal(1).optional().catch(undefined),
+      qwenPreload: z.literal(1).optional().catch(undefined),
       // Filtered entry by entry: an unknown name, a non-string or a long list beside "chatgpt" never drops it.
       signedIn: z
         .array(z.unknown())
@@ -291,9 +293,10 @@ export const localTurnSchema = z.object({
   user: z.string().min(1).max(8000),
   assistant: z.string().max(32000),
   turnId: z.uuid().optional(),
-  threadId: z.uuid().optional(),
+  threadId: z.uuid().nullable().optional(),
+  historyRevision: z.number().int().min(0).max(2147483647).optional(),
   at: z.iso.datetime({ offset: true }).optional(),
-});
+}).refine((b) => b.historyRevision === undefined ? b.threadId !== null : !!b.turnId);
 
 /**
  * POST /api/agent/relay/subturn body (the server brain only; W5 contract section 7): the brain asks

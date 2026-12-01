@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { askMacTool, MAC_UNSURE_TEXT } from '../brain-server.mjs';
 import { ClaudeCodeAgent, closeSpare } from '../claudecode.mjs';
 import { agentEvents } from '../agentstream.mjs';
@@ -144,7 +145,13 @@ const text = (m) => m.message.content.map((c) => c.text).join('');
   const after = src.slice(from, src.indexOf('reply.finish();', from));
   assert.ok(from > 0 && after.includes('unansweredNote(agent?.unanswered?.())'), 'named after the local loop, before the reply ends');
   const caught = src.slice(src.indexOf('} catch (err) {', from), src.indexOf('} finally {', from));
-  assert.match(caught, /const msg = `[^\n]*unansweredNote\(agent\?\.unanswered\?\.\(\)\)/, 'named in the error shown');
+  const message = caught.match(/^\s*const msg = (.+);$/m)?.[1];
+  assert.ok(message, 'the catch path defines the message it shows');
+  const ending = { line: 'The request failed.' };
+  for (const historyFailed of [false, true]) {
+    const shown = runInNewContext(message, { historyFailed, ending, unansweredNote, agent });
+    assert.equal(shown, historyFailed ? ending.line : ending.line + unansweredNote(agent.unanswered()));
+  }
   // build4efix5: from where the run's tag is now (runStart), not an index taken before the run.
   assert.match(caught, /const msgs = agent\?\.getMessages\?\.\(\) \?\? \[\];\n\s+const again = retryText\(\{ messages: msgs, from: runStart\(msgs, runTag, runFrom\), text, unanswered: agent\?\.unanswered\?\.\(\) \?\? \[\] \}\);/, 'carried along with a retry, each once (build4efix4)');
   assert.match(caught, /retryNext = \{ text: again,[^\n]*info: \{ text: again,/);

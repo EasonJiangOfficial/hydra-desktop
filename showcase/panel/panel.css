@@ -100,7 +100,7 @@ html, body { height: 100%; background: transparent; }
   --bc: transparent; --fill: transparent;
   transition: color 120ms var(--ease);
 }
-.navi:hover { color: var(--ink); --fill: rgba(29, 29, 31, 0.05); }
+.navi:hover { color: var(--ink); --fill: var(--hover); }
 .navi[aria-current="page"] { color: var(--ink); font-weight: 500; --fill: var(--tint); --bc: transparent; }
 /* Needs you (an update, no account): one small LED at the end, nothing more. */
 .navi .dot { display: none; width: 6px; height: 6px; border-radius: 50%; margin-inline-start: auto; background: var(--ink); }
@@ -219,8 +219,8 @@ html, body { height: 100%; background: transparent; }
 .arm > span { grid-area: 1 / 1; padding: 1px 6px; transition: opacity 90ms var(--ease); }
 .arm > .yes { opacity: 0; }
 .arm[aria-pressed="true"] > .no { opacity: 0; }
-.arm[aria-pressed="true"] > .yes { opacity: 1; color: var(--accent-ink); background: var(--danger); animation: arm-blink 600ms var(--ease) 2; }
-@keyframes arm-blink { 50% { background: var(--danger); } }
+.arm[aria-pressed="true"] > .yes { opacity: 1; color: var(--danger-ink); background: var(--danger-fill); animation: arm-blink 600ms var(--ease) 2; }
+@keyframes arm-blink { 50% { background: var(--danger-fill); } }
 
 /* Memory and commitment rows: no marker, just the text and its tick (done) and X (forget, drop). Pressed, a tick or
    X becomes Confirm in place and the row's other one folds away; both ease in and out. */
@@ -235,12 +235,11 @@ html, body { height: 100%; background: transparent; }
 }
 .ibtn:first-child { margin-inline-start: 0; }
 .ibtn:hover { color: var(--accent-hi); }
-.ibtn.danger:hover { color: var(--ink); }
 .ibtn > span { display: inline-flex; align-items: center; overflow: hidden; transition: max-width .2s var(--ease), opacity .16s var(--ease), padding .2s var(--ease); }
 .ibtn > .no { max-width: 14px; }
 .ibtn > .no svg { display: block; flex: none; }
 .ibtn > .yes { max-width: 0; opacity: 0; padding: 1px 0; color: var(--accent-ink); background: var(--accent); }
-.ibtn.danger > .yes { background: var(--ink); }
+.ibtn.danger > .yes { color: var(--danger-ink); background: var(--danger-fill); }
 .ibtn[aria-pressed="true"] > .no { max-width: 0; opacity: 0; }
 .ibtn[aria-pressed="true"] > .yes { max-width: 6em; opacity: 1; padding: 1px 6px; }
 .row-btns:has(> .ibtn[aria-pressed="true"]) > .ibtn:not([aria-pressed="true"]) { max-width: 0; opacity: 0; padding-inline: 0; margin-inline-start: 0; pointer-events: none; }
@@ -257,12 +256,12 @@ html, body { height: 100%; background: transparent; }
 /* A segmented control: a tinted track, the picked option an outlined white thumb. */
 .picks { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; justify-self: start; width: max-content; max-width: 100%; background: var(--tint); border-radius: var(--r-ctl); }
 .picks .chord { padding: 0; --bc: transparent; --fill: transparent; --r: 6px; }
-.picks .chord[aria-checked="true"] { --bc: var(--line-hi); --fill: #FFFFFF; }
+.picks .chord[aria-checked="true"] { --bc: var(--line-hi); --fill: var(--panel); }
 .picks .cap { --bc: transparent; --fill: transparent; --bw: 0px; height: 26px; min-width: 0; padding: 0 12px; font: 500 var(--t-small)/1 var(--mono); color: var(--ink-2); background: transparent; }
 .picks .chord[aria-checked="true"] .cap { color: var(--ink); }
 /* The info dot: an explanation on hover or focus (the copy rule: no explanatory sentences on the page). */
 .info { appearance: none; display: inline-grid; place-items: center; flex: none; width: 15px; height: 15px; margin-inline-start: 6px; padding: 0;
-  border: 1px solid var(--line-hi); border-radius: 50%; background: #FFFFFF; color: var(--ink-3); cursor: help;
+  border: 1px solid var(--line-hi); border-radius: 50%; background: var(--panel); color: var(--ink-3); cursor: help;
   font: 500 10px/1 var(--mono); vertical-align: 1px; }
 .info:hover, .info:focus-visible { border-color: var(--ink-3); color: var(--ink); outline: none; }
 .ghead h2 { align-items: center; }
@@ -291,7 +290,6 @@ html, body { height: 100%; background: transparent; }
 .setting.recording > span small { color: var(--accent); }
 .setting > span small.cmd { font-family: var(--mono); color: var(--ink-2); white-space: normal; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .spread { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.link.danger { color: var(--ink-2); }
 .links { display: flex; flex-wrap: wrap; gap: 4px 18px; }
 
 /* Why pick a choice: one line under it, quieter than the setting it explains. */
@@ -319,11 +317,11 @@ html, body { height: 100%; background: transparent; }
 /* Centred on the 4px track: (4 - 12) / 2. */
 .effort-range::-webkit-slider-thumb {
   -webkit-appearance: none; appearance: none; width: 14px; height: 14px; margin-top: -5px; border: 0; border-radius: 50%;
-  background: #FFFFFF; box-shadow: 0 0 0 1px var(--line-hot); cursor: pointer;
+  background: var(--panel); box-shadow: 0 0 0 1px var(--line-hot); cursor: pointer;
 }
 .effort-range::-moz-range-track { height: 4px; background: var(--line); }
 .effort-range::-moz-range-progress { height: 4px; background: var(--accent); }
-.effort-range::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: #FFFFFF; box-shadow: 0 0 0 1px var(--line-hot); cursor: pointer; }
+.effort-range::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--panel); box-shadow: 0 0 0 1px var(--line-hot); cursor: pointer; }
 .effort-range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px var(--ink); }
 .effort-range:focus-visible::-moz-range-thumb { background: var(--ink); box-shadow: 0 0 0 2px var(--bg); }
 /* The stops' names under their stops (--i of --n): the first and last flush with the ends of the track, the others

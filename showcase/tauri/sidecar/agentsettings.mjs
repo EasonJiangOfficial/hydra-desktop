@@ -35,12 +35,26 @@ export function cleanWakePhrase(v) {
  * value that is missing or out of range keeps the one before (else the default). Returns a new object.
  */
 const settingsOf = (raw) => (raw && typeof raw === 'object' ? (raw.settings && typeof raw.settings === 'object' ? raw.settings : raw) : {});
+export const OPENAI_ORG_PROVIDER = 'openai_org';
+function openAIOrgOf(s) {
+  const org = s.openAIOrg;
+  if (!org || org.model !== s.model || typeof org.model !== 'string' || !/^[a-z][a-z0-9.-]{0,79}$/.test(org.model)
+    || sharedModelProvider(org.model) || typeof org.name !== 'string' || !org.name.trim() || org.name.length > 100
+    || !Array.isArray(org.efforts) || org.efforts.length > EFFORTS.length
+    || !org.efforts.every((effort) => EFFORTS.includes(effort)) || !org.efforts.includes(s.effortLive)) return null;
+  return { model: org.model, name: org.name, efforts: org.efforts };
+}
+const routingModelServed = (s) => !!(sharedModelProvider(s.model) || openAIOrgOf(s));
+export const hostedLiveModel = (settings) => settings.model === VPS_QWEN_MODEL || (!!settings.openAIOrg && settings.openAIOrg.model === settings.model);
+
 export function cleanSettings(raw, before = SETTINGS_DEFAULTS) {
   const s = settingsOf(raw);
   const model = pick(s, 'model'), live = pick(s, 'effortLive', 'effort_live'), routine = pick(s, 'effortRoutine', 'effort_routine');
   const sleep = pick(s, 'sleepWord', 'sleep_word'), clap = pick(s, 'clapSensitivity', 'clap_sensitivity'), approveAll = pick(s, 'approveAll', 'approve_all');
-  const pickedModel = MODELS.includes(model) ? model : before.model;
-  const routineModel = pickedModel === VPS_QWEN_MODEL ? pick(s, 'routineModel', 'routine_model') ?? before.routineModel : null;
+  const offered = openAIOrgOf(s);
+  const pickedModel = offered || MODELS.includes(model) ? model : before.model;
+  const openAIOrg = offered ?? (pickedModel === before.model ? before.openAIOrg : null);
+  const routineModel = hostedLiveModel({ model: pickedModel, openAIOrg }) ? pick(s, 'routineModel', 'routine_model') ?? before.routineModel : null;
   const effort = (value, old, targetModel) => {
     const picked = EFFORTS.includes(value) ? value : old;
     if (targetModel === VPS_QWEN_MODEL) return VPS_QWEN_EFFORT;
@@ -51,7 +65,8 @@ export function cleanSettings(raw, before = SETTINGS_DEFAULTS) {
     sleepWord: typeof sleep === 'string' && sleep.trim() ? sleep.trim().replace(/\s+/g, ' ').slice(0, 60) : before.sleepWord,
     clapSensitivity: Object.hasOwn(CLAP_LEVELS, clap) ? clap : before.clapSensitivity ?? null,
     model: pickedModel,
-    effortLive: effort(live, before.effortLive, pickedModel),
+    effortLive: offered ? live : openAIOrg ? before.effortLive : effort(live, before.effortLive, pickedModel),
+    ...(openAIOrg && { openAIOrg }),
     effortRoutine: effort(routine, before.effortRoutine, routineModel ?? pickedModel),
     ...(routineModel !== VPS_QWEN_MODEL && sharedModelProvider(routineModel) && { routineModel }),
     // Approve all (owner: "there should be a mode that approves all actions"): only a real boolean; deletions still ask.
@@ -83,6 +98,9 @@ export function hydraModelPick({ provider, model, want, routed = false, canRun, 
 export const legacyNativeDefault = ({ provider, model }) => !!(provider && model) && sharedModelProvider(model) !== provider;
 
 export function sharedVoiceModel({ provider, model, modelMode, lastSharedModel }, settings) {
+  if ((!!settings.openAIOrg && settings.openAIOrg.model === settings.model)) {
+    return { provider: OPENAI_ORG_PROVIDER, ...settings.openAIOrg, effort: settings.effortLive };
+  }
   const changed = !!lastSharedModel && lastSharedModel !== settings.model;
   const portable = !legacyNativeDefault({ provider, model });
   const shared = changed || modelMode === 'shared' || portable;
@@ -136,8 +154,9 @@ export async function readRoutineSettings(api, { signal, pairBinding } = {}) {
     if (!result.ok || result.headers?.get('x-hydra-settings-only') !== '1') return null;
     const raw = await result.json();
     if (signal?.aborted) return null;
-    const { model: accountModel, routineModel, effortRoutine } = raw?.settings ?? {};
-    const model = accountModel === VPS_QWEN_MODEL ? routineModel : accountModel;
+    const s = raw?.settings ?? {};
+    const { model: accountModel, routineModel, effortRoutine } = s;
+    const model = accountModel === VPS_QWEN_MODEL || openAIOrgOf(s) ? routineModel : accountModel;
     return model !== VPS_QWEN_MODEL && sharedModelProvider(model) && sharedEfforts(model).includes(effortRoutine) ? { model, effortRoutine } : null;
   } catch {
     return null;
@@ -146,7 +165,7 @@ export async function readRoutineSettings(api, { signal, pairBinding } = {}) {
 
 /** The model and thinking level for one turn: a routine thinks at effort_routine, everything else at effort_live. */
 export const brainFor = (settings, surface) => ({
-  model: surface === 'routine' && settings.model === VPS_QWEN_MODEL ? settings.routineModel ?? settings.model : settings.model,
+  model: surface === 'routine' && hostedLiveModel(settings) ? settings.routineModel ?? settings.model : settings.model,
   thinking: surface === 'routine' ? settings.effortRoutine : settings.effortLive,
 });
 
@@ -157,7 +176,7 @@ export const brainFor = (settings, surface) => ({
 export function createSettingsWatch({ api, onChange = () => {}, onInitialModel = () => {}, log = () => {}, everyMs = SETTINGS_EVERY_MS, setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (h) => clearTimeout(h) }) {
   // known: a read answered since start (paired), so the wake phrase is Hydra's own, not the default (R10-14).
   let current = { ...SETTINGS_DEFAULTS }, served = new Set(), timer = null, running = false, inflight = null, known = false, avatar = null;
-  let generation = 0, sequence = 0, accepted = 0, edits = 0, modelServed = false, sawModel = false, settingsOnly = false, vpsQwenAvailable = false;
+  let generation = 0, sequence = 0, accepted = 0, edits = 0, modelServed = false, routingUnknown = false, sawModel = false, settingsOnly = false, vpsQwenAvailable = false;
   let saving = null, life = new AbortController();
   const arm = () => { if (!running) return; if (timer) clearTimer(timer); timer = setTimer(() => { timer = null; refresh(); }, everyMs); timer?.unref?.(); };
   async function read({ signal, timeout = 20_000 } = {}) {
@@ -179,7 +198,7 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
       accepted = seq;
       settingsOnly = r.headers?.get('x-hydra-settings-only') === '1';
       take(body, true);
-      return !saving && edit === edits && !!sharedModelProvider(settingsOf(body).model);
+      return !saving && edit === edits && routingModelServed(settingsOf(body));
     } catch (e) {
       unavailable();
       if (!signal.aborted && e?.code !== 'unpaired') log('agent_settings', { error: String(e?.message ?? e).slice(0, 120) });
@@ -188,9 +207,13 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
   }
   function take(body, settingsRead = false) {
     if (!body || typeof body !== 'object') return;
+    const raw = settingsOf(body);
+    const routeServed = routingModelServed(raw);
+    if (raw.model !== undefined) routingUnknown = !routeServed;
     const next = cleanSettings(body, current);
     const nextAvatar = Object.hasOwn(body, 'activeAvatar') ? cleanAvatar(body) : avatar;
-    const changed = Object.keys(next).filter((k) => next[k] !== current[k]);
+    const changed = [...new Set([...Object.keys(next), ...Object.keys(current)])].filter((k) =>
+      k === 'openAIOrg' ? JSON.stringify(next[k]) !== JSON.stringify(current[k]) : next[k] !== current[k]);
     const avatarChanged = JSON.stringify(nextAvatar) !== JSON.stringify(avatar);
     const available = settingsRead || Object.hasOwn(body, 'vpsQwenAvailable') ? body.vpsQwenAvailable === true : vpsQwenAvailable;
     const availabilityChanged = available !== vpsQwenAvailable;
@@ -200,7 +223,7 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
     vpsQwenAvailable = available;
     const beforeServed = served.size;
     served = new Set([...served, ...servedFields(body)]);
-    modelServed ||= !!sharedModelProvider(settingsOf(body).model);
+    modelServed ||= routeServed;
     known = true;
     if (modelServed && !sawModel) { sawModel = true; onInitialModel(next.model); }
     if (changed.length || avatarChanged) log('agent_settings', { changed: avatarChanged ? [...changed, 'avatar'] : changed });
@@ -208,6 +231,8 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
   }
   /** Saves a change made on the Mac (any subset of the contract's fields). { ok, status } */
   function patch(fields, { forModel } = {}) {
+    const picker = settingsOnly && forModel && forModel !== VPS_QWEN_MODEL && fields.model === VPS_QWEN_MODEL
+      ? `${crypto.randomUUID()}.${Date.now()}` : null;
     const signal = life.signal;
     const before = saving;
     const localModels = before?.localModels ?? { previous: new Set(), saved: null };
@@ -217,7 +242,7 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
       const modelChange = settingsOnly && forModel && fields.model ? localModels : null;
       // Rebase queued model picks only through this batch's confirmed writes. Effort is for the model shown at input.
       const expected = modelChange?.previous.has(forModel) ? modelChange.saved : forModel;
-      return write(fields, signal, expected, modelChange);
+      return write(fields, signal, expected, modelChange, picker);
     }
     // A batch stalled offline must not become a delayed write after another device reconnects.
     const task = (before ? before.task.then((result) => result.ok ? sendPatch() : result) : sendPatch()).finally(() => {
@@ -227,9 +252,10 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
     return task;
   }
 
-  async function write(fields, signal, forModel, modelChange) {
+  async function write(fields, signal, forModel, modelChange, picker) {
     try {
-      const url = settingsOnly && forModel ? `/api/agent/state?forModel=${encodeURIComponent(forModel)}` : '/api/agent/state';
+      const query = settingsOnly && forModel ? `?forModel=${encodeURIComponent(forModel)}${picker ? `&picker=${picker}` : ''}` : '';
+      const url = `/api/agent/state${query}`;
       const r = await api.req(url, { method: 'PATCH', body: fields, signal, timeout: 20_000 });
       if (!r.ok) {
         log('agent_settings', { patch: r.status });
@@ -263,7 +289,7 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
   async function refreshForTurn(signal) {
     if (signal?.aborted) return false;
     const pending = saving?.task ?? (!known ? inflight : null);
-    if (!pending && !settingsOnly) return modelServed;
+    if (!pending && !settingsOnly) return modelServed && !routingUnknown;
     const deadline = AbortSignal.any([AbortSignal.timeout(3_000), life.signal, ...(signal ? [signal] : [])]);
     if (pending) {
       const stop = Promise.withResolvers();
@@ -275,7 +301,7 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
       } finally { deadline.removeEventListener('abort', cancel); }
     }
     if (deadline.aborted) return false;
-    return settingsOnly ? refresh({ fresh: true, timeout: 3_000, signal: deadline }) : modelServed;
+    return settingsOnly ? refresh({ fresh: true, timeout: 3_000, signal: deadline }) : modelServed && !routingUnknown;
   }
   async function readRoutineForTurn({ signal, pairBinding }) {
     if (saving) return null;
@@ -289,6 +315,7 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
     get avatar() { return avatar; },
     get known() { return known; },
     get modelServed() { return modelServed; },
+    get routingUnknown() { return routingUnknown; },
     get settingsOnly() { return settingsOnly; },
     get vpsQwenAvailable() { return vpsQwenAvailable; },
     /** The voice fields the server sent in its last answer (an older server may send none). */
@@ -301,7 +328,7 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
     stop({ reset = false } = {}) {
       life.abort(); life = new AbortController();
       generation += 1; inflight = null; saving = null;
-      running = false; known = false; modelServed = false; sawModel = false; settingsOnly = false; vpsQwenAvailable = false; served = new Set(); if (timer) clearTimer(timer); timer = null;
+      running = false; known = false; modelServed = false; routingUnknown = false; sawModel = false; settingsOnly = false; vpsQwenAvailable = false; served = new Set(); if (timer) clearTimer(timer); timer = null;
       if (reset) { current = { ...SETTINGS_DEFAULTS }; avatar = null; }
     },
   };

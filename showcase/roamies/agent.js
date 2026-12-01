@@ -410,7 +410,6 @@
     // Bubble text: the system sans (about 0.56 em per letter on average), sized to the bubble's line grid.
     const fontPx = (t) => Math.round(CH * t * 0.64 * 2) / 2;
     const colW = (t) => fontPx(t) * 0.56 + 0.35;
-    const TEXT_INK = '#1D1D1F', TEXT_ACCENT = '#1D1D1F', TEXT_DIM = '#6E6E73', TEXT_CODE = '#424245';
     const T = () => clamp(k.P * 0.42, 1.4, 2.4);
     const G = R.glass;
     // Padding inside a bubble. The thinking tag is slim, one line, with its three dots before the words.
@@ -745,7 +744,7 @@
       };
       let curFont = '';
       tctx.textBaseline = 'middle'; tctx.textAlign = 'left';
-      const ink = dim ? TEXT_DIM : TEXT_INK, accent = dim ? ink : TEXT_ACCENT;
+      const ink = dim ? G.DIM : G.TEXT, accent = dim ? ink : G.ACC;
       for (let li = first; li <= last; li++) {
         const line = lines[li], cy = (li - s0 + 0.5) * lh;
         // Lines scrolling past the top or bottom fade out instead of being cut in half.
@@ -775,7 +774,7 @@
           if (line.s[j] === ' ') {
             const sw = tctx.measureText(' ').width * sq;
             // A link's underline runs on under the spaces between its words.
-            if (R.md && (bb.sty?.[idx] ?? 0) & R.md.LINK && (bb.sty?.[idx + 1] ?? 0) & R.md.LINK) { tctx.fillStyle = TEXT_ACCENT; tctx.fillRect(px, cy + lh * 0.36, sw, Math.max(1, t * 0.4)); }
+            if (R.md && (bb.sty?.[idx] ?? 0) & R.md.LINK && (bb.sty?.[idx + 1] ?? 0) & R.md.LINK) { tctx.fillStyle = G.ACC; tctx.fillRect(px, cy + lh * 0.36, sw, Math.max(1, t * 0.4)); }
             px += sw;
             continue;
           }
@@ -786,7 +785,7 @@
           const st = ph ? 0 : bb.sty?.[idx] ?? 0, f = fontFor(st);
           if (f !== curFont) { tctx.font = f; curFont = f; }
           const x = px, y = cy, adv = tctx.measureText(ch).width * sq;
-          tctx.fillStyle = md && st & md.CODE && !dim ? TEXT_CODE : md && st & md.LINK ? accent : ink;
+          tctx.fillStyle = md && st & md.CODE && !dim ? G.GRAY : md && st & md.LINK ? accent : ink;
           tctx.save(); tctx.translate(x, y); tctx.scale(sq, 1); tctx.fillText(ch, 0, 0); tctx.restore();
           if (md && st & md.LINK) tctx.fillRect(x, cy + lh * 0.36, adv, Math.max(1, t * 0.4));
           px += adv;
@@ -802,7 +801,7 @@
         const cy = (li - s0) * lh;
         tctx.font = fontFor(0);
         const cxp = bb.text ? Math.min(iw - 1, tctx.measureText((bb.lines[li]?.s ?? '').slice(0, col)).width) : 0;
-        if (cy > -1 && cy < ih) { tctx.fillStyle = TEXT_INK; tctx.fillRect(cxp + 0.5, cy + lh * 0.15, Math.max(1.5, t * 0.6), lh * 0.7); }
+        if (cy > -1 && cy < ih) { tctx.fillStyle = G.TEXT; tctx.fillRect(cxp + 0.5, cy + lh * 0.15, Math.max(1.5, t * 0.6), lh * 0.7); }
       }
       // Clip to the frame as it is this instant: it may still be growing, or shrinking away on close.
       const cx1 = fr.x + fr.w - padX(bb) + 2, cy1 = fr.y + fr.h - padY(bb) - (bb.input?.listen ? (METER + 1) * P : 0) - footH(bb) + 2;

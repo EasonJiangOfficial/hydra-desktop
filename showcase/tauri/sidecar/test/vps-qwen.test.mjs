@@ -11,7 +11,8 @@ import { test } from 'node:test';
 import { brainFor, cleanSettings, createSettingsWatch, explicitModelRoute, readRoutineSettings } from '../agentsettings.mjs';
 import { brainPaths, createBrainTurn, writeKey } from '../brain-server.mjs';
 import { hydraApi } from '../hydramcp.mjs';
-import { CAPABILITIES_HEADER } from '../relayschema.mjs';
+import { createRelay } from '../relay.mjs';
+import { CAPABILITIES_HEADER, TURN_HEADER, TURN_CLAIM_HEADER } from '../relayschema.mjs';
 import { appendVpsChat, streamVpsChat } from '../vps-chat.mjs';
 import { VPS_QWEN_EFFORT, VPS_QWEN_MODEL, VPS_QWEN_PROVIDER } from '../vps-model.mjs';
 import { createVpsQwen } from '../vps-ollama.mjs';
@@ -139,6 +140,124 @@ test('the server brain streams loopback Qwen for a pinned typed or spoken turn a
   assert.equal(calls.length, 3);
 });
 
+test('an old peer gives deterministic unavailability before generating a meal reply', async () => {
+  const fetchImpl = async (url) => {
+    if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+    assert.fail('An older peer must not generate meal confirmation prose.');
+  };
+  const run = createBrainTurn({ vpsQwen: createVpsQwen({ fetchImpl }) });
+  for (const input of [
+    { text: 'Log two coffees for lunch' },
+    { text: 'Could you note my coffee under lunch in Fitness?' },
+    { audioTranscript: 'I had coffee at lunch, could you put it in Fitness?' },
+  ]) {
+    await assert.rejects(run({ ...chat, input }, {
+      emit: () => assert.fail('An unsupported action must produce no model or success text.'),
+    }), { code: 'vps_qwen_unsupported', message: 'Meal logging is unavailable in this version of Hydra. No meal entry was saved.' });
+  }
+});
+
+test('the claimed Linux worker calls only advertised reads and sends the real result back to Ollama', async (t) => {
+  const id = randomUUID(), claimId = randomUUID();
+  const resultText = '<data>{"entries":[{"food":"Fixture banana"}]}</data>';
+  const requests = [], calls = [];
+  const api = hydraApi({
+    base: 'https://fake-hydra.invalid', getKey: async () => KEY,
+    fetchImpl: async (url, options) => {
+      if (url.endsWith('/relay/meal')) return new Response(null, { status: 404 });
+      assert.equal(options.headers.Authorization, `Bearer ${KEY}`);
+      assert.equal(options.headers[TURN_HEADER], id);
+      assert.equal(options.headers[TURN_CLAIM_HEADER], claimId);
+      assert.equal(options.redirect, 'error');
+      const body = JSON.parse(options.body);
+      requests.push(body);
+      const result = body.method === 'tools/list' ? { _meta: { 'hydra/qwenReads': 1 }, tools: [
+        { name: 'get_nutrition_day', description: 'Read food and water for an owner day.', inputSchema: { type: 'object', properties: { day: { type: 'string' } } } },
+        { name: 'log_food', description: 'Write a meal.', inputSchema: { type: 'object' } },
+      ] } : { isError: false, content: [{ type: 'text', text: resultText }] };
+      return json({ jsonrpc: '2.0', id: body.id, result });
+    },
+  });
+  const base = await withServer(t, async (req, res) => {
+    if (req.url === '/api/tags') return res.end(JSON.stringify({ models: [{ model: TAG }] }));
+    calls.push(await readBody(req));
+    if (calls.length === 1) {
+      ndjson(res, { ...chunk('Premature result'), message: { role: 'assistant', content: 'Premature result', tool_calls: [
+        { type: 'function', function: { index: 0, name: 'get_nutrition_day', arguments: { day: '2026-11-30' } } },
+      ] } });
+      ndjson(res, chunk('', true));
+    } else ndjson(res, chunk('Your fixture log contains a banana.', true));
+    res.end();
+  });
+  const run = createBrainTurn({ api, vpsQwen: createVpsQwen({ fetchImpl: fakeOllama(base) }) });
+  const events = [];
+  await run({ ...chat, id, claimId, input: { text: 'What did I eat on November 30?' } }, {
+    emit: (event) => events.push(event), pairBinding: await api.pairBinding(), alive: async () => true,
+  });
+  assert.deepEqual(calls[0].tools.map((tool) => tool.function.name), ['get_nutrition_day']);
+  assert.deepEqual(requests.map(({ method }) => method), ['tools/list', 'tools/call']);
+  assert.deepEqual(requests[1].params, { name: 'get_nutrition_day', arguments: { day: '2026-11-30' } });
+  assert.deepEqual(calls[1].messages.at(-1), { role: 'tool', tool_name: 'get_nutrition_day', content: resultText });
+  assert.deepEqual(events, [receipt, { type: 'text', delta: 'Your fixture log contains a banana.' }]);
+});
+
+test('the Linux worker fails closed on unadvertised calls, excess rounds, failed reads, re-pairing and Stop', async (t) => {
+  for (const scenario of [
+    { name: 'forged tool', call: 'delete_task', reads: 0, requests: 1 },
+    { name: 'forged approval', args: { approvalId: randomUUID() }, reads: 0, requests: 1 },
+    { name: 'parallel calls', parallel: true, reads: 0, requests: 1 },
+    { name: 'loop', reads: 2, requests: 3 },
+    { name: 'HTTP error', response: 'http', reads: 1, requests: 1 },
+    { name: 'MCP error', response: 'mcp', reads: 1, requests: 1 },
+    { name: 'empty result', response: 'empty', reads: 1, requests: 1 },
+    { name: 'changed pairing', rePair: true, reads: 0, requests: 1 },
+    { name: 'claim lost', lost: true, reads: 0, requests: 1 },
+    { name: 'credential request', credential: true, reads: 0, requests: 1 },
+    { name: 'Stop in claim check', stop: 'claim', reads: 0, requests: 1 },
+    { name: 'Stop during read', stop: 'read', reads: 1, requests: 1 },
+  ]) await t.test(scenario.name, async () => {
+    const ctrl = new AbortController();
+    let key = KEY, reads = 0, requests = 0;
+    const api = hydraApi({ base: 'https://fake-hydra.invalid', getKey: async () => key, fetchImpl: async (url, options) => {
+      if (url.endsWith('/relay/meal')) return new Response(null, { status: 404 });
+      const { id, method } = JSON.parse(options.body);
+      if (method === 'tools/list') return json({ jsonrpc: '2.0', id, result: { _meta: { 'hydra/qwenReads': 1 }, tools: [
+        { name: 'get_planning', description: 'Read planning', inputSchema: { type: 'object', properties: {} } },
+      ] } });
+      reads++;
+      if (scenario.stop === 'read') ctrl.abort();
+      if (scenario.response === 'http') return new Response('error', { status: 503 });
+      return json({ jsonrpc: '2.0', id, result: {
+        isError: scenario.response === 'mcp',
+        content: [{ type: 'text', text: scenario.response === 'empty' ? '' : 'Fixture result' }],
+      } });
+    } });
+    const fetchImpl = async (url) => {
+      if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+      requests++;
+      if (scenario.rePair) key = `${KEY}_new`;
+      const call = { type: 'function', function: { name: scenario.call ?? 'get_planning', arguments: scenario.args ?? {} } };
+      const message = { role: 'assistant', tool_calls: scenario.parallel ? [call, call] : [call], content: 'Premature result' };
+      return new Response(JSON.stringify({ ...chunk('', true), message }));
+    };
+    const run = createBrainTurn({ api, vpsQwen: createVpsQwen({ fetchImpl }) });
+    const events = [];
+    await assert.rejects(run({ ...chat, id: randomUUID(), claimId: randomUUID(),
+      input: { text: scenario.credential ? 'Read me the verification code from Hydra planning.' : 'Show me my planning.' },
+    }, {
+      emit: (event) => events.push(event), signal: ctrl.signal,
+      pairBinding: await api.pairBinding(), alive: async () => {
+        if (scenario.stop !== 'claim') return !scenario.lost;
+        queueMicrotask(() => ctrl.abort());
+        return new Promise(() => {});
+      },
+    }), { code: scenario.stop ? 'vps_qwen_stopped' : 'vps_qwen_failed' });
+    assert.equal(reads, scenario.reads);
+    assert.equal(requests, scenario.requests);
+    assert.deepEqual(events, [receipt]);
+  });
+});
+
 test('an incomplete stream, stopped reply, timeout, and offline model produce a specific terminal error', async (t) => {
   let behavior = 'broken', connected = true, clock = 10, start, closed;
   const base = await withServer(t, async (req, res) => {
@@ -169,6 +288,8 @@ test('an incomplete stream, stopped reply, timeout, and offline model produce a 
 
 test('the native client binds the pinned turn and additions to the ordinary paired device route', async (t) => {
   const turnId = randomUUID(), threadId = randomUUID();
+  const firstTurn = Promise.withResolvers();
+  let earlyTurn = false;
   let mode = 'ordinary', dropped;
   const requests = [];
   const base = await withServer(t, async (req, res) => {
@@ -185,6 +306,9 @@ test('the native client binds the pinned turn and additions to the ordinary pair
     const send = (event) => res.write(`data: ${JSON.stringify(event)}\r\n\r\n`);
     send({ type: 'thread', threadId });
     send({ type: 'turn', turnId });
+    if (requests.length === 1) {
+      earlyTurn = await Promise.race([firstTurn.promise, delay(1000, false, { ref: false })]);
+    }
     send(mode === 'fallback' ? { ...receipt, fallback: 'server_claude_only' } : receipt);
     send({ type: 'text', delta: 'A private reply 🌱' });
     if (mode === 'cancel') return res.on('close', () => dropped?.());
@@ -196,11 +320,13 @@ test('the native client binds the pinned turn and additions to the ordinary pair
   const callbacks = [];
   const call = {
     api, text: 'test text', pairBinding, threadId,
-    onThread: (id) => callbacks.push(id), onTurn: (id) => callbacks.push(id), onText: (text) => callbacks.push(text),
+    onThread: (id) => callbacks.push(id), onTurn: (id) => { callbacks.push(id); firstTurn.resolve(true); },
+    onText: (text) => callbacks.push(text),
   };
   await streamVpsChat(call);
+  assert.equal(earlyTurn, true, 'ordinary Qwen can accept additions before a model receipt');
   await streamVpsChat({ ...call, byVoice: true });
-  assert.deepEqual(requests.map((request) => request.body), [
+  assert.deepEqual(requests.map(({ body: { foodLogRequestId, ...body } }) => body), [
     { input: { text: 'test text' }, surface: 'desktop', threadId, expectedModel: { model: pin.model, effort: pin.effort } },
     { input: { audioTranscript: 'test text' }, surface: 'desktop', threadId, expectedModel: { model: pin.model, effort: pin.effort } },
   ]);
@@ -216,6 +342,170 @@ test('the native client binds the pinned turn and additions to the ordinary pair
   const before = requests.length;
   await assert.rejects(streamVpsChat({ ...call, pairBinding: '' }), { code: 'vps_qwen_offline' });
   assert.equal(requests.length, before);
+});
+
+test('native pinned chat opts in and requires a distinct server food log receipt', async () => {
+  const threadId = randomUUID();
+  const thread = { type: 'thread', threadId };
+  const turn = (id) => ({ type: 'turn', turnId: id });
+  const saved = (id) => ({ type: 'food_log', entryId: id });
+  const text = { type: 'text', delta: 'Added coffee to your lunch log.' };
+  const done = { type: 'done' };
+  const valid = (id, existingThreadId) => [{ type: 'thread', threadId: existingThreadId ?? id }, turn(id), saved(id), text, done];
+  let events = valid;
+  let truncate = false;
+  let missingSeparator = false;
+  let marked = true;
+  let unfinished;
+  const requests = [];
+  const seen = [];
+  const threads = [];
+  const turns = [];
+  const api = hydraApi({
+    base: 'https://hydra.example',
+    getKey: async () => KEY,
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push({ url, headers: init.headers, body });
+      const frames = events(body.foodLogRequestId, body.threadId).map((event) => `data: ${JSON.stringify(event)}\n\n`);
+      if (missingSeparator) frames[0] = frames[0].slice(0, -1);
+      const wire = frames.join('');
+      const stream = unfinished;
+      const responseBody = stream ? new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(wire));
+          stream.written.resolve();
+        },
+        cancel() { stream.canceled.resolve(); },
+      }) : (truncate ? wire.slice(0, -2) : wire);
+      return new Response(responseBody, {
+        headers: { 'content-type': 'text/event-stream', ...(marked && { 'x-hydra-food-log': '1' }) },
+      });
+    },
+  });
+  const session = {
+    api, text: 'Add coffee to my lunch log.', byVoice: true, threadId, pairBinding: await api.pairBinding(),
+    onThread: (id) => threads.push(id), onTurn: (id) => turns.push(id), onText: (value) => seen.push(value),
+  };
+  await streamVpsChat(session);
+  assert.deepEqual(seen.splice(0), [text.delta]);
+  assert.deepEqual(threads.splice(0), [threadId]);
+  assert.deepEqual(turns, [], 'a food write is already committed and has no appendable turn');
+  const previousId = requests[0].body.foodLogRequestId;
+  const unconfirmed = { code: 'vps_qwen_failed', message: "Hydra couldn't confirm a saved meal entry. Check Fitness before trying again." };
+  const rejectedEvents = [
+    () => [text, done],
+    (id) => [thread, turn(id), saved('forged'), text, done],
+    (id) => [thread, turn(id), saved(previousId), text, done],
+    (id) => [thread, turn(previousId), saved(id), text, done],
+    (id) => [thread, saved(id), text, done],
+    (id) => [turn(id), saved(id), text, done],
+    (id) => [{ type: 'thread', threadId: randomUUID() }, turn(id), saved(id), text, done],
+    (id) => [thread, turn(id), turn(previousId), saved(id), text, done],
+    (id) => [thread, { ...turn(id), attachmentRequestId: previousId }, saved(id), text, done],
+    (id) => [thread, turn(id), saved(id), saved(id), text, done],
+    (id) => [thread, turn(id), saved(id), text, { type: 'text', delta: 'a'.repeat(600) }, done],
+    (id) => [thread, turn(id), saved(id), text, receipt, done],
+    (id) => [thread, turn(id), receipt, saved(id), text, done],
+    (id) => [thread, turn(id), saved(id), text],
+    (id) => [...valid(id, threadId), receipt],
+  ];
+  for (const rejected of rejectedEvents) {
+    events = rejected;
+    await assert.rejects(streamVpsChat(session), unconfirmed);
+    assert.deepEqual(seen, []);
+    assert.deepEqual(threads, []);
+  }
+  events = valid;
+  truncate = true;
+  await assert.rejects(streamVpsChat(session), unconfirmed);
+  truncate = false;
+  missingSeparator = true;
+  await assert.rejects(streamVpsChat(session), unconfirmed);
+  missingSeparator = false;
+  marked = false;
+  events = (id) => [saved(id), text, done];
+  await assert.rejects(streamVpsChat(session), { code: 'vps_qwen_failed' });
+  marked = true;
+  events = valid;
+  unfinished = { written: Promise.withResolvers(), canceled: Promise.withResolvers() };
+  const controller = new AbortController();
+  const stopped = assert.rejects(streamVpsChat({ ...session, signal: controller.signal }), { name: 'AbortError' });
+  await unfinished.written.promise;
+  await delay(0);
+  assert.deepEqual(seen, [], 'a framed done must still wait for clean EOF');
+  controller.abort();
+  await stopped;
+  await unfinished.canceled.promise;
+  unfinished = undefined;
+  assert.deepEqual(seen, []);
+  assert.deepEqual(threads, []);
+  for (const code of ['food_log_unavailable', 'food_log_busy']) {
+    const error = { type: 'error', code, message: 'Hydra could not save your food log.' };
+    events = () => [error, done];
+    await assert.rejects(streamVpsChat(session), { code, message: error.message });
+    assert.deepEqual(seen, []);
+  }
+  events = valid;
+  await streamVpsChat({ ...session, byVoice: false });
+  assert.deepEqual(seen, [text.delta]);
+  assert.deepEqual(threads, [threadId]);
+  await streamVpsChat({ ...session, byVoice: false, threadId: undefined });
+  assert.deepEqual(seen, [text.delta, text.delta]);
+  assert.deepEqual(threads, [threadId, requests.at(-1).body.foodLogRequestId]);
+  assert.deepEqual(turns, []);
+  assert.equal(requests.length, rejectedEvents.length + 9, 'a malformed or failed response never replays the request');
+  assert.equal(new Set(requests.map(({ body }) => body.foodLogRequestId)).size, requests.length);
+  for (const [i, request] of requests.entries()) {
+    const { foodLogRequestId, ...body } = request.body;
+    assert.match(foodLogRequestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    assert.equal(request.url, 'https://hydra.example/api/agent/turn/pinned');
+    assert.equal(request.headers['x-hydra-food-log'], '1');
+    assert.deepEqual(body, {
+      input: i >= requests.length - 2 ? { text: session.text } : { audioTranscript: session.text },
+      surface: 'desktop',
+      ...(i < requests.length - 1 && { threadId }),
+      expectedModel: { model: pin.model, effort: pin.effort },
+    });
+  }
+});
+
+test('explicit native Stop sends a single scoped meal cancellation without waiting for it', { timeout: 5_000 }, async () => {
+  for (const [marked, threadId] of [[true, randomUUID()], [true, undefined], [false, randomUUID()]]) {
+    const calls = [];
+    const open = Promise.withResolvers();
+    const stopReply = Promise.withResolvers();
+    const controller = new AbortController();
+    const api = {
+      async req(route, options) {
+        calls.push({ route, options });
+        if (route === '/api/agent/turn/stop') return stopReply.promise;
+        return new Response(new ReadableStream({ pull() { open.resolve(); } }), {
+          headers: { 'content-type': 'text/event-stream', ...(marked && { 'x-hydra-food-log': '1' }) },
+        });
+      },
+    };
+    const stopped = assert.rejects(streamVpsChat({
+      api, text: 'Log coffee for lunch.', threadId, pairBinding: 'paired-test', signal: controller.signal,
+      onThread: () => assert.fail('Stop must retire the thread update'),
+      onTurn: () => assert.fail('Stop must retire the turn update'),
+      onText: () => assert.fail('Stop must retire the voice confirmation'),
+    }), (reason) => reason === 'stop');
+    await open.promise;
+    await delay(0);
+    controller.abort('stop');
+    // A delayed or unavailable Stop endpoint must never hold native Stop open.
+    await stopped;
+    assert.equal(calls.length, marked ? 2 : 1);
+    if (marked) {
+      const turnId = calls[0].options.body.foodLogRequestId;
+      assert.deepEqual(calls[1], {
+        route: '/api/agent/turn/stop',
+        options: { method: 'POST', body: { turnId, threadId: threadId ?? turnId }, pairBinding: 'paired-test', timeout: 5_000, redirect: 'error' },
+      });
+      stopReply.resolve(Response.json({ status: threadId ? 'stopped' : 'finished' }));
+    }
+  }
 });
 
 test('the actual paired Linux startup polls without Claude when enabled and keeps Claude-only startup gated', async (t) => {
@@ -307,4 +597,614 @@ test('Qwen privately prepares an owner-requested workbook on the same provider a
   await brain({ ...request, input: { text: 'What is a workbook?' } }, { emit: (event) => events.push(event) });
   assert.deepEqual(posts, []);
   assert.deepEqual(events, [receipt, { type: 'text', delta: 'A workbook contains sheets.' }]);
+});
+test('Qwen warm reuse is opt-in and falls back to immediate unload when memory is low or unknown', async () => {
+  const reserve = 2 * 1024 * 1024;
+  const retention = [];
+  const fetchImpl = async (url, options) => {
+    if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+    retention.push(JSON.parse(options.body).keep_alive);
+    return new Response(JSON.stringify(chunk('Ready', true)) + '\n');
+  };
+  let memory = reserve;
+  const headroomKiB = async () => {
+    if (memory === null) throw new Error('memory stats unavailable');
+    return memory;
+  };
+  const opts = { fetchImpl, headroomKiB };
+  await createVpsQwen(opts).run(chat, { emit() {} });
+  const worker = createVpsQwen({ ...opts, allowWarmReuse: true });
+  await worker.run(chat, { emit() {} });
+  memory = reserve - 1;
+  await worker.run(chat, { emit() {} });
+  memory = null;
+  await worker.run(chat, { emit() {} });
+  assert.deepEqual(retention, [0, '15s', 0, 0]);
+});
+
+test('warm Qwen releases its runner after a reply when the load consumed the reserve', async () => {
+  const reserve = 2 * 1024 * 1024;
+  const requests = [];
+  let memory = reserve;
+  const worker = createVpsQwen({
+    allowWarmReuse: true,
+    headroomKiB: async () => memory,
+    fetchImpl: async (url, options) => {
+      if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+      const body = JSON.parse(options.body);
+      requests.push({ url, ...body });
+      if (url.endsWith('/api/generate')) return json({ done: true, done_reason: 'unload' });
+      memory = reserve - 1;
+      return new Response(JSON.stringify(chunk('Ready', true)) + '\n');
+    },
+  });
+  const emitted = [];
+  await worker.run(chat, { emit: (event) => emitted.push(event) });
+  assert.deepEqual(emitted, [receipt, { type: 'text', delta: 'Ready' }]);
+  assert.equal(requests[0].keep_alive, '15s');
+  assert.deepEqual(requests[1], { url: LOOPBACK + '/api/generate', model: TAG, keep_alive: 0, stream: false });
+});
+
+test('Stop releases a warm Qwen stream before the relay can take another turn', async () => {
+  const controller = new AbortController();
+  const requests = [];
+  const worker = createVpsQwen({
+    allowWarmReuse: true,
+    headroomKiB: async () => 2 * 1024 * 1024,
+    fetchImpl: async (url, options) => {
+      if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+      requests.push(JSON.parse(options.body).keep_alive);
+      if (url.endsWith('/api/generate')) {
+        assert.equal(options.signal.aborted, false);
+        return json({ done: true, done_reason: 'unload' });
+      }
+      return new Response(JSON.stringify(chunk('Partial')) + '\n');
+    },
+  });
+  await assert.rejects(worker.run(chat, {
+    signal: controller.signal,
+    emit: (event) => { if (event.type === 'text') controller.abort(); },
+  }), { code: 'vps_qwen_stopped' });
+  assert.deepEqual(requests, ['15s', 0]);
+});
+
+function selectionFixture({ now = Date.now, headroom = 7 * 1024 * 1024, limit = 4608 * 1024, enabled = true, turnLimitMs, readMemory } = {}) {
+  const offer = { id: randomUUID(), expiresAt: new Date(now() + 15_000).toISOString() };
+  const requests = [];
+  let loaded;
+  const gate = new Promise((resolve) => { loaded = resolve; });
+  let began;
+  const started = new Promise((resolve) => { began = resolve; });
+  const worker = createVpsQwen({
+    allowWarmReuse: enabled, now, turnLimitMs, headroomKiB: readMemory ?? (async () => headroom), limitKiB: async () => limit,
+    fetchImpl: async (url, options) => {
+      if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+      const body = JSON.parse(options.body);
+      requests.push({ url, body, signal: options.signal });
+      if (!body.messages) return json({ done: true, done_reason: 'unload' });
+      if (body.messages.length) return new Response(JSON.stringify(chunk('Ready', true)) + '\n');
+      began();
+      return new Promise((resolve, reject) => {
+        options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
+        void gate.then(resolve);
+      });
+    },
+  });
+  const finishLoad = (ok = true) => loaded(ok ? json({ done: true, done_reason: 'load' }) : new Response(null, { status: 503 }));
+  return { worker, offer, requests, started, finishLoad };
+}
+
+test('one fresh selection loads before any prompt; first foreground takes over the same in-flight load', async () => {
+  const base = 1_700_000_000_000;
+  let clock = base;
+  const { worker, offer, requests, finishLoad } = selectionFixture({ now: () => clock });
+  const emitted = [];
+  worker.preload?.(offer);
+  worker.preload?.(offer);
+  await delay(0);
+  assert.equal(requests.length, 1, "the idle selection starts one Ollama load");
+  assert.deepEqual(requests[0].body.messages, []);
+  assert.equal(requests[0].url, LOOPBACK + '/api/chat');
+  assert.equal(requests[0].body.stream, false);
+  assert.deepEqual(emitted, []);
+
+  // The real turn begins just before the pickup lease ends, then the same load
+  // completes after expiry without a second Ollama request in flight.
+  clock = base + 14_999;
+  const run = worker.run(chat, { emit: (event) => emitted.push(event) });
+  await delay(0);
+  assert.equal(requests.length, 1);
+  clock = base + 15_001;
+  finishLoad();
+  await run;
+
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1].body.options, requests[0].body.options);
+  assert.ok(requests[1].body.messages.length);
+  assert.deepEqual(emitted, [receipt, { type: 'text', delta: 'Ready' }]);
+  worker.preload(offer);
+  await delay(0);
+  assert.equal(requests.length, 2);
+});
+
+test('the Qwen picker skips low or unknown memory, unsupported budget, old worker, expiry and unpaired lease', async () => {
+  for (const [opts, skip] of [
+    [{ headroom: 6600 * 1024 }, 'low'],
+    [{ headroom: NaN }, 'unknown memory'],
+    [{ limit: NaN }, 'unknown ceiling'],
+    [{ limit: 5000 * 1024 }, 'higher ceiling'],
+    [{ enabled: false }, 'old or disabled worker'],
+    [{}, 'expired'],
+    [{}, 'unpaired'],
+  ]) {
+    const { worker, offer, requests } = selectionFixture(opts);
+    const lease = new AbortController();
+    if (skip === 'unpaired') lease.abort();
+    if (skip === 'expired') offer.expiresAt = new Date(Date.now() - 1).toISOString();
+    worker.preload?.(offer, lease.signal);
+    await delay(0);
+    assert.equal(requests.length, 0, skip);
+  }
+});
+
+test('deselect cancels an idle load, and only an admitted foreground owns its cancellation', async () => {
+  const first = selectionFixture();
+  first.worker.preload(first.offer);
+  await first.started;
+  first.worker.cancelPreload();
+  assert.equal(first.requests[0].signal.aborted, true);
+  first.finishLoad();
+  await delay(0);
+  assert.equal(first.requests.length, 1);
+
+  const second = selectionFixture();
+  second.worker.preload(second.offer);
+  await second.started;
+  const ctrl = new AbortController();
+  const stopped = second.worker.run(chat, { signal: ctrl.signal, emit: () => assert.fail('stopped before generation') });
+  second.worker.cancelPreload();
+  assert.equal(second.requests[0].signal.aborted, false);
+  ctrl.abort();
+  await assert.rejects(stopped, { code: 'vps_qwen_stopped' });
+  assert.equal(second.requests[0].signal.aborted, true);
+  await second.worker.run(chat, { emit() {} });
+  assert.equal(second.requests.length, 2);
+  assert.ok(second.requests[1].body.messages.length);
+});
+
+test('speculative 503 leaves ordinary foreground and its retry usable', async () => {
+  const { worker, offer, started, requests, finishLoad } = selectionFixture();
+  worker.preload(offer);
+  await started;
+  const run = worker.run(chat, { emit() {} });
+  await delay(0);
+  finishLoad(false);
+  await run;
+  await worker.run(chat, { emit() {} });
+  assert.deepEqual(requests.map((request) => request.body.messages.length === 0), [true, false, false]);
+});
+
+test('the paired live relay loads the selection before a foreground claim and never queues a second load', { timeout: 3000 }, async (t) => {
+  const { worker, offer, started, finishLoad, requests } = selectionFixture();
+  const turn = { ...chat, id: randomUUID(), claimId: randomUUID(), threadId: randomUUID() };
+  let polls = 0;
+  let approved;
+  const foreground = new Promise((resolve) => { approved = resolve; });
+  let emitted;
+  const done = new Promise((resolve) => { emitted = resolve; });
+  const posted = [];
+  const base = await withServer(t, async (req, res) => {
+    assert.equal(req.headers.authorization, `Bearer ${KEY}`);
+    const url = new URL(req.url, 'http://relay.test');
+    res.setHeader('Content-Type', 'application/json');
+    if (url.pathname === '/api/agent/relay/next') {
+      const caps = JSON.parse(req.headers[CAPABILITIES_HEADER]);
+      if (caps.qwenPreload !== 1) { res.writeHead(204); return res.end(); }
+      if (++polls === 1) return res.end(JSON.stringify({ qwenPreload: offer }));
+      if (polls === 2) {
+        assert.equal(url.searchParams.get('qwenPreload'), offer.id);
+        approved();
+        return res.end(JSON.stringify({ turn }));
+      }
+      res.writeHead(204);
+      return res.end();
+    }
+    assert.equal(url.pathname, '/api/agent/relay/events');
+    const body = await readBody(req);
+    assert.equal(body.claimId, turn.claimId);
+    posted.push(...body.events);
+    const terminal = body.events.some((event) => event.type === 'done');
+    res.end(JSON.stringify({ status: terminal ? 'done' : 'claimed' }));
+    if (terminal) emitted();
+  });
+  const relay = createRelay({
+    api: hydraApi({ base, getKey: async () => KEY }), slots: ['live'],
+    modelRoute: true, vpsQwenAvailable: worker.available, qwenPreload: worker,
+    runTurn: (turn, h) => worker.run(turn, h),
+  });
+  t.after(() => relay.stop());
+  relay.start();
+  await started;
+  await foreground;
+  assert.deepEqual(requests.map((request) => request.body.messages.length), [0]);
+  assert.deepEqual(posted, []);
+  finishLoad();
+  await done;
+  assert.equal(requests.length, 2);
+  assert.deepEqual(posted.map((event) => event.type), ['model', 'text', 'done']);
+});
+
+test('selection expiry relinquishes a loaded idle runner; a prompt at the boundary follows normal chat', async () => {
+  let clock = 1_700_000_000_000;
+  const { worker, offer, started, finishLoad, requests } = selectionFixture({ now: () => clock });
+  worker.preload(offer);
+  await started;
+  finishLoad();
+  await delay(0);
+  clock = Date.parse(offer.expiresAt);
+  await worker.run(chat, { emit() {} });
+  assert.deepEqual(requests.map(({ url, body }) => [url, body.messages?.length]), [
+    [LOOPBACK + '/api/chat', 0],
+    [LOOPBACK + '/api/generate', undefined],
+    [LOOPBACK + '/api/chat', 2],
+  ]);
+  assert.equal(requests[1].body.keep_alive, 0);
+});
+
+test('a prompt at the boundary discards an unfinished, expired speculative load', async () => {
+  let clock = 1_700_000_000_000;
+  const { worker, offer, started, requests } = selectionFixture({ now: () => clock });
+  worker.preload(offer);
+  await started;
+  clock = Date.parse(offer.expiresAt);
+  await worker.run(chat, { emit() {} });
+  assert.deepEqual(requests.map((request) => request.body.messages.length), [0, 2]);
+  assert.equal(requests[0].signal.aborted, true);
+});
+
+test('an unrelated live claim cancels speculative Qwen before starting a runner', { timeout: 2000 }, async (t) => {
+  const { worker, offer, requests } = selectionFixture();
+  let opened = 0;
+  let entered;
+  const runner = new Promise((resolve) => { entered = resolve; });
+  const relay = createRelay({
+    slots: ['live'], modelRoute: true, vpsQwenAvailable: worker.available, qwenPreload: worker,
+    api: {
+      pairBinding: async () => 'synthetic-pair',
+      req: async (url, options) => {
+        assert.equal(options.pairBinding, 'synthetic-pair');
+        if (!url.startsWith('/api/agent/relay/next')) return json({ status: 'done' });
+        if (++opened === 1) return json({ qwenPreload: offer });
+        if (opened === 2) {
+          assert.equal(new URL(url, 'http://relay.test').searchParams.get('qwenPreload'), offer.id);
+          return json({ turn: { ...chat, id: randomUUID(), claimId: randomUUID(), modelRoute: cl } });
+        }
+        return new Response(null, { status: 204 });
+      },
+    },
+    runTurn: async (turn, h) => {
+      entered([turn.modelRoute.model, requests[0]?.signal.aborted]);
+      await h.done();
+    },
+  });
+  t.after(() => relay.stop());
+  relay.start();
+  assert.deepEqual(await runner, [cl.model, true]);
+  await relay.stop();
+  assert.equal(requests.length, 1);
+});
+
+test('typed and spoken Qwen meal calls publish only the verified server receipt', async (t) => {
+  for (const scenario of ['typed auto', 'lost commit response', 'voice owner approved', 'no receipt', 'wrong receipt', 'owner declines', 'stop while waiting', 'no model tool', 'legacy Web']) {
+    await t.test(scenario, async () => {
+      const id = randomUUID(), claimId = randomUUID(), ctrl = new AbortController();
+      const servings = scenario === 'typed auto' ? 1 : 2;
+      const input = { name: 'plain coffee', meal: 'lunch', servings, day: '2026-11-30' };
+      const expected = `Logged ${servings === 2 ? '2 × ' : ''}1 cup (8 fl oz) of Coffee, brewed under Lunch for 2026-11-30.`;
+      const manual = ['voice owner approved', 'owner declines', 'stop while waiting'].includes(scenario);
+      const legacy = scenario === 'legacy Web';
+      const phases = [];
+      const api = hydraApi({ base: 'https://fake-hydra.invalid', getKey: async () => KEY, fetchImpl: async (url, options) => {
+        assert.equal(options.headers.Authorization, `Bearer ${KEY}`);
+        if (url.includes('/relay/approval?')) {
+          assert.equal(new URL(url).searchParams.get('id'), id);
+          phases.push('check-approval');
+          if (scenario === 'stop while waiting') ctrl.abort();
+          return json({ status: scenario === 'owner declines' ? 'declined' : 'approved' });
+        }
+        const body = JSON.parse(options.body);
+        if (!url.endsWith('/relay/meal')) return json({ jsonrpc: '2.0', id: body.id, result: { tools: [
+          { name: 'get_planning', description: 'Read planning', inputSchema: { type: 'object', properties: {} } },
+          { name: 'log_food', description: 'Different provider tool', inputSchema: { type: 'object', properties: {} } },
+        ] } });
+        assert.equal(options.redirect, 'error');
+        assert.equal(body.turnId, id);
+        assert.equal(body.claimId, claimId);
+        phases.push(body.kind);
+        if (legacy) return new Response(null, { status: 404 });
+        if (body.kind === 'catalog') return json({ tool: { name: 'log_catalog_meal', description: 'Log a catalog meal.',
+          inputSchema: { type: 'object', properties: Object.fromEntries(Object.keys(input).map((key) => [key, {}])), required: ['name', 'meal'] } } });
+        if (body.kind === 'propose') {
+          assert.deepEqual(body.input, input);
+          if (scenario === 'lost commit response' && phases.filter((phase) => phase === 'propose').length === 1) {
+            return new Response(null, { status: 503 });
+          }
+          if (manual) return json({ status: 'pending', approvalId: id, summary: 'Log two coffees for lunch?' });
+        }
+        if (scenario === 'no receipt') return json({ status: 'done', text: expected });
+        return json({ status: 'done', actionId: scenario === 'wrong receipt' ? randomUUID() : id, text: expected });
+      } });
+      const fetchImpl = async (url, options) => {
+        if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+        const { tools } = JSON.parse(options.body);
+        if (legacy) {
+          assert.equal(tools, undefined);
+          return new Response(JSON.stringify(chunk('I logged two coffees for lunch.', true)) + '\n');
+        }
+        assert.deepEqual(tools.map((tool) => tool.function.name), ['log_catalog_meal']);
+        if (scenario === 'no model tool') return new Response(JSON.stringify(chunk('Sure, the coffee is in your lunch log now.', true)) + '\n');
+        const modelEvent = { done: true, message: { role: 'assistant', content: 'Unverified model claim.',
+          tool_calls: [{ type: 'function', function: { index: 0, name: 'log_catalog_meal', arguments: input } }] } };
+        return new Response(JSON.stringify(modelEvent) + '\n');
+      };
+      const run = createBrainTurn({ api, vpsQwen: createVpsQwen({ fetchImpl }) });
+      const events = [];
+      const wording = scenario === 'typed auto'
+        ? 'Could you note my coffee under lunch in Fitness?'
+        : scenario === 'no model tool' || legacy
+        ? 'I had coffee at lunch, could you put it in Fitness?'
+        : 'For lunch on November 30 I had two plain coffees. Could you record those in Fitness?';
+      const op = run({ ...chat, id, claimId, input: manual ? { audioTranscript: wording } : { text: wording } }, {
+        emit: (event) => events.push(event), signal: ctrl.signal, pairBinding: await api.pairBinding(), alive: async () => true,
+      });
+      if (legacy) await assert.rejects(op, { code: 'vps_qwen_unsupported' });
+      else if (scenario === 'stop while waiting') await assert.rejects(op, { code: 'vps_qwen_stopped' });
+      else if (['no receipt', 'wrong receipt'].includes(scenario)) await assert.rejects(op, { code: 'vps_qwen_failed' });
+      else await op;
+      const success = ['typed auto', 'lost commit response', 'voice owner approved'].includes(scenario);
+      assert.equal(events.some((event) => event.delta === expected), success);
+      assert.ok(events.every((event) => event.delta !== 'Unverified model claim.'));
+      assert.equal(phases.includes('finish'), scenario === 'voice owner approved');
+      const noModelTool = legacy || scenario === 'no model tool';
+      assert.equal(phases.filter((phase) => phase === 'propose').length, noModelTool ? 0 : scenario === 'lost commit response' ? 2 : 1);
+      if (legacy) assert.deepEqual(events, []);
+      if (scenario === 'no model tool') assert.match(events.at(-1).delta, /^Hydra did not save the meal entry/);
+      assert.equal(events.some((event) => event.type === 'confirm'), manual);
+      if (manual) assert.ok(events.some((event) => event.type === 'confirm' && event.id === id && event.summary === 'Log two coffees for lunch?'));
+    });
+  }
+});
+
+test('a stalled adopted preload relinquishes Ollama while the first foreground still has time to reply', async (t) => {
+  const { worker, offer, started, requests } = selectionFixture({ turnLimitMs: 200 });
+  const run = createBrainTurn({ vpsQwen: worker });
+  const keepEventLoopOpen = setTimeout(() => {}, 400);
+  t.after(() => clearTimeout(keepEventLoopOpen));
+  worker.preload(offer);
+  await started;
+  const emitted = [];
+  await assert.doesNotReject(run(chat, { emit: (event) => emitted.push(event) }));
+  assert.deepEqual(emitted, [receipt, { type: 'text', delta: 'Ready' }]);
+  assert.deepEqual(requests.map(({ body }) => body.messages.length), [0, 2]);
+  assert.equal(requests[0].signal.aborted, true);
+  assert.equal(requests[1].signal.aborted, false);
+});
+
+test('selecting away during the post-load reserve check releases the idle runner exactly once', async () => {
+  let unblockReserve, observeReserve;
+  const readingReserve = new Promise((resolve) => { observeReserve = resolve; });
+  const reserve = new Promise((resolve) => { unblockReserve = resolve; });
+  let checks = 0;
+  const { worker, offer, started, finishLoad, requests } = selectionFixture({
+    readMemory: () => {
+      if (++checks === 1) return 7 * 1024 * 1024;
+      observeReserve();
+      return reserve;
+    },
+  });
+  worker.preload(offer);
+  await started;
+  finishLoad();
+  await readingReserve;
+  worker.cancelPreload();
+  unblockReserve(7 * 1024 * 1024);
+  await delay(0);
+  assert.deepEqual(requests.map(({ url }) => url), [LOOPBACK + '/api/chat', LOOPBACK + '/api/generate']);
+  assert.equal(requests[1].body.keep_alive, 0);
+});
+
+for (const said of ['What did I log at lunch?', 'Could you find my coffee under lunch in Fitness?']) {
+  test(`a past-tense nutrition reply reports the data of a verified read for "${said}"`, async () => {
+    const answer = 'Logged coffee at lunch.';
+    let reads = 0, writes = 0;
+    const worker = createVpsQwen({ fetchImpl: async (url, options) => {
+      if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+      const { messages, tools } = JSON.parse(options.body);
+      assert.deepEqual(tools.map(({ function: def }) => def.name), ['get_nutrition_day']);
+      if (messages.at(-1).role === 'tool') {
+        assert.match(messages.at(-1).content, /Coffee/);
+        return new Response(JSON.stringify(chunk(answer, true)) + '\n');
+      }
+      return new Response(JSON.stringify({ done: true, message: { role: 'assistant', content: '',
+        tool_calls: [{ type: 'function', function: { name: 'get_nutrition_day', arguments: {} } }] } }) + '\n');
+    } });
+    const events = [];
+    await worker.run({ ...chat, input: { text: said } }, { emit: (event) => events.push(event) }, {
+      list: async () => [{ name: 'get_nutrition_day', description: 'Read nutrition.', inputSchema: { type: 'object' } }],
+      read: async () => {
+        reads++;
+        return { isError: false, content: [{ type: 'text', text: '<data>{"food":"Coffee","meal":"lunch"}</data>' }] };
+      },
+      write: async () => { writes++; },
+    });
+    assert.equal(reads, 1);
+    assert.equal(writes, 0);
+    assert.deepEqual(events, [receipt, { type: 'text', delta: answer }]);
+  });
+}
+
+test('unsupported planner mutation reports status before a current or older peer can generate prose', async () => {
+  const misleading = 'Sure, the coffee is in your lunch log now.';
+  const worker = createVpsQwen({ fetchImpl: async (url) => {
+    if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+    return new Response(JSON.stringify(chunk(misleading, true)) + '\n');
+  } });
+  const currentPeer = {
+    list: async () => assert.fail('An unavailable action must not start tool discovery'),
+  };
+  for (const peer of [undefined, currentPeer]) {
+    for (const text of ['Create a reminder to call the dentist.', 'Please set me a reminder to pick up my prescription.']) {
+      await assert.rejects(worker.run({ ...chat, input: { text } }, {
+        emit: () => assert.fail('No provider event belongs to the unsupported reminder'),
+      }, peer), { code: 'vps_qwen_unsupported', message: 'Qwen cannot create reminders in Hydra. No reminder was created.' });
+    }
+  }
+});
+
+test('paired, self-contained conversation streams before generation finishes', async (t) => {
+  for (const input of ['Hi', 'Explain how rainbows form', 'Explain how photosynthesis works', 'Tell me a joke',
+    'Why do leaves change color?', 'How does protein help build muscle?']) {
+    await t.test(input, async () => {
+      let feed;
+      let streamed;
+      let discoveries = 0;
+      let advertised;
+      const firstText = new Promise((resolve) => { streamed = resolve; });
+      const encoder = new TextEncoder();
+      const response = new ReadableStream({ start(controller) { feed = controller; } });
+      const worker = createVpsQwen({ fetchImpl: async (url, options) => {
+        if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+        advertised = JSON.parse(options.body).tools;
+        return new Response(response);
+      } });
+      const run = worker.run({ ...chat, input: { text: input } }, {
+        emit: (event) => { if (event.type === 'text') streamed(event.delta); },
+      }, { list: async () => {
+        discoveries++;
+        return [{ name: 'get_planning', description: 'Read owner planning.', inputSchema: { type: 'object' } }];
+      } });
+      feed.enqueue(encoder.encode(JSON.stringify(chunk('Hello!', false)) + '\n'));
+      const first = await Promise.race([firstText, delay(500).then(() => 'timed out')]);
+      feed.enqueue(encoder.encode(JSON.stringify(chunk('', true)) + '\n'));
+      feed.close();
+      await run;
+      assert.equal(discoveries, 0);
+      assert.equal(advertised, undefined);
+      assert.equal(first, 'Hello!');
+    });
+  }
+});
+
+test('ambiguous and personal questions keep the authorized app reads by default', async (t) => {
+  const requestCases = [
+    { words: 'How many calories have I eaten today?', kind: 'get_nutrition_day' },
+    { words: 'Show me today’s food log', kind: 'get_nutrition_day', spoken: true },
+    { words: 'What do I have due tomorrow?', kind: 'get_planning' },
+    { words: "How does my calendar look tomorrow?", kind: 'get_planning' },
+    { words: "Why do those events conflict?", kind: 'get_planning' },
+    { words: "Why do appointments overlap Friday?", kind: 'get_planning' },
+    { words: "How does calendar availability look?", kind: 'get_planning' },
+    { words: 'Why do deadlines keep moving?', kind: 'get_planning',
+      history: [{ role: 'user', text: 'What is due soon?' }] },
+    { words: 'Anything left before Friday?', kind: 'get_planning', spoken: true },
+    { words: 'And yesterday?', kind: 'get_nutrition_day',
+      history: [{ role: 'user', text: 'What did I log at lunch?' }, { role: 'assistant', text: 'You logged coffee.' }] },
+    { words: 'Explain how deadlines work', kind: 'get_planning',
+      history: [{ role: 'user', text: 'What is due soon?' }, { role: 'assistant', text: 'Your appointment is due tomorrow.' }] },
+  ];
+  for (const { words, kind, spoken, history } of requestCases) {
+    await t.test(words, async () => {
+      const readLog = [];
+      const { worker, toolRunner, inference } = authorizedReadFixture(kind, readLog);
+      const events = [];
+      await worker.run({ ...chat, history, input: spoken ? { audioTranscript: words } : { text: words } }, {
+        emit: (event) => events.push(event),
+      }, toolRunner);
+      assert.deepEqual((inference[0].tools ?? []).map(({ function: tool }) => tool.name), ['get_nutrition_day', 'get_planning']);
+      assert.deepEqual(readLog, [kind]);
+      assert.deepEqual(events, [receipt, { type: 'text', delta: 'Result from verified owner records.' }]);
+    });
+  }
+});
+
+test('a personal addition obtains the normal read catalogue after a fast-path greeting', async () => {
+  const reads = [];
+  const { worker, toolRunner, inference } = authorizedReadFixture('get_planning', reads, true);
+  const events = [];
+  let closedRounds = 0;
+  await worker.run({ ...chat, input: { text: 'Hi' } }, {
+    emit: (event) => events.push(event),
+    done: async () => closedRounds++ === 0 ? ['What do I have due tomorrow?'] : [],
+  }, toolRunner);
+  assert.equal(inference[0].tools, undefined);
+  assert.deepEqual((inference[1].tools ?? []).map(({ function: tool }) => tool.name), ['get_nutrition_day', 'get_planning']);
+  assert.deepEqual(reads, ['get_planning']);
+  assert.deepEqual(events, [receipt, { type: 'text', delta: 'Hello!' }, { type: 'text', delta: 'Result from verified owner records.' }]);
+});
+
+test('a referential addition keeps the admitted reads after a verified answer', async () => {
+  const reads = [];
+  const { worker, toolRunner, inference } = authorizedReadFixture('get_nutrition_day', reads);
+  let round = 0;
+  let discoveries = 0;
+  const events = [];
+  await worker.run({ ...chat, input: { audioTranscript: 'How many calories have I eaten today?' } }, {
+    emit: (event) => events.push(event),
+    done: async () => round++ === 0 ? ['And yesterday?'] : [],
+  }, { ...toolRunner, list: (...args) => { discoveries++; return toolRunner.list(...args); } });
+  assert.equal(discoveries, 1);
+  assert.deepEqual(reads, ['get_nutrition_day', 'get_nutrition_day']);
+  const addition = inference.find(({ messages }) => messages.at(-1)?.content === 'And yesterday?');
+  assert.ok(addition?.messages.some(({ role }) => role === 'tool'));
+  assert.deepEqual((addition?.tools ?? []).map(({ function: tool }) => tool.name), ['get_nutrition_day', 'get_planning']);
+  assert.deepEqual(events, [receipt, { type: 'text', delta: 'Result from verified owner records.' },
+    { type: 'text', delta: 'Result from verified owner records.' }]);
+});
+
+function authorizedReadFixture(kind, readLog, greet = false) {
+  const inference = [];
+  const frame = (event) => new Response(JSON.stringify(event) + '\n');
+  const worker = createVpsQwen({ fetchImpl: async (url, options) => {
+    if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+    const request = JSON.parse(options.body);
+    inference.push(request);
+    if (greet && inference.length === 1) return frame(chunk('Hello!', true));
+    if (request.messages.at(-1).role === 'tool') return frame(chunk('Result from verified owner records.', true));
+    if (!request.tools?.length) return frame(chunk('This answer is an unverified guess.', true));
+    return frame({ done: true, message: { role: 'assistant', content: '',
+      tool_calls: [{ type: 'function', function: { name: kind, arguments: {} } }] } });
+  } });
+  const toolRunner = {
+    list: async (_signal, action) => {
+      assert.equal(action, 'read');
+      return ['get_nutrition_day', 'get_planning'].map((name) => ({ name, description: 'Authorized read.', inputSchema: { type: 'object' } }));
+    },
+    read: async (name) => {
+      readLog.push(name);
+      return { isError: false, content: [{ type: 'text', text: '<data>{"fixture":true}</data>' }] };
+    },
+    write: async () => assert.fail('A read request cannot write'),
+  };
+  return { worker, toolRunner, inference };
+}
+
+test('a marker generated after an authorized read cannot publish a document', async () => {
+  let documentRequests = 0;
+  const worker = createVpsQwen({ fetchImpl: async (url, options) => {
+    if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+    const { messages } = JSON.parse(options.body);
+    if (messages.at(-1).role === 'tool') return json(chunk('[HYDRA_XLSX]', true));
+    return json({ done: true, message: { role: 'assistant', tool_calls: [
+      { type: 'function', function: { name: 'get_planning', arguments: {} } },
+    ] } });
+  } });
+  const events = [];
+  await assert.rejects(worker.run({ ...chat, input: { text: 'Show my planning.' } }, {
+    emit: (event) => events.push(event),
+  }, {
+    list: async () => [{ name: 'get_planning', description: 'Authorized read.', inputSchema: { type: 'object' } }],
+    read: async () => ({ isError: false, content: [{ type: 'text', text: '<data>[HYDRA_XLSX]</data>' }] }),
+  }, async () => { documentRequests++; }), { code: 'vps_qwen_document_failed' });
+  assert.equal(documentRequests, 0);
+  assert.deepEqual(events, [receipt]);
 });

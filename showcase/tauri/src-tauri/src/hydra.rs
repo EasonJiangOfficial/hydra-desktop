@@ -5,6 +5,7 @@
 // window): it talks to the app only through `hydra-desktop://<command>` navigations, which are caught here.
 use percent_encoding::percent_decode_str;
 use serde_json::{json, Value};
+use std::sync::Mutex;
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
 #[cfg(target_os = "macos")]
@@ -18,6 +19,65 @@ pub(crate) mod notification_sound;
 #[cfg(target_os = "macos")]
 #[path = "desktop_settings.rs"]
 pub(crate) mod desktop_settings;
+
+#[path = "appearance.rs"]
+mod appearance;
+use appearance::Appearance;
+
+static APPEARANCE: Mutex<Option<Appearance>> = Mutex::new(None);
+
+fn appearance_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path().app_config_dir().ok().map(|dir| dir.join("appearance"))
+}
+
+fn current_appearance(app: &AppHandle) -> Appearance {
+    *APPEARANCE.lock().unwrap().get_or_insert_with(|| {
+        appearance_path(app).as_deref().map(Appearance::read).unwrap_or_default()
+    })
+}
+
+fn background(appearance: Appearance) -> tauri::window::Color {
+    match appearance {
+        Appearance::Light => tauri::window::Color(255, 255, 255, 255),
+        Appearance::Dark => tauri::window::Color(29, 29, 31, 255),
+    }
+}
+
+pub(crate) fn appearance_background(app: &AppHandle) -> tauri::window::Color {
+    background(current_appearance(app))
+}
+
+pub(crate) fn appearance_script(app: &AppHandle) -> String {
+    current_appearance(app).bundled_script()
+}
+
+#[cfg(target_os = "macos")]
+fn set_appearance(app: &AppHandle, mode: Appearance) {
+    {
+        let mut current = APPEARANCE.lock().unwrap();
+        if let Some(path) = appearance_path(app) {
+            if let Err(error) = mode.persist(&path) {
+                eprintln!("Hydra could not save appearance: {error}");
+            }
+        }
+        if *current == Some(mode) { return; }
+        *current = Some(mode);
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let mode = current_appearance(&handle);
+        for (label, window) in handle.webview_windows() {
+            let opaque = matches!(label.as_str(), MAIN_LABEL | crate::ONBOARDING_LABEL | desktop_settings::LABEL);
+            if opaque {
+                let _ = window.set_background_color(Some(background(mode)));
+            }
+            // The tray's corners and the detached desktop canvas stay transparent.
+            if opaque || label == crate::PANEL_LABEL || label.starts_with("overlay-") {
+                let _ = window.eval(mode.bundled_script());
+            }
+        }
+    });
+}
 
 pub const MAIN_LABEL: &str = "main";
 pub const HYDRA_ORIGIN: &str = "https://hydra-olive-one.vercel.app";
@@ -102,7 +162,7 @@ pub fn bridge_token() -> &'static str {
 /// What a bridge call does: tell the sidecar something, open a link in the default browser, or (version 3, answered
 /// through the push channel with the call's id) report setup or ask macOS for a permission.
 #[derive(Debug, PartialEq)]
-pub enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64, test_id: Option<String> }, OpenDesktopSettings, NotificationTest { id: u32, preview_ids: Vec<String>, pull: bool }, Page { path: String, document_id: Option<String> } }
+pub(crate) enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64, test_id: Option<String> }, OpenDesktopSettings, AppCompletion { kind: String, entity: Option<String> }, SetAppearance(Appearance), NotificationTest { id: u32, preview_ids: Vec<String>, pull: bool }, Page { path: String, document_id: Option<String> } }
 
 pub(super) fn is_settings_page(url: &Url) -> bool {
     is_hydra(url) && matches!(url.path(), "/settings" | "/settings/")
@@ -146,7 +206,7 @@ fn clean_chat_speech_call(url: &Url) -> bool {
 
 /// A `hydra-desktop://<cmd>?t=<token>[&u=<link>]` call, or None: no token or the wrong one (another frame), a page that
 /// isn't Hydra's own, an unknown call, or a link that isn't https, http or mailto.
-pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct> {
+pub(crate) fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct> {
     if !on_hydra || url.scheme() != BRIDGE_SCHEME { return None; }
     let param = |k: &str| url.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
     if param("t").as_deref() != Some(token) || token.is_empty() { return None; }
@@ -190,6 +250,16 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
         "context-usage" if url.path().is_empty() && url.fragment().is_none() && url.username().is_empty()
             && url.password().is_none() && url.port().is_none()
             && url.query_pairs().count() == 2 && id().is_some_and(|n| n > 0) => req("contextUsage", json!({})),
+        "app-completion" if url.path().is_empty() && url.fragment().is_none()
+            && url.username().is_empty() && url.password().is_none() && url.port().is_none() => {
+            let kind = param("kind").filter(|kind| matches!(kind.as_str(), "workout" | "task" | "goal"))?;
+            let entity = param("entity");
+            if !id().is_some_and(|n| n > 0) || url.query_pairs().count() != 3 + usize::from(entity.is_some())
+                || entity.as_deref().is_some_and(|entity| kind == "task" || !notification_uuid(entity)) {
+                return None;
+            }
+            Some(BridgeAct::AppCompletion { kind, entity })
+        }
         "test-notification-sound"
             if url.path().is_empty() && url.fragment().is_none() && url.username().is_empty()
                 && url.password().is_none() && url.port().is_none() =>
@@ -215,6 +285,12 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
             if !pull && preview_ids.is_empty() { return None; }
             Some(BridgeAct::NotificationTest { id: id().filter(|n| *n > 0)?, preview_ids, pull })
         }
+        "appearance" if url.path().is_empty() && url.fragment().is_none()
+            && url.username().is_empty() && url.password().is_none() && url.port().is_none()
+            && id().is_some_and(|id| id > 0)
+            && url.query_pairs().count() == 3
+            && ["t", "id", "mode"].iter().all(|key| url.query_pairs().filter(|(name, _)| name == *key).count() == 1) =>
+                Some(BridgeAct::SetAppearance(Appearance::parse(param("mode")?.as_str())?)),
         "desktop-settings" if url.path().is_empty() && url.fragment().is_none()
             && url.username().is_empty() && url.password().is_none() && url.port().is_none()
             && url.query_pairs().count() == 2 && id().is_some_and(|n| n > 0) => Some(BridgeAct::OpenDesktopSettings),
@@ -257,7 +333,21 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
         "detach" => {
             let at = |k: &str| param(k).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && v.abs() <= 100_000.0);
             let mut m = json!({ "type": "orb_set", "detached": true, "from": "web" });
-            if let (Some("1"), Some(x), Some(y)) = (param("drag").as_deref(), at("x"), at("y")) { m["drag"] = json!({ "x": x, "y": y }); }
+            if let (Some("1"), Some(x), Some(y)) = (param("drag").as_deref(), at("x"), at("y")) {
+                m["drag"] = json!({ "x": x, "y": y });
+                if let Some(dock) = param("dock") {
+                    let rect = dock.split(',').map(|v| v.parse::<f64>().ok())
+                        .collect::<Option<Vec<_>>>()
+                        .and_then(|v| <[f64; 7]>::try_from(v).ok())
+                        .filter(|[x, y, dx, dy, w, h, dpr]| {
+                            x.abs() <= 100_000. && y.abs() <= 100_000.
+                                && *w > 0. && *w <= 256. && *h > 0. && *h <= 256.
+                                && -w <= *dx && *dx <= 0. && -h <= *dy && *dy <= 0.
+                                && *dpr > 0. && *dpr <= 16.
+                        });
+                    m["drag"]["dock"] = json!(rect);
+                }
+            }
             Some(BridgeAct::Sidecar(m))
         }
         "attach" => Some(BridgeAct::Sidecar(json!({ "type": "orb_set", "detached": false, "from": "web" }))),
@@ -273,8 +363,14 @@ pub fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<BridgeAct
 
 /// window.hydraDesktop, for the Hydra web app (only on Hydra's own origin, main frame only). Documented in
 /// docs/BRIDGE.md. It also sends a click on a link that leaves Hydra to the default browser.
-pub fn bridge_js(token: &str) -> String {
+#[cfg(test)]
+fn bridge_js(token: &str) -> String {
+    bridge_js_with_appearance(token, Appearance::Light)
+}
+
+fn bridge_js_with_appearance(token: &str, appearance: Appearance) -> String {
     BRIDGE_JS.replace("__HYDRA_TOKEN__", token)
+        .replace("__HYDRA_APPEARANCE__", appearance.name())
         .replace("__HYDRA_NOTIFICATION_WINDOW_MS__", &NOTIFICATION_TEST_WINDOW_MS.to_string())
         .replace("__HYDRA_DESKTOP_SETTINGS__", if cfg!(target_os = "macos") { "true" } else { "false" })
 }
@@ -286,6 +382,7 @@ const BRIDGE_JS: &str = r#"(() => {
   let snap = { state: 'Asleep', wake: 'off', micLevel: 0, outputLevel: 0, detached: false, muted: false, paused: false, deafened: false, reply: null, heard: null, chatSpeech: null, ui: null };
   let notificationSoundClick = null;
   let latestNotificationTest = null;
+  let appearance = '__HYDRA_APPEARANCE__';
   const hasDesktopSettings = __HYDRA_DESKTOP_SETTINGS__;
   const notificationTestId = (id) => typeof id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
   const testPreviewPrefix = 'hydra:notify-test-cue:'; // Exact shipped WebKit preview keys.
@@ -382,6 +479,11 @@ const BRIDGE_JS: &str = r#"(() => {
     beginChatTurn: () => { const id = ++n; call('chat-start', '', id); return id; },
     endChatTurn: (id) => { if (Number.isInteger(id) && id > 0 && id <= 999999999) call('chat-end', '&turn=' + id); },
     ...(hasDesktopSettings ? {
+      playCompletionSound(kind, entity) {
+        if (!['workout', 'task', 'goal'].includes(kind)
+          || (entity !== undefined && (kind === 'task' || !notificationTestId(entity)))) return;
+        call('app-completion', '&kind=' + kind + (entity === undefined ? '' : '&entity=' + entity), ++n, Date.now() + 1200);
+      },
       chatSpeechVersion: 1,
       queueChatSpeech: (id, text) => {
         if (!Number.isInteger(id) || id <= 0 || id > 999999999 || typeof text !== 'string' || !text.trim() || Array.from(text).length > 1000) return;
@@ -396,7 +498,16 @@ const BRIDGE_JS: &str = r#"(() => {
         call('chat-speech-approval', '&turn=' + id + '&scope=' + encodeURIComponent(scope ?? ''));
       },
     } : {}),
-    detach: (o) => call('detach', o && o.dragging && Number.isFinite(+o.x) && Number.isFinite(+o.y) ? '&drag=1&x=' + Math.round(+o.x) + '&y=' + Math.round(+o.y) : ''),
+    detach: (o) => {
+      if (!o || o.dragging !== true || !Number.isFinite(+o.x) || !Number.isFinite(+o.y)) return call('detach');
+      let args = '&drag=1&x=' + Math.round(+o.x) + '&y=' + Math.round(+o.y);
+      if (Object.hasOwn(o, 'dock')) {
+        const d = o.dock;
+        const rect = d && [d.screenX, d.screenY, d.offsetX, d.offsetY, d.width, d.height, d.dpr];
+        args += '&dock=' + (rect && rect.every(Number.isFinite) ? rect.join(',') : '');
+      }
+      return call('detach', args);
+    },
     listen: () => call('listen'),
     attach: () => call('attach'),
     stop: () => call('stop'),
@@ -430,6 +541,14 @@ const BRIDGE_JS: &str = r#"(() => {
       } catch {}
       return { status: 'unavailable' };
     },
+    ...(hasDesktopSettings ? {
+      get appearance() { return appearance; },
+      setAppearance(mode) {
+        if (mode !== 'light' && mode !== 'dark') return;
+        appearance = mode;
+        call('appearance', '&mode=' + mode);
+      },
+    } : {}),
     refreshSettings: () => call('settings'),
     page: (path, windowUiVersion) => {
       if (path === '' || (typeof path === 'string' && path.length <= 500 && path === location.pathname)) {
@@ -497,12 +616,29 @@ const BRIDGE_JS: &str = r#"(() => {
   }, true);
 })();"#;
 
+#[cfg(target_os = "macos")]
+fn request_app_sound(app: &AppHandle, kind: &str, entity: Option<&str>) {
+    if !crate::app_sounds::window_ready(app, kind) {
+        return;
+    }
+    let Some(deadline) = crate::app_sounds::now_ms().and_then(|now| now.checked_add(crate::app_sounds::WINDOW_MS)) else {
+        return;
+    };
+    crate::to_sidecar(app, &json!({ "type": "app_sound_request", "kind": kind, "entity": entity, "deadline": deadline }));
+}
+
 /// Opens the main window, or brings it back.
 pub fn open_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window(MAIN_LABEL) {
+        #[cfg(target_os = "macos")]
+        let was_hidden = w.is_visible().ok() == Some(false);
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        #[cfg(target_os = "macos")]
+        if was_hidden && w.is_visible().ok() == Some(true) {
+            request_app_sound(app, "reopen", None);
+        }
         return;
     }
     let nav_app = app.clone();
@@ -518,8 +654,9 @@ pub fn open_main(app: &AppHandle) {
         .inner_size(1440.0, 900.0)
         .min_inner_size(900.0, 600.0)
         .center()
-        .background_color(tauri::window::Color(255, 255, 255, 255))
-        .initialization_script(bridge_js(bridge_token()))
+        .background_color(appearance_background(app))
+        .initialization_script(appearance_script(app))
+        .initialization_script(bridge_js_with_appearance(bridge_token(), current_appearance(app)))
         .on_navigation(move |url| match route(url) {
             Nav::Allow => true,
             Nav::Bridge(_) => {
@@ -545,11 +682,19 @@ pub fn open_main(app: &AppHandle) {
                     Some(BridgeAct::OpenDesktopSettings) if current.as_ref().is_some_and(is_settings_page) => desktop_settings::open(&nav_app),
                     Some(BridgeAct::OpenDesktopSettings) => {}
                     #[cfg(target_os = "macos")]
+                    Some(BridgeAct::SetAppearance(mode)) => set_appearance(&nav_app, mode),
+                    #[cfg(not(target_os = "macos"))]
+                    Some(BridgeAct::SetAppearance(_)) => {}
+                    #[cfg(target_os = "macos")]
                     Some(BridgeAct::NotificationTest { id, preview_ids, pull }) if !pull || current.as_ref().is_some_and(is_settings_page) => {
                         let cmd = if pull { "notificationsChanged" } else { "notificationPreview" };
                         crate::to_sidecar(&nav_app, &json!({ "type": "bridge_req", "cmd": cmd, "id": id, "previewIds": preview_ids }));
                     }
                     Some(BridgeAct::NotificationTest { .. }) => {}
+                    #[cfg(target_os = "macos")]
+                    Some(BridgeAct::AppCompletion { kind, entity }) => request_app_sound(&nav_app, &kind, entity.as_deref()),
+                    #[cfg(not(target_os = "macos"))]
+                    Some(BridgeAct::AppCompletion { .. }) => {}
                     Some(BridgeAct::Page { path, document_id }) => {
                         if let Some(msg) = current.as_ref().and_then(|here| page_report(&path, here, document_id.as_deref())) {
                             crate::to_sidecar(&nav_app, &msg);
@@ -1075,9 +1220,11 @@ mod tests {
         let js = bridge_js(t);
         assert!(js.contains(&format!("const T = '{t}'")) && !js.contains("__HYDRA_TOKEN__"));
         assert!(js.contains("!e.isTrusted"), "only real clicks open links");
-        assert!(js.contains("window.top !== window") && js.contains("version: 3") && js.contains("detach: (o) => call('detach'") && js.contains("get detached()"));
+        assert!(js.contains("window.top !== window"));
+        assert!(js.contains("version: 3"));
+        // bridgequeue.test.mjs runs the page-side detach call and detached getter.
         // Build 4 E4: listen, and detach dragged out with the pointer's screen point.
-        assert!(js.contains("listen: () => call('listen')") && js.contains("'&drag=1&x='"));
+        assert!(js.contains("listen: () => call('listen')"));
         assert_eq!(bridge_action(&u(&format!("hydra-desktop://listen?t={t}")), t, true), Some(BridgeAct::Sidecar(json!({ "type": "orb_listen", "from": "web" }))));
         assert_eq!(bridge_action(&u("hydra-desktop://listen?t=guess"), t, true), None, "listen needs the secret");
         assert_eq!(bridge_action(&u(&format!("hydra-desktop://detach?t={t}&drag=1&x=812&y=-40.5")), t, true),
@@ -1087,6 +1234,23 @@ mod tests {
         }
         assert_eq!(bridge_token().len(), 32);
         assert_eq!(bridge_token(), bridge_token(), "one secret per launch");
+    }
+
+    #[test]
+    fn orb_drag_keeps_an_explicit_dock_anchor_or_explicit_invalid_geometry() {
+        let token = "orb-dock-test";
+        let hit = |dock: &str| {
+            let url = Url::parse(&format!("hydra-desktop://detach?t={token}&drag=1&x=10&y=20&dock={dock}")).unwrap();
+            bridge_action(&url, token, true)
+        };
+        let packet = |dock| Some(BridgeAct::Sidecar(json!({
+            "type": "orb_set", "detached": true, "from": "web",
+            "drag": { "x": 10.0, "y": 20.0, "dock": dock },
+        })));
+        assert_eq!(hit("-545,309,-11.5,-23,40,40,2.5"), packet(json!([-545.0,309.0,-11.5,-23.0,40.0,40.0,2.5])));
+        for invalid in ["", "1,2,0,0,1000,1000,2", "NaN,2,0,0,40,40,2", "1,2,-41,0,40,40,2", "1,2,0,0,40,40,0"] {
+            assert_eq!(hit(invalid), packet(Value::Null), "{invalid}");
+        }
     }
 
     #[test]
@@ -1110,6 +1274,29 @@ mod tests {
             assert_eq!(call(query, true), None, "{query}");
         }
         assert!(clean_push(&json!({ "desktopSettings": { "phoneView": true, "providerKey": "fixture" } })).is_none());
+    }
+
+    #[test]
+    fn appearance_bridge_accepts_only_one_known_mode_from_the_first_party_window() {
+        let token = "session-token";
+        let parse = |url: &str, on_hydra: bool| {
+            bridge_action(&Url::parse(url).unwrap(), token, on_hydra)
+        };
+        for mode in [Appearance::Light, Appearance::Dark] {
+            let url = format!("hydra-desktop://appearance?t={token}&id=1&mode={}", mode.name());
+            assert_eq!(parse(&url, true), Some(BridgeAct::SetAppearance(mode)));
+            assert_eq!(parse(&url, false), None);
+        }
+        for url in [
+            "hydra-desktop://appearance?t=other&id=1&mode=dark",
+            "hydra-desktop://appearance?t=session-token&id=1&mode=system",
+            "hydra-desktop://appearance?t=session-token&id=0&mode=dark",
+            "hydra-desktop://appearance?t=session-token&id=1&mode=dark&mode=light",
+            "hydra-desktop://appearance?t=session-token&id=1&mode=dark#light",
+            "hydra-desktop://appearance/other?t=session-token&id=1&mode=dark",
+        ] {
+            assert_eq!(parse(url, true), None, "{url}");
+        }
     }
     fn url_escape(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
 
@@ -1202,6 +1389,27 @@ mod tests {
         for suffix in ["", "&id=0", "&id=14#fragment", "&id=14&url=/planning", "&id=14&volume=100", "&id=14&preview=forged"] {
             let forged: Url = format!("hydra-desktop://notifications-changed?t={t}{suffix}").parse().unwrap();
             assert_eq!(bridge_action(&forged, t, true), None, "{suffix}");
+        }
+    }
+
+    #[test]
+    fn app_completion_bridge_cannot_select_a_path_or_reopen() {
+        let u = |raw: &str| Url::parse(raw).unwrap();
+        let token = "secret";
+        let entity = "03e8aebb-5a66-429e-9150-000000000022";
+        let url = u(&format!("hydra-desktop://app-completion?t={token}&id=1&kind=workout&entity={entity}"));
+        assert_eq!(bridge_action(&url, token, true), Some(BridgeAct::AppCompletion {
+            kind: "workout".into(), entity: Some(entity.into()),
+        }));
+        assert_eq!(bridge_action(&url, token, false), None);
+        assert_eq!(bridge_action(&url, "wrong", true), None);
+        for params in [
+            "kind=reopen", "kind=routine", "kind=notify", "kind=task&kind=goal",
+            "kind=goal&volume=100", "kind=workout&entity=..%2Fdone.wav",
+            "kind=task&entity=03e8aebb-5a66-429e-9150-000000000022",
+        ] {
+            let forged = u(&format!("hydra-desktop://app-completion?t={token}&id=1&{params}"));
+            assert_eq!(bridge_action(&forged, token, true), None, "{params}");
         }
     }
 

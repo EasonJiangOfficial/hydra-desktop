@@ -32,6 +32,7 @@
 // Offline or refused between turns: it backs off (1 s up to a minute), never a busy loop.
 import { DANGER, delay, waitApproval } from './hydramcp.mjs';
 import { agentEvents } from './agentstream.mjs';
+import { VPS_QWEN_MODEL } from './vps-model.mjs';
 import { retryGate } from './voiceturn.mjs';
 import { explain, responseFailureFields } from './errors.mjs';
 import { explicitModelRoute } from './agentsettings.mjs';
@@ -425,7 +426,7 @@ function readFailed(file) {
   } catch { return []; }
 }
 
-export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitSecs = 25, heartbeatMs = 20_000, flushMs = 150, backoff = BACKOFF, retry = RETRY, minPollMs = 1000, slots = SLOTS, onAuth = () => {}, onReconnect = () => {}, waitFor = (id, signal) => waitApproval(api, id, { signal }), liveCapMs = 280_000, capWindowMs = 40_000, capBeatMs = 5000, inputBeatMs = 5000, failedMs = FAILED_MS, now = Date.now, stateFile = null, modelRoute = false, vpsQwenAvailable, qwenOnly }) {
+export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitSecs = 25, heartbeatMs = 20_000, flushMs = 150, backoff = BACKOFF, retry = RETRY, minPollMs = 1000, slots = SLOTS, onAuth = () => {}, onReconnect = () => {}, waitFor = (id, signal) => waitApproval(api, id, { signal }), liveCapMs = 280_000, capWindowMs = 40_000, capBeatMs = 5000, inputBeatMs = 5000, failedMs = FAILED_MS, now = Date.now, stateFile = null, modelRoute = false, ownerFinderOpen = false, vpsQwenAvailable, qwenOnly, qwenPreload }) {
   let ctrl = null, loopP = null;
   const current = new Map(); // slot -> turn id
   // turn id -> when this Mac stopped it (unreachable or a bad event); kept in stateFile across restarts.
@@ -447,6 +448,7 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
   async function loop(signal, slot) {
     let fails = 0;
     let disconnected = false;
+    let preloadBinding;
     const connected = () => {
       fails = 0;
       onAuth(true);
@@ -459,10 +461,16 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
         const pairBinding = await api.pairBinding?.();
         const vpsQwen = await vpsQwenAvailable?.();
         if (signal.aborted) break;
-        const r = await api.req(`/api/agent/relay/next?wait=${waitSecs}&slot=${slot}`, {
+        const canPreload = slot === 'live' && vpsQwen === true && !!qwenPreload?.preload;
+        if (slot === 'live' && (!canPreload || preloadBinding !== pairBinding)) qwenPreload?.cancelPreload();
+        const preloadId = canPreload && qwenPreload.preloadId();
+        const warmQuery = preloadId ? `&qwenPreload=${encodeURIComponent(preloadId)}` : '';
+        const r = await api.req(`/api/agent/relay/next?wait=${waitSecs}&slot=${slot}${warmQuery}`, {
           signal, timeout: (waitSecs + 15) * 1000, relayFiles: true, modelRoute,
           ...(vpsQwen === true && { vpsQwen }),
           ...(qwenOnly?.() && { vpsQwenOnly: true }),
+          ...(ownerFinderOpen && { ownerFinderOpen }),
+          ...(qwenPreload?.preload && vpsQwen === true && { qwenPreload: true }),
           ...(pairBinding !== undefined && { pairBinding }),
         });
         if (signal.aborted) break;
@@ -480,9 +488,21 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
         const j = await r.json().catch(() => null);
         if (signal.aborted) break;
         connected();
-        if (j?.turn?.id) await serve(j.turn, signal, slot, pairBinding);
+        if (j?.turn?.id) {
+          if (j.turn.modelRoute?.model !== VPS_QWEN_MODEL) qwenPreload?.cancelPreload();
+          await serve(j.turn, signal, slot, pairBinding);
+        } else if (canPreload && j && Object.hasOwn(j, 'qwenPreload')) {
+          const offer = j.qwenPreload;
+          if (offer === null) qwenPreload.cancelPreload();
+          if (!current.size && typeof offer?.id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(offer.id) &&
+              typeof offer.expiresAt === 'string') {
+            preloadBinding = pairBinding;
+            qwenPreload.preload(offer, signal);
+          }
+        }
       } catch (e) {
         if (signal.aborted) break;
+        if (slot === 'live') qwenPreload?.cancelPreload();
         if (e?.code === 'unpaired') { log('relay', { stopped: 'unpaired', slot }); break; }
         disconnected = true;
         const wait = e?.wait ?? backoff[Math.min(fails++, backoff.length - 1)];
@@ -764,67 +784,160 @@ export const LOCAL_QUIET_MS = 30 * 60_000;
 const USER_MAX = localTurnSchema.shape?.user?.maxLength ?? 8000;
 const REPLY_MAX = localTurnSchema.shape?.assistant?.maxLength ?? 32_000;
 const MAX_LOCAL_ARTIFACTS = 10;
-export function createLocalSync({ api, pairing = () => undefined, onArtifacts = () => {}, log = () => {}, sleep = delay, retry = RETRY, quietMs = LOCAL_QUIET_MS, now = Date.now }) {
-  let thread = null, threadPair, lastAt = 0, revision = 0, chain = Promise.resolve();
+const LOCAL_HISTORY_PATH = '/api/agent/relay/local/history';
+const localHistorySchema = z.object({
+  threadId: z.uuid().nullable(),
+  historyRevision: localTurnSchema.shape.historyRevision.unwrap(),
+  history: z.array(z.object({ role: z.enum(['user', 'assistant']), text: z.string() })),
+}).refine((s) => s.threadId !== null || (s.historyRevision === 0 && !s.history.length));
+
+const historyUnavailable = () => Object.assign(new Error('Hydra could not check this conversation. Try again when this Mac can reach Hydra.'), { code: 'local_history_unavailable' });
+
+export function createLocalSync({ api, pairing = () => undefined, onArtifacts = () => {}, log = () => {}, sleep = delay, retry = RETRY, quietMs = LOCAL_QUIET_MS, now = Date.now, backgroundTimeoutMs = 3_000 }) {
+  let thread = null, threadPair, threadLocal = false, lastAt = 0, revision = 0, chain = Promise.resolve();
+  let readBarrier = chain;
+  const snapshots = new WeakMap();
   const current = () => (threadPair === pairing() && thread && now() - lastAt < quietMs ? thread : null);
-  const rememberThread = (id, pairBinding) => {
+  const rememberThread = (id, pairBinding, locallyPosted = false) => {
     if (pairBinding === pairing() && z.uuid().safeParse(id).success) {
-      thread = id; threadPair = pairBinding; lastAt = now(); revision++;
+      thread = id; threadPair = pairBinding; threadLocal = locallyPosted; lastAt = now(); revision++;
     }
   };
-  async function send(t) {
-    const tid = current();
+  async function readHistory({ pairBinding, signal, threadId, lastAt: boundAt, fresh = false, exact = false, independentIfUnbound = false, requireLocalOrigin = false } = {}) {
+    // Allow a preceding local receipt to settle, but bound the entire read including the queue wait.
+    signal?.throwIfAborted();
+    const deadline = AbortSignal.timeout(5_000);
+    const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    const cancelled = Promise.withResolvers();
+    const abort = () => cancelled.reject(active.reason);
+    active.addEventListener('abort', abort, { once: true });
+    try { await Promise.race([readBarrier, cancelled.promise]); }
+    catch {
+      signal?.throwIfAborted();
+      throw historyUnavailable();
+    } finally { active.removeEventListener('abort', abort); }
+    signal?.throwIfAborted();
+    if (deadline.aborted) throw historyUnavailable();
+    if (!pairBinding || pairBinding !== pairing()) throw historyUnavailable();
     const started = revision;
-    let body = { user: t.user, assistant: t.assistant, ...(t.turnId && { turnId: t.turnId }), ...(tid ? { threadId: tid } : {}), at: t.at };
-    if (!localTurnSchema.safeParse(body).success) { log('relay_local', { dropped: 'invalid' }); return; }
+    const recent = boundAt === undefined || (boundAt <= now() && now() - boundAt < quietMs);
+    const fallback = recent && z.uuid().safeParse(threadId).success ? threadId : null;
+    const tid = fresh ? null : ((exact || (requireLocalOrigin && !threadLocal) ? null : current()) ?? fallback);
+    let independent = fresh || (independentIfUnbound && !tid);
+    const read = async (id) => {
+      try {
+        const r = await api.req(LOCAL_HISTORY_PATH + (id ? `?threadId=${id}` : ''), {
+          signal: active, timeout: 5_000, accept: 'application/json', pairBinding,
+        });
+        const json = await r.json().catch(() => null);
+        return { r, json };
+      } catch (error) {
+        signal?.throwIfAborted();
+        throw historyUnavailable();
+      }
+    };
+    let expected = tid;
+    let { r, json } = await read(tid);
+    if (!exact && tid && r.status === 404 && json?.error === 'thread_not_found') {
+      expected = null;
+      independent = independentIfUnbound;
+      ({ r, json } = await read(null));
+    } else if (r.status === 404 && json === null && r.headers.get('content-type')?.includes('text/html')) {
+      signal?.throwIfAborted();
+      if (!deadline.aborted && pairBinding === pairing() && revision === started) return undefined;
+    }
+    signal?.throwIfAborted();
+    if (deadline.aborted || pairBinding !== pairing() || revision !== started || !r.ok) throw historyUnavailable();
+    const parsed = localHistorySchema.safeParse(json);
+    if (!parsed.success || (expected && parsed.data.threadId !== expected)) throw historyUnavailable();
+    // The GET still negotiates with older servers. An independent turn only writes to a new row.
+    const history = independent ? { threadId: null, historyRevision: 0, history: [] } : parsed.data;
+    snapshots.set(history, { pairBinding, revision: started, threadId: history.threadId, historyRevision: history.historyRevision });
+    return history;
+  }
+  async function send(t) {
+    const bound = t.history !== undefined;
+    const stamp = bound ? snapshots.get(t.history) : null;
+    if (bound && stamp?.pairBinding !== t.pairBinding) return { ok: false };
+    const tid = bound ? stamp.threadId : current();
+    const started = bound ? stamp.revision : revision;
+    const parsed = localTurnSchema.safeParse({
+      user: t.user, assistant: t.assistant, ...(t.turnId && { turnId: t.turnId }),
+      ...(tid ? { threadId: tid } : {}), at: t.at, ...(bound && { historyRevision: stamp.historyRevision }),
+    });
+    if (!parsed.success) { log('relay_local', { dropped: 'invalid' }); return { ok: false }; }
+    let body = parsed.data;
     for (let i = 0; ; i++) {
-      if (t.pairBinding === null || t.pairBinding !== pairing()) return;
+      if (t.signal?.aborted || t.pairBinding === null || t.pairBinding !== pairing()) return { ok: false };
       let r = null;
-      try { r = await api.req('/api/agent/relay/local', { method: 'POST', body, timeout: 20_000, pairBinding: t.pairBinding }); }
-      catch (e) { if (e?.code === 'unpaired' || e?.code === 'pair_changed') return; }
+      try { r = await api.req('/api/agent/relay/local', { method: 'POST', body, timeout: 20_000, signal: t.signal, pairBinding: t.pairBinding }); }
+      catch (e) { if (e?.code === 'unpaired' || e?.code === 'pair_changed') return { ok: false }; }
+      if (t.signal.aborted) return { ok: false };
       if (r?.ok) {
         const receipt = await r.json().catch(() => null);
-        if (t.pairBinding !== pairing()) return;
+        if (t.signal.aborted || t.pairBinding !== pairing()) return { ok: false };
         const id = receipt?.threadId;
+        if (bound && (!z.uuid().safeParse(id).success || (tid && tid !== id))) return { ok: false };
         if (started === revision) {
-          rememberThread(id, t.pairBinding);
+          rememberThread(id, t.pairBinding, true);
           lastAt = now();
         }
         const files = receipt?.attachments;
         const hasFiles = Array.isArray(files) && files.length > 0 && files.length <= MAX_LOCAL_ARTIFACTS
           && files.every((file) => file?.threadId === id && z.uuid().safeParse(file.id).success);
-        if (t.turnId && z.uuid().safeParse(id).success && (hasFiles || receipt?.hasImageHandoff === true)) {
+        if (t.artifacts && t.turnId && z.uuid().safeParse(id).success && (hasFiles || receipt?.hasImageHandoff === true)) {
           onArtifacts({ turnId: t.turnId, threadId: id });
         }
         log('relay_local', { ok: true });
-        return;
+        return { ok: true, threadId: id };
       }
       // 404 on a thread: it is gone (deleted on the web). Forget it and send once more without it (Hydra picks one).
-      if (r?.status === 404 && body.threadId) {
+      if (!bound && r?.status === 404 && body.threadId) {
         if (thread === body.threadId && revision === started) thread = null;
         const { threadId: _gone, ...rest } = body;
         body = rest;
         log('relay_local', { thread: 'gone' });
         continue;
       }
-      if (!again(r)) { log('relay_local', { dropped: r.status }); return; }
-      if (i >= retry.length) { log('relay_local', { dropped: r?.status ?? 'offline' }); return; }
-      await sleep(retryAfterMs(r, retry[i])).catch(() => {});
+      if (!again(r)) {
+        log('relay_local', { dropped: r.status });
+        if (bound && (r.status === 404 || r.status === 409)) {
+          const error = (await r.json().catch(() => null))?.error;
+          if (error === 'history_changed' || error === 'thread_not_found') return { ok: false, stale: true };
+        }
+        return { ok: false };
+      }
+      if (i >= retry.length) { log('relay_local', { dropped: r?.status ?? 'offline' }); return { ok: false }; }
+      await sleep(retryAfterMs(r, retry[i]), t.signal).catch(() => {});
     }
   }
   return {
     /** The thread this Mac's turns go to now, or null (none yet, or 30 quiet minutes passed). */
     get threadId() { return current(); },
     rememberThread,
+    readHistory,
     forgetThread() { thread = null; revision++; },
-    /** One finished turn and its pairing. Returns a promise for tests; callers never wait on it. */
-    record({ user, assistant = '', turnId, pairBinding = pairing() } = {}) {
+    /** One finished turn and its pairing. Version-bound callers may await the exact receipt. */
+    record({ user, assistant = '', turnId, pairBinding = pairing(), history, artifacts = true, signal } = {}) {
       const u = String(user ?? '').trim().slice(0, USER_MAX);
       if (!u) return Promise.resolve();
-      const t = { user: u, assistant: String(assistant ?? '').trim().slice(0, REPLY_MAX), at: new Date(now()).toISOString(), turnId, pairBinding };
-      const p = chain.then(() => send(t)).catch((e) => log('relay_local', { error: String(e?.message ?? e).slice(0, 120) }));
+      const active = signal ?? AbortSignal.timeout(backgroundTimeoutMs);
+      const t = { user: u, assistant: String(assistant ?? '').trim().slice(0, REPLY_MAX), at: new Date(now()).toISOString(),
+        turnId, pairBinding, history, artifacts, signal: active };
+      const p = chain.then(() => send(t)).catch((e) => {
+        log('relay_local', { error: String(e?.message ?? e).slice(0, 120) });
+        return { ok: false };
+      });
       chain = p;
-      return p;
+      if (active.aborted) return Promise.resolve({ ok: false });
+      const cancelled = Promise.withResolvers();
+      const abort = () => cancelled.resolve({ ok: false });
+      active.addEventListener('abort', abort, { once: true });
+      const receipt = Promise.race([p, cancelled.promise]).finally(() => active.removeEventListener('abort', abort));
+      // A timed-out receipt must release readers. The writer queue still waits for transport settlement
+      // so an older accepted write cannot be overtaken by a later local write.
+      readBarrier = Promise.all([readBarrier, receipt]).then(() => undefined);
+      return receipt;
     },
   };
 }

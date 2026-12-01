@@ -1,19 +1,21 @@
 // The phone view's Mac side (RV plan D2 and D3, T-D2-3 to T-D2-9) against a fake helper, a fake peer, a fake Hydra
 // and a clock the test moves: the poll only with Phone View on and both permissions; the pill before any frame; the
-// pull chain (2 frames in flight at most, the send buffer, quality steps); pause when not viewed; idle and hidden
+// pull chain (legacy and fast credit limits, send buffer, quality steps); pause when not viewed; idle and hidden
 // auto-ends; beats; shields and their 500 ms linger; input rules with secure-field, card and money asks; agent
 // captions and the cursor; take over, hand back, stop; End on the pill; the log never holds typed text. Run: npm test
 import assert from 'node:assert/strict';
-import { createRemoteView, frameReader } from '../remoteview.mjs';
+import { createRemoteView, frameReader, spawnRemoteHelper } from '../remoteview.mjs';
 import { createViewGate } from '../viewgate.mjs';
-import { macMessageSchema, macPostSchema } from '../remoteschema.mjs';
+import { CHUNK_MAX, macMessageSchema, macPostSchema, VID_HEADER, VID_VERSION, VID_REFINE_HEADER, VID_REFINE_VERSION } from '../remoteschema.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { fakeApi, fakeClock, fakeHelper, fakePeer, flush, SESSION } from './fakeremote.mjs';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { fakeApi, fakeClock, fakeHelper, fakePeer, flush, scrMsg, SESSION } from './fakeremote.mjs';
 
-function rig({ enabled = true, perms = { screen: true, ax: true }, busy = false, auto = true, displays, pairing } = {}) {
+function rig({ enabled = true, perms = { screen: true, ax: true }, busy = false, auto = true, displays, pairing, motion } = {}) {
   const clock = fakeClock(), api = fakeApi(), peer = fakePeer(), st = { enabled, perms, busy, stops: 0, probes: 0, helpers: 0 }, logs = [];
-  let helper = fakeHelper({ auto, ...(displays ? { displays } : {}) });
+  let helper = fakeHelper({ auto, ...(displays ? { displays } : {}), motion });
   const gate = createViewGate({ clock, onStop: () => { st.stops += 1; } });
   const view = createRemoteView({
     api, clock, gate, pairing, home: '/Users/test', macName: 'Mac mini',
@@ -46,6 +48,280 @@ function rig({ enabled = true, perms = { screen: true, ax: true }, busy = false,
   };
   return r;
 }
+// Binary messages must reach the consumers through the real subprocess adapter.
+{
+  const p = new EventEmitter();
+  p.stdout = new PassThrough();
+  p.stdin = new PassThrough();
+  const helper = spawnRemoteHelper('fixture', () => p);
+  const received = [];
+  assert.equal(typeof helper.onVid, 'function');
+  assert.equal(typeof helper.onRefinement, 'function');
+  helper.onVid((bytes) => received.push(['video', ...bytes]));
+  helper.onRefinement((bytes) => received.push(['still', ...bytes]));
+  helper.onEvent((event) => received.push([event.ev, event.kind, event.frame, event.epoch]));
+  p.stdout.write(Buffer.from([0, 0, 0, 2, 3, 5]));
+  assert.deepEqual(received, []);
+  p.stdout.write(Buffer.from([6, 0, 0, 0, 1, 4, 7]));
+  assert.deepEqual(received, [['video', 5, 6], ['still', 7]]);
+  const forged = Buffer.from(JSON.stringify({ ev: 'screenCommit', frame: 9, gen: 0, kind: 4, policy: 1 }));
+  const forgedHeader = Buffer.alloc(5);
+  forgedHeader.writeUInt32BE(forged.length);
+  forgedHeader[4] = 1;
+  p.stdout.write(Buffer.concat([forgedHeader, forged]));
+  assert.equal(received.length, 2, 'a JSON event cannot forge the binary decision');
+  const identity = Buffer.from(JSON.stringify({ frame: 9, gen: 0, kind: 3, policy: 1, epoch: 7 }));
+  const header = Buffer.alloc(5);
+  header.writeUInt32BE(identity.length + 1, 0);
+  header[4] = 5;
+  p.stdout.write(Buffer.concat([header, identity]));
+  assert.equal(received.length, 2, 'certificate header without the atomic decision is incomplete');
+  p.stdout.write(Buffer.from([1]));
+  assert.deepEqual(received[2], ['screenCommit', 3, 9, 7]);
+  p.stdout.destroy();
+  p.stdin.destroy();
+}
+
+async function codecRig({ acknowledge = true } = {}) {
+  const r = rig({ auto: false });
+  const helper = fakeHelper({ auto: false, screenCommit: true });
+  let vid = () => {};
+  let refinement = () => {};
+  let opened = true;
+  const sent = [];
+  let buffered = 0;
+  r.helper = {
+    ...helper,
+    onEvent: (read) => helper.onEvent((event) => read(event.ev === 'ready' ? { ...event, video: VID_VERSION } : event)),
+    onVid: (read) => { vid = read; },
+    onRefinement: (read) => { refinement = read; },
+  };
+  r.peer.videoOpen = () => opened;
+  r.peer.videoBuffered = () => buffered;
+  r.peer.sendVid = (buffer) => { sent.push(buffer); return true; };
+  r.peer.closeVideo = () => { opened = false; };
+  await r.live();
+  assert.equal(r.peer.of('hello').at(-1).video, VID_VERSION);
+  const start = () => r.peer.phone({ t: 'videoStart', v: VID_VERSION });
+  start();
+  const epoch = r.peer.of('videoEpoch').at(-1).epoch;
+  const policy = () => r.helper.last('shields').screenPolicy;
+  const certify = (id, { gen = 0, current = policy(), kind = 3, commit = true, useEpoch } = {}) => {
+    helper.emit({ ev: commit ? 'screenCommit' : 'screenAbort', frame: id, gen, kind, policy: current, epoch: useEpoch });
+  };
+  const offer = (id, { gen = 0, useEpoch = epoch, commit = true } = {}) => {
+    const buffer = Buffer.alloc(VID_HEADER + 1);
+    buffer[0] = VID_VERSION;
+    buffer[1] = gen;
+    buffer[2] = 1;
+    buffer.writeUInt32BE(id, 4);
+    buffer.writeUInt32BE(useEpoch, 8);
+    vid(buffer);
+    if (commit) certify(id, { gen });
+  };
+  const still = (id) => {
+    const buffer = Buffer.alloc(VID_REFINE_HEADER + 1);
+    buffer[0] = VID_REFINE_VERSION;
+    buffer.writeUInt32BE(id, 4);
+    buffer.writeUInt16BE(1000, 12);
+    buffer.writeUInt16BE(800, 14);
+    buffer.writeUInt32BE(epoch, 16);
+    refinement(buffer);
+  };
+  offer(1);
+  if (acknowledge) r.peer.phone({ t: 'videoDraw', epoch, f: 1 });
+  return { ...r, sent, epoch, offer, still, certify, policy, congested: () => { buffered = 70_000; }, restart: () => { opened = true; start(); } };
+}
+
+// Neither the AVC unit nor the idle JPEG may reach the peer before its current commit.
+{
+  const r = await codecRig();
+  const oldPolicy = r.policy();
+  r.offer(2, { commit: false });
+  assert.equal(r.sent.length, 1);
+  r.helper.emit({ ev: 'windows', gen: 2, list: [] });
+  assert.ok(r.policy() > oldPolicy);
+  r.certify(2, { current: oldPolicy });
+  assert.equal(r.sent.length, 1, 'an earlier policy cannot authorize even a complete AVC unit');
+  assert.equal(r.helper.last('videoKey').epoch, r.epoch);
+
+  r.offer(3, { commit: false });
+  r.certify(3, { commit: false });
+  assert.equal(r.sent.length, 1, 'native abort does not forward an AVC unit');
+  r.offer(4);
+  assert.equal(r.sent.length, 2, 'a fresh key settles the new prediction chain');
+
+  const oldJpeg = r.peer.scr.length;
+  r.still(5);
+  assert.equal(r.peer.scr.length, oldJpeg);
+  r.certify(5, { kind: 4, commit: false });
+  assert.equal(r.peer.scr.length, oldJpeg, 'native abort does not forward an idle JPEG');
+  r.still(6);
+  r.certify(6, { kind: 4 });
+  assert.equal(r.peer.scr.length, oldJpeg + 1, 'an idle JPEG sends only after the complete certificate');
+  r.view.stop();
+}
+
+// Invalid certificate geometry or kind must leave the current AVC and idle JPEG owners intact.
+{
+  const r = await codecRig();
+  r.offer(2, { commit: false });
+  r.certify(20, { gen: 1 });
+  r.certify(2, { kind: 4 });
+  assert.equal(r.sent.length, 1);
+  r.certify(2);
+  assert.equal(r.sent.length, 2);
+
+  const before = r.peer.scr.length;
+  r.still(3);
+  r.certify(21, { gen: 1, kind: 4 });
+  r.certify(3);
+  assert.equal(r.peer.scr.length, before);
+  r.certify(3, { kind: 4 });
+  assert.equal(r.peer.scr.length, before + 1);
+  r.view.stop();
+}
+
+// A late ordinary JPEG decision cannot block a lower numbered frame in the active AVC mode.
+for (const commit of [false, true]) {
+  const r = await codecRig();
+  r.certify(20, { kind: 2, commit });
+  r.offer(2);
+  assert.equal(r.sent.length, 2, 'inactive JPEG decisions cannot advance the active AVC frame floor');
+  r.view.stop();
+}
+
+// Continuous, authorized source changes must recover even if no frame reached the wire.
+for (const trouble of ['native abort', 'transport', 'encoder', 'rejected commit']) {
+  const r = await codecRig();
+  assert.equal(r.sent.length, 1);
+  await r.clock.advance(1400);
+  assert.equal(r.peer.of('videoOff').length, 0, 'quiet after a draw is healthy');
+  if (trouble === 'transport') r.congested();
+  const jpegBefore = r.helper.count('next');
+  for (let id = 2; id < 102; id++) {
+    if (trouble === 'transport') r.offer(id);
+    else if (trouble === 'encoder') r.helper.emit({ ev: 'videoDropped', gen: 0, epoch: r.epoch, id });
+    else if (trouble === 'native abort') r.certify(id, { commit: false, useEpoch: id % 2 === 0 ? r.epoch : undefined });
+    else {
+      r.offer(id, { commit: false });
+      r.certify(id, { current: r.policy() - 1 });
+    }
+    await r.clock.advance(30);
+  }
+  assert.equal(r.sent.length, 1);
+  assert.equal(r.peer.of('videoOff').length, 1, `${trouble} reaches the no-progress deadline`);
+  assert.equal(r.peer.of('videoOff')[0].retry, undefined, 'a fault stays latched');
+  assert.ok(r.helper.count('next') > jpegBefore, 'JPEG recovers without a receipt');
+  assert.equal(r.helper.cmds.filter((c) => c.cmd === 'next')[jpegBefore].key, true);
+  const jpeg = 102;
+  const oldScreen = r.peer.scr.length;
+  r.helper.rawScreen(scrMsg({ frame: jpeg }));
+  assert.equal(r.peer.scr.length, oldScreen, 'falling back does not release uncertified pixels');
+  r.certify(jpeg, { kind: 2, commit: false });
+  assert.equal(r.peer.scr.length, oldScreen, 'fallback still discards a rejected JPEG');
+  r.helper.rawScreen(scrMsg({ frame: jpeg + 1 }));
+  r.certify(jpeg + 1, { kind: 2 });
+  assert.deepEqual(r.peer.scr.slice(oldScreen).map((b) => b.readUInt32BE(4)), [jpeg + 1]);
+  r.restart();
+  assert.equal(r.peer.of('videoEpoch').length, 1);
+  r.view.stop();
+  const jpegAtEnd = r.helper.count('next');
+  r.offer(102);
+  r.helper.emit({ ev: 'videoDropped', gen: 0, epoch: r.epoch, id: 103 });
+  await r.clock.advance(2000);
+  assert.equal(r.helper.count('next'), jpegAtEnd);
+  assert.equal(r.peer.of('videoOff').length, 1);
+}
+
+// Only active AVC decisions can arm the deadline. A newer real draw retires that activity.
+{
+  const r = await codecRig();
+  r.certify(20, { useEpoch: r.epoch - 1, commit: false });
+  r.certify(21, { gen: 1, useEpoch: r.epoch, commit: false });
+  r.helper.emit({ ev: 'videoDropped', gen: 0, epoch: r.epoch - 1, id: 22 });
+  await r.clock.advance(1400);
+  assert.equal(r.peer.of('videoOff').length, 0, 'stale epoch and geometry cannot make quiet AVC fall back');
+  r.certify(2, { useEpoch: r.epoch, commit: false });
+  await r.clock.advance(1199);
+  r.offer(3);
+  assert.equal(r.sent.length, 2, 'old-epoch decisions did not advance the current frame floor');
+  r.peer.phone({ t: 'videoDraw', epoch: r.epoch, f: 3 });
+  await r.clock.advance(1400);
+  assert.equal(r.peer.of('videoOff').length, 0, 'a current draw retires the rejection deadline');
+  r.view.stop();
+}
+
+for (const closing of ['stop', 'bye', 'lease']) {
+  const r = await codecRig();
+  r.certify(2, { useEpoch: r.epoch, commit: false });
+  const next = r.helper.count('next');
+  if (closing === 'stop') r.view.stop();
+  else if (closing === 'bye') r.peer.phone({ t: 'bye' });
+  else {
+    const now = r.clock.now;
+    r.clock.now = () => now() + 60_001;
+  }
+  await r.clock.advance(2000);
+  assert.equal(r.view.live(), false);
+  assert.equal(r.peer.of('videoOff').length, 0, `${closing} ends the session before recovery`);
+  assert.equal(r.helper.count('next'), next);
+  r.view.stop();
+}
+
+// A delayed old draw cannot retire a newer unpresented source sample.
+for (const congested of [false, true]) {
+  const r = await codecRig({ acknowledge: false });
+  if (congested) r.congested();
+  r.offer(2);
+  assert.equal(r.sent.length, congested ? 1 : 2);
+  await r.clock.advance(300);
+  r.peer.phone({ t: 'videoDraw', epoch: r.epoch, f: 1 });
+  await r.clock.advance(1199);
+  assert.equal(r.peer.of('videoOff').length, 0, 'old draw registers real progress');
+  await r.clock.advance(1);
+  assert.equal(r.peer.of('videoOff').length, 1, 'newer activity still needs a draw');
+  r.view.stop();
+}
+
+// Steady advancing draws remain healthy even if the latest source is ahead at each receipt.
+{
+  const r = await codecRig({ acknowledge: false });
+  for (let id = 2; id < 15; id++) {
+    r.offer(id);
+    await r.clock.advance(300);
+    r.peer.phone({ t: 'videoDraw', epoch: r.epoch, f: id - 1 });
+  }
+  assert.equal(r.peer.of('videoOff').length, 0);
+  r.peer.phone({ t: 'videoDraw', epoch: r.epoch, f: 14 });
+  await r.clock.advance(3000);
+  assert.equal(r.peer.of('videoOff').length, 0, 'last draw settles the truly idle stream');
+  r.view.stop();
+}
+
+// An ordinary pause/resume can renegotiate, using changed geometry and a fresh epoch.
+{
+  const r = await codecRig();
+  r.peer.phone({ t: 'pause' });
+  assert.equal(r.peer.of('videoOff').at(-1).retry, true);
+  r.peer.phone({ t: 'jpegReady' });
+  r.peer.phone({ t: 'resume' });
+  await flush();
+  assert.equal(r.peer.of('geom').at(-1).gen, 1);
+  r.restart();
+  const resumed = r.peer.of('videoEpoch').at(-1);
+  assert.equal(resumed.epoch, r.epoch + 1);
+  assert.equal(resumed.gen, 1);
+  r.offer(2, { gen: 1 });
+  assert.equal(r.sent.length, 1, 'late previous epoch cannot reach the wire');
+  r.offer(3, { gen: 1, useEpoch: resumed.epoch });
+  assert.equal(r.sent.length, 2);
+  r.peer.phone({ t: 'videoDraw', epoch: resumed.epoch, f: 3 });
+  await r.clock.advance(1400);
+  assert.equal(r.peer.of('videoOff').length, 1);
+  r.view.stop();
+}
+
 // Every ctl message the Mac sent matches the contract (remoteschema.mjs).
 const contract = (peer) => { for (const m of peer.sent) assert.ok(macMessageSchema.safeParse(m).success, `contract: ${JSON.stringify(m)}`); };
 
@@ -107,6 +383,122 @@ const contract = (peer) => { for (const m of peer.sent) assert.ok(macMessageSche
   assert.deepEqual(got, [[1, { ev: 'ready' }], [2, 70_000], [1, { ev: 'done', n: 3 }]]);
 }
 
+async function qualityRig() {
+  const r = rig({ auto: false });
+  await r.live();
+  const times = [];
+  const send = ({ chunks, rect, flags = 3 }) => {
+    r.helper.frame(flags, 0, chunks, rect);
+    times.push(r.clock.now());
+  };
+  const ack = async (ms) => {
+    const sent = times.shift();
+    await r.ackNext(Math.max(0, ms - (r.clock.now() - sent)));
+  };
+  const stream = async (count, sample, ms) => {
+    for (let i = 0; i < count; i += 1) {
+      while (times.length < 2) send(sample);
+      await ack(ms);
+    }
+  };
+  return { r, next: () => [r.helper.last('next').q, r.helper.last('next').scale], send, ack, stream, stop: async () => { r.view.stop(); await flush(); } };
+}
+const full = { chunks: [CHUNK_MAX, 32_000], rect: { w: 1000, h: 800 } };
+const middle = { chunks: [44_000], rect: { w: 600, h: 500 } };
+const reduced = { chunks: [40_000], rect: full.rect };
+const ordinary = { chunks: [1_000], rect: { w: 40, h: 32 } };
+
+async function ackPair(q) {
+  q.send(middle);
+  await q.r.clock.advance(33);
+  q.send(middle);
+  await q.ack(130);
+  await q.ack(130);
+}
+
+{
+  const q = await qualityRig();
+  await q.stream(40, { chunks: [24_000], rect: { w: 450, h: 280 } }, 90);
+  assert.deepEqual(q.next(), [0.6, 1], 'a light source region keeps full resolution through moderate ACK delays');
+  await q.stop();
+}
+
+{
+  const q = await qualityRig();
+  await q.stream(40, middle, 130);
+  assert.deepEqual(q.next(), [0.4, 0.75], 'saturated medium frames can downshift below one transport chunk');
+  await q.stop();
+}
+
+{
+  const q = await qualityRig();
+  for (let i = 0; i < 20; i += 1) await ackPair(q);
+  assert.deepEqual(q.next(), [0.4, 0.75], 'slow ACK pairs keep pressure while the helper prepares the next JPEG');
+  await q.stop();
+}
+
+{
+  const q = await qualityRig();
+  for (let i = 0; i < 4; i += 1) {
+    await q.r.clock.advance(950);
+    await ackPair(q);
+  }
+  assert.deepEqual(q.next(), [0.6, 1], 'isolated ACK pairs do not accumulate sustained pressure');
+  await q.stop();
+}
+
+{
+  const q = await qualityRig();
+  const region = { w: 440, h: 340 };
+  await q.stream(40, { chunks: [44_000], rect: region }, 130);
+  assert.deepEqual(q.next(), [0.4, 0.75], 'a single region can itself be the congested workload');
+  await q.stream(170, { chunks: [16_000], rect: region }, 55);
+  assert.deepEqual(q.next(), [0.4, 0.75], 'the same source region does not lighten when its JPEG shrinks');
+  await q.stream(170, ordinary, 55);
+  assert.deepEqual(q.next(), [0.6, 1], 'a smaller source region releases the pressure hold');
+  await q.stop();
+}
+
+{
+  const q = await qualityRig();
+  for (let i = 0; i < 4; i += 1) {
+    await q.r.clock.advance(950);
+    q.send({ ...full, flags: i === 0 ? 7 : 15 });
+    await q.ack(180);
+  }
+  assert.deepEqual(q.next(), [0.6, 1], 'a key and isolated still refinements never fill both credits');
+  await q.stop();
+}
+
+{
+  const q = await qualityRig();
+  await q.stream(2, full, 180);
+  assert.deepEqual(q.next(), [0.4, 0.75], 'the first motion downshift preserves the middle preset');
+  await q.stream(1, full, 180);
+  assert.deepEqual(q.next(), [0.4, 0.75], 'one late ACK cannot skip the middle preset');
+  await q.stream(1, full, 180);
+  assert.deepEqual(q.next(), [0.3, 0.5], 'continued saturation justifies the last preset');
+  await q.stream(200, ordinary, 55);
+  assert.deepEqual(q.next(), [0.6, 1], 'genuinely light damage restores full detail even with 55 ms ACKs');
+  await q.stop();
+}
+
+{
+  const q = await qualityRig();
+  await q.stream(10, full, 105);
+  assert.deepEqual(q.next(), [0.4, 0.75], 'sustained motion can fill both frame credits');
+  await q.stream(130, reduced, 38);
+  assert.deepEqual(q.next(), [0.6, 1], 'a stable improvement permits an upgrade probe');
+  await q.stream(10, full, 105);
+  assert.deepEqual(q.next(), [0.4, 0.75], 'probe steps down when full scale again blocks the window');
+  const helpersBefore = q.r.helper.count('next');
+  await q.stream(450, reduced, 38);
+  assert.equal(q.r.helper.cmds.filter((cmd) => cmd.cmd === 'next').slice(helpersBefore).filter((cmd) => cmd.scale === 1).length, 0, 'failed probes cannot oscillate every two seconds');
+  await q.stream(200, ordinary, 55);
+  assert.deepEqual(q.next(), [0.6, 1], 'genuinely lighter damage can bypass the failed heavy-workload probe cooldown');
+  await q.stop();
+}
+
 // ---- T-D2-7 no poll unless Phone View is on and both permissions hold ----
 {
   const r = rig({ enabled: false });
@@ -163,6 +555,45 @@ const contract = (peer) => { for (const m of peer.sent) assert.ok(macMessageSche
   assert.ok(qs.includes(0.4), `80 ms round trips for 2 s step up (${qs})`);
   assert.equal(qs.filter((q, i) => i && q !== qs[i - 1]).length <= 2, true, 'one step per 2 s, not a jump');
   contract(r.peer);
+  r.view.stop();
+}
+
+// ---- negotiated motion pacing and credit limits ----
+{
+  const r = rig({ motion: { fps: 60, credits: 4 } });
+  await r.live();
+  const h = r.helper;
+  assert.equal(h.count('next'), 2, 'new helper still starts with two credits');
+  for (let i = 0; i < 18; i++) {
+    await r.ackNext(17);
+  }
+  assert.equal(h.last('next').fps, 45, 'fast acknowledgements pass through the middle rate');
+  for (let i = 0; i < 28; i++) {
+    await r.ackNext(12);
+    assert.ok(h.count('next') - r.acked <= 4, 'paced burst stays within four credits');
+  }
+  assert.equal(h.last('next').fps, 60, 'sustained fast draw acknowledgements request 60 fps');
+  assert.ok(h.count('next') - r.acked > 2, 'healthy throughput can borrow extra pull credits');
+
+  const asked = h.count('next');
+  r.peer.phone({ t: 'ack', f: 999_999, ms: 0 });
+  await flush();
+  assert.equal(h.count('next'), asked, 'an unknown frame cannot release extra credits');
+
+  await r.clock.advance(160);
+  await r.ackAll();
+  assert.equal(h.last('next').fps, 30, 'a delayed phone returns to 30 fps');
+  assert.equal(h.count('next') - r.acked, 2, 'a delayed phone gets two credits again');
+  for (let i = 0; i < 25; i++) await r.ackNext(17);
+  assert.equal(h.last('next').fps, 30, 'short improvements do not immediately reopen the higher rate');
+  r.peer.phone({ t: 'pause' }); await flush();
+  r.peer.buffered = 300_000;
+  r.peer.phone({ t: 'resume' }); await flush();
+  const beforeDrain = h.count('next');
+  r.peer.buffered = 0;
+  await r.clock.advance(60);
+  assert.equal(h.count('next') - beforeDrain, 2);
+  assert.equal(h.cmds.filter((m) => m.cmd === 'next').at(-2).key, true, 'resume keeps its key request through a buffer hold');
   r.view.stop();
 }
 
@@ -833,7 +1264,7 @@ const contract = (peer) => { for (const m of peer.sent) assert.ok(macMessageSche
 // byte for byte (including `idle`, `here`, and partial/unknown input outcomes). The hash was taken from the WEB file with shasum -a 256
 // (never from this copy). When the web repo sits next to this one (RV_WEB_SCHEMA), the copy is compared with it too.
 {
-  const WEB_SHA256 = '3af2bac08380773ac43b4784594d36c9149db596fe59aa9dc9feb681102fa300';
+  const WEB_SHA256 = '808fcdc3655214a8436080086cf9e318a4c36f10b281ef118baad6bcbcbfe125';
   if (process.env.RV_WEB_SCHEMA && fs.existsSync(process.env.RV_WEB_SCHEMA)) {
     assert.ok(fs.readFileSync(process.env.RV_WEB_SCHEMA).equals(fs.readFileSync(new URL('../remoteschema.mjs', import.meta.url))), 'remoteschema.mjs differs from the web head\'s remote-schema.ts');
   }
