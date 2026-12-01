@@ -15,7 +15,13 @@ assert.match(html, /Hydra is taking long to load/);
 assert.match(html, />Retry</);
 assert.match(html, /font: 16px\/1\.4 system-ui, -apple-system, sans-serif/);
 assert.match(html, /font: 500 28px\/1\.2 ui-serif, Georgia, serif/);
-assert.match(html, /height: 34px; padding: 0 14px; border: 1px solid #1d1d1f; border-radius: 8px; background: #1d1d1f; color: #fff/);
+assert.match(html, /href="\.\.\/roamies\/appearance\.css"/);
+assert.match(html, /height: 34px; padding: 0 14px; border: 1px solid var\(--accent\); border-radius: 8px; background: var\(--accent\); color: var\(--accent-ink\)/);
+const palette = readFileSync(new URL('../../../roamies/appearance.css', import.meta.url), 'utf8');
+const light = palette.match(/:root\s*\{([^}]+)\}/)?.[1] ?? '';
+const dark = palette.match(/:root\[data-theme="dark"\]\s*\{([^}]+)\}/)?.[1] ?? '';
+assert.match(light, /--accent: #1D1D1F;[\s\S]*--accent-ink: #FFFFFF;/);
+assert.match(dark, /--accent: #FFFFFF;[\s\S]*--accent-ink: #1D1D1F;/);
 
 function boot({ rafFires, visible }) {
   const calls = [];

@@ -36,7 +36,7 @@ out({ ok: true });
 `);
 process.env.ROAMIES_HANDS = stub;
 
-const { askForTake, spokenAnswer, trackAsk, retryText } = await import('../voiceturn.mjs');
+const { askForTake, spokenAnswer, trackAsk, retryText, runStart, tagRun } = await import('../voiceturn.mjs');
 const { createSpeaker } = await import('../speaker.mjs');
 const { approveAllSays, isPasswordApp, planDeletion, stepsLose } = await import('../safety.mjs');
 const { createTools } = await import('../tools.mjs');
@@ -338,8 +338,31 @@ const agentWith = (query, o = {}) => new ClaudeCodeAgent({ model: 'claude-opus-5
     session.messages = [];
   }
   assert.doesNotMatch(side, /session\.messages\.pop\(\)/, 'never a blind pop of the last message');
-  // build4efix5: the cut is found by the run's tag (runStart), never an index taken before the run.
-  assert.match(side, /syncSession\(retryNext \? runStart\(agent\?\.getMessages\?\.\(\) \?\? \[\], runTag, runFrom\) : undefined\);\n      contextChanged\(\);\n    \}\n    \/\/ Its history is saved without the run the retry repeats: no later sync may write that run back\.\n    if \(retryNext\) agent = null;/);
+  // Run the actual prompt finalizer's history block. A retry or shared history deletion cuts at the
+  // active run tag, saves before retiring the agent, and prevents a later sync from replaying that run.
+  const finalize = side.slice(
+    side.indexOf('    if (!guide || (guide === intro && !pairingSignal.aborted)) {\n      if (session && !retryNext)'),
+    side.indexOf("    // This request's turns, once they're in the session:"),
+  );
+  assert.match(finalize, /syncSession\(/, 'uses the production history finalizer');
+  for (const [retryNext, request] of [[null, null], [{}, null], [null, { historyInvalidated: true }]]) {
+    const messages = [{ role: 'user', content: 'prior turn' }, { role: 'user', content: 'active turn' }];
+    const agent = { getMessages: () => messages };
+    const events = [];
+    const state = {
+      guide: null, retryNext, request, session: {}, usageReport: {}, agent,
+      runTag: tagRun(messages[1]), runFrom: 0, runStart,
+      syncSession(cut) {
+        assert.equal(state.agent, agent, 'save comes before discarding the active agent');
+        events.push(['save', cut]);
+      },
+      contextChanged() { events.push(['context']); },
+    };
+    vm.runInNewContext(finalize, state);
+    const discard = !!(retryNext || request?.historyInvalidated);
+    assert.deepEqual(events, [['save', discard ? 1 : undefined], ['context']]);
+    assert.equal(state.agent, discard ? null : agent);
+  }
 }
 
 // ---- 10 (low, principle 5). jsonOf takes the first balanced object that is the answer (has its keys), not the first

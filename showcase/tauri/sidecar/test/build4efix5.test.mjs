@@ -232,10 +232,9 @@ const run = async (steps, { owner = () => null, on = true } = {}) => {
   assert.equal(JSON.stringify(agent.getMessages()).includes('OPEN'), true);
   assert.equal(runStart(msgs, null, 7), 7, 'no tag: the index as before');
   assert.equal(runStart(msgs, {}, 7), 7, 'not found: the index as before, never a cut-short history');
-  // sidekick takes the cut from the tag on both paths.
+  // The prompt tags the run, and build4efix4 executes the matching save path.
   assert.match(side, /const run = agent\.prompt\(content\);\n    runTag = tagRun\(agent\.getMessages\(\)\[runFrom\]\);/);
   assert.match(side, /retryText\(\{ messages: msgs, from: runStart\(msgs, runTag, runFrom\), text,/);
-  assert.match(side, /syncSession\(retryNext \? runStart\(agent\?\.getMessages\?\.\(\) \?\? \[\], runTag, runFrom\) : undefined\);/);
   assert.doesNotMatch(side, /from: runFrom,/, 'never the stale index');
 }
 
@@ -259,17 +258,19 @@ const run = async (steps, { owner = () => null, on = true } = {}) => {
     const turnSignal = new AbortController().signal, pairingSignal = new AbortController().signal;
     const prepSignal = AbortSignal.any([turnSignal, pairingSignal]);
     const pickModel = 'Pick another model on the Model page.';
+    const history = { threadId: 'prior-thread', historyRevision: 3 };
+    const request = { turnId: 'retry-turn' };
     const st = { waitForModel: async (signal, current) => {
       modelChecks.push([signal, current()]);
       return { message: pickModel };
     }, modelWait: null, turnSignal, prepSignal, settingsUnavailable,
       guide: null, pairingCurrent: () => !changed, pairingChanged: () => changed, desk: { started() {} }, news: null, retrying, drawPair: 'fixture-pair', turnWords: 'open the page\n\n[added] also the volume',
-      toThread: (u, a, pair) => thread.push([u, a, pair]), say: (t) => { said.push(t); return 'said'; } };
+      history, request, toThread: (...args) => thread.push(args), say: (t) => { said.push(t); return 'said'; } };
     assert.equal(await piece('  const prep = modelWait = {};', '  busy = true; quiet = false; autoTurn = null;', [], st, AsyncFunction), changed ? undefined : 'said', 'the prompt ends there');
     assert.deepEqual(modelChecks, settingsUnavailable ? [] : [[prepSignal, !changed]], 'model preparation requires available settings and receives the captured signal and pairing guard');
     const message = settingsUnavailable ? 'Hydra could not check your selected model. Try again when this Mac can reach Hydra.' : pickModel;
     assert.deepEqual(said, changed ? [] : [message], 'only the current pairing hears why');
-    assert.deepEqual(thread, retrying && !changed ? [['open the page\n\n[added] also the volume', pickModel, 'fixture-pair']] : [], 'only a current retry records its words, bound to its original pairing');
+    assert.deepEqual(thread, retrying && !changed ? [['open the page\n\n[added] also the volume', pickModel, 'fixture-pair', history, request.turnId]] : [], 'only a current retry records its words with the pairing, history and turn binding');
   }
 }
 

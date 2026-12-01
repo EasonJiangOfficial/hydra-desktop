@@ -157,7 +157,9 @@ for (const type of ['pointercancel', 'lostpointercapture']) {
   const canvas = { style: {}, getContext: () => ctx, addEventListener: noop };
   const docks = new Map([['hydra.orb.800x600', '[444,222]']]);
   const sandbox = vm.createContext({
-    window, document: { addEventListener: noop, createElement: () => canvas },
+    window, document: { documentElement: {}, addEventListener: noop, createElement: () => canvas },
+    getComputedStyle: () => ({ getPropertyValue: () => '#1D1D1F' }),
+    MutationObserver: class { observe() {} },
     localStorage: { getItem: (key) => docks.get(key), setItem: (key, value) => docks.set(key, value) },
     performance, URLSearchParams, location: { search: '' },
     matchMedia: () => ({ matches: false }), addEventListener: overlay.addEventListener.bind(overlay),
