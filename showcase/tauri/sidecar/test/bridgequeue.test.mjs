@@ -71,6 +71,34 @@ assert.equal(new Set(calls.map((c) => c.id)).size, 5, 'ids are unique');
 assert.equal(calls[0].q.get('on'), '1');
 assert.equal(calls[4].q.get('code'), 'AB12-CD34');
 
+// Detach preserves the older plain and coordinate-only calls. It also carries a validated
+// dock anchor for a newer hosted page, and sends an empty anchor when one is explicitly absent.
+{
+  const p = page();
+  const drag = { dragging: true, x: 812.2, y: -40.6 };
+  const dock = { screenX: -1500, screenY: 40, offsetX: 80, offsetY: 90, width: 1440, height: 900, dpr: 2 };
+  const coordinates = { drag: '1', x: '812', y: '-41' };
+  for (const [options, expected] of [
+    [undefined, {}],
+    [{ ...drag, dragging: 'true' }, {}],
+    [drag, coordinates],
+    [{ ...drag, dock }, { ...coordinates, dock: '-1500,40,80,90,1440,900,2' }],
+    [{ ...drag, dock: null }, { ...coordinates, dock: '' }],
+  ]) {
+    const count = p.navs.length;
+    p.bridge.detach(options);
+    assert.equal(p.navs.length, count + 1);
+    const call = parse(p.navs.at(-1)[0]);
+    assert.equal(call.cmd, 'detach');
+    assert.equal(call.t, TOKEN);
+    assert.deepEqual(Object.fromEntries([...call.q].filter(([key]) => key !== 't' && key !== 'id')), expected);
+    p.win.__hydraDesktopPush({ ack: Number(call.id) });
+  }
+  assert.equal(p.bridge.detached, false);
+  p.win.__hydraDesktopPush({ detached: true });
+  assert.equal(p.bridge.detached, true);
+}
+
 // Reloading the page requests the same device settings again; opening Chat doesn't make a second request.
 for (let i = 0; i < 2; i++) {
   const p = page();

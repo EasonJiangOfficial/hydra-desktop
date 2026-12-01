@@ -1220,9 +1220,11 @@ mod tests {
         let js = bridge_js(t);
         assert!(js.contains(&format!("const T = '{t}'")) && !js.contains("__HYDRA_TOKEN__"));
         assert!(js.contains("!e.isTrusted"), "only real clicks open links");
-        assert!(js.contains("window.top !== window") && js.contains("version: 3") && js.contains("detach: (o) => call('detach'") && js.contains("get detached()"));
+        assert!(js.contains("window.top !== window"));
+        assert!(js.contains("version: 3"));
+        // bridgequeue.test.mjs runs the page-side detach call and detached getter.
         // Build 4 E4: listen, and detach dragged out with the pointer's screen point.
-        assert!(js.contains("listen: () => call('listen')") && js.contains("'&drag=1&x='"));
+        assert!(js.contains("listen: () => call('listen')"));
         assert_eq!(bridge_action(&u(&format!("hydra-desktop://listen?t={t}")), t, true), Some(BridgeAct::Sidecar(json!({ "type": "orb_listen", "from": "web" }))));
         assert_eq!(bridge_action(&u("hydra-desktop://listen?t=guess"), t, true), None, "listen needs the secret");
         assert_eq!(bridge_action(&u(&format!("hydra-desktop://detach?t={t}&drag=1&x=812&y=-40.5")), t, true),
