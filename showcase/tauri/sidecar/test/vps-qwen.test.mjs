@@ -668,7 +668,7 @@ test('Stop releases a warm Qwen stream before the relay can take another turn', 
   assert.deepEqual(requests, ['15s', 0]);
 });
 
-function selectionFixture({ now = Date.now, headroom = 7 * 1024 * 1024, limit = 4608 * 1024, enabled = true, turnLimitMs, readMemory } = {}) {
+function selectionFixture({ now = Date.now, headroom = 7 * 1024 * 1024, limit = 4608 * 1024, enabled = true, turnLimitMs, readMemory, ignoreAbort = false } = {}) {
   const offer = { id: randomUUID(), expiresAt: new Date(now() + 15_000).toISOString() };
   const requests = [];
   let loaded;
@@ -685,7 +685,7 @@ function selectionFixture({ now = Date.now, headroom = 7 * 1024 * 1024, limit = 
       if (body.messages.length) return new Response(JSON.stringify(chunk('Ready', true)) + '\n');
       began();
       return new Promise((resolve, reject) => {
-        options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
+        if (!ignoreAbort) options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
         void gate.then(resolve);
       });
     },
@@ -725,6 +725,54 @@ test('one fresh selection loads before any prompt; first foreground takes over t
   worker.preload(offer);
   await delay(0);
   assert.equal(requests.length, 2);
+});
+
+for (const idle of [false, true]) {
+  test(`the 19.537s cold load serves a Qwen prompt ${idle ? 'after idle acknowledgement' : 'submitted immediately'}`, async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_700_000_000_000 });
+    const { worker, offer, requests, finishLoad, started } = selectionFixture();
+    offer.loadUntil = new Date(Date.now() + 30_000).toISOString();
+    const emitted = [];
+    const submit = () => worker.run(chat, { emit: (event) => emitted.push(event) });
+    worker.preload(offer);
+    await started;
+    let run;
+    if (!idle) run = submit();
+    t.mock.timers.tick(19_537);
+    assert.equal(requests[0].signal.aborted, false);
+    finishLoad();
+    await new Promise((resolve) => setImmediate(resolve));
+    if (idle) {
+      assert.equal(worker.preloadId(), offer.id);
+      assert.ok(Number.parseFloat(requests[0].body.keep_alive) >= 19);
+      run = submit();
+    }
+    await run;
+    assert.deepEqual(requests.map(({ body }) => body.messages.length), [0, 2]);
+    assert.deepEqual(emitted, [receipt, { type: 'text', delta: 'Ready' }]);
+    assert.equal(requests[1].body.keep_alive, '15s');
+  });
+}
+
+test('a missing preload acknowledgement cannot consume the remaining foreground budget', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_700_000_000_000 });
+  const { worker, offer, requests, started, finishLoad } = selectionFixture({ ignoreAbort: true });
+  offer.loadUntil = new Date(Date.now() + 30_000).toISOString();
+  const emitted = [];
+  worker.preload(offer);
+  await started;
+  const run = worker.run(chat, {
+    deadline: Date.now() + 42_000, emit: (event) => emitted.push(event),
+  });
+  t.mock.timers.tick(10_000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requests[0].signal.aborted, true);
+  assert.deepEqual(requests.map(({ body }) => body.messages.length), [0, 2]);
+  await run;
+  finishLoad();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requests.length, 2, 'a late acknowledgement cannot unload the foreground runner');
+  assert.deepEqual(emitted, [receipt, { type: 'text', delta: 'Ready' }]);
 });
 
 test('the Qwen picker skips low or unknown memory, unsupported budget, old worker, expiry and unpaired lease', async () => {

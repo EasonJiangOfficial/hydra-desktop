@@ -13,7 +13,8 @@ const WARM_RESERVE_KIB = 2 * 1024 * 1024;
 // includes that entire cap plus Hydra's host reserve. A host sample is not a reservation.
 const MAX_INFERENCE_KIB = 4608 * 1024;
 const INFERENCE_MEMORY_LIMIT = '/sys/fs/cgroup/system.slice/hydra-local-inference.service/memory.max';
-const WARM_SELECTION_MS = 15_000;
+const LEGACY_SELECTION_MS = 15_000;
+const PRELOAD_LIMIT_MS = 30_000;
 const RUNNER_OPTIONS = { num_ctx: 2048, num_thread: 1, num_predict: 384 };
 const WARM_KEEP_ALIVE = '15s';
 const WARM_RELEASE_TIMEOUT_MS = 350;
@@ -169,7 +170,7 @@ export function createVpsQwen({
       });
       await response.body?.cancel();
     } catch {
-      // Ollama still applies the original short expiry if this cleanup misses.
+      // Ollama still applies the retention requested on load if this cleanup misses.
     }
   }
 
@@ -184,15 +185,22 @@ export function createVpsQwen({
   function preload(offer, outer) {
     if (!allowWarmReuse || foreground || !offer || outer?.aborted) return;
     const expiresAt = Date.parse(offer.expiresAt);
-    const ttl = Math.min(WARM_SELECTION_MS, expiresAt - now());
-    if (!Number.isFinite(ttl) || ttl <= 0 || offer.id === lastOffer) return;
+    const requestedUntil = offer.loadUntil === undefined ? expiresAt : Date.parse(offer.loadUntil);
+    const pickedUpAt = now();
+    const extended = offer.loadUntil !== undefined;
+    const ttl = Math.min(extended ? PRELOAD_LIMIT_MS : LEGACY_SELECTION_MS, requestedUntil - pickedUpAt);
+    if (!Number.isFinite(ttl) || ttl <= 0 || !(pickedUpAt < expiresAt) ||
+        requestedUntil < expiresAt || offer.id === lastOffer) return;
     lastOffer = offer.id;
     if (warm) {
       cancelPreload();
       return;
     }
     const controller = new AbortController();
-    const job = { id: offer.id, deadline: now() + ttl, controller, owner: false, started: false, loaded: false, releasing: false };
+    const deadline = pickedUpAt + ttl;
+    let acknowledge;
+    const ready = new Promise((resolve) => { acknowledge = resolve; });
+    const job = { id: offer.id, deadline, extended, controller, ready, owner: false, started: false, loaded: false, releasing: false };
     const dispose = () => {
       outer?.removeEventListener('abort', cancel);
       clearTimeout(expiry);
@@ -226,15 +234,17 @@ export function createVpsQwen({
           !Number.isFinite(headroom) || headroom < ceiling + WARM_RESERVE_KIB ||
           signal.aborted || now() >= expiresAt || job.owner) return;
       job.started = true;
+      const keepAlive = extended ? `${Math.ceil((deadline - now()) / 1000)}s` : WARM_KEEP_ALIVE;
       const response = await fetchImpl(`${OLLAMA}/api/chat`, {
         method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' }, signal,
-        body: JSON.stringify({ model: TAG, messages: [], think: false, stream: false, keep_alive: WARM_KEEP_ALIVE, options: RUNNER_OPTIONS }),
+        body: JSON.stringify({ model: TAG, messages: [], think: false, stream: false, keep_alive: keepAlive, options: RUNNER_OPTIONS }),
       });
       // The pinned Ollama sends this after the runner is ready and before generation begins.
       if (!response.ok) { void response.body?.cancel().catch(() => {}); return; }
       const body = await response.json();
       if (body?.done_reason !== 'load') return;
       job.loaded = true;
+      acknowledge();
       if (!job.owner && (signal.aborted || !await hasWarmReserve(signal)) && !job.owner) {
         await release();
       }
@@ -252,24 +262,34 @@ export function createVpsQwen({
     if (!job) return;
     if (!job.started) { cancelPreload(); return; }
     if (now() >= job.deadline) job.cancel();
-    if (job.controller.signal.aborted && !job.releasing) {
-      // Wait for the aborted HTTP call to unwind before submitting ordinary chat.
-      await job.done;
-      return;
-    }
+    const cleanupPending = job.releasing || job.controller.signal.aborted;
+    const preloadWindow = job.extended ? job.deadline - now() : LEGACY_SELECTION_MS;
+    const waitLimit = Math.min(waitMs, cleanupPending ? WARM_RELEASE_TIMEOUT_MS : preloadWindow);
     job.adopt();
     const stop = () => job.controller.abort();
-    signal.addEventListener('abort', stop, { once: true });
-    // Acknowledged loads can be used while the idle memory check is still reading.
-    // An unacknowledged speculative load gets only part of the real turn's budget.
-    const abandon = !job.loaded && !job.releasing ? setTimeout(stop, waitMs) : undefined;
+    let endWait;
+    const abandoned = new Promise((resolve) => { endWait = resolve; });
+    const abandon = () => {
+      stop();
+      endWait();
+    };
+    signal.addEventListener('abort', abandon, { once: true });
+    const timer = setTimeout(abandon, Math.max(0, waitLimit));
     try {
       signal.throwIfAborted();
-      if (!job.loaded || job.releasing) await job.done;
+      if (cleanupPending) {
+        await Promise.race([job.done, abandoned]);
+      } else if (!job.loaded) {
+        // Acknowledgement is sufficient even while the idle reserve check is reading.
+        await Promise.race([job.ready, job.done, abandoned]);
+      }
     } finally {
-      clearTimeout(abandon);
-      signal.removeEventListener('abort', stop);
-      if (signal.aborted && job.loaded) await job.release();
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abandon);
+      if (signal.aborted) {
+        stop();
+        if (job.loaded) await job.release();
+      }
       job.dispose();
     }
   }
@@ -358,7 +378,7 @@ export function createVpsQwen({
       active.throwIfAborted();
       const personalAction = qwenPersonalAction(said);
       if (personalAction === 'reminder') throw vpsQwenError('vps_qwen_unsupported', REMINDER_UNAVAILABLE);
-      await adoptPreload(active, Math.min(WARM_SELECTION_MS, Math.floor(budgetMs / 4)));
+      await adoptPreload(active, Math.min(PRELOAD_LIMIT_MS, Math.floor(budgetMs / 4)));
       active.throwIfAborted();
       if (!await available()) throw offline();
       active.throwIfAborted();
