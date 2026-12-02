@@ -903,6 +903,7 @@ for (const revoked of [false, true]) test(`the paired live relay ${revoked ? 're
   let emitted;
   const done = new Promise((resolve) => { emitted = resolve; });
   const posted = [];
+  let abortedAtRun;
   const base = await withServer(t, async (req, res) => {
     assert.equal(req.headers.authorization, `Bearer ${KEY}`);
     const url = new URL(req.url, 'http://relay.test');
@@ -930,7 +931,11 @@ for (const revoked of [false, true]) test(`the paired live relay ${revoked ? 're
   const relay = createRelay({
     api: hydraApi({ base, getKey: async () => KEY }), slots: ['live'],
     modelRoute: true, vpsQwenAvailable: worker.available, qwenPreload: worker,
-    runTurn: (turn, h) => worker.run(turn, h),
+    runTurn: (turn, h) => {
+      abortedAtRun = requests[0].signal.aborted;
+      if (revoked) finishLoad();
+      return worker.run(turn, h);
+    },
   });
   t.after(() => relay.stop());
   relay.start();
@@ -941,7 +946,7 @@ for (const revoked of [false, true]) test(`the paired live relay ${revoked ? 're
   if (!revoked) finishLoad();
   await done;
   assert.equal(requests.length, 2);
-  assert.equal(requests[0].signal.aborted, revoked);
+  assert.equal(abortedAtRun, revoked);
   assert.deepEqual(posted.map((event) => event.type), ['model', 'text', 'done']);
 });
 
