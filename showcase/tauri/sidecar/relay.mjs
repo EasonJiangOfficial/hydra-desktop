@@ -489,7 +489,9 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
         if (signal.aborted) break;
         connected();
         if (j?.turn?.id) {
-          if (j.turn.modelRoute?.model !== VPS_QWEN_MODEL) qwenPreload?.cancelPreload();
+          if (j.turn.modelRoute?.model !== VPS_QWEN_MODEL || (canPreload && j.qwenPreload === null)) {
+            qwenPreload?.cancelPreload();
+          }
           await serve(j.turn, signal, slot, pairBinding);
         } else if (canPreload && j && Object.hasOwn(j, 'qwenPreload')) {
           const offer = j.qwenPreload;

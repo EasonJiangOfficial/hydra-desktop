@@ -137,6 +137,9 @@ export function createVpsQwen({
 } = {}) {
   let warm = null;
   let foreground = 0;
+  // A later foreground or picker load takes precedence over stale cleanup.
+  let runnerClaim;
+  let preloadRelease;
   let lastOffer;
   let health = null, expires = 0, probe = null;
   async function available() {
@@ -183,7 +186,7 @@ export function createVpsQwen({
   }
 
   function preload(offer, outer) {
-    if (!allowWarmReuse || foreground || !offer || outer?.aborted) return;
+    if (!allowWarmReuse || foreground || preloadRelease || !offer || outer?.aborted) return;
     const expiresAt = Date.parse(offer.expiresAt);
     const requestedUntil = offer.loadUntil === undefined ? expiresAt : Date.parse(offer.loadUntil);
     const pickedUpAt = now();
@@ -200,7 +203,12 @@ export function createVpsQwen({
     const deadline = pickedUpAt + ttl;
     let acknowledge;
     const ready = new Promise((resolve) => { acknowledge = resolve; });
-    const job = { id: offer.id, deadline, extended, controller, ready, owner: false, started: false, loaded: false, releasing: false };
+    const claim = Symbol();
+    runnerClaim = claim;
+    const job = {
+      id: offer.id, deadline, extended, controller, ready, claim,
+      owner: false, started: false, loaded: false, releasing: false,
+    };
     const dispose = () => {
       outer?.removeEventListener('abort', cancel);
       clearTimeout(expiry);
@@ -209,7 +217,10 @@ export function createVpsQwen({
     const release = () => {
       if (!job.releasing) {
         job.releasing = true;
-        job.done = releaseWarmRunner(AbortSignal.timeout(WARM_RELEASE_TIMEOUT_MS)).finally(dispose);
+        preloadRelease = job.done = releaseWarmRunner(AbortSignal.timeout(WARM_RELEASE_TIMEOUT_MS)).finally(() => {
+          preloadRelease = undefined;
+          dispose();
+        });
       }
       return job.done;
     };
@@ -222,8 +233,10 @@ export function createVpsQwen({
     outer?.addEventListener('abort', cancel, { once: true });
     const expiry = setTimeout(cancel, ttl);
     expiry.unref?.();
-    job.adopt = () => {
+    job.adopt = (signal) => {
       job.owner = true;
+      job.ownerSignal = signal;
+      job.claim = runnerClaim;
       clearTimeout(expiry);
     };
     warm = job;
@@ -245,8 +258,9 @@ export function createVpsQwen({
       if (body?.done_reason !== 'load') return;
       job.loaded = true;
       acknowledge();
-      if (!job.owner && (signal.aborted || !await hasWarmReserve(signal)) && !job.owner) {
-        await release();
+      if (job.ownerSignal?.aborted || (!job.owner && (signal.aborted || !await hasWarmReserve(signal)) && !job.owner)) {
+        // A cancelled load may acknowledge after a later turn has already taken the runner.
+        if (job.claim === runnerClaim) await release();
       }
     })().catch(() => {
       // Speculation must not set the health cache or produce turn events.
@@ -258,14 +272,18 @@ export function createVpsQwen({
   }
 
   async function adoptPreload(signal, waitMs) {
+    if (preloadRelease) {
+      await preloadRelease;
+      return;
+    }
     const job = warm;
-    if (!job) return;
+    if (!job || job.owner) return;
     if (!job.started) { cancelPreload(); return; }
     if (now() >= job.deadline) job.cancel();
-    const cleanupPending = job.releasing || job.controller.signal.aborted;
+    const cleanupPending = job.controller.signal.aborted;
     const preloadWindow = job.extended ? job.deadline - now() : LEGACY_SELECTION_MS;
     const waitLimit = Math.min(waitMs, cleanupPending ? WARM_RELEASE_TIMEOUT_MS : preloadWindow);
-    job.adopt();
+    job.adopt(signal);
     const stop = () => job.controller.abort();
     let endWait;
     const abandoned = new Promise((resolve) => { endWait = resolve; });
@@ -288,7 +306,7 @@ export function createVpsQwen({
       signal.removeEventListener('abort', abandon);
       if (signal.aborted) {
         stop();
-        if (job.loaded) await job.release();
+        if (job.loaded && job.claim === runnerClaim) await job.release();
       }
       job.dispose();
     }
@@ -378,6 +396,7 @@ export function createVpsQwen({
       active.throwIfAborted();
       const personalAction = qwenPersonalAction(said);
       if (personalAction === 'reminder') throw vpsQwenError('vps_qwen_unsupported', REMINDER_UNAVAILABLE);
+      runnerClaim = Symbol();
       await adoptPreload(active, Math.min(PRELOAD_LIMIT_MS, Math.floor(budgetMs / 4)));
       active.throwIfAborted();
       if (!await available()) throw offline();

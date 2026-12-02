@@ -668,7 +668,7 @@ test('Stop releases a warm Qwen stream before the relay can take another turn', 
   assert.deepEqual(requests, ['15s', 0]);
 });
 
-function selectionFixture({ now = Date.now, headroom = 7 * 1024 * 1024, limit = 4608 * 1024, enabled = true, turnLimitMs, readMemory, ignoreAbort = false } = {}) {
+function selectionFixture({ now = Date.now, headroom = 7 * 1024 * 1024, limit = 4608 * 1024, enabled = true, turnLimitMs, readMemory, ignoreAbort = false, waitForUnload } = {}) {
   const offer = { id: randomUUID(), expiresAt: new Date(now() + 15_000).toISOString() };
   const requests = [];
   let loaded;
@@ -681,7 +681,10 @@ function selectionFixture({ now = Date.now, headroom = 7 * 1024 * 1024, limit = 
       if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
       const body = JSON.parse(options.body);
       requests.push({ url, body, signal: options.signal });
-      if (!body.messages) return json({ done: true, done_reason: 'unload' });
+      if (!body.messages) {
+        await waitForUnload;
+        return json({ done: true, done_reason: 'unload' });
+      }
       if (body.messages.length) return new Response(JSON.stringify(chunk('Ready', true)) + '\n');
       began();
       return new Promise((resolve, reject) => {
@@ -775,6 +778,65 @@ test('a missing preload acknowledgement cannot consume the remaining foreground 
   assert.deepEqual(emitted, [receipt, { type: 'text', delta: 'Ready' }]);
 });
 
+for (const successor of ['none', 'foreground', 'adopted preload']) {
+  test(`Stop before preload acknowledgement with successor: ${successor}`, async (t) => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_700_000_000_000 });
+    const { worker, offer, requests, started, finishLoad } = selectionFixture({ ignoreAbort: true });
+    offer.loadUntil = new Date(Date.now() + 30_000).toISOString();
+    const controller = new AbortController();
+    worker.preload(offer);
+    await started;
+    const stopped = worker.run(chat, { signal: controller.signal, emit: () => assert.fail('stopped turn emitted an event') });
+    controller.abort();
+    await assert.rejects(stopped, { code: 'vps_qwen_stopped' });
+    assert.equal(requests[0].signal.aborted, true);
+
+    if (successor === 'adopted preload') {
+      worker.preload({ ...offer, id: randomUUID() });
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(requests.length, 2);
+    }
+    const emitted = [];
+    const next = successor === 'none' ? undefined : worker.run(chat, { emit: (event) => emitted.push(event) });
+    finishLoad();
+    await next;
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const expected = successor === 'adopted preload'
+      ? ['30s', '30s', '15s']
+      : ['30s', successor === 'foreground' ? '15s' : 0];
+    assert.deepEqual(requests.map(({ body }) => body.keep_alive), expected);
+    if (next) assert.deepEqual(emitted, [receipt, { type: 'text', delta: 'Ready' }]);
+    assert.equal(worker.preloadId(), undefined);
+  });
+}
+
+test('a successor waits for an already requested unload before generating', async () => {
+  let finishUnload;
+  const waitForUnload = new Promise((resolve) => { finishUnload = resolve; });
+  const { worker, offer, requests, started, finishLoad } = selectionFixture({ ignoreAbort: true, waitForUnload });
+  const controller = new AbortController();
+  worker.preload(offer);
+  await started;
+  const stopped = worker.run(chat, { signal: controller.signal, emit: () => assert.fail('stopped turn emitted an event') });
+  controller.abort();
+  await assert.rejects(stopped, { code: 'vps_qwen_stopped' });
+
+  finishLoad();
+  await new Promise((resolve) => setImmediate(resolve));
+  const events = [];
+  const next = worker.run(chat, { emit: (event) => events.push(event) });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].body.keep_alive, 0);
+  assert.deepEqual(events, []);
+
+  finishUnload();
+  await next;
+  assert.deepEqual(events, [receipt, { type: 'text', delta: 'Ready' }]);
+  assert.equal(requests.length, 3);
+});
+
 test('the Qwen picker skips low or unknown memory, unsupported budget, old worker, expiry and unpaired lease', async () => {
   for (const [opts, skip] of [
     [{ headroom: 6600 * 1024 }, 'low'],
@@ -832,7 +894,7 @@ test('speculative 503 leaves ordinary foreground and its retry usable', async ()
   assert.deepEqual(requests.map((request) => request.body.messages.length === 0), [true, false, false]);
 });
 
-test('the paired live relay loads the selection before a foreground claim and never queues a second load', { timeout: 3000 }, async (t) => {
+for (const revoked of [false, true]) test(`the paired live relay ${revoked ? 'revokes' : 'adopts'} the selected runner before serving a foreground claim`, { timeout: 3000 }, async (t) => {
   const { worker, offer, started, finishLoad, requests } = selectionFixture();
   const turn = { ...chat, id: randomUUID(), claimId: randomUUID(), threadId: randomUUID() };
   let polls = 0;
@@ -852,7 +914,7 @@ test('the paired live relay loads the selection before a foreground claim and ne
       if (polls === 2) {
         assert.equal(url.searchParams.get('qwenPreload'), offer.id);
         approved();
-        return res.end(JSON.stringify({ turn }));
+        return res.end(JSON.stringify({ turn, ...(revoked && { qwenPreload: null }) }));
       }
       res.writeHead(204);
       return res.end();
@@ -876,9 +938,10 @@ test('the paired live relay loads the selection before a foreground claim and ne
   await foreground;
   assert.deepEqual(requests.map((request) => request.body.messages.length), [0]);
   assert.deepEqual(posted, []);
-  finishLoad();
+  if (!revoked) finishLoad();
   await done;
   assert.equal(requests.length, 2);
+  assert.equal(requests[0].signal.aborted, revoked);
   assert.deepEqual(posted.map((event) => event.type), ['model', 'text', 'done']);
 });
 
