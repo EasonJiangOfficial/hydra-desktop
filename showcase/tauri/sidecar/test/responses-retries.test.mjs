@@ -120,11 +120,13 @@ test('Responses retains only allowlisted HTTP 400 validation codes and structura
     reject('synthetic-private-code', 'synthetic-private-param'),
     reject(null, 'input[4].content[3].image_url'),
     reject(null, 'model\n'),
+    reject(null, 'model'),
   ], async ({ baseUrl, requests }) => {
     for (const [code, param] of [
       ['invalid_function_parameters', 'tools[0].tools[306].parameters'],
       ['invalid_request_error', undefined],
       ['invalid_request_error', 'input[4].content[3].image_url'],
+      ['invalid_request_error', undefined],
       ['invalid_request_error', 'model'],
     ]) {
       const { done, attempts } = run(baseUrl);
@@ -137,7 +139,7 @@ test('Responses retains only allowlisted HTTP 400 validation codes and structura
       });
       assert.deepEqual(attempts, []);
     }
-    assert.equal(requests.length, 4);
+    assert.equal(requests.length, 5);
   });
 });
 
