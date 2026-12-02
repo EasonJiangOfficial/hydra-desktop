@@ -1002,14 +1002,14 @@ test('the native prompt logs only safe structured diagnostics for a Responses fa
   const stderr = [];
   const f = fixture({ script: async function* () {
     yield { type: 'error', error: Object.assign(new Error('Synthetic user payload in input[529]'), {
-      openAIResponsesFailure: { source: 'http', status: 400, requestId: 'synthetic-provider-id' },
+      openAIResponsesFailure: { source: 'http', status: 400, code: 'invalid_request_error', param: 'tools[0].tools[306].parameters', requestId: 'synthetic-provider-id' },
     }) };
   } });
   f.st.console = { error: (...args) => stderr.push(args) };
   f.st.problem = explain;
   f.st.aloud = (problem) => problem.text;
   await f.prompt('Synthetic probe');
-  assert.deepEqual(stderr, [['prompt failed', 'OpenAI Responses http 400']]);
+  assert.deepEqual(stderr, [['prompt failed', 'OpenAI Responses http 400 (invalid_request_error) param tools[0].tools[306].parameters']]);
   assert.match(eventsOf(f.ui, 'error').at(-1).message, /\(E20\)/);
   assert.doesNotMatch(JSON.stringify(f.ui), /Synthetic user payload|synthetic-provider-id/);
 });

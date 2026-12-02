@@ -138,12 +138,19 @@ const RESPONSE_CODES = new Map([
   ['network_failure', 'network'],
 ]);
 
+const RESPONSE_VALIDATION_CODES = new Set([
+  'invalid_function_parameters', 'invalid_request_error', 'invalid_value', 'missing_required_parameter',
+  'unsupported_parameter', 'unsupported_value', 'invalid_encrypted_content',
+]);
+
 export function responseFailureFields(failure) {
   if (failure?.source === 'transport' && failure.status === undefined) return { source: 'transport' };
   if (!failure || !['http', 'stream'].includes(failure.source) || !Number.isInteger(failure.status) || failure.status < 100 || failure.status > 599) return {};
-  const { source, status, retryAfterMs, code } = failure;
+  const { source, status, retryAfterMs, code, param } = failure;
   const indicated = typeof retryAfterMs === 'number' && retryAfterMs >= 0 && retryAfterMs <= 30_000;
-  return { source, status, ...(indicated ? { retryAfterMs } : {}), ...(RESPONSE_WIRE_CODES.has(code) ? { code } : {}) };
+  const validation = status === 400 && RESPONSE_VALIDATION_CODES.has(code);
+  // The patched SDK emits a bounded field path made only of wire field names and numeric positions.
+  return { source, status, ...(indicated && { retryAfterMs }), ...((validation || RESPONSE_WIRE_CODES.has(code)) && { code }), ...(status === 400 && param && { param }) };
 }
 
 // Responses errors can echo request data. Both user-facing errors and native fallback decisions use this summary.
@@ -170,10 +177,10 @@ function temporaryResponseLimit(err) { return openAIResponseSummary(err)?.reason
 
 /** The error detail permitted in console and side-call logs. This never serializes the SDK error. */
 export function responseFailureDiagnostic(err) {
-  const { source, status, retryAfterMs } = responseFailureFields(err?.openAIResponsesFailure);
+  const { source, status, retryAfterMs, code, param } = responseFailureFields(err?.openAIResponsesFailure);
   if (!source) return null;
-  const { reason } = openAIResponseSummary(err);
-  return `OpenAI Responses ${source}${status === undefined ? '' : ` ${status}`}${reason ? ` (${reason})` : ''}${retryAfterMs === undefined ? '' : ` retry-after ${retryAfterMs}ms`}`;
+  const reason = openAIResponseSummary(err).reason ?? (RESPONSE_VALIDATION_CODES.has(code) ? code : undefined);
+  return `OpenAI Responses ${source}${status === undefined ? '' : ` ${status}`}${reason ? ` (${reason})` : ''}${param ? ` param ${param}` : ''}${retryAfterMs === undefined ? '' : ` retry-after ${retryAfterMs}ms`}`;
 }
 
 // What went wrong, in full: each error in the chain as "Name: message [fields]", then the stack. Patterns read the

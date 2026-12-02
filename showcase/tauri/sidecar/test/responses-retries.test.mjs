@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import { Agent, setStreamDiagnostic } from '@kenkaiiii/gg-agent';
 import { z } from 'zod';
 import { agentEvents } from '../agentstream.mjs';
-import { explain, openAIResponseSummary, responseFailureFields } from '../errors.mjs';
+import { createHydraTools } from '../hydramcp.mjs';
+import { explain, openAIResponseSummary, responseFailureDiagnostic, responseFailureFields } from '../errors.mjs';
 import { limitFrom } from '../limits.mjs';
 import { retryGate } from '../voiceturn.mjs';
 
@@ -44,7 +45,7 @@ async function withResponses(responses, check) {
     requests.push({ url: req.url, authorization: req.headers.authorization, model: body.model, effort: body.reasoning?.effort, store: body.store });
     encrypted.push(body.input.some((item) => item.type === 'reasoning' && item.encrypted_content === 'synthetic-history'));
     const send = responses[requests.length - 1] ?? jsonFailure(400, 'Unexpected repeat');
-    send(reply);
+    send(reply, body);
   });
   await new Promise((resolve, reject) => { listener.once('error', reject); listener.listen(0, '127.0.0.1', resolve); });
   const baseUrl = `http://127.0.0.1:${listener.address().port}/v1`;
@@ -108,6 +109,85 @@ test('Responses terminal display and native fallback ignore request text and pro
     return true;
   });
 }));
+
+test('Responses retains only allowlisted HTTP 400 validation codes and structural parameters', () => {
+  const reject = (code, param) => (reply) => {
+    reply.writeHead(400, { 'content-type': 'text/plain' });
+    reply.end(JSON.stringify({ error: { type: 'invalid_request_error', code, param, message: 'Synthetic private text', request_id: 'synthetic-private-id' } }));
+  };
+  return withResponses([
+    reject('invalid_function_parameters', 'tools[0].tools[306].parameters.properties.synthetic_private_field'),
+    reject('synthetic-private-code', 'synthetic-private-param'),
+    reject(null, 'input[4].content[3].image_url'),
+    reject(null, 'model\n'),
+    reject(null, 'model'),
+  ], async ({ baseUrl, requests }) => {
+    for (const [code, param] of [
+      ['invalid_function_parameters', 'tools[0].tools[306].parameters'],
+      ['invalid_request_error', undefined],
+      ['invalid_request_error', 'input[4].content[3].image_url'],
+      ['invalid_request_error', undefined],
+      ['invalid_request_error', 'model'],
+    ]) {
+      const { done, attempts } = run(baseUrl);
+      await assert.rejects(done, (error) => {
+        assert.deepEqual(responseFailureFields(error.openAIResponsesFailure), { source: 'http', status: 400, code, ...(param && { param }) });
+        assert.equal(responseFailureDiagnostic(error), `OpenAI Responses http 400 (${code})${param ? ` param ${param}` : ''}`);
+        assert.doesNotMatch(JSON.stringify(error) + error.message, /synthetic.private/i);
+        assert.equal(explain('reply', error).code, 'E20');
+        return true;
+      });
+      assert.deepEqual(attempts, []);
+    }
+    assert.equal(requests.length, 5);
+  });
+});
+
+test('ChatGPT sends hydrated MCP schemas with strict disabled and keeps native tools strict', async (t) => {
+  const schema = {
+    type: 'object',
+    properties: {
+      target: { type: 'number', exclusiveMinimum: 0 },
+      unit: { type: 'string', enum: ['lb', 'kg'], default: 'lb' },
+    },
+    required: ['target'],
+  };
+  const catalog = createHydraTools({ api: { req: async (_path, { body }) => {
+    assert.equal(body.method, 'tools/list');
+    return Response.json({ id: body.id, result: { tools: [{ name: 'make_fitness_goal', inputSchema: schema }] } });
+  } } });
+  await catalog.refresh();
+  const builtin = { name: 'local_fixture', description: 'Native test tool', parameters: z.object({ question: z.string() }), execute: assert.fail };
+  const tools = [builtin, ...catalog.tools()];
+  let outbound;
+  await withResponses([(reply, body) => { outbound = body.tools[0].tools; succeeded(reply); }], async ({ baseUrl }) => {
+    const { done, visible } = run(baseUrl, { tools });
+    await done;
+    assert.deepEqual(visible, ['Synthetic reply.']);
+  });
+  assert.deepEqual(outbound.map(({ name, strict }) => ({ name, strict })), [
+    { name: 'local_fixture', strict: true },
+    { name: 'hydra_make_fitness_goal', strict: false },
+  ]);
+  assert.deepEqual(outbound[1].parameters, schema);
+
+  let apiWireTools;
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    assert.equal(String(input), 'https://api.openai.com/v1/responses');
+    apiWireTools = JSON.parse(init.body).tools;
+    return new Response(asSse([...textStart('Synthetic reply.'), completed([message])]), {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  });
+  const apiAgent = new Agent({ model, provider: 'openai', apiKey: 'synthetic-api-key', tools });
+  for await (const event of agentEvents(apiAgent.prompt('Synthetic API sibling'))) {
+    if (event.type === 'error') throw event.error;
+  }
+  assert.deepEqual(apiWireTools.map(({ name, strict }) => ({ name, strict })), [
+    { name: 'local_fixture', strict: true },
+    { name: 'hydra_make_fitness_goal', strict: true },
+  ]);
+});
 
 for (const [status, reason] of [[429, 'rate_limit'], [503, 'provider_error'], [529, 'overloaded']]) {
   test(`Responses honors Retry-After for ${status} and Stop prevents a second dispatch`, () => withResponses([jsonFailure(status, 'Synthetic error body', undefined, '7'), succeeded], async ({ baseUrl, requests }) => {
