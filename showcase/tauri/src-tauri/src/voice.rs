@@ -5,11 +5,23 @@ use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Write};
 use std::process::Child;
 use std::sync::atomic::AtomicU32;
+#[cfg(target_os = "macos")]
+use std::{collections::HashMap, sync::{Arc, mpsc}};
+
+#[cfg(target_os = "macos")]
+type PermissionReplies = Arc<Mutex<HashMap<u32, mpsc::SyncSender<Value>>>>;
+
+#[cfg(target_os = "macos")]
+static PERMISSION_REQUEST: AtomicU32 = AtomicU32::new(0);
 
 pub(crate) struct VoiceWorker {
     child: Child,
     #[cfg(target_os = "macos")]
     area: voice_area::VoiceArea,
+    #[cfg(target_os = "macos")]
+    permission_replies: PermissionReplies,
+    #[cfg(target_os = "macos")]
+    epoch: usize,
 }
 
 /// Id of the registered show/hide hotkey, read by the hotkey event handler.
@@ -87,20 +99,38 @@ pub(crate) fn start_voice(app: &AppHandle) {
     let stdout = child.stdout.take().expect("piped stdout");
     let pid = child.id();
     let epoch = state.2.advance();
+    #[cfg(target_os = "macos")]
+    let permission_replies = PermissionReplies::default();
     *state.0.lock().unwrap() = Some(VoiceWorker {
         child,
         #[cfg(target_os = "macos")]
         area,
+        #[cfg(target_os = "macos")]
+        permission_replies: permission_replies.clone(),
+        #[cfg(target_os = "macos")]
+        epoch,
     });
     let app = app.clone();
     thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+            #[cfg(target_os = "macos")]
+            if msg.get("type").and_then(Value::as_str) == Some("permission_status") {
+                if app.state::<Voice>().2.owns(epoch) {
+                    let request = msg.get("request").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok());
+                    if let Some(reply) = request.and_then(|id| permission_replies.lock().unwrap().remove(&id)) {
+                        let _ = reply.send(msg.get("status").cloned().unwrap_or(Value::Null));
+                    }
+                }
+                continue;
+            }
             let app2 = app.clone();
             let _ = app.run_on_main_thread(move || {
                 if app2.state::<Voice>().2.owns(epoch) { handle_voice(&app2, msg); }
             });
         }
+        #[cfg(target_os = "macos")]
+        permission_replies.lock().unwrap().clear();
         // Exited: anything it was drawing is gone, so the page draws the sidekick again.
         {
             let app2 = app.clone();
@@ -148,6 +178,8 @@ fn retire_voice(app: &AppHandle) {
     state.2.advance();
     let child = state.0.lock().unwrap().take();
     if let Some(mut c) = child {
+        #[cfg(target_os = "macos")]
+        c.permission_replies.lock().unwrap().clear();
         let _ = c.child.kill();
         let _ = c.child.wait();
     }
@@ -168,6 +200,34 @@ pub(crate) fn to_voice(app: &AppHandle, msg: &Value) {
             let _ = writeln!(stdin, "{msg}");
         }
     }
+}
+
+/// Permission checks must use the worker consuming the audio. A separate
+/// utility process can get a different effective macOS privacy identity.
+#[cfg(target_os = "macos")]
+pub(crate) fn live_permissions(app: &AppHandle, request_kind: Option<&str>) -> Option<Value> {
+    let state = app.state::<Voice>();
+    let request = PERMISSION_REQUEST.fetch_add(1, Ordering::Relaxed);
+    let (replies, receiver, epoch) = {
+        let mut slot = state.0.lock().unwrap();
+        let Some(worker) = slot.as_mut() else {
+            return state.3.load(Ordering::Relaxed).then_some(Value::Null);
+        };
+        let Some(stdin) = worker.child.stdin.as_mut() else { return Some(Value::Null); };
+        let replies = worker.permission_replies.clone();
+        let (sender, receiver) = mpsc::sync_channel(1);
+        replies.lock().unwrap().insert(request, sender);
+        let msg = json!({ "cmd": "permission_status", "request": request, "prompt": request_kind });
+        if writeln!(stdin, "{msg}").is_err() {
+            replies.lock().unwrap().remove(&request);
+            return Some(Value::Null);
+        }
+        (replies, receiver, worker.epoch)
+    };
+    let wait = Duration::from_secs(if request_kind.is_some() { 120 } else { 1 });
+    let status = receiver.recv_timeout(wait).unwrap_or(Value::Null);
+    replies.lock().unwrap().remove(&request);
+    Some(if state.2.owns(epoch) { status } else { Value::Null })
 }
 
 #[cfg(target_os = "macos")]

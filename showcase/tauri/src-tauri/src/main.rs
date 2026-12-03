@@ -528,6 +528,21 @@ fn helper_perms(args: &[&str]) -> Value {
         .unwrap_or_else(|| json!({ "type": "perms", "error": true, "exit": exit_info(out.status) }))
 }
 
+/// Prefer the listener's authorization state while voice is running.
+fn voice_permissions(app: &AppHandle, prompt: Option<&str>) -> Value {
+    #[cfg(target_os = "macos")]
+    if prompt != Some("screen") {
+        if let Some(status) = voice::live_permissions(app, prompt) {
+            return if status.is_null() { json!({ "type": "perms", "error": true }) } else { status };
+        }
+    }
+    let _ = app;
+    match prompt {
+        Some(kind) => helper_perms(&["--request", kind]),
+        None => helper_perms(&["--perms"]),
+    }
+}
+
 /// How a helper process ended, for diagnostics.
 pub(crate) fn exit_info(status: std::process::ExitStatus) -> Value {
     #[cfg(unix)]
@@ -639,7 +654,7 @@ fn accessibility(prompt: bool) -> &'static str {
 }
 
 #[tauri::command]
-async fn perm_status() -> Value {
+async fn perm_status(app: AppHandle) -> Value {
     // Windows: only the microphone privacy switch, read by the voice helper. Linux has no switch: the helper says
     // whether there's a microphone at all.
     if cfg!(windows) || cfg!(target_os = "linux") {
@@ -648,8 +663,8 @@ async fn perm_status() -> Value {
     if !cfg!(target_os = "macos") {
         return json!({ "type": "perms", "unsupported": true });
     }
-    tauri::async_runtime::spawn_blocking(|| {
-        let mut v = helper_perms(&["--perms"]);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut v = voice_permissions(&app, None);
         v["accessibility"] = json!(accessibility(false));
         v
     })
@@ -659,22 +674,22 @@ async fn perm_status() -> Value {
 
 /// Shows the system prompt for one permission (mic waits for the answer), then returns the new state.
 #[tauri::command]
-async fn perm_request(kind: String) -> Value {
+async fn perm_request(app: AppHandle, kind: String) -> Value {
     if !cfg!(target_os = "macos") || !["mic", "speech", "screen", "accessibility"].contains(&kind.as_str()) {
         return json!({ "type": "perms", "unsupported": true });
     }
     if kind == "accessibility" {
         // Shows macOS's "would like to control this computer" dialog; it opens Settings itself.
-        return tauri::async_runtime::spawn_blocking(|| {
+        return tauri::async_runtime::spawn_blocking(move || {
             let state = accessibility(true);
-            let mut v = helper_perms(&["--perms"]);
+            let mut v = voice_permissions(&app, None);
             v["accessibility"] = json!(state);
             v
         })
         .await
         .unwrap_or(Value::Null);
     }
-    tauri::async_runtime::spawn_blocking(move || helper_perms(&["--request", &kind])).await.unwrap_or(Value::Null)
+    tauri::async_runtime::spawn_blocking(move || voice_permissions(&app, Some(&kind))).await.unwrap_or(Value::Null)
 }
 
 /// Opens one Privacy & Security pane in System Settings.
@@ -2011,10 +2026,10 @@ fn perm_word(v: Option<&str>) -> &'static str {
     match v { Some("granted") => "granted", Some("denied") => "denied", _ => "not_determined" }
 }
 /// One permission's state now. mic counts speech recognition too, where this Mac still needs it.
-fn perm_now(kind: &str) -> &'static str {
+fn perm_now(app: &AppHandle, kind: &str) -> &'static str {
     if !cfg!(target_os = "macos") { return "not_determined"; }
     if kind == "accessibility" { return perm_word(Some(accessibility(false))); }
-    let v = helper_perms(&["--perms"]);
+    let v = voice_permissions(app, None);
     let s = |k: &str| perm_word(v.get(k).and_then(Value::as_str));
     match kind {
         "mic" => {
@@ -2030,7 +2045,7 @@ fn perm_now(kind: &str) -> &'static str {
 pub(crate) fn bridge_setup(app: &AppHandle, id: u32) {
     let app = app.clone();
     thread::spawn(move || {
-        let perms = json!({ "mic": perm_now("mic"), "accessibility": perm_now("accessibility"), "screen": perm_now("screen") });
+        let perms = json!({ "mic": perm_now(&app, "mic"), "accessibility": perm_now(&app, "accessibility"), "screen": perm_now(&app, "screen") });
         to_sidecar(&app, &json!({ "type": "bridge_req", "id": id, "cmd": "setup", "perms": perms }));
     });
 }
@@ -2040,27 +2055,26 @@ pub(crate) fn bridge_setup(app: &AppHandle, id: u32) {
 pub(crate) fn bridge_permission(app: &AppHandle, id: u32, kind: String) {
     let app = app.clone();
     thread::spawn(move || {
-        let before = perm_now(&kind);
+        let before = perm_now(&app, &kind);
         if cfg!(target_os = "macos") && before != "granted" {
             let pane = match kind.as_str() { "mic" => "Privacy_Microphone", "screen" => "Privacy_ScreenCapture", _ => "Privacy_Accessibility" };
+            let until = Instant::now() + Duration::from_secs(120);
             match (kind.as_str(), before) {
                 ("accessibility", _) => { accessibility(true); }
                 (_, "denied") => open_settings(pane.into()),
                 ("mic", _) => {
-                    helper_perms(&["--request", "mic"]);
-                    let v = helper_perms(&["--perms"]);
+                    let v = voice_permissions(&app, Some("mic"));
                     if v.get("speechNeeded").and_then(Value::as_bool) == Some(true) && v.get("speech").and_then(Value::as_str) != Some("granted") {
-                        helper_perms(&["--request", "speech"]);
+                        voice_permissions(&app, Some("speech"));
                     }
                 }
-                _ => { helper_perms(&["--request", "screen"]); }
+                _ => { voice_permissions(&app, Some("screen")); }
             }
-            let until = Instant::now() + Duration::from_secs(120);
-            while perm_now(&kind) == before && Instant::now() < until {
+            while perm_now(&app, &kind) == before && Instant::now() < until {
                 thread::sleep(Duration::from_secs(1));
             }
         }
-        hydra::answer(&app, id, json!(perm_now(&kind)));
+        hydra::answer(&app, id, json!(perm_now(&app, &kind)));
     });
 }
 
