@@ -132,7 +132,8 @@ final class MicHub {
 
     enum EchoSetup: Equatable { case ready, unsupported, invalidOutput }
 
-    static func configureEcho(enable: () throws -> Bool, outputUsable: () -> Bool) rethrows -> EchoSetup {
+    static func configureEcho(connectOutput: () -> Void, enable: () throws -> Bool, outputUsable: () -> Bool) rethrows -> EchoSetup {
+        connectOutput()
         guard try enable() else { return .unsupported }
         return outputUsable() ? .ready : .invalidOutput
     }
@@ -147,10 +148,13 @@ final class MicHub {
             if echo, !started, input.isVoiceProcessingEnabled { try? input.setVoiceProcessingEnabled(false) }
         }
         if echo, #available(macOS 14, *) {
-            // Selecting an input-only device can leave the stopped output bus unconfigured. Enabling voice
-            // processing sets up both I/O nodes; inspect the resulting duplex graph before installing taps.
+            // The main mixer lazily connects the output. If voice processing is enabled before that connection,
+            // macOS can leave the hardware output at 0 Hz even with built-in speakers. Check the negotiated formats
+            // afterwards so a device with no usable output still falls back to the plain mic.
             do {
-                switch try Self.configureEcho(enable: {
+                switch try Self.configureEcho(connectOutput: {
+                    _ = eng.mainMixerNode
+                }, enable: {
                     try input.setVoiceProcessingEnabled(true)
                     return input.isVoiceProcessingEnabled
                 }, outputUsable: {
@@ -249,20 +253,22 @@ enum MicTest {
     static func echoSetup(_ check: (String, Bool) -> Void) {
         // The device supports output, but the fresh duplex node reports 0 Hz/0 channels after input selection.
         // This mimics the installed failure without querying or enabling any real input or output device.
-        var configured = false, calls: [String] = []
-        let ready = MicHub.configureEcho(enable: { calls.append("enable"); configured = true; return true }, outputUsable: {
+        var connected = false, configured = false, calls: [String] = []
+        let ready = MicHub.configureEcho(connectOutput: { calls.append("mixer"); connected = true }, enable: {
+            calls.append("enable"); configured = connected; return true
+        }, outputUsable: {
             calls.append("format"); return configured
         })
-        check("voice processing negotiates the duplex format before it is checked", ready == .ready && calls == ["enable", "format"])
+        check("the connected mixer negotiates a duplex format before it is checked", ready == .ready && calls == ["mixer", "enable", "format"])
 
         calls = []
-        let missing = MicHub.configureEcho(enable: { calls.append("enable"); return true }, outputUsable: {
+        let missing = MicHub.configureEcho(connectOutput: { calls.append("mixer") }, enable: { calls.append("enable"); return true }, outputUsable: {
             calls.append("format"); return false
         })
-        check("a real unusable output still falls back before a tap is installed", missing == .invalidOutput && calls == ["enable", "format"])
+        check("a real unusable output still falls back before a tap is installed", missing == .invalidOutput && calls == ["mixer", "enable", "format"])
 
         var didCheckOutput = false
-        let unsupported = MicHub.configureEcho(enable: { false }, outputUsable: { didCheckOutput = true; return true })
+        let unsupported = MicHub.configureEcho(connectOutput: {}, enable: { false }, outputUsable: { didCheckOutput = true; return true })
         check("voice processing that stays off doesn't query an unconfigured graph", unsupported == .unsupported && !didCheckOutput)
     }
 
