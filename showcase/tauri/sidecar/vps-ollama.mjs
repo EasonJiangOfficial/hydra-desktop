@@ -66,7 +66,7 @@ const MEAL_SYSTEM = [
 
 const DOCUMENT_OUTPUT = '/api/agent/relay/document-output';
 const DOCUMENT_SIGNALS = new Map([['[HYDRA_PDF]', 'pdf'], ['[HYDRA_XLSX]', 'xlsx']]);
-const DOCUMENT_INSTRUCTION = `If the owner directly asks you to GIVE THEM a downloadable PDF or Excel workbook, reply with exactly ${[...DOCUMENT_SIGNALS.keys()].join(' or ')} for that format, in place of your usual text. Use a normal answer for questions, instructions about how to make a file, or files that are merely mentioned. Never say a saved file exists. The chat software will handle delivery.`;
+const DOCUMENT_INSTRUCTION = `If the owner directly asks you to GIVE THEM a downloadable PDF or Excel workbook, reply with exactly ${[...DOCUMENT_SIGNALS.keys()].join(' or ')} for that format, in place of your usual text. Use a normal answer for questions, instructions about how to make a file, or files that are merely mentioned. Never say a saved file exists. The chat software will handle delivery. After reading an app record, do not request a file.`;
 const isReceiptId = (id) => z.uuid().safeParse(id).success;
 
 const offline = () => vpsQwenError('vps_qwen_offline', 'Qwen3.5 4B is offline. Try again when the VPS model is available.');
@@ -464,7 +464,7 @@ export function createVpsQwen({
               throw vpsQwenError('vps_qwen_failed', READ_FAILURE);
             }
             const bounded = content.length <= READ_RESULT_LIMIT ? content : `${content.slice(0, READ_RESULT_LIMIT)}\n[Hydra result truncated.]`;
-            messages[0] = { role: 'system', content: READ_SYSTEM };
+            if (hasMeal) messages[0] = { role: 'system', content: READ_SYSTEM };
             messages.push({ role: 'assistant', content: '', tool_calls: [call] }, { role: 'tool', tool_name: name, content: bounded });
             continue;
           }

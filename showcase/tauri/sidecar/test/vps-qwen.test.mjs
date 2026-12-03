@@ -197,6 +197,8 @@ test('the claimed Linux worker calls only advertised reads and sends the real re
   assert.deepEqual(calls[0].tools.map((tool) => tool.function.name), ['get_nutrition_day']);
   assert.deepEqual(requests.map(({ method }) => method), ['tools/list', 'tools/call']);
   assert.deepEqual(requests[1].params, { name: 'get_nutrition_day', arguments: { day: '2026-11-30' } });
+  assert.deepEqual(calls[1].messages.slice(0, 2), calls[0].messages);
+  assert.deepEqual(calls[1].tools, calls[0].tools);
   assert.deepEqual(calls[1].messages.at(-1), { role: 'tool', tool_name: 'get_nutrition_day', content: resultText });
   assert.deepEqual(events, [receipt, { type: 'text', delta: 'Your fixture log contains a banana.' }]);
 });
@@ -522,6 +524,8 @@ test('the actual paired Linux startup polls without Claude when enabled and keep
   const env = { ...process.env, HOME: temp, XDG_CONFIG_HOME: path.join(temp, 'config'), XDG_STATE_HOME: path.join(temp, 'state'), CLAUDE_CONFIG_DIR: path.join(temp, 'claude'), HYDRA_BRAIN_URL: base };
   delete env.HYDRA_CLAUDE_BIN;
   delete env.HYDRA_VPS_QWEN;
+  // The server refuses these provider and account overrides; a developer shell that sets one must not decide this test.
+  for (const key of Object.keys(env)) if (/^(ANTHROPIC_|CLAUDE_CODE_OAUTH|CLAUDE_CODE_USE_)/.test(key) || ['AWS_BEARER_TOKEN_BEDROCK', 'ENABLE_CLAUDEAI_MCP_SERVERS', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'].includes(key)) delete env[key];
   writeKey(brainPaths(env), KEY);
   const file = new URL('../brain-server.mjs', import.meta.url).href;
   const start = (enabled) => spawn(process.execPath, [
