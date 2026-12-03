@@ -197,6 +197,8 @@ test('the claimed Linux worker calls only advertised reads and sends the real re
   assert.deepEqual(calls[0].tools.map((tool) => tool.function.name), ['get_nutrition_day']);
   assert.deepEqual(requests.map(({ method }) => method), ['tools/list', 'tools/call']);
   assert.deepEqual(requests[1].params, { name: 'get_nutrition_day', arguments: { day: '2026-11-30' } });
+  assert.deepEqual(calls[1].messages.slice(0, 2), calls[0].messages);
+  assert.deepEqual(calls[1].tools, calls[0].tools);
   assert.deepEqual(calls[1].messages.at(-1), { role: 'tool', tool_name: 'get_nutrition_day', content: resultText });
   assert.deepEqual(events, [receipt, { type: 'text', delta: 'Your fixture log contains a banana.' }]);
 });
