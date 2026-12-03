@@ -164,6 +164,15 @@ export function createVpsQwen({
     return Number.isFinite(headroom) && headroom >= WARM_RESERVE_KIB;
   }
 
+  async function runnerAbsent(signal) {
+    const response = await fetchImpl(`${OLLAMA}/api/ps`, {
+      redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(HEALTH_TIMEOUT_MS)]),
+    });
+    if (!response.ok) { void response.body?.cancel().catch(() => {}); return false; }
+    const body = await response.json();
+    return Array.isArray(body?.models) && body.models.length === 0;
+  }
+
   async function releaseWarmRunner(signal) {
     try {
       // An empty generate request with keep_alive 0 expires the loaded runner without starting inference.
@@ -246,6 +255,10 @@ export function createVpsQwen({
       if (!Number.isFinite(ceiling) || ceiling <= 0 || ceiling > MAX_INFERENCE_KIB ||
           !Number.isFinite(headroom) || headroom < ceiling + WARM_RESERVE_KIB ||
           signal.aborted || now() >= expiresAt || job.owner) return;
+      // Ollama extends the existing runner's prompt cache if an empty load
+      // reaches a resident runner. Picker and composer offers only start fresh loads.
+      if (!await runnerAbsent(signal)) return;
+      if (signal.aborted || now() >= expiresAt || job.owner || foreground) return;
       job.started = true;
       const keepAlive = extended ? `${Math.ceil((deadline - now()) / 1000)}s` : WARM_KEEP_ALIVE;
       const response = await fetchImpl(`${OLLAMA}/api/chat`, {

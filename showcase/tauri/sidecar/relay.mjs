@@ -470,7 +470,7 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
           ...(vpsQwen === true && { vpsQwen }),
           ...(qwenOnly?.() && { vpsQwenOnly: true }),
           ...(ownerFinderOpen && { ownerFinderOpen }),
-          ...(qwenPreload?.preload && vpsQwen === true && { qwenPreload: true }),
+          ...(qwenPreload?.preload && vpsQwen === true && { qwenPreload: true, qwenFreshPreload: true }),
           ...(pairBinding !== undefined && { pairBinding }),
         });
         if (signal.aborted) break;
