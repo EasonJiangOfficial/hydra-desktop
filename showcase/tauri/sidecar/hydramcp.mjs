@@ -40,7 +40,7 @@ export function pairingBinding(key) {
 export function hydraApi({ base = HYDRA_ORIGIN, getKey, moviePlayback = false, routineModels = false, phoneMacChoice = false, fetchImpl = (...a) => fetch(...a) }) {
   /** fetch() on Hydra with the device key. Throws code 'unpaired' when there is no key. body is sent as JSON; raw
    *  (a Buffer) as it is, with contentType. */
-  async function req(path, { method = 'GET', body, raw, contentType = 'application/octet-stream', signal, timeout = 30_000, accept, pairBinding, relayFiles = false, modelRoute = false, vpsQwen = false, vpsQwenOnly = false, ownerFinderOpen = false, qwenPreload = false, mcpUi, toolTurn, redirect, foodLogReceipt = false } = {}) {
+  async function req(path, { method = 'GET', body, raw, contentType = 'application/octet-stream', signal, timeout = 30_000, accept, pairBinding, relayFiles = false, modelRoute = false, vpsQwen = false, vpsQwenOnly = false, ownerFinderOpen = false, qwenPreload = false, qwenFreshPreload = false, mcpUi, toolTurn, redirect, foodLogReceipt = false } = {}) {
     const key = await getKey();
     if (!key) throw Object.assign(new Error('This Mac is not paired with Hydra.'), { code: 'unpaired' });
     // Check the same key used by fetch, even if the pairing changed during the async lookup.
@@ -48,11 +48,12 @@ export function hydraApi({ base = HYDRA_ORIGIN, getKey, moviePlayback = false, r
     // E2: every request (relay ones too, GET /relay/next included: a poll without it clears it) declares that this build
     // tags deletions, as the web contract reads it: x-hydra-capabilities: {"approveAllDeletionTags":1}.
     const headers = { Authorization: `Bearer ${key}`, [CAPABILITIES_HEADER]: capabilitiesNow({ routineModels, phoneMacChoice, ui: path === MCP_PATH && mcpUi === true }) };
-    if (relayFiles || modelRoute || moviePlayback || vpsQwen || vpsQwenOnly || ownerFinderOpen || qwenPreload) headers[CAPABILITIES_HEADER] = JSON.stringify({
+    if (relayFiles || modelRoute || moviePlayback || vpsQwen || vpsQwenOnly || ownerFinderOpen || qwenPreload || qwenFreshPreload) headers[CAPABILITIES_HEADER] = JSON.stringify({
       ...JSON.parse(headers[CAPABILITIES_HEADER]), ...(relayFiles && { attachments: 1 }), ...(modelRoute && { modelRoute: 1 }),
       ...(vpsQwen && { vpsQwen: 1 }),
       ...(vpsQwenOnly && { vpsQwenOnly: 1 }),
       ...(qwenPreload && { qwenPreload: 1 }),
+      ...(qwenFreshPreload && { qwenFreshPreload: 1 }),
       ...(ownerFinderOpen && { ownerFinderOpen: 1 }),
       ...(moviePlayback && { moviePlayback: 1 }),
     });

@@ -622,6 +622,56 @@ test('Qwen warm reuse is opt-in and falls back to immediate unload when memory i
   assert.deepEqual(retention, [0, '15s', 0, 0]);
 });
 
+test('a 45-second pause expires the prompt runner without triggering an idle reload', async () => {
+  let clock = Date.UTC(2026, 11, 2);
+  let expiresAt = 0;
+  const residentBeforeChat = [];
+  const payloads = [];
+  const worker = createVpsQwen({
+    now: () => clock,
+    allowWarmReuse: true,
+    headroomKiB: async () => 7 * 1024 * 1024,
+    fetchImpl: async (url, options) => {
+      if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+      assert.equal(url, LOOPBACK + '/api/chat');
+      const request = JSON.parse(options.body);
+      payloads.push(request);
+      residentBeforeChat.push(clock < expiresAt);
+      expiresAt = clock + Number.parseInt(request.keep_alive, 10) * 1000;
+      return new Response(JSON.stringify(chunk('Ready', true)) + '\n');
+    },
+  });
+  await worker.run(chat, { emit() {} });
+  clock += 12_000;
+  await worker.run(chat, { emit() {} });
+  clock += 45_000;
+  assert.equal(await worker.available(), true);
+  assert.equal(payloads.length, 2, 'the health poll must not start or refresh the runner');
+  await worker.run(chat, { emit() {} });
+  assert.deepEqual(residentBeforeChat, [false, true, false]);
+  assert.deepEqual(payloads.map(({ keep_alive }) => keep_alive), ['15s', '15s', '15s']);
+});
+
+test('revoking a fresh picker load during an idle pause releases the empty runner', async () => {
+  const clock = Date.UTC(2026, 11, 2);
+  const { worker, offer, started, finishLoad, requests } = selectionFixture({ now: () => clock });
+  worker.preload(offer);
+  await started;
+  finishLoad();
+  await delay(0);
+  assert.deepEqual(requests[0].body.messages, []);
+  worker.cancelPreload();
+  await delay(0);
+  assert.deepEqual(requests.map(({ url, body }) => [url, body.messages?.length]), [
+    [LOOPBACK + '/api/chat', 0],
+    [LOOPBACK + '/api/generate', undefined],
+  ]);
+  assert.equal(requests[1].body.keep_alive, 0);
+  worker.preload(offer);
+  await delay(0);
+  assert.equal(requests.length, 2, 'the revoked offer cannot refresh or reload the model');
+});
+
 test('warm Qwen releases its runner after a reply when the load consumed the reserve', async () => {
   const reserve = 2 * 1024 * 1024;
   const requests = [];
@@ -668,7 +718,7 @@ test('Stop releases a warm Qwen stream before the relay can take another turn', 
   assert.deepEqual(requests, ['15s', 0]);
 });
 
-function selectionFixture({ now = Date.now, headroom = 7 * 1024 * 1024, limit = 4608 * 1024, enabled = true, turnLimitMs, readMemory, ignoreAbort = false, waitForUnload } = {}) {
+function selectionFixture({ now = Date.now, headroom = 7 * 1024 * 1024, limit = 4608 * 1024, enabled = true, turnLimitMs, readMemory, readResidents, ignoreAbort = false, waitForUnload } = {}) {
   const offer = { id: randomUUID(), expiresAt: new Date(now() + 15_000).toISOString() };
   const requests = [];
   let loaded;
@@ -679,6 +729,7 @@ function selectionFixture({ now = Date.now, headroom = 7 * 1024 * 1024, limit = 
     allowWarmReuse: enabled, now, turnLimitMs, headroomKiB: readMemory ?? (async () => headroom), limitKiB: async () => limit,
     fetchImpl: async (url, options) => {
       if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+      if (url.endsWith('/api/ps')) return json({ models: await readResidents?.() ?? [] });
       const body = JSON.parse(options.body);
       requests.push({ url, body, signal: options.signal });
       if (!body.messages) {
@@ -696,6 +747,43 @@ function selectionFixture({ now = Date.now, headroom = 7 * 1024 * 1024, limit = 
   const finishLoad = (ok = true) => loaded(ok ? json({ done: true, done_reason: 'load' }) : new Response(null, { status: 503 }));
   return { worker, offer, requests, started, finishLoad };
 }
+
+test('picker and compose offers leave a resident prompt runner untouched and load only after idle expiry', async () => {
+  let clock = Date.UTC(2026, 11, 2);
+  let resident = true;
+  const { worker, offer, requests, finishLoad, started } = selectionFixture({
+    now: () => clock, readResidents: async () => resident ? [{ name: TAG }] : [],
+  });
+  worker.preload(offer);
+  await delay(0);
+  worker.preload({ ...offer, id: randomUUID(), freshOnly: true });
+  await delay(0);
+  assert.deepEqual(requests, [], 'neither preload path can refresh an existing runner');
+  clock += 45_000;
+  resident = false;
+  worker.preload({ id: randomUUID(), expiresAt: new Date(clock + 15_000).toISOString(), freshOnly: true });
+  await started;
+  finishLoad();
+  await delay(0);
+  assert.deepEqual(requests.map(({ body }) => body.messages), [[]]);
+  worker.cancelPreload();
+  await delay(0);
+  assert.equal(requests.at(-1).body.keep_alive, 0);
+});
+
+test('a foreground turn wins while compose preparation checks whether the runner is absent', async () => {
+  const checking = Promise.withResolvers();
+  const residents = Promise.withResolvers();
+  const { worker, offer, requests } = selectionFixture({
+    readResidents: () => { checking.resolve(); return residents.promise; },
+  });
+  worker.preload({ ...offer, freshOnly: true });
+  await checking.promise;
+  await worker.run(chat, { emit() {} });
+  residents.resolve([]);
+  await delay(0);
+  assert.deepEqual(requests.map(({ body }) => body.messages.length), [2]);
+});
 
 test('one fresh selection loads before any prompt; first foreground takes over the same in-flight load', async () => {
   const base = 1_700_000_000_000;
@@ -978,8 +1066,8 @@ test('a prompt at the boundary discards an unfinished, expired speculative load'
   assert.equal(requests[0].signal.aborted, true);
 });
 
-test('an unrelated live claim cancels speculative Qwen before starting a runner', { timeout: 2000 }, async (t) => {
-  const { worker, offer, requests } = selectionFixture();
+test('an unrelated live claim cancels an in-flight Qwen load before its own runner starts', { timeout: 2000 }, async (t) => {
+  const { worker, offer, requests, started } = selectionFixture();
   let opened = 0;
   let entered;
   const runner = new Promise((resolve) => { entered = resolve; });
@@ -992,6 +1080,7 @@ test('an unrelated live claim cancels speculative Qwen before starting a runner'
         if (!url.startsWith('/api/agent/relay/next')) return json({ status: 'done' });
         if (++opened === 1) return json({ qwenPreload: offer });
         if (opened === 2) {
+          await started;
           assert.equal(new URL(url, 'http://relay.test').searchParams.get('qwenPreload'), offer.id);
           return json({ turn: { ...chat, id: randomUUID(), claimId: randomUUID(), modelRoute: cl } });
         }
