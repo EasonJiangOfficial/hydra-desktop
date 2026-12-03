@@ -9,7 +9,11 @@ use std::sync::atomic::AtomicU32;
 use std::{collections::HashMap, sync::{Arc, mpsc}};
 
 #[cfg(target_os = "macos")]
-type PermissionReplies = Arc<Mutex<HashMap<u32, mpsc::SyncSender<Value>>>>;
+#[derive(Default)]
+struct PermissionChannel {
+    supported: Option<bool>,
+    pending: HashMap<u32, mpsc::SyncSender<Value>>,
+}
 
 #[cfg(target_os = "macos")]
 static PERMISSION_REQUEST: AtomicU32 = AtomicU32::new(0);
@@ -19,7 +23,7 @@ pub(crate) struct VoiceWorker {
     #[cfg(target_os = "macos")]
     area: voice_area::VoiceArea,
     #[cfg(target_os = "macos")]
-    permission_replies: PermissionReplies,
+    permissions: Arc<Mutex<PermissionChannel>>,
     #[cfg(target_os = "macos")]
     epoch: usize,
 }
@@ -100,13 +104,13 @@ pub(crate) fn start_voice(app: &AppHandle) {
     let pid = child.id();
     let epoch = state.2.advance();
     #[cfg(target_os = "macos")]
-    let permission_replies = PermissionReplies::default();
+    let permissions = Arc::new(Mutex::new(PermissionChannel::default()));
     *state.0.lock().unwrap() = Some(VoiceWorker {
         child,
         #[cfg(target_os = "macos")]
         area,
         #[cfg(target_os = "macos")]
-        permission_replies: permission_replies.clone(),
+        permissions: permissions.clone(),
         #[cfg(target_os = "macos")]
         epoch,
     });
@@ -115,10 +119,14 @@ pub(crate) fn start_voice(app: &AppHandle) {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
             #[cfg(target_os = "macos")]
+            if msg.get("type").and_then(Value::as_str) == Some("ready") {
+                permissions.lock().unwrap().supported = Some(msg.get("permissionStatus").and_then(Value::as_bool) == Some(true));
+            }
+            #[cfg(target_os = "macos")]
             if msg.get("type").and_then(Value::as_str) == Some("permission_status") {
                 if app.state::<Voice>().2.owns(epoch) {
                     let request = msg.get("request").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok());
-                    if let Some(reply) = request.and_then(|id| permission_replies.lock().unwrap().remove(&id)) {
+                    if let Some(reply) = request.and_then(|id| permissions.lock().unwrap().pending.remove(&id)) {
                         let _ = reply.send(msg.get("status").cloned().unwrap_or(Value::Null));
                     }
                 }
@@ -130,7 +138,7 @@ pub(crate) fn start_voice(app: &AppHandle) {
             });
         }
         #[cfg(target_os = "macos")]
-        permission_replies.lock().unwrap().clear();
+        permissions.lock().unwrap().pending.clear();
         // Exited: anything it was drawing is gone, so the page draws the sidekick again.
         {
             let app2 = app.clone();
@@ -179,7 +187,7 @@ fn retire_voice(app: &AppHandle) {
     let child = state.0.lock().unwrap().take();
     if let Some(mut c) = child {
         #[cfg(target_os = "macos")]
-        c.permission_replies.lock().unwrap().clear();
+        c.permissions.lock().unwrap().pending.clear();
         let _ = c.child.kill();
         let _ = c.child.wait();
     }
@@ -208,25 +216,32 @@ pub(crate) fn to_voice(app: &AppHandle, msg: &Value) {
 pub(crate) fn live_permissions(app: &AppHandle, request_kind: Option<&str>) -> Option<Value> {
     let state = app.state::<Voice>();
     let request = PERMISSION_REQUEST.fetch_add(1, Ordering::Relaxed);
-    let (replies, receiver, epoch) = {
+    let (permissions, receiver, epoch) = {
         let mut slot = state.0.lock().unwrap();
         let Some(worker) = slot.as_mut() else {
             return state.3.load(Ordering::Relaxed).then_some(Value::Null);
         };
         let Some(stdin) = worker.child.stdin.as_mut() else { return Some(Value::Null); };
-        let replies = worker.permission_replies.clone();
+        let permissions = worker.permissions.clone();
         let (sender, receiver) = mpsc::sync_channel(1);
-        replies.lock().unwrap().insert(request, sender);
+        {
+            let mut channel = permissions.lock().unwrap();
+            match channel.supported {
+                Some(true) => { channel.pending.insert(request, sender); }
+                Some(false) => return None, // An older worker never answers this command.
+                None => return Some(Value::Null), // The worker has yet to announce its capabilities.
+            }
+        }
         let msg = json!({ "cmd": "permission_status", "request": request, "prompt": request_kind });
         if writeln!(stdin, "{msg}").is_err() {
-            replies.lock().unwrap().remove(&request);
+            permissions.lock().unwrap().pending.remove(&request);
             return Some(Value::Null);
         }
-        (replies, receiver, worker.epoch)
+        (permissions, receiver, worker.epoch)
     };
     let wait = Duration::from_secs(if request_kind.is_some() { 120 } else { 1 });
     let status = receiver.recv_timeout(wait).unwrap_or(Value::Null);
-    replies.lock().unwrap().remove(&request);
+    permissions.lock().unwrap().pending.remove(&request);
     Some(if state.2.owns(epoch) { status } else { Value::Null })
 }
 
