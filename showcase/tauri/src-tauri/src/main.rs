@@ -614,7 +614,7 @@ fn diagnostics(app: &AppHandle) -> Value {
         json!({ "visible": w.is_visible().ok(), "at": w.outer_position().ok().map(|p| [p.x, p.y]),
                 "size": w.outer_size().ok().map(|s| [s.width, s.height]), "opens_upward": PANEL_FROM_BOTTOM.load(Ordering::SeqCst) })
     });
-    let mut perms = helper_perms(&["--perms"]);
+    let mut perms = voice_permissions(app, None);
     if cfg!(target_os = "macos") {
         perms["accessibility"] = json!(accessibility(false));
     }
