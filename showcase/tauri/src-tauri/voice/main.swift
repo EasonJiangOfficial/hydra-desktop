@@ -2407,6 +2407,19 @@ Thread.detachNewThread {
                     else { voice.listenNow(wait: wait, via: via, ask: ask) }
                 }
             }
+        case "permission_status":
+            guard let request = msg["request"] as? UInt32 else { continue }
+            let prompt = msg["prompt"] as? String
+            DispatchQueue.main.async {
+                let report = {
+                    emit(["type": "permission_status", "request": request, "status": permStatus()])
+                }
+                switch prompt {
+                case "mic": AVCaptureDevice.requestAccess(for: .audio) { _ in DispatchQueue.main.async(execute: report) }
+                case "speech": SFSpeechRecognizer.requestAuthorization { _ in DispatchQueue.main.async(execute: report) }
+                default: report()
+                }
+            }
         case "finish": DispatchQueue.main.async { voice.externalFinish() }
         // Hydra's cues (cue.swift): the wake chime, and the soft loop while it works.
         case "cue":
@@ -2501,7 +2514,7 @@ for sig in [SIGTERM, SIGINT, SIGHUP] {
     src.resume()
     signalSources.append(src)
 }
-emit(["type": "ready", "engine": voice.engineName, "dryRun": dryRun])
+emit(["type": "ready", "engine": voice.engineName, "dryRun": dryRun, "permissionStatus": true])
 // An app run loop (no Dock icon) so the drawing panels get mouse events.
 NSApplication.shared.setActivationPolicy(.accessory)
 NSApplication.shared.run()
