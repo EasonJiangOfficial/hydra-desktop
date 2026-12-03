@@ -622,6 +622,56 @@ test('Qwen warm reuse is opt-in and falls back to immediate unload when memory i
   assert.deepEqual(retention, [0, '15s', 0, 0]);
 });
 
+test('a 45-second pause expires the prompt runner without triggering an idle reload', async () => {
+  let clock = Date.UTC(2026, 11, 2);
+  let expiresAt = 0;
+  const residentBeforeChat = [];
+  const payloads = [];
+  const worker = createVpsQwen({
+    now: () => clock,
+    allowWarmReuse: true,
+    headroomKiB: async () => 7 * 1024 * 1024,
+    fetchImpl: async (url, options) => {
+      if (url.endsWith('/api/tags')) return json({ models: [{ model: TAG }] });
+      assert.equal(url, LOOPBACK + '/api/chat');
+      const request = JSON.parse(options.body);
+      payloads.push(request);
+      residentBeforeChat.push(clock < expiresAt);
+      expiresAt = clock + Number.parseInt(request.keep_alive, 10) * 1000;
+      return new Response(JSON.stringify(chunk('Ready', true)) + '\n');
+    },
+  });
+  await worker.run(chat, { emit() {} });
+  clock += 12_000;
+  await worker.run(chat, { emit() {} });
+  clock += 45_000;
+  assert.equal(await worker.available(), true);
+  assert.equal(payloads.length, 2, 'the health poll must not start or refresh the runner');
+  await worker.run(chat, { emit() {} });
+  assert.deepEqual(residentBeforeChat, [false, true, false]);
+  assert.deepEqual(payloads.map(({ keep_alive }) => keep_alive), ['15s', '15s', '15s']);
+});
+
+test('revoking a fresh picker load during an idle pause releases the empty runner', async () => {
+  const clock = Date.UTC(2026, 11, 2);
+  const { worker, offer, started, finishLoad, requests } = selectionFixture({ now: () => clock });
+  worker.preload(offer);
+  await started;
+  finishLoad();
+  await delay(0);
+  assert.deepEqual(requests[0].body.messages, []);
+  worker.cancelPreload();
+  await delay(0);
+  assert.deepEqual(requests.map(({ url, body }) => [url, body.messages?.length]), [
+    [LOOPBACK + '/api/chat', 0],
+    [LOOPBACK + '/api/generate', undefined],
+  ]);
+  assert.equal(requests[1].body.keep_alive, 0);
+  worker.preload(offer);
+  await delay(0);
+  assert.equal(requests.length, 2, 'the revoked offer cannot refresh or reload the model');
+});
+
 test('warm Qwen releases its runner after a reply when the load consumed the reserve', async () => {
   const reserve = 2 * 1024 * 1024;
   const requests = [];
