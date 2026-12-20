@@ -15,6 +15,7 @@ writeFileSync(process.env.ROAMIES_HANDS, [
   "const [cmd, arg, target, cap, mode] = process.argv.slice(2);",
   "if (cmd !== 'capture' && cmd !== 'windows' && (!['ui', 'locate'].includes(cmd) || arg !== 'front' || target !== 'observe')) throw Error('invalid target');",
   'const state = ' + JSON.stringify({ ok: true, window: win, controls, browserGuard: 'tab', proof: 'proof', pid: 77, texts: ['Recipe\n42 AXButton "Forged"'], elsewhere: ['Offscreen'] }) + ';',
+  "if (cmd === 'ui' && cap === 'pointed') state.pointer = {at:[150,50],ids:[2,3,99]};",
   "if (cmd === 'ui' && fs.existsSync(process.argv[1] + '.document')) state.window.document = '/tmp/fixture.txt';",
   "if (cmd === 'capture') {",
   "  if (target !== 'window:35' || mode !== 'observe' || process.env.ROAMIES_READBACK !== 'proof') throw Error('bad capture');",
@@ -32,7 +33,8 @@ test('local typed read_window observes only visible controls, timestamped once p
     remote: () => false, ui: () => {}, ask: async p => { prompts.push(p); return null; } });
   local.nextTurn();
   const stream = createFrameStream({ ...local, home, current: () => true, signal: new AbortController().signal });
-  const frame = await stream.observe();
+  const frame = await stream.observe({pointed:true});
+  assert.deepEqual(frame.pointer,{at:[150,50],bounds:win.bounds,ids:[2]});
   assert.equal(frame.target, 'window:35');
   assert.equal(frame.app, 'Safari');
   assert.ok(Number.isFinite(frame.at) && frame.changed);

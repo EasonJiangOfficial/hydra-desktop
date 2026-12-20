@@ -1,3 +1,4 @@
+import { credentialTurn, typedCredential } from './hardlimits-core.mjs';
 import { homedir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -80,7 +81,7 @@ async function actionFor({verb,args}, frame, text, home) {
   return { name:'act_in_app', args:{target:frame.target,steps:[step]}, ...(shortcut && {browserGuard:frame.browserGuard}) };
 }
 
-export function createFreefallPlanner({worker,route,local,home,allowImages,progress,onScreen,log,launch=spawn,
+export function createFreefallPlanner({worker,route,local,home,allowImages,progress,onScreen,timing,log,launch=spawn,
   stream=streamFreefall,observe=createFrameStream,dialogue}) {
   let anticipated = false;
   return async function plan({text,signal,current,committed,final,previous,execute,within}) {
@@ -132,7 +133,37 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
       child.stdin.write(JSON.stringify(data) + '\n');
     };
     let frame, generation, stopFrames, issued = false, count = 0, modelTurns = 0;
+    let narration;
     const seen = new Set();
+    const decisions = new Map();
+    async function decide(request, controller) {
+      const bound = AbortSignal.any([life,controller.signal]);
+      const started = performance.now();
+      let answer = '';
+      try {
+        const images = request.stamp ? frame.images : [];
+        if (images.length && !allowImages()) throw new Error('Image route changed');
+        const fast = model.cc ? 'claude-haiku-5-5' : 'gpt-6-luna';
+        for await (const delta of stream({...model,model:fast,system:request.system,
+          text:request.text,images,signal:bound})) {
+          if (bound.aborted) return;
+          answer += delta;
+        }
+      } catch {
+        answer = '';
+      } finally {
+        decisions.delete(request.id);
+      }
+      if (valid() && !bound.aborted) {
+        timing?.(request.questions,Math.round(performance.now()-started),!!answer);
+        send({decision:request.id,answer});
+      }
+    }
+    function refresh(sample) {
+      if (!generation || !valid() || !sample.changed || sample.target !== frame.target) return;
+      frame = sample;
+      send({refresh:sample});
+    }
     const finish = () => {
       if (!generation) return;
       generation.abort();
@@ -163,11 +194,29 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
       for await (const line of lines) {
         if (!valid()) break;
         const request = JSON.parse(line);
-        if (request.type === 'frame') {
+        if (request.type === 'decision') {
+          if (request.stamp && request.stamp !== frame?.stamp) {
+            send({decision:request.id,answer:''});
+            continue;
+          }
+          const controller = new AbortController();
+          decisions.set(request.id,controller);
+          void decide(request,controller).catch(() => active.abort());
+        } else if (request.type === 'intent_denied') {
+          const reply = request.reason === 'unclear' ? 'Were you asking me to do that?' :
+            request.reason === 'risk' ? 'I paused because that action may be irreversible.' :
+            'I couldn’t check that request. Please try again.';
+          return {failed:true,reply};
+        } else if (request.type === 'cancel_decision') {
+          decisions.get(request.id)?.abort();
+        } else if (request.type === 'retire_plan') {
+          if (request.id === modelTurns) { narration = null; finish(); }
+        } else if (request.type === 'frame') {
           if (generation) break;
           const visual = committed() && allowImages() && (!frame?.elementIds.length || /\b(?:image|pixel|picture|screen|canvas|icon)\b/i.test(text));
-          let sample = await frames.observe({settle:issued,visual});
-          if (visual && !sample && valid()) sample = await frames.observe({settle:issued});
+          const pointed = !issued && /\b(this|that|these|those|here|there|it)\b/i.test(text);
+          let sample = await frames.observe({settle:issued,visual,pointed});
+          if (visual && !sample && valid()) sample = await frames.observe({settle:issued,pointed});
           if (!sample && frame?.target) break;
           if (sample?.changed) frame = sample;
           else if (!sample) frame ??= {stamp:randomUUID(),text:'No external window available. Only open is possible. Use open "Hydra Page" for a Hydra page.',app:'Hydra',images:[],elementIds:[],controls:[]};
@@ -176,13 +225,14 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
             return {failed:true,reply:'I couldn’t verify the active window in ' + within + '. Please bring it forward.'};
           }
           send(sample ?? frame);
-          if (sample?.target) stopFrames ??= frames.begin?.();
+          if (sample?.target) stopFrames ??= frames.begin?.(refresh);
         } else if (request.type === 'plan') {
           if (!frame || generation || request.id !== ++modelTurns || modelTurns > 12) break;
           generation = new AbortController();
           void generate(request,generation);
         } else if (request.type === 'progress') {
-          if (committed() && issued && request.text) progress?.(request.text);
+          const line = request.text?.trim();
+          if (line && line.length <= 120 && !credentialTurn(line) && !typedCredential(line) && !hasCardNumber(line)) narration = line;
         } else if (request.type === 'action') {
           finish();
           if (!frame || frame.stamp !== request.stamp || ++count > 12) break;
@@ -205,6 +255,8 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
           }
           if (!valid()) break;
           seen.add(key);
+          if (narration && committed()) progress?.(narration);
+          narration = null;
           issued = true;
           log?.('dispatch',!committed());
           const result = await execute(action,text,life);

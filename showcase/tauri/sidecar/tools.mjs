@@ -617,7 +617,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
     const t = String(target || 'front');
     if (isPasswordApp(t)) refuseVault(t);
     const looked = t !== 'front' ? await bringForward(t, ctx, true) : null;
-    const read = () => Promise.all([ctx?.onReadWindow ? hands('ui', 'front', 'observe') : hands('ui', t === 'front' ? 'front' : `app:${t}`), hands('windows').catch(() => null)]);
+    const read = () => Promise.all([ctx?.onReadWindow ? hands('ui', 'front', 'observe', ...(ctx.pointed ? ['pointed'] : [])) : hands('ui', t === 'front' ? 'front' : `app:${t}`), hands('windows').catch(() => null)]);
     const [res, all] = await read().catch(async (err) => {
       if (t === 'front' || !/No matching window/.test(String(err?.message ?? err))) throw err;
       // Opening an app isn't a plain read: it asks first (owner's rule, DESIGN.md "Mac actions").
@@ -627,7 +627,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
       return read();
     });
     await windowShows(res.window, ctx, { looked, appRead: true });
-    ctx?.onReadWindow?.(res.window, res.controls);
+    ctx?.onReadWindow?.(res.window, res.controls, res.pointer);
     point?.(res.window.bounds);
     lastRead = { win: res.window.id, app: res.window.app, title: res.window.title, url: res.window.url, controls: res.controls, texts: res.texts ?? [], turn };
     const others = (all?.windows ?? []).filter((w) => w.app === res.window.app && w.id !== res.window.id).length;

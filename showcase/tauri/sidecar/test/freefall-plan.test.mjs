@@ -3,6 +3,12 @@ import assert from 'node:assert/strict';
 import { createLiveActions, freefallWorker } from '../freefall.mjs';
 import { createFreefallPlanner } from '../freefall-plan.mjs';
 
+function decisions(text,observations) {
+  const {questions} = JSON.parse(text);
+  return JSON.stringify({answers:questions.map(q=>q.type==='score'?{name:q.name,score:0}:
+    {name:q.name,probability:q.name==='step_done' && ++observations.count===1?0:1})});
+}
+
 const installed = { skip: !process.env.FREEFALL_TEST_HOME, timeout: 7000 };
 function fixture(t,{match=true, command='press #2', effect, signedIn=true}={}) {
   const worker = freefallWorker(process.env.FREEFALL_TEST_HOME);
@@ -11,7 +17,9 @@ function fixture(t,{match=true, command='press #2', effect, signedIn=true}={}) {
   const action = Promise.withResolvers();
   const planning = Promise.withResolvers();
   const logs = [], inputs = [], actions = [];
+  const observations={count:0};
   const stream = async function* ({system,text,signal}) {
+    if(system.includes('Evaluate each question')) {yield decisions(text,observations);return;}
     inputs.push({system,text});
     planning.resolve();
     if (inputs.length > 1) {yield 'done "The next page is visible."'; return;}
@@ -166,7 +174,7 @@ test('a Discord follow-up reaches the real Brain with Freefall history, never a 
   const ctl = new AbortController();
   t.after(() => { ctl.abort(); worker.close(); });
   const dialogue = callContext().bind('fixture',ctl.signal,'openai','fixture');
-  const calls = [], prompts = [];
+  const calls = [], prompts = [], observations={count:0};
   let seq = 0, website = false;
   const plan = createFreefallPlanner({
     worker,dialogue,local:{},route:async()=>({chatgptPlan:true}),allowImages:()=>false,
@@ -175,7 +183,8 @@ test('a Discord follow-up reaches the real Brain with Freefall history, never a 
         text:'Servers',images:[],elementIds:[3],controls:[{id:3,label:'Fish Audio',role:'AXButton'}]}),
       matches:async stamp=>stamp===String(seq),
     }),
-    stream:async function* ({text}) {
+    stream:async function* ({text,system}) {
+      if(system.includes('Evaluate each question')) {yield decisions(text,observations);return;}
       prompts.push(text);
       yield website ? 'open "https://fish.audio/"\n' : prompts.length === 1 ? 'press #3\n' : 'done "Opened the server."\n';
     },
