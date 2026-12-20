@@ -648,7 +648,14 @@ pub fn open_main(app: &AppHandle) {
     // Deliver the first click to WebKit even when it also activates the Hydra window.
     // Let WebKit handle Finder drops so the composer receives dropped files like picked or pasted ones.
     #[cfg(target_os = "macos")]
-    let builder = builder.accept_first_mouse(true).disable_drag_drop_handler();
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        // Wry offsets the native title container. The measured button centers are at y=28 in the 40pt sidebar header.
+        .traffic_light_position(tauri::LogicalPosition::new(25., 30.))
+        .initialization_script(include_str!("mac-window.js").replace("__HYDRA_ORIGIN__", HYDRA_ORIGIN))
+        .accept_first_mouse(true)
+        .disable_drag_drop_handler();
     let built = builder
         .title("Hydra")
         .inner_size(1440.0, 900.0)
@@ -1085,6 +1092,22 @@ pub fn answer(app: &AppHandle, id: u32, result: Value) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mac_dragging_is_scoped_to_the_main_hydra_site() {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.macos.conf.json")).unwrap();
+        let capabilities = config["app"]["security"]["capabilities"].as_array().unwrap();
+        assert_eq!(capabilities.len(), 1);
+        let drag = &capabilities[0];
+        assert_eq!(drag["windows"], serde_json::json!([super::MAIN_LABEL]));
+        assert!(drag.get("webviews").is_none());
+        assert_eq!(drag["local"], false);
+        assert_eq!(drag["remote"]["urls"], serde_json::json!([super::HYDRA_ORIGIN]));
+        assert_eq!(drag["permissions"], serde_json::json!([
+            "core:window:allow-start-dragging",
+            "core:window:allow-internal-toggle-maximize"
+        ]));
+    }
+
     use super::*;
     fn r(s: &str) -> Nav { route(&s.parse().unwrap()) }
 

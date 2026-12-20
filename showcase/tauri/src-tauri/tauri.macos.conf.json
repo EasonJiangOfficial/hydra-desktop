@@ -1,4 +1,21 @@
 {
+  "app": {
+    "security": {
+      "capabilities": [
+        {
+          "identifier": "main-window-chrome",
+          "description": "Drag or double-click the Hydra header on macOS.",
+          "windows": ["main"],
+          "local": false,
+          "remote": { "urls": ["https://hydra-olive-one.vercel.app"] },
+          "permissions": [
+            "core:window:allow-start-dragging",
+            "core:window:allow-internal-toggle-maximize"
+          ]
+        }
+      ]
+    }
+  },
   "bundle": {
     "resources": {
       "../sidecar/dist/": "sidecar/",
