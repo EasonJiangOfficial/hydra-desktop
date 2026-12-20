@@ -1064,7 +1064,7 @@
   // ---- an ask from the agent while the orb is in the Hydra window (the overlay that draws asks is hidden then) ----
   // It slides down over the page: a question with its choices (the first one is yes), or a field with Send. The panel
   // closing (it lost focus) is never an answer: the ask is kept and shows again when the panel opens (C3).
-  let askNow = null, askHeld = null;
+  let askNow = null, askHeld = null, receivedAsk = false, lastCancelledAsk = null;
   function askSheet(m) {
     closeAsk(null, false);
     askHeld = null;
@@ -1219,6 +1219,11 @@
 
   window.__panel = (m) => {
     if (DESKTOP_SETTINGS && (m.kind === 'ask' || m.kind === 'cancel_ask')) return;
+    if (m.kind === 'cancel_ask') lastCancelledAsk = m.id;
+    if (m.kind === 'ask') {
+      if (m.replay && (receivedAsk || lastCancelledAsk === m.id)) return;
+      receivedAsk = true;
+    }
     if (DESKTOP_SETTINGS && m.kind === 'settings_restarting') { requestSettings(false); return; }
     if (DESKTOP_SETTINGS && m.kind === 'edit_setting') { askSheet(m); return; }
     if (DESKTOP_SETTINGS && m.kind === 'dismiss_setting') { closeAsk(m.id, true); return; }
@@ -1259,7 +1264,7 @@
   if (DESKTOP_SETTINGS) {
     closeB.focus();
     requestSettings();
-  } else send({ type: 'panel_open' });
+  } else send({ type: 'panel_open', ready: true });
   // The first show: the window was made hidden, so the switch-on is played here (main.rs's call may land
   // before this script has run).
   window.__panelOpen();

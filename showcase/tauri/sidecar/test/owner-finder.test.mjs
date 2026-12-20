@@ -80,7 +80,7 @@ test('the approved remote Finder uses the system launcher and keeps ordinary app
   const execute = vm.runInNewContext(`${dispatch}\n(${body})`, {
     URL, voiceFloor: null, onAction: (name) => actions.push(name),
     process: { platform: 'darwin' }, path, HOME: '/tmp/finder-fixture',
-    userName: 'Fixture owner', lastShot: null, checkOpen, isPasswordApp, ASK,
+    userName: 'Fixture owner', lastShot: null, checkOpen, isPasswordApp, ASK, SAFE,
     allowed: (verdict) => assert.equal(verdict.level, SAFE),
     confirm: async (question) => { questions.push(question); return approved; },
     run: async (cmd, args) => { launches.push({ cmd, args: [...args] }); return { err: null }; },

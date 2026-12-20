@@ -345,13 +345,14 @@ export function isStandaloneApprovalAnswer(text) {
   if (APPROVAL_ONLY.has(phrase) || YES_PHRASES.has(phrase)) return true;
   return !ACK.has(phrase) && !words.some((word) => VERB_WORDS.has(word)) && spokenAnswer(phrase) !== null;
 }
-export function voiceInstruction(text, asked = false) {
+export function voiceInstruction(text, asked = false, interrupting = false) {
   const words = wordsOf(String(text ?? '').normalize('NFKC')).join(' ');
   if (/^(?:hydra )?(?:please )?stop(?: now| everything)?(?: please)?$/.test(words)) return 'stop';
   if (asked) return 'answer';
   if (/^(?:hydra )?(?:please )?(?:cancel|cancel that|never ?mind|wait|hold on)(?: please)?$/.test(words)) return 'stop';
   if (/^(?:hydra )?(?:actually|instead|wait|no|scratch that|change that|i meant|don't|do not) .+/.test(words) ||
       / instead$/.test(words)) return 'redirect';
+  if (interrupting && words && !/^(?:and|also|plus|as well as) /.test(words)) return 'redirect';
   return 'add';
 }
 
