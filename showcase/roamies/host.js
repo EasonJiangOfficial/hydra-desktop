@@ -473,7 +473,7 @@
         reportSaid(e.speech);
         break;
       case 'error':
-        dropAutoListen();
+        if (e.listen) waitThenListen(e.listen); else dropAutoListen();
         responding = false;
         toolsRan = false;
         a.working?.(false);

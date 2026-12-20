@@ -815,7 +815,7 @@ export const payStepPage = (win) => { try { const u = new URL(String(win?.url ??
 const titleRoles = (t) => String(t ?? '').split(/\s+[-–—|·:•]\s+|\s*[|·•]\s*/).map((x) => x.trim()).filter(Boolean);
 // Browsers by family: a channel or edition after the name (Chrome Canary or Beta, Firefox Developer Edition or Nightly,
 // Safari Technology Preview, Edge Beta), and the newer ones (Dia, Comet, SigmaOS).
-const BROWSERS = /^(safari|google chrome|chrome|chromium|ungoogled chromium|arc|firefox|microsoft edge|msedge|brave browser|brave|opera( gx| one| air)?|vivaldi|orion|zen( browser)?|duckduckgo|dia|comet|sigmaos|waterfox|librewolf|floorp|tor browser|mullvad browser|yandex|naver whale|whale|min)( (canary|beta|dev|developer( edition)?|nightly|technology preview|esr|snapshot|rc))?$/i;
+const BROWSERS = /^(aside|safari|google chrome|chrome|chromium|ungoogled chromium|arc|firefox|microsoft edge|msedge|brave browser|brave|opera( gx| one| air)?|vivaldi|orion|zen( browser)?|duckduckgo|dia|comet|sigmaos|waterfox|librewolf|floorp|tor browser|mullvad browser|yandex|naver whale|whale|min)( (canary|beta|dev|developer( edition)?|nightly|technology preview|esr|snapshot|rc))?$/i;
 /** A web browser, by its app name. */
 export const inBrowser = (app) => BROWSERS.test(String(app ?? '').trim().replace(/\.app$/i, ''));
 /** Typed text that looks like a password: one word of 6 to 64 characters with letters and digits or symbols, not an

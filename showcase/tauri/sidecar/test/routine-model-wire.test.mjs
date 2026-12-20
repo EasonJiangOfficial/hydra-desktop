@@ -14,8 +14,9 @@ test('sidecar and Linux opt into receipts without dropping existing capability v
     const req = hydraApi({ getKey: async () => 'synthetic-token', moviePlayback: true, routineModels: true,
       fetchImpl: async (_, { headers }) => { sent.push(headers[CAPABILITIES_HEADER]); return new Response(null, { status: 204 }); } }).req;
     await req('/api/agent/relay/next?slot=routine', { modelRoute: true, relayFiles: true });
+    assert.equal(JSON.parse(sent[0]).approveAllDeletionTags, 1, 'older servers still get the deletion guard');
     assert.deepEqual(capabilitiesSchema.parse(sent[0]), {
-      approveAllDeletionTags: 1, hardTags: 1, signedIn: ['chatgpt'], moviePlayback: 1, attachments: 1, modelRoute: 1, routineModels: 1,
+      hardTags: 1, signedIn: ['chatgpt'], moviePlayback: 1, attachments: 1, modelRoute: 1, routineModels: 1,
     });
     assert.ok(sent[0].length < 500);
   } finally { setCapabilities({}); }

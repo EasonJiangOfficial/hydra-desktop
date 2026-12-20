@@ -1081,6 +1081,11 @@ pub fn push(app: &AppHandle, msg: &Value) {
             }
         }
     }
+    if out["ui"]["kind"] == "navigate" {
+        if let Some(href) = out["ui"]["href"].as_str() {
+            super::ring_cursor::navigate(app, href);
+        }
+    }
     let needs_window_ui = out.get("ui").is_some_and(requires_window_ui);
     let _ = w.eval(format!("window.__hydraDesktopPush&&__hydraDesktopPush({out},{needs_window_ui},{fence})"));
 }

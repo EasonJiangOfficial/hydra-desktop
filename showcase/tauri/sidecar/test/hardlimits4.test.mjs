@@ -172,7 +172,7 @@ await section('high: keys in common shapes, a key\'s value, a pasted password an
 
 // ---- high: the shared relay contract: hardTags declared, hard on every ask ("none" when neither).
 await section('high: the Mac speaks the shared relay contract (hardTags, hard "none")', async () => {
-  assert.deepEqual(capabilitiesSchema.parse(JSON.stringify(APPROVE_CAPS)), { approveAllDeletionTags: 1, hardTags: 1 }, 'hardTags declared');
+  assert.deepEqual(capabilitiesSchema.parse(JSON.stringify(APPROVE_CAPS)), { hardTags: 1 }, 'hardTags declared');
   const sent = [];
   const ask = askAsApproval(async (b) => { sent.push(b); return 'declined'; });
   await ask({ placeholder: 'Rename the file?', choices: ['Allow', "Don't allow"], deletion: false });

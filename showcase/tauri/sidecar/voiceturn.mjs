@@ -12,7 +12,7 @@ export const PROGRESS_MS = 5500;
 
 // Freefall EarlyTranscriber.feed/take and session.listen, adapted to Apple's partial words.
 // Reuse the first lookup only for an exact final. After an edit, wait Freefall's 250 ms quiet period before preparing again.
-export function createEarlyFront({ read, signals, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
+export function createEarlyFront({ read, prepare, signals, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
   const keyOf = (text) => createHash('sha256').update(text.trim()).digest('hex');
   let key = null, task = null, timer = null, heard = false, retired = false;
   const life = AbortSignal.any(signals);
@@ -23,7 +23,7 @@ export function createEarlyFront({ read, signals, now = Date.now, setTimer = set
     task = null;
     key = null;
   }
-  function start() {
+  function start(text) {
     clearTimer(timer);
     timer = null;
     if (task || retired || life.aborted || (heard && !key)) return;
@@ -33,7 +33,7 @@ export function createEarlyFront({ read, signals, now = Date.now, setTimer = set
       try { return await read(signal); }
       catch { return ''; }
     })();
-    task = { at: now(), p, signal, controller };
+    task = { at: now(), p, signal, controller, prepared: text && prepare?.(text) };
   }
   return {
     feed(text) {
@@ -45,8 +45,8 @@ export function createEarlyFront({ read, signals, now = Date.now, setTimer = set
       const revised = !!task || timer !== null;
       discard();
       key = next;
-      if (revised) timer = setTimer(start, 250);
-      else start();
+      if (revised) timer = setTimer(() => start(text), 250);
+      else start(text);
     },
     processing: start,
     take(text) {

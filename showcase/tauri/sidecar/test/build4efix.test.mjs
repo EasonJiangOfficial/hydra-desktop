@@ -177,7 +177,7 @@ function fakeClock() {
   const api = hydraApi({ base: 'https://hydra.invalid', getKey: async () => 'k'.repeat(20), fetchImpl: async (u, o) => { seen.push(o.headers); return { ok: true }; } });
   await api.req('/api/agent/relay/next?wait=1&slot=live');
   await api.req('/api/agent/jobs');
-  for (const h of seen) assert.deepEqual(capabilitiesSchema.parse(h[CAPABILITIES_HEADER]), { approveAllDeletionTags: 1, hardTags: 1 });
+  for (const h of seen) assert.deepEqual(capabilitiesSchema.parse(h[CAPABILITIES_HEADER]), { hardTags: 1 });
   const ok = relayApprovalSchema.safeParse({ turnId: crypto.randomUUID(), claimId: crypto.randomUUID(), summary: 'Trash it?', danger: true, deletion: true });
   assert.equal(ok.success, true); assert.equal(ok.data.deletion, true, 'deletion is a schema field');
 }
@@ -194,7 +194,7 @@ function fakeClock() {
   assert.equal(checkWindow({ app: 'Safari', title: 'Orbs' }, home).secret, undefined);
   // Tagged secret: a hard ask Approve all never answers (owner's hard limits, hardlimits.test.mjs).
   assert.match(tools, /confirm\(v\.reason, ctx, \{ secret: !!v\.secret \}\)/, 'readable tags it');
-  assert.match(tools, /confirm\(asks\.join\('\\n'\), ctx, \{ secret \}\)/, 'windowShows tags it');
+  assert.match(tools, /confirm\(asks\.join\('\\n'\), ctx, \{ secret, routine \}\)/, 'windowShows tags it');
   assert.equal(checkWindow({ app: '1Password', title: 'All Items' }, home).vault, true, 'a vault window is refused (tools.mjs windowShows)');
 }
 

@@ -132,7 +132,7 @@ const { CAPABILITIES_HEADER, capabilitiesSchema, relayApprovalSchema } = await i
   // The web contract (relay-schema.ts CAPABILITIES_HEADER): this exact header and these exact bytes.
   // A3 (web ceecb0e): hardTags too, every approval carries the Mac's hard verdict.
   assert.deepEqual(seen.map((h) => h['x-hydra-capabilities']), ['{"approveAllDeletionTags":1,"hardTags":1}', '{"approveAllDeletionTags":1,"hardTags":1}']);
-  assert.deepEqual(seen.map((h) => capabilitiesSchema.parse(h[CAPABILITIES_HEADER])), [{ approveAllDeletionTags: 1, hardTags: 1 }, { approveAllDeletionTags: 1, hardTags: 1 }], 'the server reads it as declared');
+  assert.deepEqual(seen.map((h) => capabilitiesSchema.parse(h[CAPABILITIES_HEADER])), [{ hardTags: 1 }, { hardTags: 1 }], 'the server reads it as declared');
 }
 
 // ---- The server brain's connector gate tags its approvals the same way: claude.ai's connectors send no hints, so a

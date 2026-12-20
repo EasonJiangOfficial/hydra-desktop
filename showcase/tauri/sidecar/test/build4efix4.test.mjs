@@ -308,7 +308,7 @@ const agentWith = (query, o = {}) => new ClaudeCodeAgent({ model: 'claude-opus-5
     };
     agent = agentWith(limited, { priorMessages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: [{ type: 'text', text: 'Hello.' }] }] });
     const st = { session, agent, forDisk: (m) => m, withoutLive: (m) => m, pendingFold: null, applyPendingFold: () => {}, saveSession: () => {} };
-    const { syncSession } = piece('const syncSession = (upTo) => {', '// ---------- folding old turns', ['syncSession'], st);
+    const { syncSession } = piece('const syncSession = (upTo, exchange = []) => {', '// ---------- folding old turns', ['syncSession'], st);
     const runFrom = agent.getMessages().length; // as prompt() notes it
     await assert.rejects(async () => { for await (const e of agentEvents(agent.prompt('open the page'))) void e; }, /usage limit/);
     const again = retryText({ messages: agent.getMessages(), from: runFrom, text: 'open the page', unanswered: agent.unanswered() });
@@ -350,7 +350,7 @@ const agentWith = (query, o = {}) => new ClaudeCodeAgent({ model: 'claude-opus-5
     const agent = { getMessages: () => messages };
     const events = [];
     const state = {
-      guide: null, retryNext, request, session: {}, usageReport: {}, agent,
+      guide: null, retryNext, request, directExchange: undefined, session: {}, usageReport: {}, agent,
       runTag: tagRun(messages[1]), runFrom: 0, runStart,
       syncSession(cut) {
         assert.equal(state.agent, agent, 'save comes before discarding the active agent');

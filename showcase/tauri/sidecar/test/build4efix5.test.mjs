@@ -215,7 +215,7 @@ const run = async (steps, { owner = () => null, on = true } = {}) => {
   process.on('unhandledRejection', (e) => unhandled.push(e));
   const session = { messages: [], id: 'x' };
   const st = { session, agent, forDisk: (m) => m.filter((x) => x.role !== 'system'), withoutLive: (m) => m, pendingFold: null, applyPendingFold: () => {}, saveSession: () => {} };
-  const { syncSession } = piece('const syncSession = (upTo) => {', '// ---------- folding old turns', ['syncSession'], st);
+  const { syncSession } = piece('const syncSession = (upTo, exchange = []) => {', '// ---------- folding old turns', ['syncSession'], st);
   // As sidekick's prompt() does it.
   const runFrom = agent.getMessages().length;
   const stream = agent.prompt('OPEN THE PAGE');
@@ -233,7 +233,7 @@ const run = async (steps, { owner = () => null, on = true } = {}) => {
   assert.equal(runStart(msgs, null, 7), 7, 'no tag: the index as before');
   assert.equal(runStart(msgs, {}, 7), 7, 'not found: the index as before, never a cut-short history');
   // The prompt tags the run, and build4efix4 executes the matching save path.
-  assert.match(side, /const run = agent\.prompt\(content\);\n    runTag = tagRun\(agent\.getMessages\(\)\[runFrom\]\);/);
+  assert.match(side, /const run = agent\.prompt\(content\);\n      runTag = tagRun\(agent\.getMessages\(\)\[runFrom\]\);/);
   assert.match(side, /retryText\(\{ messages: msgs, from: runStart\(msgs, runTag, runFrom\), text,/);
   assert.doesNotMatch(side, /from: runFrom,/, 'never the stale index');
 }
