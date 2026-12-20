@@ -8,6 +8,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { HYDRA_KEY_SECRET } from './hydralink.mjs';
 
 const NAME = /^[a-z0-9-]{1,40}$/;
 
@@ -44,12 +45,15 @@ export function createSecrets({ platform = process.platform, hands = '', dataDir
 
   if (platform === 'darwin' && hands) {
     const reads = new Map();
-    const attempted = new Set();
+    // Only the pairing key can ask on startup. Match the Mac bridge's interactive permission deadline.
+    const permissionDeadline = 150_000;
+    let canAskForDevice = process.env.HYDRA_SILENT_KEYCHAIN !== '1';
     async function read(name) {
-      const args = ['secret-get', name];
-      if (attempted.has(name)) args.push('--no-ui');
-      attempted.add(name);
-      const r = lastJson((await exec(hands, args)).stdout);
+      const interactive = name === HYDRA_KEY_SECRET && canAskForDevice;
+      if (interactive) canAskForDevice = false;
+      const args = interactive ? ['secret-get', name] : ['secret-get', name, '--no-ui'];
+      const result = await exec(hands, args, '', interactive ? permissionDeadline : undefined);
+      const r = lastJson(result.stdout);
       if (!r.ok) throw new Error(r.error || 'keychain unavailable');
       return r.found ? r.value : null;
     }

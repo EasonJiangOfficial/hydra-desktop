@@ -67,6 +67,10 @@ pub(crate) fn spawn_sidecar(app: &AppHandle) {
     if let Some(dir) = script.parent() {
         cmd.current_dir(dir);
     }
+    #[cfg(target_os = "macos")]
+    if GENERATION.load(Ordering::SeqCst) != 0 {
+        cmd.env("HYDRA_SILENT_KEYCHAIN", "1");
+    }
     own_group(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
