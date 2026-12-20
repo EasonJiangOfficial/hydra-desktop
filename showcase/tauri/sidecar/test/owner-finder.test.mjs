@@ -73,7 +73,10 @@ test('the approved remote Finder uses the system launcher and keeps ordinary app
   const questions = [], launches = [], events = [];
   let approved = false;
   const actions = [];
-  const dispatch = source.slice(source.indexOf('  function dispatch('), source.indexOf('  async function hands('));
+  const dispatchStart = source.indexOf('  function dispatch(');
+  const dispatchEnd = source.indexOf('\n  }', dispatchStart);
+  assert.ok(dispatchStart >= 0 && dispatchEnd > dispatchStart);
+  const dispatch = source.slice(dispatchStart, dispatchEnd + '\n  }'.length);
   const execute = vm.runInNewContext(`${dispatch}\n(${body})`, {
     URL, voiceFloor: null, onAction: (name) => actions.push(name),
     process: { platform: 'darwin' }, path, HOME: '/tmp/finder-fixture',
