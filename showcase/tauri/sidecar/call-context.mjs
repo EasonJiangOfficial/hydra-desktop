@@ -1,0 +1,50 @@
+import { credentialTurn, typedCredential } from './hardlimits-core.mjs';
+import { hasCardNumber } from './safety.mjs';
+
+const safe = text => !!text && text.length <= 512 && !credentialTurn(text) && !typedCredential(text) && !hasCardNumber(text);
+export function callContext() {
+  let owner, playback, pending, turns = [];
+  const clear = () => {
+    owner?.signal.removeEventListener('abort', clear);
+    owner = playback = pending = null;
+    turns = [];
+  };
+  function bind(pair, signal, provider, model) {
+    if (!pair || signal.aborted) return;
+    if (owner?.pair !== pair || owner.signal !== signal || owner.provider !== provider || owner.model !== model) {
+      clear();
+      owner = { pair, signal, provider, model };
+      signal.addEventListener('abort', clear, {once:true});
+    }
+    const active = owner;
+    const previous = pending;
+    return {
+      begin(text) {
+        if (owner === active) pending = safe(text) ? text : null;
+      },
+      read(text) {
+        if (owner !== active) return '';
+        const addition = previous && /^(?:and|also|plus|as well as)\b/i.test(text);
+        const context = addition ? [...turns, {question:previous, interrupted:true}] : turns;
+        return context.length ? JSON.stringify(context) : '';
+      },
+      record(text, reply, id) {
+        if (owner !== active) return;
+        pending = null;
+        playback = null;
+        if (!safe(text) || !safe(reply)) return;
+        playback = id;
+        turns = [...turns.slice(-3), {question:text.slice(0,512),reply:reply.slice(0,256)}];
+      },
+    };
+  }
+  function interrupt(id, heard) {
+    const turn = turns.at(-1);
+    if (turn && id && id === playback) {
+      playback = null;
+      turn.reply = heard && turn.reply.startsWith(heard) ? heard : '';
+      turn.interrupted = true;
+    }
+  }
+  return {clear,bind,interrupt};
+}

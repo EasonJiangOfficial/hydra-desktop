@@ -7,11 +7,16 @@ const identity = w => JSON.stringify([w?.id, w?.app, w?.bundle, w?.title, w?.url
 const same = (a, b) => !!a && !!b && a.proof === b.proof && a.pid === b.pid &&
   a.browserGuard === b.browserGuard && identity(a.window) === identity(b.window);
 
-export function createFrameStream({ hands, tools, current, signal, home = homedir(), allowImages = () => false }) {
+// Match Freefall's CaptureOptions ceiling. A slow read skips ticks rather than building a queue.
+const frameInterval = 1000 / 4;
+
+export function createFrameStream({ hands, tools, current, signal: owner, home = homedir(), allowImages = () => false }) {
   const read = tools.find(t => t.name === 'read_window');
   const capture = tools.find(t => t.name === 'take_screenshot');
-  let latest;
-  let pending = false;
+  const lifetime = new AbortController();
+  const signal = AbortSignal.any([owner, lifetime.signal]);
+  let latest, delivered, refresh, timer;
+  let streaming = false, busy = false;
   const active = () => !signal.aborted && current() === true;
   const authorized = visual => active() && (!visual || allowImages() === true);
 
@@ -27,11 +32,11 @@ export function createFrameStream({ hands, tools, current, signal, home = homedi
     return result;
   }
 
-  async function sample(binding, visual) {
+  async function sample(binding, visual, frameRefresh) {
     let visible;
     const w = binding.window;
     const raw = await read.execute({ target: 'front' }, {
-      signal,
+      signal, frameRefresh,
       onReadWindow(actual, controls) {
         if (identity(actual) !== identity(w) || controls.some(c => credentialField(c))) return;
         visible = controls.filter(c => !c.offscreen && Number.isSafeInteger(c.id) && c.id >= 0)
@@ -47,7 +52,7 @@ export function createFrameStream({ hands, tools, current, signal, home = homedi
     let width, height;
     if (visual) {
       const shot = await capture.execute({ target }, {
-        signal,
+        signal, frameRefresh,
         frameObservation: { window: { ...w, pid: binding.pid }, proof: binding.proof, active: () => authorized(true) },
         onReadImage(actual, size) {
           if (identity(actual) === identity(w) && size?.length === 2 && size.every(n => Number.isInteger(n) && n > 0 && n <= 1568)) {
@@ -64,47 +69,108 @@ export function createFrameStream({ hands, tools, current, signal, home = homedi
     return { digest, text, images, width, height, elementIds, controls: visible, app: w.app, target, at: Date.now(), browserGuard: binding.browserGuard };
   }
 
-  async function observe({ visual = false, settle = false } = {}) {
-    signal.throwIfAborted();
-    if (pending || !read || !active()) return null;
-    pending = true;
+  async function update(visual, settle, frameRefresh) {
     const previous = latest;
     latest = null;
+    if (!read || !authorized(visual)) return;
+    const binding = await foreground();
+    if (!binding || !authorized(visual) || frameRefresh && !same(binding, previous?.binding)) return;
+    let last;
+    for (let i = 0; i < (settle ? 3 : 1); i++) {
+      const frame = await sample(binding, visual, frameRefresh);
+      if (!frame || !authorized(visual)) return;
+      if (last?.digest === frame.digest) break;
+      last = frame;
+    }
+    const { digest, ...frame } = last;
+    const changed = !same(binding, previous?.binding) || digest !== previous.digest;
+    const stamp = changed ? randomUUID() : previous.stamp;
+    latest = { binding, digest, stamp, withImage: visual, buffered: frameRefresh, frame };
+  }
+
+  function schedule() {
+    if (!streaming || !latest || busy || signal.aborted || timer || refresh) return;
+    timer = setTimeout(() => {
+      timer = null;
+      refresh = update(latest.withImage, false, true).catch(() => {
+        latest = null;
+      }).finally(() => {
+        refresh = null;
+        schedule();
+      });
+    }, frameInterval);
+    timer.unref?.();
+  }
+
+  function pause() {
+    clearTimeout(timer);
+    timer = null;
+  }
+
+  function stop() {
+    streaming = false;
+    pause();
+    latest = delivered = null;
+    lifetime.abort();
+  }
+
+  function begin() {
+    if (!streaming && latest && active()) {
+      streaming = true;
+      signal.addEventListener('abort', stop, { once: true });
+      schedule();
+    }
+    return stop;
+  }
+
+  async function observe({ visual = false, settle = false } = {}) {
+    signal.throwIfAborted();
+    if (busy || !active()) return null;
+    busy = true;
+    pause();
     try {
-      const binding = await foreground();
-      if (!binding || !active()) return null;
+      await refresh;
       const withImage = Boolean(visual && capture && allowImages() === true);
-      let last;
-      for (let i = 0; i < (settle ? 3 : 1); i++) {
-        const frame = await sample(binding, withImage);
-        if (!frame || !authorized(withImage)) return null;
-        if (last?.digest === frame.digest) break;
-        last = frame;
+      if (streaming && !latest && !settle) return null;
+      if (!latest?.buffered || settle || latest.withImage !== withImage) {
+        await update(withImage, settle, false);
+      } else if (!same(latest.binding, await foreground()) || !authorized(withImage)) {
+        latest = null;
       }
-      const { digest, ...frame } = last;
-      const changed = !same(binding, previous?.binding) || digest !== previous.digest;
-      const stamp = changed ? randomUUID() : previous.stamp;
-      latest = { binding, digest, stamp, withImage };
+      if (!latest) return null;
+      const { frame, stamp } = latest;
+      const changed = stamp !== delivered;
+      delivered = stamp;
+      latest.buffered = false;
       return { ...frame, stamp, changed, ...(!changed && { text: '', images: [] }) };
     } catch {
+      latest = null;
       return null;
     } finally {
-      pending = false;
+      busy = false;
+      schedule();
       signal.throwIfAborted();
     }
   }
 
   async function matches(stamp) {
-    const snapshot = latest;
-    if (!snapshot || stamp !== snapshot.stamp) return false;
+    if (busy || !active()) return false;
+    busy = true;
+    // Freeze the native control and screenshot mappings until the post-action readback.
+    pause();
     try {
+      await refresh;
+      const snapshot = latest;
+      if (!snapshot || stamp !== snapshot.stamp) return false;
       if (same(snapshot.binding, await foreground()) && snapshot === latest && authorized(snapshot.withImage)) return true;
     } catch {
       // A lost window invalidates the plan even if it later returns.
+    } finally {
+      busy = false;
     }
-    if (snapshot === latest) latest = null;
+    latest = null;
     return false;
   }
 
-  return { observe, matches };
+  return { observe, matches, begin };
 }

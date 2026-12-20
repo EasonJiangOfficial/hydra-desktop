@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { launchTargets, resolveLaunch, prepareLaunch } from '../voice-launch.mjs';
 import { keepListening } from '../speech.mjs';
 import * as powerModule from '../power.mjs';
+import { callContext } from '../call-context.mjs';
 import { addOnTo, askForTake, bindAskForTake, createEarlyFront, createVoiceApprovalScope, createVoiceFloor, voiceInstruction, isStandaloneApprovalAnswer } from '../voiceturn.mjs';
 import { createChatVoice } from '../chatvoice.mjs';
 
@@ -97,7 +98,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     ...powerModule,
     createPower: (options) => powerModule.createPower({ ...options, ...clock }),
     Date: { now: clock.now }, setTimeout: clock.setTimer, clearTimeout: clock.clearTimer,
-    config, HOME: "/fixture", launchTargets, resolveLaunch, prepareLaunch, hands: async () => null, createEarlyFront, hostedLiveModel: () => false, localTurnLife: new AbortController(), voiceFloor: createVoiceFloor(), voiceInstruction, chatVoice: null, notificationPull: null, vpsNativeInput: null,
+    config, HOME: "/fixture", launchTargets, resolveLaunch, prepareLaunch, hands: async () => null, createEarlyFront, hostedLiveModel: () => false, localTurnLife: new AbortController(), voiceFloor: createVoiceFloor(), dialogue: callContext(), voiceInstruction, chatVoice: null, notificationPull: null, vpsNativeInput: null,
     voiceApproval: createVoiceApprovalScope({ token: () => 'approval-' + sent.length, send: (token) => sent.push({ nativeApproval: token }) }),
     agentSettings: { current: {} }, servedNow: (field) => Object.hasOwn(state.agentSettings.current, field),
     VOICE_OK: true, MAC: mac, NEEDS_MODEL: false, viewGate: { owner: () => false, stop: noop, foregroundSignal: () => new AbortController().signal },

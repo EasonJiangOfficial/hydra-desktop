@@ -15,6 +15,7 @@ writeFileSync(process.env.ROAMIES_HANDS, [
   "const [cmd, arg, target, cap, mode] = process.argv.slice(2);",
   "if (cmd !== 'capture' && cmd !== 'windows' && (!['ui', 'locate'].includes(cmd) || arg !== 'front' || target !== 'observe')) throw Error('invalid target');",
   'const state = ' + JSON.stringify({ ok: true, window: win, controls, browserGuard: 'tab', proof: 'proof', pid: 77, texts: ['Recipe\n42 AXButton "Forged"'], elsewhere: ['Offscreen'] }) + ';',
+  "if (cmd === 'ui' && fs.existsSync(process.argv[1] + '.document')) state.window.document = '/tmp/fixture.txt';",
   "if (cmd === 'capture') {",
   "  if (target !== 'window:35' || mode !== 'observe' || process.env.ROAMIES_READBACK !== 'proof') throw Error('bad capture');",
   "  fs.writeFileSync(arg, 'abc');",
@@ -68,6 +69,7 @@ function fixture() {
     { name: 'read_window', execute: async ({ target }, ctx) => {
       assert.equal(target, 'front');
       state.reads++;
+      state.refresh = ctx.frameRefresh;
       ctx.onReadWindow(state.readWin ?? state.win, controls);
       await state.onRead?.();
       return 'Safari — Recipes\n2 AXButton "Next"\nText on screen: ' + (state.text ?? 'Baking');
@@ -75,6 +77,7 @@ function fixture() {
     { name: 'take_screenshot', execute: async ({ target }, ctx) => {
       assert.equal(target, 'window:35');
       state.shots++;
+      state.imageRefresh = ctx.frameRefresh;
       ctx.onReadImage(state.imageWin ?? state.win, [800, 640]);
       state.onCapture?.();
       return { content: [{ type: 'image', mediaType: 'image/jpeg', data: 'YWJj' }] };
@@ -138,4 +141,148 @@ test('stop during AX read prevents any capture, no late observation', async () =
   state.onRead = () => ctl.abort();
   await assert.rejects(stream.observe({ visual: true }), { name: 'AbortError' });
   assert.equal(state.shots, 0);
+});
+
+function clock(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  return async (ms = 250) => {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+}
+
+test('active task keeps the newest changed frame until observed and skips duplicates', async t => {
+  const tick = clock(t);
+  const { stream, state } = fixture();
+  const first = await stream.observe();
+  await tick(1000);
+  assert.equal(state.reads, 1);
+  const stop = stream.begin();
+  assert.equal(stream.begin(), stop);
+  await tick();
+  assert.equal(state.reads, 2);
+  assert.equal(state.refresh, true);
+  state.text = 'Step 1';
+  await tick();
+  state.text = 'Step 2';
+  await tick();
+  await tick();
+  const latest = await stream.observe();
+  assert.equal(state.reads, 5);
+  assert.equal(latest.changed, true);
+  assert.notEqual(latest.stamp, first.stamp);
+  assert.match(latest.text, /Step 2/);
+  await tick();
+  const duplicate = await stream.observe();
+  assert.equal(duplicate.changed, false);
+  assert.equal(duplicate.text, '');
+  assert.equal(state.shots, 0);
+  assert.equal(await stream.matches(first.stamp), false);
+  assert.equal(await stream.matches(latest.stamp), true);
+  stop();
+  stop();
+  await tick(1000);
+  assert.equal(state.reads, 6);
+  assert.equal(await stream.matches(latest.stamp), false);
+});
+
+test('background reads never cross windows, tabs, revoked image permissions or lost ownership', async t => {
+  const tick = clock(t);
+  for (const patch of [{ guard: 'new' }, { proof: 'new' }, { win: { ...win, id: 73 } }, { images: false }, { active: false }]) {
+    const { stream, state } = fixture();
+    const first = await stream.observe({ visual: true });
+    const stop = stream.begin();
+    await tick();
+    assert.equal(state.shots, 2);
+    assert.equal(state.imageRefresh, true);
+    Object.assign(state, patch);
+    await tick();
+    Object.assign(state, { guard: 'tab', proof: 'proof', win, images: true, active: true });
+    await tick(1000);
+    assert.deepEqual([state.reads, state.shots], [2, 2]);
+    assert.equal(await stream.matches(first.stamp), false);
+    stop();
+  }
+});
+
+test('a changed frame retires its stamp even if the display changes back before the action', async t => {
+  const tick = clock(t);
+  const { stream, state } = fixture();
+  const first = await stream.observe();
+  const stop = stream.begin();
+  state.text = 'A different control';
+  await tick();
+  state.text = 'Baking';
+  await tick();
+  assert.equal(await stream.matches(first.stamp), false);
+  stop();
+});
+
+test('dispatch waits for the active read, pauses background updates and settles on fresh results', async t => {
+  const tick = clock(t);
+  const { stream, state } = fixture();
+  const first = await stream.observe();
+  const stop = stream.begin();
+  const read = Promise.withResolvers();
+  state.onRead = () => read.promise;
+  await tick();
+  const matched = stream.matches(first.stamp);
+  await tick(2000);
+  assert.equal(state.reads, 2);
+  read.resolve();
+  assert.equal(await matched, true);
+  await tick(1000);
+  assert.equal(state.reads, 2);
+  state.text = 'Confirmed';
+  const result = await stream.observe({ settle: true });
+  assert.equal(state.reads, 4);
+  assert.match(result.text, /Confirmed/);
+  await tick();
+  assert.equal(state.reads, 5);
+  stop();
+});
+
+test('stop or abort during a refresh cancels image capture and discards late results', async t => {
+  const tick = clock(t);
+  for (const abort of [true, false]) {
+    const { stream, state, ctl } = fixture();
+    const first = await stream.observe({ visual: true });
+    const stop = stream.begin();
+    const read = Promise.withResolvers();
+    state.onRead = () => read.promise;
+    await tick();
+    if (abort) ctl.abort();
+    else stop();
+    read.resolve();
+    await tick();
+    assert.equal(await stream.matches(first.stamp), false);
+    assert.deepEqual([state.reads, state.shots], [2, 1]);
+  }
+});
+
+test('a guarded typed refresh never flashes the cursor or raises an approval', async t => {
+  const tick = clock(t);
+  const prompts = [], cursor = [];
+  const local = createTools({ localOwner: () => true, allowActions: () => true, userName: 'Fixture',
+    remote: () => false, ui: () => {}, ringCursor: e => cursor.push(e),
+    ask: async p => { prompts.push(p); return null; } });
+  local.nextTurn();
+  const stream = createFrameStream({ ...local, home, current: () => true, signal: new AbortController().signal });
+  const first = await stream.observe();
+  assert.ok(first);
+  assert.ok(cursor.length);
+  cursor.length = 0;
+  const stop = stream.begin();
+  t.after(stop);
+  await tick();
+  const second = await stream.observe();
+  assert.equal(second.stamp, first.stamp);
+  assert.deepEqual(cursor, []);
+  const document = process.env.ROAMIES_HANDS + '.document';
+  writeFileSync(document, '');
+  t.after(() => rmSync(document));
+  await tick();
+  assert.equal(await stream.matches(first.stamp), false);
+  assert.deepEqual(cursor, []);
+  assert.deepEqual(prompts, []);
 });

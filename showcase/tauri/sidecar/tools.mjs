@@ -433,7 +433,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
   }
   let nextCursor = 0;
   async function withWindowCursor(ctx, run) {
-    if (!ringCursor || remote() || ctx?.signal?.aborted) return run(null);
+    if (!ringCursor || remote() || ctx?.frameRefresh || ctx?.signal?.aborted) return run(null);
     const id = ++nextCursor;
     ringCursor({ id, on: true });
     try {
@@ -631,6 +631,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
       if (voiceFloor && ctx?.signal) await voiceFloor.dispatch(ctx.signal, () => {});
       return !ctx?.signal?.aborted && !remote() && localOwner();
     }
+    if (ctx?.frameRefresh) return false;
     const answer = await ask({ placeholder: question, choices: ['Allow', "Don't allow"], always: true, deletion, pay, secret, ...(approvalTarget ? { approvalTarget } : {}) }, ctx?.signal);
     return isYes(answer);
   }
