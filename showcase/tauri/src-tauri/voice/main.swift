@@ -578,6 +578,9 @@ enum WakeWord {
         return String(text[words[n].range.lowerBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    static func conversationText(_ text: String) -> String {
+        tokens(text).isEmpty ? "" : text
+    }
     static func tokens(_ text: String) -> [(word: String, range: Range<String.Index>)] { Spoken.words(text) }
     /// Whether the reading ends inside a word that may still grow (no full stop, comma or question mark after it).
     static func endsOpen(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespaces).last.map { $0.isLetter || $0.isNumber } ?? false }
@@ -1949,7 +1952,7 @@ final class Voice {
 
     private func onText(_ raw: String) {
         if phase == .wake {
-            guard voiceTurn, bargeOn, conversationAllowed, hub.running, !WakeWord.tokens(raw).isEmpty else {
+            guard voiceTurn, bargeOn, conversationAllowed, hub.running, !WakeWord.conversationText(raw).isEmpty else {
                 return heardWhileWaiting(raw)
             }
             phase = .handsFree
@@ -1967,7 +1970,8 @@ final class Voice {
         }
         // A take started by the wake phrase: the phrase itself isn't part of what was said.
         let wakeRest = takeVia == "barge_name" ? WakeWord.interruption(raw)?.rest : WakeWord.match(raw)
-        let text = woke ? (wakeRest ?? WakeWord.dropping(wakeWords, from: raw)) : raw
+        let heard = woke ? (wakeRest ?? WakeWord.dropping(wakeWords, from: raw)) : raw
+        let text = inConversation ? WakeWord.conversationText(heard) : heard
         // Speech already running while the chime plays does not confirm the take. Words after the chime do.
         if Self.chimeCovers(quietEmpty: quietEmpty && takeVia != "barge_name", via: takeVia, now: uptime(), cueUntil: Cue.until) { return }
         guard text != best else { return }
@@ -2109,6 +2113,12 @@ if args.contains("--test-wake") {
         let got = WakeWord.match(text)
         print("\(got == want ? "ok" : "FAIL") \"\(text)\" -> \(got.map { "\"\($0)\"" } ?? "no wake")")
         if got != want { bad += 1 }
+    }
+    for (reading, expected) in [(".", ""), (" …？！", ""), ("No.", "No."), ("0", "0"), ("打开访达。", "打开访达。")] {
+        if WakeWord.conversationText(reading) != expected {
+            print("FAIL hands-free recognition: \(reading)")
+            bad += 1
+        }
     }
     check("Hey Hydra", "")
     check("Hey Hydra, open Safari.", "open Safari.")
