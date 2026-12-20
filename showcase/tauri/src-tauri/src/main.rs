@@ -12,6 +12,8 @@ mod hydra;
 mod notify;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod ring_cursor;
 mod sidecar;
 #[cfg(target_os = "macos")]
 mod snapshot;
@@ -2081,6 +2083,8 @@ pub(crate) fn bridge_permission(app: &AppHandle, id: u32, kind: String) {
 fn handle_sidecar(app: &AppHandle, msg: Value) {
     match msg.get("type").and_then(Value::as_str) {
         // The Hydra window's bridge (hydra.rs): reply and heard text, muted and paused, UI actions, promise answers.
+        #[cfg(target_os = "macos")]
+        Some("ring_cursor") => ring_cursor::route(app, &msg),
         Some("hydra_push") => {
             if let Some(m) = msg.get("msg") {
                 hydra::push(app, m);
@@ -2121,6 +2125,8 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
                     drag.active = false;
                     drag.display = None;
                 }
+                #[cfg(target_os = "macos")]
+                if ring_cursor::replaces_step(m) { return; }
                 to_overlays(app, m);
             }
         }
@@ -2260,6 +2266,8 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         Some("voice_clap_meter") => to_voice(app, &json!({ "cmd": "clap_meter", "on": msg.get("on").and_then(Value::as_bool) == Some(true) })),
         // Where the orb lives: attached to the Hydra window (default) or detached on the desktop.
         Some("orb_mode") => {
+            #[cfg(target_os = "macos")]
+            if msg["detached"] == true { ring_cursor::reset(app); }
             DETACHED.store(msg.get("detached").and_then(Value::as_bool).unwrap_or(false), Ordering::Relaxed);
             TRAY_LOOK.store(u8::MAX, Ordering::Relaxed); // look again on the next state
             hydra::push(app, &json!({ "detached": DETACHED.load(Ordering::Relaxed) }));

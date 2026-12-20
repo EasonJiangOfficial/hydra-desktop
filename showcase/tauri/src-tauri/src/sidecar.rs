@@ -78,6 +78,8 @@ pub(crate) fn spawn_sidecar(app: &AppHandle) {
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     *app.state::<Sidecar>().0.lock().unwrap() = child.stdin.take();
     #[cfg(target_os = "macos")]
+    ring_cursor::reset(app);
+    #[cfg(target_os = "macos")]
     hydra::desktop_settings::resync(app);
     let stdout = child.stdout.take().expect("piped stdout");
     let pid = child.id();
@@ -109,6 +111,7 @@ pub(crate) fn spawn_sidecar(app: &AppHandle) {
             let app2 = app.clone();
             let _ = app.run_on_main_thread(move || {
                 if GENERATION.load(Ordering::SeqCst) == generation {
+                    ring_cursor::reset(&app2);
                     hydra::desktop_settings::push(&app2, &json!({ "kind": "settings_restarting" }));
                 }
             });

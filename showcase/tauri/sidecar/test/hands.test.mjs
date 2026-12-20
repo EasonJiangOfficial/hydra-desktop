@@ -2,6 +2,7 @@
 // resize, and an app that isn't installed gives a plain answer. Run: npm test
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createVoiceFloor } from '../voiceturn.mjs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -20,6 +21,8 @@ if (a[0] === 'act' && JSON.parse(a[1]).app === 'HopTest') {
   for (const d of [{ ev: 'start', window: win, steps: 3 }, { ev: 'step', i: 0, do: 'click', label: 'Save', bounds: [100, 200, 80, 24] }, { ev: 'step', i: 1, do: 'key', label: 'cmd+a' },
     { ev: 'borrow' }, { ev: 'step', i: 2, do: 'type', label: '', text: 'my secret words', bounds: [300, 400, 200, 30] }, { ev: 'return' }]) console.error('@' + JSON.stringify(d));
   console.error('not progress');
+  for (const ev of [{ ev: 'target', i: -1, bounds: [1,2,3,4] }, { ev: 'target', i: 0, bounds: [100,200,80,24], text: 'my secret words' },
+    { ev: 'target', i: 1, bounds: [0,0,0,0] }, { ev: 'target', i: 2, bounds: [300,400,200,30] }]) console.error('@' + JSON.stringify(ev));
 }
 if (a[0] === 'act' && JSON.parse(a[1]).app === 'HoverTest') console.error('@' + JSON.stringify({ ev: 'step', i: 0, do: 'hover', label: 'Q3 report', bounds: [100, 200, 80, 24] }));
 if (a[0] === 'find-text') o = { ok: true, matches: [{ text: a[2], match: 'exact', role: 'button', bounds: [100, 100, 80, 24], window: win }] };
@@ -76,6 +79,40 @@ assert.equal(calls().find((c) => c[0] === 'capture').length, 4, 'no preview thum
   seen.length = 0;
   await made.hands('ui', 'front');
   assert.deepEqual(seen, []);
+}
+
+{
+  const events = [], changes = [], actions = [];
+  const voiceFloor = createVoiceFloor();
+  const made = createTools({ allowActions: () => true, ui: (m) => { if (m.kind === 'hands') changes.push(m); },
+    ringCursor: (event) => events.push(event), voiceFloor, onAction: (name) => actions.push(name),
+    ask: async () => 'Allow', userName: 'Test' });
+  await made.hands('act', JSON.stringify({ app: 'HopTest', steps: [{ do: 'click', id: 1 }, { do: 'key', key: 'cmd+a' }, { do: 'type', text: 'my secret words' }] }));
+  assert.deepEqual(events, [
+    { id: 1, on: true }, { id: 1, on: true, i: 0, bounds: [100, 200, 80, 24] },
+    { id: 1, on: true, i: 2, bounds: [300, 400, 200, 30] }, { id: 1, on: false },
+  ]);
+  assert.deepEqual(actions.splice(0), ['type']);
+  events.length = 0;
+  changes.length = 0;
+  fs.writeFileSync(log, '');
+  const ctl = new AbortController();
+  const pending = Promise.withResolvers();
+  const dispatch = voiceFloor.dispatch;
+  voiceFloor.dispatch = (...args) => { pending.resolve(); return dispatch(...args); };
+  voiceFloor.speaking(true);
+  const old = made.tools.find(t => t.name === 'act_in_app').execute({ target: 'TextEdit', steps: [{ do: 'key', key: 'cmd+end' }] }, { ...ctx, signal: ctl.signal });
+  await pending.promise;
+  ctl.abort();
+  voiceFloor.speaking(false);
+  await assert.rejects(old, /abort|Stopped/i);
+  assert.equal(calls().some(([cmd]) => cmd === 'act'), false);
+  assert.deepEqual(events, []);
+  assert.deepEqual(changes.at(-1), { kind: 'hands', on: false });
+  if (process.platform === 'darwin') {
+    await made.tools.find(t => t.name === 'open').execute({ target: 'https://www.youtube.com/results?search_query=private' }, ctx);
+    assert.deepEqual(actions, ['youtube_search']);
+  }
 }
 
 // Hover: rests the pointer on a card so its hover-only ⋯ menu shows; the overlay's hand hops there without a tap.

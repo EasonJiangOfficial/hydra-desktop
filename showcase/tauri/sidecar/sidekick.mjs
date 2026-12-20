@@ -62,7 +62,7 @@ import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
 import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain, stripNote, tourBeats, goalFrom, showcaseBeats } from './intro.mjs';
 import { createNoteSync } from './notesync.mjs';
-import { ASK_DEADLINE_MS, addOnTo, afterHeld, askForTake, bindAskForTake, createSpokenTrack, createVoiceApprovalScope, endNote, isStandaloneApprovalAnswer, noteToolFailure, overReply, ownTurn, pcmSecs, pendingWanted, phaseOf, retryGate, retryText, runStart, startProgress, startupCue, tagRun, trackAsk, unansweredNote, wakeActions, whileBusy } from './voiceturn.mjs';
+import { ASK_DEADLINE_MS, addOnTo, afterHeld, askForTake, bindAskForTake, createSpokenTrack, createVoiceApprovalScope, createVoiceFloor, voiceInstruction, endNote, isStandaloneApprovalAnswer, noteToolFailure, overReply, ownTurn, pcmSecs, pendingWanted, phaseOf, retryGate, retryText, runStart, startProgress, startupCue, tagRun, trackAsk, unansweredNote, wakeActions, whileBusy } from './voiceturn.mjs';
 import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, keepListening, listenWait } from './speech.mjs';
 import { FILLERS, createSpeaker, voiceProblemText, voiceWhy } from './speaker.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
@@ -210,6 +210,7 @@ function nativeNow() {
 }
 // The reply being spoken (W5 contract 3): its sentences, how much has played, and whether it has all been said.
 const heardTrack = createSpokenTrack();
+const voiceFloor = createVoiceFloor();
 // The turn's opener and progress lines (voiceturn.mjs startProgress), touched by its audio as it comes (ui above).
 let turnProgress = null;
 // The soft pending sound (the voice helper's loop, cue.swift) and the orb's pending look while a spoken turn works (E4):
@@ -1155,6 +1156,9 @@ const noteSync = createNoteSync({
   onDropped: ({ parts }) => ui({ kind: 'agent', e: { type: 'ink_saved', parts, note: null, failed: true } }),
 });
 const { tools: macTools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn } = createTools({
+  voiceFloor: MAC ? voiceFloor : null,
+  ringCursor: MAC ? (event) => send({ type: 'ring_cursor', ...event }) : null,
+  onAction: (name) => { if (busy && !relayAsk.getStore() && !answerSaid) turnProgress?.action(name); },
   focus: HANDS_OK ? { start: (m, t) => startFocus(m, t), stop: () => stopFocus() } : null,
   firedReminders: () => firedReminders,
   allowActions: () => config.allowActions, ui, ask, openUrl, userName,
@@ -1564,8 +1568,8 @@ function makeAgent(cc, plan) {
 let credsBaseUrl;
 
 // One run at a time: a new request waits for the current one. Folding waits until none is left. What is said, typed or
-// clicked while it works is never a cancel (owner: "speech added while Hydra thinks is added onto the prompt, never
-// cancelled"): words alone join the running turn, the rest is the next request. Only Stop and sleep end a turn.
+// clicked while it works normally adds on (owner: "speech added while Hydra thinks is added onto the prompt, never
+// cancelled"). A final voice correction retires the current run before enqueueing its replacement.
 let queued = 0, localStopSequence = 0, pendingLocalStop = null;
 function publishLocalStop() {
   ui({ kind: 'local_turn_stop', id: pendingLocalStop?.id ?? null });
@@ -1573,21 +1577,24 @@ function publishLocalStop() {
 }
 function enqueue(text, { interrupt = false, image = null, note = '', byVoice = false, listenAfter = false, news = null, pairBinding = notePairing(), pairingSignal = pairingLife.signal, retry = null, guide = null, submitted = !news && !guide } = {}) {
   if (submitted && !pairingSignal.aborted && interrupt && busy && !image && addOn(text, pairBinding)) return running;
-  const turnSignal = localTurnLife.signal;
   const stoppable = submitted && !guide && !news && !pairingSignal.aborted;
-  const stop = stoppable ? (pendingLocalStop ??= { id: ++localStopSequence, count: 0 }) : null;
+  const stop = stoppable ? (pendingLocalStop ??= { id: ++localStopSequence, turns: new Set() }) : null;
+  const revision = stop && new AbortController();
+  const turnSignal = revision ? AbortSignal.any([localTurnLife.signal, revision.signal]) : localTurnLife.signal;
   queued++;
-  if (stop && ++stop.count === 1) publishLocalStop();
+  if (stop && stop.turns.add(revision).size === 1) publishLocalStop();
   running = running.then(() => localRequestPair.run({
     pairBinding, pairingSignal, guide, submitted, turnId: retry?.turnId ?? randomUUID(),
     windowSequence: retry?.windowSequence ?? createWindowSequence(),
   }, () => {
     if (turnSignal.aborted) return;
+    if (stop) stop.active = revision;
     if (retry && !pairingSignal.aborted && pairBinding === notePairing()) retryInfo = retry;
     return prompt(text, image, note, byVoice, news, listenAfter, pairBinding, pairingSignal, turnSignal);
   })).catch((e) => console.error('prompt', e))
     .finally(() => {
-      if (stop && --stop.count === 0 && pendingLocalStop === stop) {
+      stop?.turns.delete(revision);
+      if (stop && stop.turns.size === 0 && pendingLocalStop === stop) {
         pendingLocalStop = null;
         publishLocalStop();
       }
@@ -2155,6 +2162,7 @@ async function runVpsNativeTurn(text, { byVoice, listenAfter, pairBinding, signa
       onThread: (id) => localSync.rememberThread(id, pairBinding),
       onTurn: (id) => { turnId = id; waiting.splice(0).forEach(sendAddition); },
       onText: (delta) => {
+        if (active.aborted) return;
         if (!lastReply) progress.stop();
         lastReply += delta;
         if (!answerSaid) { answerSaid = true; pendingNow(); }
@@ -2559,7 +2567,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         }
         continue;
       }
-      if (retryEnd) continue;
+      if (retryEnd || ctl.signal.aborted) continue;
       watch.event(e);
       if (e.type === 'text_delta') {
         if (retryWaiting) { retryWaiting = false; progress.resume(); }
@@ -2600,7 +2608,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       else if (e.type === 'toolcall_delta') {
         spoken?.flush();
         // Still writing a tool call after a second with nothing said (a drawing on a slow model): a short beat.
-        writing ??= setTimeout(() => { if (busy && turnVoice === voice) voice?.beat(); }, 1000); // not after the request ended
+        writing ??= setTimeout(() => { if (busy && turnVoice === voice && !voiceMuted && !voiceBusy && !yesNoOpen.size && !approvalOpen) voice?.beat(); }, 1000); // not after the request ended
       }
       else if (e.type === 'tool_call_start') {
         progress.resume(); // the run works on after an answer (an addition's tools): progress lines again
@@ -2608,7 +2616,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         doneWriting();
         spoken?.flush(); // a beat before a tool is said now, not after the tool
         releaseBeat(true);
-        if (!voiceMuted) voice?.beat(); // a tool starts and nothing was said yet: a filler, so it's never silent
+        if (!voiceMuted && !voiceBusy && !answerSaid && !['web_search', 'open', 'act_in_app'].includes(e.name) &&
+          !progress.action(e.name) && !yesNoOpen.size && !approvalOpen) voice?.beat();
         use.tools++;
         const artifact = isHydraArtifactTool(e.name);
         if (artifact) localMcpTurn.artifactStarted = true;
@@ -2629,7 +2638,14 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         if (process.env.ROAMIES_USAGE) console.error(`[tool_end] ${e.isError ? 'ERROR' : 'ok'} ${Date.now() - (toolT.get(e.toolCallId) ?? Date.now())}ms ${String(typeof e.result === 'string' ? e.result : JSON.stringify(e.result ?? '')).replace(/\s+/g, ' ').slice(0, 160)}`);
         ui({ kind: 'agent', e: { type: 'tool_end', id: e.toolCallId, isError: e.isError } });
       }
-      else if (e.type === 'server_tool_call' && (progress.resume(), spoken?.flush(), releaseBeat(true), voice?.beat(), true)) { ui({ kind: 'agent', e: { type: 'tool', id: e.id, anim: anim('web_search', {}) } }); activity.start(e.id, 'web_search', {}); panel(); }
+      else if (e.type === 'server_tool_call') {
+        progress.resume();
+        spoken?.flush();
+        releaseBeat(true);
+        if (!answerSaid) progress.action('web_search');
+        ui({ kind: 'agent', e: { type: 'tool', id: e.id, anim: anim('web_search', {}) } });
+        activity.start(e.id, 'web_search', {}); panel();
+      }
       else if (e.type === 'server_tool_result') { ui({ kind: 'agent', e: { type: 'tool_end', id: e.toolUseId ?? e.id, isError: false } }); activity.end(e.toolUseId ?? e.id, false); panel(); }
       else if (e.type === 'max_turns') hitMax = true;
       else if (e.type === 'error') throw e.error;
@@ -3639,6 +3655,7 @@ const PRIVACY = { microphone: 'Privacy_Microphone', speech: 'Privacy_SpeechRecog
 let mics = { list: [], auto: '' };
 const micPick = () => send({ type: 'voice_mic', id: config.mic ?? '' });
 function voiceTakeChanged(wasBusy, state) {
+  voiceFloor.speaking(voiceBusy);
   if (wasBusy === voiceBusy && state !== 'listening') return;
   clearTimeout(voiceHoldTimer);
   if (voiceBusy) {
@@ -3741,7 +3758,8 @@ function onVoice(m) {
   if (m.type === 'voice_take_started' || (m.type === 'voice_state' && m.state === 'listening' && takeID === null)) {
     if (takeID !== null && voicePairing?.takeID === takeID) return;
     const capturedAt = Date.now();
-    voicePairing = { takeID, onboarding: !!m.onboarding, pairBinding: notePairing(), pairingSignal: pairingLife.signal, finalized: false,
+    const owner = pendingLocalStop && [...pendingLocalStop.turns].find((turn) => !turn.signal.aborted);
+    voicePairing = { takeID, owner, onboarding: !!m.onboarding, pairBinding: notePairing(), pairingSignal: pairingLife.signal, finalized: false,
       voiceEpoch: voiceTakeEpoch, capturedAt, nativeApproval: m.nativeApproval, hadApproval: yesNoOpen.size > 0,
       approval: MAC ? null : bindAskForTake(yesNoOpen, capturedAt) };
     if (m.type === 'voice_take_started') return;
@@ -3835,8 +3853,8 @@ function onVoice(m) {
   // A take the helper says isn't the ask's (the owner's own, begun as the ask's was sent, so the helper never opened that
   // one): it isn't closed when the ask ends.
   if (m.type === 'voice_state' && m.state === 'listening' && askTake && m.ask !== true) askTake = null;
-  // Any take while Hydra works (the phrase, a clap, the talk keys, barge-in; C1): its words join the turn under way, never
-  // a cancel. Hydra's voice holds while the owner talks and goes on after; a take that hears nothing leaves the turn as
+  // Any take while Hydra works (the phrase, a clap, the talk keys, barge-in; C1): its words join the turn under way
+  // unless the final words redirect or stop it. Hydra's voice holds while the owner talks and goes on after; a take that hears nothing leaves the turn as
   // it was. With nothing running, a take talks over the last reply: that stops its voice, and the next turn knows.
   if (listening && take?.chatSpeech !== undefined) {
     addOnTake = false;
@@ -3894,6 +3912,7 @@ function onVoice(m) {
   }
   else if (m.type === 'voice_state' && m.state === 'idle') { voicePairing = null; addOnTake = false; hush(false); askTake = null; for (const [id, w] of yesNoOpen) if (w.a.voiced && !w.took) askArm(id, w); if (emptyTake) { emptyTake = false; emptyTakeEnded(); } if (snap?.waitingVoice) snap.waitingVoice = false; if (cutTake) resumeCut(); } // the take ended (its words came first)
   else if (m.type === 'voice_ready') {
+    if (MAC) send({ type: 'ring_cursor', reset: true });
     micPick(); voiceHelperUp = true; voiceConfigSent = ''; voiceConfig();
     voiceApproval.resend(); chatVoice?.resendApproval();
     ui({ kind: 'volume', v: volumeNow() / 100 });
@@ -4345,7 +4364,7 @@ async function areaSnap() {
 }
 let snapping = false;
 // Words said while ⌃⌥ was held, maybe with an area marked by drawing on the screen at the same time.
-async function onSpoken(text, area, { pairBinding = notePairing(), pairingSignal = pairingLife.signal, voiceEpoch = voiceTakeEpoch, capturedAt, via, nativeApproval, hadApproval, approval = null } = {}) {
+async function onSpoken(text, area, { pairBinding = notePairing(), pairingSignal = pairingLife.signal, voiceEpoch = voiceTakeEpoch, capturedAt, via, owner, nativeApproval, hadApproval, approval = null } = {}) {
   const current = () => voiceEpoch === voiceTakeEpoch && voiceInputEnabled();
   if (!current()) return discardVoiceArea(area);
   // The sleep word in a take: Hydra sleeps at once, and the words never reach the model. While a turn runs only its exact
@@ -4354,26 +4373,48 @@ async function onSpoken(text, area, { pairBinding = notePairing(), pairingSignal
   // A standalone approval answer from a stale or unbound native take must not become a model instruction.
   const binding = MAC ? voiceApproval.read(nativeApproval) : approval;
   const asked = askForTake(yesNoOpen, { text, takeAt: MAC ? Number.MAX_SAFE_INTEGER : capturedAt, binding });
+  const instruction = MAC ? voiceInstruction(text, !!asked) : 'add';
+  if (instruction === 'stop') {
+    discardVoiceArea(area);
+    return onMenu('stop', 'voice');
+  }
   const couldAnswerApproval = hadApproval || nativeApproval || yesNoOpen.size > 0 || ['barge_name', 'barge_clap', 'barge', 'orb'].includes(via);
   if (MAC && !asked && couldAnswerApproval && isStandaloneApprovalAnswer(text)) {
     addOnTake = false;
     return discardVoiceArea(area);
   }
   power.talked();
+  const redirect = instruction === 'redirect';
+  if (redirect) {
+    addOnTake = false;
+    if (owner && pendingLocalStop?.turns.has(owner)) {
+      owner.abort();
+      if (owner === pendingLocalStop.active) {
+        foldWait?.abort();
+        if (busy) controller?.abort();
+        turnProgress?.stop();
+        if (turnVoice && turnVoice.id === speech.playbackId) {
+          namedInterruptedVoices.add(turnVoice);
+          noteInterrupted();
+          speech.stop();
+        }
+      }
+    }
+  }
   hush(false);
   if (asked) { const { id, w, said } = asked; addOnTake = false; w.to({ kind: 'cancel_ask', id }); w.a.answer(said === 'yes' ? 'yes' : null, 'voice'); return; }
   if (addOnTake) { addOnTake = false; if (addOn(text, pairBinding)) return; }
-  if (!area?.file) return enqueue(text, { interrupt: true, image: takeSnap(pairBinding), byVoice: true, pairBinding, pairingSignal });
+  if (!area?.file) return enqueue(text, { interrupt: !redirect, image: takeSnap(pairBinding), byVoice: true, pairBinding, pairingSignal });
   try {
     await fitImage(area.file);
     if (!current()) return discardVoiceArea(area);
     const image = await imageBlock(area.file, 'image/png');
     if (!current()) return discardVoiceArea(area);
     takeSnap(pairBinding); // the drawing replaces an older ⌃⌥A snap
-    enqueue(text, { interrupt: true, image, note: describeMarks(area.strokes, area.rect), byVoice: true, pairBinding, pairingSignal });
+    enqueue(text, { interrupt: !redirect, image, note: describeMarks(area.strokes, area.rect), byVoice: true, pairBinding, pairingSignal });
   } catch {
     fs.unlink(area.file).catch(() => {});
-    if (current()) enqueue(text, { interrupt: true, image: takeSnap(pairBinding), byVoice: true, pairBinding, pairingSignal });
+    if (current()) enqueue(text, { interrupt: !redirect, image: takeSnap(pairBinding), byVoice: true, pairBinding, pairingSignal });
   }
 }
 // Words added while Hydra thinks: into the running Claude Code session as one more user message; another agent
@@ -4398,6 +4439,7 @@ let hushed = false;
 function hush(on) {
   if (on === hushed) return;
   hushed = on;
+  heardTrack.pause(on);
   send({ type: 'ui', msg: { kind: 'voice_pause', on } });
   if (MAC) send({ type: 'voice_play', msg: { paused: on } });
 }

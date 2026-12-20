@@ -182,15 +182,16 @@ const inside = (m, b) => Array.isArray(m) && m.length === 4 && m[0] >= b[0] - 1 
 const STALE_ID = 'The page changed since read_window, so that id is out of date. Call read_window again and use the new ids.';
 // An app named in read_window or act_in_app that isn't open: open it (with the open tool's safety check) and wait
 // up to 6 s for its window. True when it's there. Only plain app names, never paths or links.
-async function launchApp(name, hands) {
+async function launchApp(name, hands, signal) {
   const n = String(name).trim();
   if (!['darwin', 'win32'].includes(process.platform) || !n || /[/\\:]/.test(n) || checkOpen(n, HOME).level === BLOCK) return false;
   // Opened only to act in it: in background mode (the default) it opens behind the user's app, not in front (macOS).
-  const r = process.platform === 'win32' ? await winOpen(n) : await run('open', [...(process.env.ROAMIES_BG !== '0' ? ['-g'] : []), '-a', n]);
+  const r = process.platform === 'win32' ? await winOpen(n) : await run('open', [...(process.env.ROAMIES_BG !== '0' ? ['-g'] : []), '-a', n], { signal });
   if (r.err && /Unable to find application/i.test(r.stderr)) throw new Error(`There's no app called "${n}" on ${THIS_COMPUTER} (not installed, or it has another name). Don't look for it another way; say so and carry on with the rest.`);
   if (r.err) return false;
   for (let i = 0; i < 30; i++) {
     await new Promise((r) => setTimeout(r, 200));
+    signal?.throwIfAborted();
     // resolve: its window on screen, with nothing brought forward or asked while it starts.
     if (await hands('resolve', `app:${n}`).then((r) => r?.ok !== false && r?.window, () => false)) { await new Promise((r) => setTimeout(r, 300)); return true; }
   }
@@ -343,7 +344,7 @@ export function stepsText(steps, { clipboard } = {}) {
 // RV: each act step (what it does and the element's name, never typed text) for the phone view's caption (viewgate.mjs).
 let handsStep = null;
 export const setHandsStep = (f) => { handsStep = f; };
-export function createTools({ allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, pointScale = () => 'pixels', jobs = null, skills = null, readClipboard = defaultClipboard, remote = () => false, onDrawn = () => {} }) {
+export function createTools({ voiceFloor = null, ringCursor = null, onAction = null, allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, pointScale = () => 'pixels', jobs = null, skills = null, readClipboard = defaultClipboard, remote = () => false, onDrawn = () => {} }) {
   // Relative paths start in workdir: ~/Roamies for the chat, its own folder for an agent.
   const at = (p) => { const s = String(p ?? ''); return /^~(?=$|\/|\\)/.test(s) || path.isAbsolute(s) || /^[a-z]:[\\/]/i.test(s) ? s : path.join(workdir, s); };
   let axNudged = 0;
@@ -426,6 +427,11 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     forward.apps.set(name, { real, call: toolCall.getStore() });
     return look ? real.trim().toLowerCase() : null;
   }
+  let nextCursor = 0;
+  function dispatch(signal, runAction) {
+    if (signal?.aborted) throw new Error('Stopped.');
+    return voiceFloor && signal && !remote() ? voiceFloor.dispatch(signal, runAction) : runAction();
+  }
   async function hands(...args) {
     if (!HANDS) throw new Error('This needs the Hydra app.');
     const app = appOf(args);
@@ -436,22 +442,38 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
     // Acting in an app may take the real cursor: meanwhile clicks go through the overlay, even where the Sidekick or
     // its bubble sits on the spot being clicked.
     const acting = args[0] === 'act';
+    const signal = toolCall.getStore()?.signal;
+    let cursor = null, step = null;
     // The overlay turns click-through (and its Allow buttons dead) first, before any click can land on it.
     if (acting) { ui({ kind: 'hands', on: true }); await new Promise((r) => setTimeout(r, 150)); }
     // While it acts, the Sidekick hops to where each step lands. Only the spot is passed on, never what is typed.
     const onLine = acting ? (line) => {
-      if (line[0] !== '@') return;
+      if (signal?.aborted || line[0] !== '@') return;
       let ev;
       try { ev = JSON.parse(line.slice(1)); } catch { return; }
+      if (ev.ev === 'target' && cursor !== null && Number.isSafeInteger(ev.i) && ev.i >= 0 &&
+          Array.isArray(ev.bounds) && ev.bounds.length === 4 && ev.bounds.every(Number.isFinite) && ev.bounds[2] > 0 && ev.bounds[3] > 0) {
+        ringCursor({ id: cursor, on: true, i: ev.i, bounds: ev.bounds });
+        if (step?.i === ev.i && ['type', 'fill', 'scroll'].includes(step.name)) onAction?.(step.name === 'fill' ? 'type' : step.name);
+      }
+      if (ev.ev === 'step') step = { i: ev.i, name: ev.do };
       if (ev.ev === 'borrow') ui({ kind: 'hands', borrow: true });
       else if (ev.ev === 'step' && Array.isArray(ev.bounds) && ev.bounds.length === 4 && ev.bounds.every(Number.isFinite)) ui({ kind: 'hands', step: { bounds: ev.bounds, ...(ev.do === 'hover' ? { hover: true } : {}) } });
       if (ev.ev === 'step') handsStep?.({ do: ev.do, label: ev.label, bounds: ev.bounds }); // RV
     } : undefined;
     let r;
     // Stop (the Mac's or the phone's) aborts the tool call's signal: the helper process is killed, its plan ends.
-    const signal = toolCall.getStore()?.signal;
-    if (signal?.aborted) throw new Error('Stopped.');
-    try { r = await runHands(args, { timeout: 120_000, onLine, env: { ...process.env, ROAMIES_FORWARD: fwd ?? '' }, ...(signal ? { signal } : {}) }); } finally { if (acting) ui({ kind: 'hands', on: false }); }
+    const execute = () => {
+      if (acting && ringCursor) { cursor = ++nextCursor; ringCursor({ id: cursor, on: true }); }
+      return runHands(args, { timeout: 120_000, onLine, env: { ...process.env, ROAMIES_FORWARD: fwd ?? '' }, ...(signal ? { signal } : {}) });
+    };
+    try {
+      if (signal?.aborted) throw new Error('Stopped.');
+      r = await (acting || args[0] === 'manage' || fwd ? dispatch(signal, execute) : execute());
+    } finally {
+      if (cursor !== null) ringCursor({ id: cursor, on: false });
+      if (acting) ui({ kind: 'hands', on: false });
+    }
     if (signal?.aborted) throw new Error('Stopped.');
     // Every act error goes through actWords (every caller of act: act_in_app, draw's typing).
     const told = (m) => (acting ? actWords(m, (() => { try { return JSON.parse(args[1]).planApp; } catch { return ''; } })()) : m);
@@ -480,7 +502,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
       // Opening an app isn't a plain read: it asks first (owner's rule, DESIGN.md "Mac actions").
       // (A password manager never gets here: reading its window is refused above.)
       if (!(await confirm(`Open ${t} to read its window? It isn't open now.`, ctx))) throw new Error(`${userName} said no, so I didn't open ${t}.`);
-      if (!(await launchApp(t, hands))) throw err;
+      if (!(await dispatch(ctx?.signal, () => launchApp(t, hands, ctx?.signal)))) throw err;
       return read();
     });
     await windowShows(res.window, ctx, { looked });
@@ -508,6 +530,8 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
   const askFirst = (t, question) => ({ ...t, execute: async (args, ctx) => {
     const q = question(t.name, args ?? {});
     if (!(await confirm(q, ctx))) throw new Error(`${userName} said no, so ${t.name} didn't run.`);
+    ctx?.signal?.throwIfAborted();
+    if (t.name === 'web_search') onAction?.('web_search');
     return t.execute(args, ctx);
   } });
   /** read_file, list_files and search_files: secrets never; a hidden or app-data file asks, naming its real path,
@@ -1089,7 +1113,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
           // (instant, and nothing can land in the wrong field) instead of clicking the bar and typing.
           const url = typedAddress(asked, steps);
           if (url) {
-            const r = await tools.find((x) => x.name === 'open').execute({ target: url, app: /^(front|browser)$/i.test(asked) ? undefined : asked });
+            const r = await tools.find((x) => x.name === 'open').execute({ target: url, app: /^(front|browser)$/i.test(asked) ? undefined : asked }, ctx);
             return `${r} (went straight to the address instead of typing it)`;
           }
           // Stay on the exact window read for this request: an app can have several, and keystrokes must land in this one.
@@ -1426,7 +1450,7 @@ export function createTools({ allowActions, ui, ask, openUrl, onCommitments, foc
               if (plan.app && /No matching window/.test(String(err?.message ?? err))) {
                 if (isPasswordApp(plan.app)) refuseVault(plan.app);
                 if (!(await confirm(`Open ${plan.app}? It isn't open, and the steps run in it.`, ctx))) throw new Error(`${userName} said no, so I didn't open ${plan.app}. Nothing ran.`);
-                if (await launchApp(plan.app, hands)) { unconfirm(); res = await act(); return seen(res); }
+                if (await dispatch(ctx?.signal, () => launchApp(plan.app, hands, ctx?.signal))) { unconfirm(); res = await act(); return seen(res); }
               }
               // The window read earlier closed (a date picker or popup): use the app's front window instead.
               if (!plan.window || !/No matching window/.test(String(err?.message ?? err))) throw err;
@@ -1625,7 +1649,12 @@ A drawing stays on screen until the user closes it. Every drawing is saved to th
         const inApp = app && ['darwin', 'win32'].includes(process.platform) && (isUrl || isPath) ? ['-a', String(app)] : [];
         if (process.platform === 'darwin') {
           const args = isUrl || isPath ? [...inApp, isPath ? expand(t) : t] : ['-a', systemFinder ? '/System/Library/CoreServices/Finder.app' : t];
-          r = await run(systemFinder ? '/usr/bin/open' : 'open', args, { signal: ctx?.signal });
+          r = await dispatch(ctx?.signal, () => {
+            const url = isUrl ? URL.parse(t) : null;
+            const youtube = url?.protocol === 'https:' && ['www.youtube.com', 'youtube.com', 'm.youtube.com'].includes(url.hostname);
+            onAction?.(youtube ? (url.pathname === '/results' ? 'youtube_search' : 'youtube') : 'open');
+            return run(systemFinder ? '/usr/bin/open' : 'open', args, { signal: ctx?.signal });
+          });
         }
         else if (process.platform === 'win32') r = await winOpen(isPath ? expand(t) : t, app && (isUrl || isPath) ? String(app) : '');
         // Linux: links and files go to xdg-open; a plain name is an app, found by its .desktop file.

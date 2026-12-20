@@ -57,6 +57,7 @@ const outside = new Proxy(function () {}, {
 });
 function sidekick(stubs) {
   stubs.chatVoice ??= null;
+  stubs.voiceFloor ??= voiceTurn.createVoiceFloor();
   stubs.checkLocalHistory ??= async () => undefined;
   stubs.canReplayLocal ??= async (_session, signal) => !signal?.aborted;
   stubs.namedInterruptedVoices ??= new WeakSet();
@@ -3003,4 +3004,78 @@ test('a pending native pathname is discarded if the paired request retires', asy
   });
   await f.enqueue('Arrange this page.', { byVoice: true });
   assert.equal(layoutCalls, 0);
+});
+
+test('a correction retires a live Mac voice turn before idle, ignoring duplicate finals and late model events', async () => {
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  const f = fixture({ script: async function* (_, round) {
+    if (round === 1) {
+      started.resolve();
+      await finish.promise;
+      yield* reply('Obsolete result.');
+    } else yield* reply('New result.');
+  } });
+  Object.assign(f.st, { MAC: true, voiceApproval: { read: () => null }, voicePairing: null, chatVoice: null,
+    takeVia: null, cutTake: false, modelWait: null, power: { talked: noop, busy: noop }, onSpoken: f.onSpoken });
+  const first = f.enqueue('Find the studio version.', { byVoice: true });
+  await started.promise;
+  const take = 'correction-1';
+  f.onVoice({ type: 'voice_take_started', take });
+  f.onVoice({ type: 'voice_state', state: 'listening', mode: 'hold', take });
+  f.onVoice({ type: 'voice_partial', take, text: 'Actually' });
+  assert.equal(f.runs[0].signal.aborted, false);
+  const text = 'Actually, play the acoustic one instead.';
+  f.onVoice({ type: 'voice', take, text });
+  f.onVoice({ type: 'voice', take, text });
+  const retired = f.runs[0].signal.aborted;
+  f.onVoice({ type: 'voice_state', take, state: 'idle' });
+  finish.resolve();
+  await first;
+  await f.st.running;
+  assert.equal(retired, true);
+  assert.equal(f.runs.length, 2);
+  assert.ok(f.runs[1].text.includes(text));
+  assert.equal(f.runs[1].signal.aborted, false);
+  assert.deepEqual(f.spoken, ['New result.']);
+  assert.doesNotMatch(textOf(f.ui), /Obsolete/);
+});
+
+test('repeated native corrections during model preparation dispatch only the latest request', async () => {
+  const f = fixture({ script: async function* () { yield* reply('Fresh answer.'); } });
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  const ready = f.st.readyAgent;
+  Object.assign(f.st, { MAC: true, voiceApproval: { read: () => null }, chatVoice: null,
+    takeVia: null, cutTake: false, modelWait: null, foldWait: null, power: { talked: noop, busy: noop },
+    readyAgent: async () => { started.resolve(); await finish.promise; return ready(); } });
+  f.st.speech.prewarm = noop;
+  f.enqueue('Find the original.', { byVoice: true });
+  await started.promise;
+  for (const [take, text] of [['two', 'Actually, find the remix.'], ['three', 'Play the acoustic one instead.']]) {
+    f.onVoice({ type: 'voice_take_started', take });
+    f.onVoice({ type: 'voice_state', state: 'listening', mode: 'hold', take });
+    f.onVoice({ type: 'voice', take, text });
+    f.onVoice({ type: 'voice_state', take, state: 'idle' });
+  }
+  finish.resolve();
+  await f.st.running;
+  assert.equal(f.runs.length, 1);
+  assert.match(f.runs[0].text, /Play the acoustic one instead/);
+  assert.deepEqual(f.spoken, ['Fresh answer.']);
+});
+
+test('an active native tool gets a short spoken cue without arguments and the answer stays separate', async () => {
+  for (const [event, expected] of [
+    [{ type: 'server_tool_call', id: 'a' }, 'I’m searching the web.'],
+    [{ type: 'tool_call_start', name: 'read_window', toolCallId: 'b', args: { target: 'private window' } }, 'I’m checking the window.'],
+    [{ type: 'tool_call_start', name: 'open', toolCallId: 'c' }, null],
+  ]) {
+    const f = fixture({ script: async function* () {
+      yield event;
+      yield* reply('Result.');
+    } });
+    f.st.activity.start = () => false;
+    await f.enqueue('Look it up.', { byVoice: true });
+    assert.deepEqual(f.spoken, expected ? [expected, 'Result.'] : ['Result.']);
+    assert.equal(textOf(f.ui), 'Result.');
+  }
 });

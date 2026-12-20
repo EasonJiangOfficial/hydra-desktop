@@ -409,7 +409,7 @@ const done = { type: 'result', subtype: 'success', is_error: false, result: 'ok'
   assert.match(side, /noteInterrupted\(\);\n\s*speech.stop\(\{ playback: m.playback, take: takeID \}\);/, 'named and clap playback interruptions record and stop the owned reply');
   assert.match(side, /the owner heard only: "\$\{cut\}"/, 'and the next turn carries it');
   assert.match(side, /const progress = turnProgress = startProgress\(\{ voice: own && voice, live: \(\) => busy && turnVoice === voice, muted: \(\) => voiceMuted \|\| voiceBusy,/, 'a filler after 1.1 s and progress lines, never muted (startProgress: behavior in voiceturn.test.mjs, build4e1.test.mjs)');
-  assert.match(side, /if \(!voiceMuted\) voice\?\.beat\(\); \/\/ a tool starts/, 'or when a tool starts');
+  assert.match(side, /!voiceMuted && !voiceBusy && !answerSaid && [^\n]+\s+!progress\.action\(e\.name\) && !yesNoOpen\.size && !approvalOpen\) voice\?\.beat\(\);/, 'tool narration precedes the fallback beat and respects the owner and approval');
   assert.match(side, /keepListening\(\{ reply: byVoice \|\| interruptedAfter \? lastReply : '', interrupt: !!interruptedAfter \}\)/, 'the mic stays open after a question or a statement, and an interrupt keeps the take');
   assert.match(side, /const tts = \(\) => \(MAC && hydraKey && !hydraRevoked \? TTS\.voicestudio :/, 'paired: every sentence from /api/voice/tts');
   assert.match(side, /function nativeSpeech\(m\) \{ if \(nativeVoice\(\)\) send\(\{ type: 'voice_play', msg: m \}\); \}/, 'played by the voice helper');
