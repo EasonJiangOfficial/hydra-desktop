@@ -263,9 +263,9 @@ const run = async (steps, { owner = () => null, on = true } = {}) => {
     const st = { waitForModel: async (signal, current) => {
       modelChecks.push([signal, current()]);
       return { message: pickModel };
-    }, modelWait: null, turnSignal, prepSignal, settingsUnavailable,
+    }, immediate: false, modelWait: null, turnSignal, prepSignal, settingsUnavailable,
       guide: null, pairingCurrent: () => !changed, pairingChanged: () => changed, desk: { started() {} }, news: null, retrying, drawPair: 'fixture-pair', turnWords: 'open the page\n\n[added] also the volume',
-      history, request, toThread: (...args) => thread.push(args), say: (t) => { said.push(t); return 'said'; } };
+      history, request, toThread: (...args) => thread.push(args), unavailable: (t) => { said.push(t); return 'said'; } };
     assert.equal(await piece('  const prep = modelWait = {};', '  busy = true; quiet = false; autoTurn = null;', [], st, AsyncFunction), changed ? undefined : 'said', 'the prompt ends there');
     assert.deepEqual(modelChecks, settingsUnavailable ? [] : [[prepSignal, !changed]], 'model preparation requires available settings and receives the captured signal and pairing guard');
     const message = settingsUnavailable ? 'Hydra could not check your selected model. Try again when this Mac can reach Hydra.' : pickModel;

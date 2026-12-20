@@ -89,7 +89,7 @@ import { createMcp, createMcpTools } from './mcp.mjs';
 // device key and the log are read when used.
 import { createViewGate, guardPhoneMacTool, nativeToolNeedsMac } from './viewgate.mjs';
 import { createRemoteView } from './remoteview.mjs';
-import { launchTargets, resolveLaunch, launchEvents } from './voice-launch.mjs';
+import { launchTargets, resolveLaunch, launchEvents, prepareLaunch, voiceAction, actionEvents } from './voice-launch.mjs';
 import { openOwnerFinder } from './owner-finder.mjs';
 import { createPhoneViewConsent } from './phoneview-consent.mjs';
 import { setHandsStep } from './tools.mjs';
@@ -1607,16 +1607,21 @@ function enqueue(text, { interrupt = false, frontSoon = null, image = null, note
   const turnSignal = revision ? AbortSignal.any([localTurnLife.signal, revision.signal]) : localTurnLife.signal;
   queued++;
   if (stop && stop.turns.add(revision).size === 1) publishLocalStop();
+  let listeningForChanges = false;
   running = running.then(() => localRequestPair.run({
     pairBinding, pairingSignal, guide, submitted, frontSoon, turnId: retry?.turnId ?? randomUUID(),
     windowSequence: retry?.windowSequence ?? createWindowSequence(),
   }, () => {
     if (turnSignal.aborted) return;
     if (stop) stop.active = revision;
+    listeningForChanges = !!stop && byVoice && MAC && autoListenOn() && phraseOn() && (bargeOn() || config.barge === true) &&
+      !langInfo?.online && !hydraRevoked && !pairingSignal.aborted && pairBinding === notePairing();
+    if (listeningForChanges) send({ type: 'voice_turn', on: true });
     if (retry && !pairingSignal.aborted && pairBinding === notePairing()) retryInfo = retry;
     return prompt(text, image, note, byVoice, news, listenAfter, pairBinding, pairingSignal, turnSignal);
   })).catch((e) => console.error('prompt', e))
     .finally(() => {
+      if (listeningForChanges) send({ type: 'voice_turn', on: false });
       stop?.turns.delete(revision);
       if (stop && stop.turns.size === 0 && pendingLocalStop === stop) {
         pendingLocalStop = null;
@@ -1740,8 +1745,8 @@ const withoutLive = (msgs) => msgs.map((m) => {
 // upTo: only the history before that index (a run retried after a usage limit is left out: its words go along with
 // the retry, so they are saved once).
 const syncSession = (upTo, exchange = []) => {
-  if (!session || !agent) return;
-  const all = [...agent.getMessages(), ...exchange];
+  if (!session || (!agent && !exchange.length)) return;
+  const all = [...(agent?.getMessages() ?? session.messages), ...exchange];
   session.messages = forDisk(withoutLive(Number.isInteger(upTo) && upTo >= 0 ? all.slice(0, upTo) : all));
   session.lastActiveAt = Date.now();
   if (pendingFold?.session === session) applyPendingFold(); else saveSession(session);
@@ -2147,7 +2152,6 @@ async function runVpsNativeTurn(text, { byVoice, listenAfter, pairBinding, signa
   const active = AbortSignal.any([signal, gate.signal, controller.signal]);
   const followEpoch = voiceTakeEpoch;
   const listenDuringTurn = MAC && byVoice && autoListenOn() && phraseOn() && bargeOn() && !langInfo?.online && !hydraRevoked;
-  if (listenDuringTurn) send({ type: 'voice_turn', on: true });
   busy = true; quiet = false; autoTurn = null;
   lastReply = ''; lastFailed = false; lastRequest = rateTarget(lastRequest, { req: null, rated: false, theirs: true });
   contextChanged(); saidPending = true; clearTimeout(saidCap); stir(); holdWake(true);
@@ -2201,7 +2205,7 @@ async function runVpsNativeTurn(text, { byVoice, listenAfter, pairBinding, signa
     active.throwIfAborted();
     spoken?.flush(); voice?.end();
     const follow = byVoice && followEpoch === voiceTakeEpoch && autoListenOn();
-    const listen = follow || (listenAfter && snoozeListenOn()) ? { turn, speech: voice?.id ?? null } : null;
+    const listen = follow || (listenAfter && snoozeListenOn()) ? { turn, speech: voice?.id ?? null, ...(listenDuringTurn && { continuous: true }) } : null;
     autoTurn = listen ? { turn, follow } : null;
     ui({ kind: 'agent', e: { type: 'done', speech: voice?.id ?? null, ...(listen && { listen }) } });
   } catch (error) {
@@ -2211,11 +2215,10 @@ async function runVpsNativeTurn(text, { byVoice, listenAfter, pairBinding, signa
     if (active.aborted) voice?.abort();
     else { spoken?.flush(); if (ended.spoken) voice?.say(ended.line); voice?.end(); }
     const listen = listenDuringTurn && !active.aborted && followEpoch === voiceTakeEpoch && autoListenOn()
-      ? { turn, speech: voice?.id ?? null } : null;
+      ? { turn, speech: voice?.id ?? null, ...(listenDuringTurn && { continuous: true }) } : null;
     if (listen) autoTurn = { turn, follow: true };
     ui({ kind: 'agent', e: { type: 'error', message: ended.line, speech: voice?.id ?? null, ...(listen && { listen }) } });
   } finally {
-    if (listenDuringTurn) send({ type: 'voice_turn', on: false });
     vpsNativeInput = null;
     progress.stop(); if (turnProgress === progress) turnProgress = null;
     gate.done(); if (rvTurn === gate) rvTurn = null;
@@ -2354,6 +2357,15 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   if (!retrying && pendingNativeModel) settleNativeModel();
   migrateNativeDefault();
   const prepSignal = AbortSignal.any([turnSignal, pairingSignal]);
+  const listenEpoch = voiceTakeEpoch;
+  const unavailable = message => {
+    if (!MAC || !byVoice || !own || prepSignal.aborted || listenEpoch !== voiceTakeEpoch || !autoListenOn() ||
+        !phraseOn() || langInfo?.online || hydraRevoked || !pairingCurrent()) return say(message, 'concerned');
+    const turn = nextTurn();
+    autoTurn = { turn, follow: true };
+    const speech = sayAside(message) || null;
+    ui({ kind: 'agent', e: { type: 'error', message, speech, listen: { turn, speech, continuous: true } } });
+  };
   let settingsUnavailable = !drawPair && config.modelMode === 'shared' && !hydraKeyRead;
   if (own && drawPair && !retrying) {
     const fresh = await agentSettings.refreshForTurn(prepSignal);
@@ -2374,7 +2386,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     try { history = await checkLocalHistory(drawPair, prepSignal); }
     catch (error) {
       if (pairingChanged()) return;
-      if (!prepSignal.aborted) return say(error.message, 'concerned');
+      if (!prepSignal.aborted) return unavailable(error.message);
     }
     if (request) request.history = history;
   }
@@ -2400,11 +2412,23 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       return;
     }
   }
+  const canLaunch = () => MAC && HANDS_OK && byVoice && own && request?.submitted && !guide && !image && !news &&
+    !retrying && !config.lite && !viewGate.owner() && !relayAsk.getStore() && !hydraRevoked && !intro &&
+    !pending.size && !yesNoOpen.size && !approvalOpen && !foldImages?.length && !handoff && !settingsUnavailable && !prepSignal.aborted;
+  const direct = canLaunch() ? launchTargets(turnWords) : null;
+  const launchLife = canLaunch() && viewGate.foregroundSignal();
+  const action = launchLife && !direct && await voiceAction(turnWords, hands, !!drawPair);
+  const tool = action?.name === 'hydra_show' ? localHydraTools().find(t => t.name === action.name)
+    : (direct || action) && tools.find(t => t.name === (action?.name ?? 'open'));
+  const cached = request?.frontSoon;
+  const prepared = cached && !cached.signal.aborted && Date.now() - cached.at < 8000 && cached.prepared;
+  const targets = tool && direct ? await (prepared || resolveLaunch(direct, hands)) : null;
+  const immediate = tool && (action || targets);
   const prep = modelWait = {};
   const current = () => !prepSignal.aborted && pairingCurrent() && (!guide || guide === intro);
   let ready;
   try {
-    ready = settingsUnavailable ? { message: 'Hydra could not check your selected model. Try again when this Mac can reach Hydra.' } : await waitForModel(prepSignal, current);
+    ready = settingsUnavailable ? { message: 'Hydra could not check your selected model. Try again when this Mac can reach Hydra.' } : immediate ? {} : await waitForModel(prepSignal, current);
   }
   finally { if (modelWait === prep) modelWait = null; }
   if (pairingChanged() || (guide && guide !== intro)) return;
@@ -2421,11 +2445,11 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     // A retry ends here before its run, and the failed run is already out of the saved conversation: its words (the
     // request and what was added) go to the thread with why, as a fold-wait stop's do.
     if (retrying) toThread(turnWords, notReady, drawPair, history, request?.turnId);
-    return say(notReady, 'concerned');
+    return unavailable(notReady);
   }
+  if (immediate && !session) freshSession();
   const followEpoch = voiceTakeEpoch;
   const listenDuringTurn = MAC && byVoice && autoListenOn() && phraseOn() && bargeOn() && !langInfo?.online && !hydraRevoked;
-  if (listenDuringTurn) send({ type: 'voice_turn', on: true });
   busy = true; quiet = false; autoTurn = null; rvTurn?.done(); rvTurn = viewGate.turn(); // RV
   contextChanged();
   saidPending = !retrying?.quietVoice; clearTimeout(saidCap); stir();
@@ -2433,7 +2457,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   if (own) activity.asked(text);
   menu();
   controller = new AbortController(); { const c = controller; rvTurn.signal.addEventListener('abort', () => c.abort(), { once: true }); } // RV: any Stop ends it
-  agent.setSignal(controller.signal);
+  if (!immediate) agent.setSignal(controller.signal);
   // "Send an agent to…": the agents' corner hatches one instead of the thought cloud while the brief is written.
   const agentish = !intro && !news && wantsAgent(text);
   turnImage = image;
@@ -2529,11 +2553,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     logLine('request', { turn, model: config.model, chars: text.length, image: !!image, session: session?.id });
     const use = { t: Date.now(), model: config.model, calls: 0, tools: 0, in: 0, cacheRead: 0, cacheWrite: 0, out: 0 };
     learn = { ok: 0, bad: 0, saved: false }; // for the skill pass: tools that worked, ones that failed
-    const direct = MAC && HANDS_OK && byVoice && own && request?.submitted && !guide && !image && !news &&
-      !retrying && !config.lite && !viewGate.owner() && !relayAsk.getStore() && !hydraRevoked && !intro &&
-      !pending.size && !yesNoOpen.size && !approvalOpen && !foldImages?.length && !handoff && !config.morningBrief
-      ? launchTargets(turnWords) : null;
-    if (!direct && listenDuringTurn && own && !voiceMuted && !voiceBusy && !yesNoOpen.size && !approvalOpen) voice?.beat();
+    if (!immediate && listenDuringTurn && own && !voiceMuted && !voiceBusy && !yesNoOpen.size && !approvalOpen) voice?.beat();
     const soon = request?.frontSoon;
     const foreground = viewGate.foregroundSignal();
     const lookup = new AbortController();
@@ -2541,11 +2561,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const readFront = async () => frontSignal.aborted ? '' : whereNow(frontSignal);
     // A phone takeover invalidates even a lookup that finished before the owner handed back.
     const reusable = soon && !soon.signal.aborted && Date.now() - soon.at < 8000;
-    const targets = direct ? await (reusable && soon.prepared || resolveLaunch(direct, hands)) : null;
     let front = '';
     try {
       if (!reusable) soon?.controller?.abort();
-      if (!targets && frontSignal) front = await frontWithin(reusable ? soon.p.then((line) => line || readFront()) : readFront());
+      if (!immediate && frontSignal) front = await frontWithin(reusable ? soon.p.then((line) => line || readFront()) : readFront());
     } finally {
       lookup.abort();
       soon?.controller?.abort();
@@ -2554,7 +2573,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     controller.signal.throwIfAborted();
     frontNow = foreground.aborted ? '' : front;
     // The first spoken request of the day carries the morning briefing (brief.mjs).
-    const brief = intro ? null : briefNote({ on: !!config.morningBrief, lastDay: config.briefDay, byVoice, todoist: !!config.briefTodoist, canRead: HANDS_OK, name: userName });
+    const brief = intro || immediate ? null : briefNote({ on: !!config.morningBrief, lastDay: config.briefDay, byVoice, todoist: !!config.briefTodoist, canRead: HANDS_OK, name: userName });
     if (brief) { config.briefDay = brief.day; saveConfig(); logLine('brief', { todoist: !!config.briefTodoist && HANDS_OK }); }
     // Cut off by the owner talking over the last reply: what he actually heard of it (W5 contract 3).
     const cut = interruptedAfter; interruptedAfter = '';
@@ -2589,10 +2608,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     let retryWaiting = false;
     const providerLabel = PROVIDER_LABELS[config.provider] ?? 'The AI';
     watch = stallWatch(STALL_MS, () => { stalled = true; progress.pause(); logLine('stalled', { turn, ms: Date.now() - use.t }); ctl.abort(); });
-    runFrom = agent.getMessages().length;
+    if (!immediate) runFrom = agent.getMessages().length;
     if (pairingChanged()) { voice?.abort(); return; }
     ctl.signal.throwIfAborted();
-    if (!targets && MAC && request && own && !config.lite) {
+    if (!immediate && MAC && request && own && !config.lite) {
       if (byVoice && getModel(config.model)?.supportsImages === true) {
         const { provider, model } = config;
         request.visualReadback = () => !ctl.signal.aborted && !foreground.aborted && !pairingChanged()
@@ -2605,10 +2624,11 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         signal.throwIfAborted();
       }
     }
-    const open = targets && tools.find(t => t.name === 'open');
     let events;
-    if (open) {
-      events = launchEvents(targets, open.execute, AbortSignal.any([ctl.signal, pairingSignal, foreground, turnSignal]));
+    if (immediate) {
+      if (!canLaunch() || launchLife.aborted) throw new Error('Control changed. Please ask again.');
+      const signal = AbortSignal.any([ctl.signal, pairingSignal, launchLife, turnSignal]);
+      events = action ? actionEvents(action, tool.execute, signal) : launchEvents(targets, tool.execute, signal);
     } else {
       const run = agent.prompt(content);
       runTag = tagRun(agent.getMessages()[runFrom]);
@@ -2715,7 +2735,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       else if (e.type === 'max_turns') hitMax = true;
       else if (e.type === 'error') throw e.error;
     }
-    if (open && !ctl.signal.aborted && lastReply) {
+    if (immediate && !ctl.signal.aborted && lastReply) {
       directExchange = [{ role: 'user', content: stamped }, { role: 'assistant', content: [{ type: 'text', text: lastReply }] }];
       reply.endTurn();
       releaseBeat(false);
@@ -2767,9 +2787,9 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     // An interrupt keeps the take too. "After every reply" is not required.
     // A reminder nudge, with "Listen after reminders" on: the same hands-free listen, for "snooze 10 minutes".
     const follow = !stalled && !controller.signal.aborted && followEpoch === voiceTakeEpoch && autoListenOn() &&
-      ((byVoice && answered) || keepListening({ reply: byVoice || interruptedAfter ? lastReply : '', interrupt: !!interruptedAfter }));
+      ((byVoice && (answered || listenDuringTurn)) || keepListening({ reply: byVoice || interruptedAfter ? lastReply : '', interrupt: !!interruptedAfter }));
     const listen = !voiceInterrupted() && (follow || (listenAfter && snoozeListenOn() && !stalled && !controller.signal.aborted))
-      ? { turn, speech: voice?.id ?? null } : null;
+      ? { turn, speech: voice?.id ?? null, ...(listenDuringTurn && { continuous: true }) } : null;
     autoTurn = listen ? { turn, follow } : null;
     rated = !stalled && !controller.signal.aborted && !!turnWords && learn.ok + learn.bad > 0;
     const rate = rated && learningOn();
@@ -2819,13 +2839,12 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       let sid = voice?.id ?? null;
       if (ending.spoken && !controller.signal.aborted && !historyFailed) voice.say(msg); else if (ending.spoken && !voiceInterrupted()) sid = sayAside(msg) || sid;
       if (!controller.signal.aborted && !historyFailed) voice?.end();
-      const listen = listenDuringTurn && drawTurn != null && how === 'error' && !historyFailed && !prepSignal.aborted &&
-        !voiceInterrupted() && followEpoch === voiceTakeEpoch && autoListenOn() ? { turn: drawTurn, speech: sid } : null;
+      const listen = listenDuringTurn && drawTurn != null && how === 'error' && !prepSignal.aborted &&
+        !voiceInterrupted() && followEpoch === voiceTakeEpoch && autoListenOn() ? { turn: drawTurn, speech: sid, continuous: true } : null;
       if (listen) autoTurn = { turn: drawTurn, follow: true };
       ui({ kind: 'agent', e: { type: 'error', message: msg, speech: sid, ...(listen && { listen }) } });
     }
   } finally {
-    if (listenDuringTurn) send({ type: 'voice_turn', on: false });
     if (request) delete request.visualReadback;
     request?.layoutLife?.abort();
     localMcpTurn = null;
@@ -3913,10 +3932,17 @@ function onVoice(m) {
     if (claim === undefined && !take.chatSpeech && !take.hadApproval && !take.nativeApproval && !m.ask &&
         !take.onboarding && !viewGate.owner() && !hostedLiveModel(agentSettings.current)) {
       take.earlyFront ??= createEarlyFront({
-        prepare: words => {
-          const targets = launchTargets(words);
-          return targets && resolveLaunch(targets, hands);
-        },
+        prepare: prepareLaunch({
+          hands, home: HOME,
+          current: () => MAC && HANDS_OK && take === voicePairing && take.continuous && !take.finalized &&
+            take.voiceEpoch === voiceTakeEpoch && !!take.pairBinding && take.pairBinding === notePairing() &&
+            !power.asleep && !busy && !queued && config.allowActions && !config.lite && !hydraRevoked && !intro && !onboarding &&
+            !pending.size && !yesNoOpen.size && !approvalOpen && !viewGate.owner() && !localChatTurn?.active &&
+            !hostedLiveModel(agentSettings.current) && !agentSettings.routingUnknown && !saidPending && !cutTake,
+          warm: (browser, signal) => execFile('/usr/bin/open', ['-g', '-a', browser], { signal }, error => {
+            if (!signal.aborted) logLine('voice_browser_warm', { ok: !error });
+          }),
+        }),
         read: whereNow, signals: [take.pairingSignal, localTurnLife.signal, viewGate.foregroundSignal()],
       });
     }
@@ -4027,7 +4053,7 @@ function onVoice(m) {
     addOnTake = whileBusy({ busy }) === 'add_on';
     takeVia = null;
     cutTake = false;
-    if (!addOnTake) { warmUp(); if (VOICE_ON()) speech.prewarm(); }
+    if (!addOnTake) { if (!take?.continuous) warmUp(); if (VOICE_ON()) speech.prewarm(); }
   }
   else if (m.type === 'voice_state' && m.state === 'listening' && whileBusy({ busy }) === 'add_on') {
     addOnTake = true;
@@ -4037,7 +4063,7 @@ function onVoice(m) {
   }
   // With nothing running, a take over the last reply still being said holds it (C7): the owner's words stop it, and a
   // take that hears none (a noise opened it) lets the cut sentence go on, never silence.
-  else if (m.type === 'voice_state' && m.state === 'listening') { addOnTake = false; const via = takeVia && Date.now() - takeVia.at < 3000 ? takeVia.via : ''; takeVia = null; cutTake = overReply({ saying: saidPending, voiceOn: VOICE_ON(), via }) === 'hold'; if (cutTake) hush(true); else speech.stop(); warmUp(); if (VOICE_ON()) speech.prewarm(); }
+  else if (m.type === 'voice_state' && m.state === 'listening') { addOnTake = false; const via = takeVia && Date.now() - takeVia.at < 3000 ? takeVia.via : ''; takeVia = null; cutTake = overReply({ saying: saidPending, voiceOn: VOICE_ON(), via }) === 'hold'; if (cutTake) hush(true); else speech.stop(); if (!take?.continuous) warmUp(); if (VOICE_ON()) speech.prewarm(); }
   else if (m.type === 'voice_state' && m.state === 'processing' && !take?.finalized) take?.earlyFront?.processing();
   else if (m.type === 'voice' && m.text?.trim()) {
     const held = cutTake ? afterHeld({ words: m.text, reply: heardTrack.said() }) : null;

@@ -1,4 +1,4 @@
-import { launchTargets, launchEvents, resolveLaunch } from '../voice-launch.mjs';
+import { launchTargets, launchEvents, resolveLaunch, prepareLaunch, voiceAction, actionEvents } from '../voice-launch.mjs';
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fork } from 'node:child_process';
@@ -148,7 +148,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
   };
   let speechId = 0;
   const st = {
-    ...voiceTurn, launchTargets, launchEvents, resolveLaunch, SpeechText, CueFilter, ReplyStream, EchoFilter, FinalText, agentEvents, stallWatch,
+    ...voiceTurn, launchTargets, launchEvents, resolveLaunch, prepareLaunch, voiceAction, actionEvents, SpeechText, CueFilter, ReplyStream, EchoFilter, FinalText, agentEvents, stallWatch,
     appendVpsChat, streamVpsChat, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError, vpsNativeInput: null,
     openAIResponseSummary, responseFailureDiagnostic, responseFailureFields,
     brainFor, gptRoute, hostedLiveModel, OPENAI_ORG_PROVIDER, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
@@ -3281,4 +3281,76 @@ test('Mac speech drives the action and listening state without echoing a draft o
   assert.equal(f.runs.length, 1);
   assert.ok(f.runs[0].text.includes('Open the calendar'));
   assert.equal(textOf(f.ui), 'Ready.');
+});
+
+test('a live Mac call accepts two distinct takes without preparing a model or duplicating a final', async () => {
+  const { f, reads, partial, finish } = preparingVoice();
+  const calls = [], warm = [];
+  f.st.config.allowActions = true;
+  let sequence = 0, attempts = 0;
+  Object.assign(f.st, {
+    HANDS_OK: true, onboarding: false, langInfo: { online: false }, pending: new Map(),
+    autoListenOn: () => true, phraseOn: () => true, bargeOn: () => true, voiceHelperUp: true,
+    localChatTurn: null, saidPending: false, queued: 0, HOME: os.homedir(), hydraRevoked: false,
+    notePairing: () => 'fixture', hands: async () => ({ ok: true, app: 'Safari' }),
+    readyAgent: async () => { attempts++; return 'Model unavailable'; },
+    warmUp: () => { attempts++; }, nextTurn: () => ++sequence,
+    execFile: (file, args, options, done) => { warm.push([file, args]); done(null); },
+    noteTool: noop, anim: noop, panel: noop, redactArgs: (_name, args) => args,
+    activity: { asked: noop, stopped: () => [], start: noop, end: noop },
+    session: { id: 'local', messages: [] },
+  });
+  f.st.tools.push(f.viewGate.wrap({ name: 'open', execute: async ({ target }, { signal }) => {
+    signal.throwIfAborted();
+    calls.push(target);
+    return 'Opened ' + target + '.';
+  }}));
+  for (const [take, via, words] of [['first','orb','Navigate to YouTube'], ['second','conversation','Open Finder']]) {
+    f.onVoice({ type: 'voice_take_started', take });
+    f.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via, take });
+    partial(take, words);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls.length, sequence);
+    reads.at(-1)?.resolve('Synthetic active app');
+    finish(take, words);
+    await f.st.running;
+    assert.equal(attempts, 0);
+    assert.equal(f.ui.at(-1)?.listen?.turn, sequence);
+  }
+  assert.deepEqual(warm, [['/usr/bin/open', ['-g', '-a', 'Safari']]]);
+  assert.deepEqual(calls, ['https://www.youtube.com/', 'Finder']);
+  assert.deepEqual(f.runs, []);
+  assert.deepEqual(f.logs.filter(e => e.kind === 'request_done').map(e => [e.calls, e.tools]), [[0,1],[0,1]]);
+});
+
+test('a correction while the selected provider is preparing cancels the old instruction before it can act', async () => {
+  const { f, partial, finish } = preparingVoice();
+  const waiting = Promise.withResolvers(), ready = Promise.withResolvers(), actions = [];
+  Object.assign(f.st, {
+    HANDS_OK: true, onboarding: false, langInfo: { online: false }, pending: new Map(),
+    autoListenOn: () => true, phraseOn: () => true, bargeOn: () => true, localChatTurn: null,
+    readyAgent: () => { waiting.resolve(); return ready.promise; },
+    noteTool: noop, anim: noop, panel: noop, redactArgs: (_name, args) => args,
+    activity: { asked: noop, stopped: () => [], start: noop, end: noop },
+  });
+  f.st.tools.push(f.viewGate.wrap({ name: 'open', execute: async ({ target }) => {
+    actions.push(target);
+    return 'Opened ' + target + '.';
+  }}));
+  const first = f.enqueue('Check my calendar for next Monday', { byVoice: true });
+  await waiting.promise;
+  assert.deepEqual(f.sent.filter(e => e.type === 'voice_turn').map(e => e.on), [true]);
+  const take = 'correction';
+  f.onVoice({ type: 'voice_take_started', take });
+  f.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'conversation', take });
+  partial(take, 'Open Safari');
+  finish(take, 'Open Finder');
+  ready.resolve('Late reply');
+  await first;
+  await f.st.running;
+  assert.deepEqual(actions, ['Finder']);
+  assert.equal(f.runs.length, 0);
+  assert.equal(f.ui.at(-1).type,'done');
+  assert.equal(f.ui.at(-1).listen.continuous,true);
+  assert.deepEqual(f.sent.filter(e => e.type === 'voice_turn').map(e => e.on), [true,false,true,false]);
 });

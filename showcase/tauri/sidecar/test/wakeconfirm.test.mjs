@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { launchTargets, resolveLaunch } from '../voice-launch.mjs';
+import { launchTargets, resolveLaunch, prepareLaunch } from '../voice-launch.mjs';
 import { keepListening } from '../speech.mjs';
 import * as powerModule from '../power.mjs';
 import { addOnTo, askForTake, bindAskForTake, createEarlyFront, createVoiceApprovalScope, createVoiceFloor, voiceInstruction, isStandaloneApprovalAnswer } from '../voiceturn.mjs';
@@ -97,7 +97,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     ...powerModule,
     createPower: (options) => powerModule.createPower({ ...options, ...clock }),
     Date: { now: clock.now }, setTimeout: clock.setTimer, clearTimeout: clock.clearTimer,
-    config, launchTargets, resolveLaunch, hands: async () => null, createEarlyFront, hostedLiveModel: () => false, localTurnLife: new AbortController(), voiceFloor: createVoiceFloor(), voiceInstruction, chatVoice: null, notificationPull: null, vpsNativeInput: null,
+    config, HOME: "/fixture", launchTargets, resolveLaunch, prepareLaunch, hands: async () => null, createEarlyFront, hostedLiveModel: () => false, localTurnLife: new AbortController(), voiceFloor: createVoiceFloor(), voiceInstruction, chatVoice: null, notificationPull: null, vpsNativeInput: null,
     voiceApproval: createVoiceApprovalScope({ token: () => 'approval-' + sent.length, send: (token) => sent.push({ nativeApproval: token }) }),
     agentSettings: { current: {} }, servedNow: (field) => Object.hasOwn(state.agentSettings.current, field),
     VOICE_OK: true, MAC: mac, NEEDS_MODEL: false, viewGate: { owner: () => false, stop: noop, foregroundSignal: () => new AbortController().signal },
@@ -168,7 +168,7 @@ function conversation() {
   r.finishWords('Open the calendar');
   const reply = (turn, lastReply = 'Done.', byVoice = true) => runInNewContext(
     '(() => {' + scheduleFollowUp + '; return listen; })()',
-    Object.assign(r.state, { turn, lastReply, byVoice, keepListening, voice: null, controller: new AbortController(),
+    Object.assign(r.state, { turn, lastReply, byVoice, listenDuringTurn: byVoice && r.state.phraseOn() && !r.state.langInfo?.online, keepListening, voice: null, controller: new AbortController(),
       stalled: false, interruptedAfter: '', voiceInterrupted: () => false, listenAfter: false, answered: true,
       how: 'end', followEpoch: r.state.voiceTakeEpoch }));
   return { ...r, reply };
