@@ -952,7 +952,9 @@ final class Voice {
     private var echoWanted: Bool {
         guard #available(macOS 14, *) else { return false }
         let take = (voiceTurn && wakeOn && !asleep) || phase == .barge || phase == .armed || phase == .holding || phase == .handsFree || phase == .finishing
-        return Self.echoWanted(barge: bargeOn, speaking: speaking, spokeAgo: uptime() - spokeAt, take: take, echoNow: hub.echoCancel, ownEngineBusy: out.onOwnEngine && out.busy)
+        // Prepare the duplex engine between turns so the first audio buffer need not reopen the mic.
+        let between = listeningBetweenTakes && (phase == .idle || phase == .wake)
+        return Self.echoWanted(barge: bargeOn, speaking: speaking || between, spokeAgo: uptime() - spokeAt, take: take, echoNow: hub.echoCancel, ownEngineBusy: out.onOwnEngine && out.busy)
     }
     static func echoWanted(barge: Bool, speaking: Bool, spokeAgo: Double, take: Bool, echoNow: Bool, ownEngineBusy: Bool) -> Bool {
         if ownEngineBusy { return false }
@@ -1002,13 +1004,32 @@ final class Voice {
         listenOverSpeech()
     }
 
+    private func continuousDuplex(_ playback: InterruptionPlayback) -> Bool {
+        hub.running && rec != nil && playback.route.retainsRecognizer(
+            call: listeningBetweenTakes, interrupt: bargeOn, echoCancelled: hub.echoCancel,
+            echoRisk: playback.blocked, hasWords: !best.isEmpty)
+    }
+
+    // An ASR result can arrive after the last audio buffer. Retain its recognizer only on
+    // the echo-cancelled call route, never across an approval, a stop or an output-only reply.
+    private func resumeAfterPlayback(_ now: Double) {
+        guard phase == .barge, !speaking, let playback = bargeReply, continuousDuplex(playback),
+              !bargeHadEchoRisk, conversationAllowed else { return }
+        gate.end()
+        bargeReply = nil
+        phase = .wake
+        wakeText = ""; wakeMiss = nil; tentative = nil; wakeLoud = 0
+        wakeAt = now; heardAt = now; voiceAt = now
+    }
+
     private func listenOverSpeech() {
         let now = uptime()
         guard phase == .idle || phase == .wake else { return }
         guard !asleep, !dryRun, LiveTest.url == nil, hub.running, now >= bargeRetryAt,
               let playback = activeInterruption(now: now),
               playback.route.allowsGeneric(bargeOn) || !playback.blocked else { return }
-        if phase == .wake { stopWake() }
+        let continuing = phase == .wake && wakeText.isEmpty && tentative == nil && continuousDuplex(playback)
+        if phase == .wake && !continuing { stopWake() }
         guard authorized() else { return }
         bargeReply = playback
         bargeApproval = approvalScopes
@@ -1016,6 +1037,7 @@ final class Voice {
         _ = gate.onset(now: now)
         phase = .barge
         best = ""; woke = false; bargeWoke = false; heardAt = now
+        if continuing { return }
         guard let r = makeRecognizer() else {
             bargeRetryAt = now + 5
             endBarge("on-device recognition unavailable")
@@ -1364,6 +1386,7 @@ final class Voice {
         if inConversation && (!conversationAllowed || !hub.running) { cancel() }
         syncMic(now)
         updateInputBands()
+        resumeAfterPlayback(now)
         listenOverSpeech()
 
         switch phase {
@@ -1714,6 +1737,7 @@ final class Voice {
     func listenNow(wait: Double? = nil, via: String = "listen", ask: Bool = false, capture: String? = nil) {
         if via == "conversation" {
             guard conversationAllowed else { return }
+            resumeAfterPlayback(uptime())
             if phase == .wake && listeningBetweenTakes && hub.running && rec != nil {
                 phase = .handsFree
                 askTake = false
@@ -2045,6 +2069,7 @@ final class Voice {
     }
 
     private func onText(_ raw: String) {
+        resumeAfterPlayback(uptime())
         if !raw.isEmpty { recoveredStream = false }
         if phase == .wake {
             guard listeningBetweenTakes, conversationAllowed, hub.running, !SleepWord.heard(in: raw, strict: wakeHold),

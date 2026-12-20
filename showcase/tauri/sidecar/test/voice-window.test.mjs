@@ -60,3 +60,26 @@ test('the voice fallback has no legacy desktop tools, and typed sessions retain 
   assert.deepEqual(floor.tools(tools,true),[{name:'hydra_list_tasks'}]);
   assert.deepEqual(floor.tools(tools),tools);
 });
+
+test('joined speech follows the last app and still needs exactly one matching window', async()=>{
+  const win = {...video,app:'Finder',bundle:'com.apple.finder'};
+  for (const [app,words,windows,count] of [
+    ['Finder','Closefinder.',[win],1],['QuickTime Player','Closequicktime Player.',[video],1],
+    ['Finder','Closefinder.',[win,{...win,id:30}],0],['Finder','Closefinder.',[video],0],
+    ['Finder','Closefinder later',[win],0],['Finder','Closefinder\n',[win],0],
+    ['Preview','Closefinder.',[win],0],[undefined,'Closefinder.',[win],0],
+    ['Safari','Closesafari.',[{...win,app:'Safari'}],0],
+  ]) {
+    const executed=[];
+    const live = createLiveActions({current:()=>true,signal:new AbortController().signal,home:'/fixture',
+      dialogue:{app:()=>app},recognize:async()=>null,hands:async()=>({all:true,windows}),
+      execute:async (action,command)=>{executed.push([action.args,command]);return 'Done: closed.';}});
+    await live.feed(words);
+    const result = await live.finish(words);
+    assert.equal(executed.length,count,words);
+    if (count) {
+      assert.deepEqual(executed,[[{do:'close',window:28},'close '+app]]);
+      assert.equal(result.failed,false);
+    }
+  }
+});
