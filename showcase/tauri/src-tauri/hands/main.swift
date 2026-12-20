@@ -18,6 +18,7 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import CryptoKit
 import Foundation
 import ImageIO
 import Security
@@ -155,6 +156,30 @@ func winInfo(_ w: Win) -> [String: Any] { ["id": w.id, "app": w.app, "title": w.
 /// and for the windows the sidecar checks before it reads any (windows, locate). url: false leaves out a browser's
 /// address (a walk of its window), so the whole window list stays cheap.
 func winShows(_ w: Win, url: Bool = true) -> [String: Any] { winInfo(w).merging(shows(w, url: url)) { a, _ in a } }
+let readback = ProcessInfo.processInfo.environment["ROAMIES_READBACK"] ?? ""
+func actionWindow(_ w: Win) -> [String: Any] {
+    var info = winShows(w)
+    if !readback.isEmpty { info["pid"] = w.pid }
+    return info
+}
+
+// Bind a fresh capture to the checked result without passing its title, URL or file in the process environment.
+func windowFingerprint(_ info: [String: Any]) -> String? {
+    guard let data = try? JSONSerialization.data(withJSONObject: info, options: .sortedKeys) else { return nil }
+    return Data(SHA256.hash(data: data)).base64EncodedString()
+}
+func checkedFrame(_ target: String) -> [String: Any] {
+    guard AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), let w = resolveWin(target),
+          target == "window:\(w.id)", !signinTitle(w.title) else { fail("Window unavailable.") }
+    let app = AXUIElementCreateApplication(w.pid)
+    AXUIElementSetMessagingTimeout(app, 0.25)
+    guard let win = axWindow(app, w), frame(win) == CGRect(x: w.x, y: w.y, width: w.w, height: w.h),
+          !walk(app, w).contains(where: { credentialEl($0.0, label: ($0.1["label"] as? String) ?? "") }),
+          let current = resolveWin(target) else { fail("Window unavailable.") }
+    let info = actionWindow(current)
+    guard windowFingerprint(info) == readback else { fail("Window changed.") }
+    return info
+}
 /// The file a window's document is (AXDocument, a file URL), as a path; nil for none.
 func documentPath(_ win: AXUIElement) -> String? {
     guard let d = str(win, "AXDocument") ?? (attr(win, "AXDocument") as? URL)?.absoluteString, let u = URL(string: d), u.isFileURL else { return nil }
@@ -1396,6 +1421,16 @@ func progress(_ d: [String: Any]) {
     guard let data = try? JSONSerialization.data(withJSONObject: d), let line = String(data: data, encoding: .utf8) else { return }
     FileHandle.standardError.write(("@" + line + "\n").data(using: .utf8)!)
 }
+// One reply on this invocation's own stdin releases one step, never an approval.
+func continueStep(_ index: Int, target: pid_t, front: () -> pid_t? = frontPid,
+                  request: ([String: Any]) -> Void = progress,
+                  read: () -> String? = { readLine(strippingNewline: false) }) -> Bool {
+    let wasFront = front() == target
+    request(["ev": "before_step", "i": index])
+    guard read() == "continue \(index)\n" else { return false }
+    return !wasFront || front() == target
+}
+
 /// Before taking the real cursor: tell the user (the Sidekick says so), and if they're using the mouse or keyboard
 /// right now give them a moment to let go. Returns what to restore afterwards.
 func borrowBegin() -> (CGPoint?, NSRunningApplication?)? {
@@ -2044,6 +2079,27 @@ switch cmd {
 case "--self-test":
     var bad = 0
     func check(_ name: String, _ ok: Bool) { print("\(ok ? "ok" : "FAIL") \(name)"); if !ok { bad += 1 } }
+    let fixture: [String: Any] = ["id": 7, "pid": 42, "app": "TextEdit", "bounds": [0, 0, 800, 600]]
+    let proof = windowFingerprint(fixture)
+    check("same window matches", proof != nil && proof == windowFingerprint(fixture))
+    for (key, value) in ["id": 8, "pid": 43, "app": "Preview", "bounds": [0, 0, 801, 600]] as [String: Any] {
+        var changed = fixture
+        changed[key] = value
+        check("readback rejects a changed " + key, proof != windowFingerprint(changed))
+    }
+    var boundary: [String: Any] = [:]
+    func permit(_ reply: String?, switched: Bool = false) -> Bool {
+        var owner: pid_t? = 7
+        return continueStep(2, target: 7, front: { owner }, request: { boundary = $0 }, read: {
+            if switched { owner = 8 }
+            return reply
+        })
+    }
+    check("one step gets the matching continuation", permit("continue 2\n"))
+    check("step request carries no app or input", boundary.count == 2 && boundary["ev"] as? String == "before_step" && boundary["i"] as? Int == 2)
+    check("EOF or truncated input stops the plan", !permit(nil) && !permit("continue 2"))
+    check("no replay or out-of-order continuation", !permit("continue 1\n") && !permit("continue 3\n"))
+    check("a changed foreground app retires the step", !permit("continue 2\n", switched: true))
     let win = { (id: Int, title: String, w: Double, h: Double) in Win(id: id, pid: 1, app: "App", title: title, x: 0, y: 0, w: w, h: h) }
     check("a small untitled button over the main window is passed over", mainWindow([win(1, "", 183, 88), win(2, "CapCut", 1800, 1066)])?.id == 2)
     check("even when the main window is untitled", mainWindow([win(1, "", 183, 88), win(2, "", 1800, 1066)])?.id == 2)
@@ -2399,7 +2455,7 @@ case "locate":
     guard args.count >= 2 else { fail("usage: locate <target>") }
     if args[1] == "screen" { out(["ok": true, "what": "screen"]) }
     guard let w = resolve(args[1]) else { fail("No matching window is open\(args[1].hasPrefix("app:") ? " for \(args[1].dropFirst(4))" : "").") }
-    out(["ok": true, "window": winShows(w)])
+    out(["ok": true, "window": actionWindow(w)])
 
 case "capture":
     // capture <out> <target> [max]: with max, the image is shrunk here to at most max px on its long side
@@ -2427,6 +2483,9 @@ case "capture":
         CGImageDestinationAddImage(dst, img, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
         return CGImageDestinationFinalize(dst) ? [img.width, img.height] : nil
     }
+    if !readback.isEmpty && (!target.hasPrefix("window:") || thumb != nil || maxPx != 1568) {
+        fail("Expected one window.")
+    }
     if target == "screen" {
         // The main display without Roamies on it (shared/shot.swift); older macOS: screencapture, Roamies and all.
         let px = Shot.capture(nil, to: file, png: false, maxPx: maxPx)
@@ -2441,8 +2500,10 @@ case "capture":
         out(o)
     }
     guard let w = resolve(target) else { fail("No matching window is open\(target.hasPrefix("app:") ? " for \(target.dropFirst(4))" : "").") }
+    if !readback.isEmpty { _ = checkedFrame(target) }
     guard run("/usr/sbin/screencapture", ["-x", "-o", "-t", "jpg", "-l", String(w.id), file]) == 0 else { fail("Window capture failed. Hydra may need Screen Recording permission.") }
-    var o: [String: Any] = ["ok": true, "file": file, "window": winShows(w)]
+    var o: [String: Any] = ["ok": true, "file": file, "window": readback.isEmpty ? winShows(w) : checkedFrame(target)]
+    if !readback.isEmpty { o["readback"] = readback }
     if let px = shrink() {
         o["pixels"] = px
         if let r = shotArea(w, windows(), px) { o["area"] = [Int(r.minX), Int(r.minY), Int(r.width), Int(r.height)] }
@@ -2535,6 +2596,7 @@ case "act":
     let target = (plan["window"] as? Int).map { "window:\($0)" } ?? (plan["app"] as? String).map { "app:\($0)" } ?? "front"
     moneyPlan = (plan["money"] as? Bool) == true
     guard var w = resolve(target) else { fail("No matching window is open.") }
+    let original = w
     var switched = false
     if let name = handsOff(w.pid) {
         fail("Blocked for safety: I can point at things in \(name), but I never type or click in it. Show the user where to click instead.")
@@ -2618,7 +2680,11 @@ case "act":
     let earlyWaits = reactWaits(steps.map { $0["do"] as? String ?? "" })
     var sigBefore: String?
     var clickedSpot = false
+    let gateSteps = ProcessInfo.processInfo.environment["ROAMIES_ACT_STEP_GATE"] == "1"
     for (i, s) in steps.enumerated() {
+        if gateSteps, !continueStep(i, target: w.pid) {
+            out(["ok": false, "error": "Stopped before step \(i + 1). No further steps ran.", "done": done])
+        }
         let what = s["do"] as? String ?? ""
         usedRealCursor = false
         userBusy = false
@@ -3090,7 +3156,12 @@ case "act":
         let w2 = (switched ? windows().first { $0.id == w.id } : nil) ?? resolve(target) ?? w
         let app2 = w2.pid == w.pid ? app : axApp(w2)
         let now = settle(app2, w2).map { $0.1 }
-        out(["ok": true, "done": done, "window": winShows(w2), "controls": now, "texts": pageText(app2, w2, cap: 2000)])
+        let info = actionWindow(w2)
+        var result: [String: Any] = ["ok": true, "done": done, "window": info, "controls": now, "texts": pageText(app2, w2, cap: 2000)]
+        if readback == "1", !switched, original.id == w2.id, original.pid == w2.pid {
+            result["readback"] = windowFingerprint(info)
+        }
+        out(result)
     }
     out(["ok": true, "done": done, "window": winShows(w)])
 

@@ -31,7 +31,10 @@ cd showcase/tauri/src-tauri/voice-win && cargo tree
 
 ## [freefall](https://github.com/walidboulanouar/freefall/tree/67d375713405aab12cea4bc5eadab121d822af71)
 
-Adapted the macOS overlay and return animation for Hydra’s three rings.
+Adapted the macOS overlay and return animation for Hydra’s three rings. Adapted
+[early.py](https://github.com/walidboulanouar/freefall/blob/67d375713405aab12cea4bc5eadab121d822af71/src/freefall/audio/early.py)
+and [session.py](https://github.com/walidboulanouar/freefall/blob/67d375713405aab12cea4bc5eadab121d822af71/src/freefall/server/session.py#L650-L668)
+to prepare local foreground context during recognition, discard superseded results and fall back to the usual lookup.
 
 MIT License
 

@@ -1,7 +1,7 @@
 // Tenth review R10-13, R10-14, R10-15, R10-17: the voice side of a turn, tested by behavior (voiceturn.mjs,
 // agentsettings.mjs) with a fake clock, fake voice and fake agent. Run: npm test
 import assert from 'node:assert/strict';
-import { FILLER_MS, addOnTo, createSpokenTrack, createVoiceFloor, voiceInstruction, isStandaloneApprovalAnswer, startProgress } from '../voiceturn.mjs';
+import { FILLER_MS, createEarlyFront, addOnTo, createSpokenTrack, createVoiceFloor, voiceInstruction, isStandaloneApprovalAnswer, startProgress } from '../voiceturn.mjs';
 import { createSettingsWatch, hydraModelPick, wakePhraseFor } from '../agentsettings.mjs';
 import { INPUT_PREFIX } from '../relay.mjs';
 
@@ -182,5 +182,42 @@ for (const text of ['Stop.', 'Hydra, stop now.', 'Cancel that!', 'Never mind.'])
   progress.stop();
   assert.equal(progress.action('open'), false);
   assert.deepEqual(spoken, [['I’m searching YouTube.', 'action'], ['I’m typing it in.', 'action']]);
+}
+{
+  const timers = new Set(), reads = [];
+  const create = () => createEarlyFront({
+    signals: [], read: async (signal) => { reads.push(signal); return 'App'; },
+    setTimer: (fn, ms) => { assert.equal(ms, 250); timers.add(fn); return fn; },
+    clearTimer: (fn) => timers.delete(fn),
+  });
+  const early = create();
+  for (const word of ['', null, '   ', 'Stop', 'yes', 'approve']) early.feed(word);
+  early.processing();
+  assert.equal(reads.length, 0);
+  early.feed('Open');
+  early.feed(' Open ');
+  assert.equal(reads.length, 1);
+  early.feed('Open the');
+  assert.ok(reads[0].aborted);
+  early.feed('Open the document');
+  assert.equal(timers.size, 1);
+  assert.equal(reads.length, 1);
+  [...timers][0]();
+  early.processing();
+  assert.equal(reads.length, 2);
+  assert.equal(await early.take('Open the document').p, 'App');
+  assert.equal(early.take('Open the document'), null);
+  assert.equal(timers.size, 0);
+  const cancelled = create();
+  cancelled.feed('Read');
+  cancelled.feed('Read this');
+  cancelled.cancel();
+  assert.equal(timers.size, 0);
+  cancelled.processing();
+  assert.equal(reads.length, 3);
+  assert.ok(reads[2].aborted);
+  const legacy = create();
+  legacy.processing();
+  assert.equal(await legacy.take('No partial delivered').p, 'App');
 }
 console.log('voice turn: passed');

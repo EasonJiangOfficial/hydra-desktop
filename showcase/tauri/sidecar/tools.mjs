@@ -29,7 +29,7 @@ export const run = (cmd, args, { onLine, ...opts } = {}) => new Promise((res) =>
   let buf = '';
   child.stderr.on('data', (d) => {
     buf += d;
-    for (let k; (k = buf.indexOf('\n')) >= 0; buf = buf.slice(k + 1)) { try { onLine(buf.slice(0, k)); } catch { /* a listener's fault never fails the command */ } }
+    for (let k; (k = buf.indexOf('\n')) >= 0; buf = buf.slice(k + 1)) { try { onLine(buf.slice(0, k), child.stdin); } catch { /* a listener's fault never fails the command */ } }
   });
 });
 // search_files: every file under root it may read, walked here so it never goes into secrets, other apps' data or
@@ -344,7 +344,7 @@ export function stepsText(steps, { clipboard } = {}) {
 // RV: each act step (what it does and the element's name, never typed text) for the phone view's caption (viewgate.mjs).
 let handsStep = null;
 export const setHandsStep = (f) => { handsStep = f; };
-export function createTools({ voiceFloor = null, ringCursor = null, onAction = null, allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, pointScale = () => 'pixels', jobs = null, skills = null, readClipboard = defaultClipboard, remote = () => false, onDrawn = () => {} }) {
+export function createTools({ visualReadback = null, voiceFloor = null, ringCursor = null, onAction = null, allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, pointScale = () => 'pixels', jobs = null, skills = null, readClipboard = defaultClipboard, remote = () => false, onDrawn = () => {} }) {
   // Relative paths start in workdir: ~/Roamies for the chat, its own folder for an agent.
   const at = (p) => { const s = String(p ?? ''); return /^~(?=$|\/|\\)/.test(s) || path.isAbsolute(s) || /^[a-z]:[\\/]/i.test(s) ? s : path.join(workdir, s); };
   let axNudged = 0;
@@ -432,7 +432,9 @@ export function createTools({ voiceFloor = null, ringCursor = null, onAction = n
     if (signal?.aborted) throw new Error('Stopped.');
     return voiceFloor && signal && !remote() ? voiceFloor.dispatch(signal, runAction) : runAction();
   }
-  async function hands(...args) {
+  const canRequestImage = process.platform === 'darwin' && typeof visualReadback === 'function';
+  const hands = (...args) => helper(args);
+  async function helper(args, readback = '') {
     if (!HANDS) throw new Error('This needs the Hydra app.');
     const app = appOf(args);
     if (app != null) await bringForward(app);
@@ -443,34 +445,71 @@ export function createTools({ voiceFloor = null, ringCursor = null, onAction = n
     // its bubble sits on the spot being clicked.
     const acting = args[0] === 'act';
     const signal = toolCall.getStore()?.signal;
-    let cursor = null, step = null;
+    const gate = acting && voiceFloor && !remote() && process.platform === 'darwin' ? new AbortController() : null;
+    const stepSignal = gate && signal ? AbortSignal.any([gate.signal, signal]) : gate?.signal;
+    let cursor = null, nextStep = 0, waiting = null, lastTarget = -1;
+    // EOF lets a paused helper return a borrowed cursor before exiting. In flight, keep the normal process cancellation.
+    const stop = () => { if (waiting?.writable) waiting.end(); else gate.abort(signal.reason); };
+    const steps = new Map();
+    const release = async (i, input) => {
+      const stopped = new Error('Stopped. The hands helper could not continue.');
+      if (waiting || i !== nextStep || !input?.writable) throw stopped;
+      if (i === 0) input.once('error', () => gate.abort(stopped));
+      waiting = input;
+      await voiceFloor.dispatch(stepSignal, () => {
+        if (!input.writable || remote()) throw stopped;
+        if (!allowActions()) throw new Error(actionsOff);
+        waiting = null;
+        nextStep++;
+        input.write(`continue ${i}\n`);
+      });
+    };
     // The overlay turns click-through (and its Allow buttons dead) first, before any click can land on it.
     if (acting) { ui({ kind: 'hands', on: true }); await new Promise((r) => setTimeout(r, 150)); }
     // While it acts, the Sidekick hops to where each step lands. Only the spot is passed on, never what is typed.
-    const onLine = acting ? (line) => {
-      if (signal?.aborted || line[0] !== '@') return;
+    const onLine = acting ? (line, input) => {
+      if (signal?.aborted || gate?.signal.aborted || line[0] !== '@') return;
       let ev;
       try { ev = JSON.parse(line.slice(1)); } catch { return; }
-      if (ev.ev === 'target' && cursor !== null && Number.isSafeInteger(ev.i) && ev.i >= 0 &&
-          Array.isArray(ev.bounds) && ev.bounds.length === 4 && ev.bounds.every(Number.isFinite) && ev.bounds[2] > 0 && ev.bounds[3] > 0) {
-        ringCursor({ id: cursor, on: true, i: ev.i, bounds: ev.bounds });
-        if (step?.i === ev.i && ['type', 'fill', 'scroll'].includes(step.name)) onAction?.(step.name === 'fill' ? 'type' : step.name);
+      if (gate && ev.ev === 'before_step') {
+        release(ev.i, input).catch(error => {
+          if (!stepSignal.aborted) {
+            input?.end();
+            gate.abort(error);
+          }
+        });
+        return;
       }
-      if (ev.ev === 'step') step = { i: ev.i, name: ev.do };
+      if (ev.ev === 'target' && Number.isSafeInteger(ev.i) && ev.i > lastTarget && steps.has(ev.i) &&
+          Array.isArray(ev.bounds) && ev.bounds.length === 4 && ev.bounds.every(Number.isFinite) && ev.bounds[2] > 0 && ev.bounds[3] > 0) {
+        lastTarget = ev.i;
+        if (cursor !== null) ringCursor({ id: cursor, on: true, i: ev.i, bounds: ev.bounds });
+        const name = steps.get(ev.i);
+        if (['click', 'click_text', 'click_at', 'press_button'].includes(name)) onAction?.('click');
+        if (['type', 'fill', 'scroll'].includes(name)) onAction?.(name === 'fill' ? 'type' : name);
+      }
+      if (ev.ev === 'step') steps.set(ev.i, ev.do);
       if (ev.ev === 'borrow') ui({ kind: 'hands', borrow: true });
       else if (ev.ev === 'step' && Array.isArray(ev.bounds) && ev.bounds.length === 4 && ev.bounds.every(Number.isFinite)) ui({ kind: 'hands', step: { bounds: ev.bounds, ...(ev.do === 'hover' ? { hover: true } : {}) } });
       if (ev.ev === 'step') handsStep?.({ do: ev.do, label: ev.label, bounds: ev.bounds }); // RV
     } : undefined;
     let r;
-    // Stop (the Mac's or the phone's) aborts the tool call's signal: the helper process is killed, its plan ends.
     const execute = () => {
       if (acting && ringCursor) { cursor = ++nextCursor; ringCursor({ id: cursor, on: true }); }
-      return runHands(args, { timeout: 120_000, onLine, env: { ...process.env, ROAMIES_FORWARD: fwd ?? '' }, ...(signal ? { signal } : {}) });
+      const env = { ...process.env, ROAMIES_FORWARD: fwd ?? '', ROAMIES_ACT_STEP_GATE: gate ? '1' : '', ROAMIES_READBACK: readback };
+      stepSignal?.throwIfAborted();
+      if (gate) signal?.addEventListener('abort', stop, { once: true });
+      return runHands(args, { timeout: 120_000, onLine, env, signal: gate?.signal ?? signal });
     };
     try {
       if (signal?.aborted) throw new Error('Stopped.');
-      r = await (acting || args[0] === 'manage' || fwd ? dispatch(signal, execute) : execute());
+      r = await (acting || args[0] === 'manage' || fwd ? dispatch(signal ?? stepSignal, execute) : execute());
+      stepSignal?.throwIfAborted();
+      if (readback && args[0] === 'capture' && r.err) throw new Error('Window unavailable.');
+      if (gate && r.err) throw new Error('The hands helper stopped before confirming the result.');
     } finally {
+      if (gate) signal?.removeEventListener('abort', stop);
+      gate?.abort();
       if (cursor !== null) ringCursor({ id: cursor, on: false });
       if (acting) ui({ kind: 'hands', on: false });
     }
@@ -481,7 +520,7 @@ export function createTools({ voiceFloor = null, ringCursor = null, onAction = n
     try { res = JSON.parse(r.stdout.trim().split('\n').pop() || '{}'); } catch { throw new Error(told(`hands helper failed: ${r.stderr.trim().slice(0, 200) || 'no output'}`)); }
     if (res.ok === false && !res.cancelled && !res.needsConfirm) {
       // Only the helper's own words for it (main.swift), never a step's error that quotes the word from a window (R11g-4).
-      if (process.platform === 'darwin' && /^Hydra needs Accessibility permission/.test(res.error ?? '')) {
+      if (!(readback && args[0] === 'capture') && process.platform === 'darwin' && /^Hydra needs Accessibility permission/.test(res.error ?? '')) {
         // A relay turn: the owner isn't at this Mac, so nothing opens there unasked.
         if (remote()) throw new Error('Accessibility is off for Hydra on the Mac, so I can\'t read or control its apps from here. Tell the user to switch on Hydra in System Settings → Privacy & Security → Accessibility when they\'re back at the Mac, briefly.');
         // Open the exact Settings pane (once a minute at most) so the fix is one click away.
@@ -622,8 +661,14 @@ export function createTools({ voiceFloor = null, ringCursor = null, onAction = n
     if (!r.all && ws.length >= 30) throw new Error(TOO_MANY_WINDOWS);
     return ws;
   }
+  function sameFrame(a, b) {
+    return [a?.id, a?.pid].every(n => Number.isSafeInteger(n) && n > 0) && a.app && a.bundle &&
+      ['id', 'pid', 'app', 'bundle', 'title', 'document', 'url'].every(key => a[key] === b?.[key]) &&
+      Array.isArray(a.bounds) && a.bounds.length === 4 && a.bounds.every((v, i) => Number.isFinite(v) && v === b?.bounds?.[i]) &&
+      a.bounds[2] > 0 && a.bounds[3] > 0;
+  }
   // The helper's screenshot: one window or app (even behind others), or the screen; shrunk by the helper itself.
-  async function handsShot(file, t, ctx) {
+  async function handsShot(file, t, ctx, verify = null) {
     const spec = t === 'screen' || t === 'front' || t.startsWith('window:') ? t : `app:${t}`;
     const looked = spec.startsWith('app:') ? await bringForward(t, ctx, true) : null;
     // Shot straight away, with nothing played on screen (the Roamie only shows a "looking" tag).
@@ -631,8 +676,13 @@ export function createTools({ voiceFloor = null, ringCursor = null, onAction = n
     // itself and says the final size; an older helper doesn't, so sips does it here.
     // Windows: a whole screen the helper can't take falls back to PowerShell's (null). Only a failed capture does:
     // a no or a block below never falls through to a picture taken without them (R11c-3).
-    const res = await hands('capture', file, spec, '1568').catch((e) => { if (process.platform === 'win32' && t === 'screen') return null; throw e; });
+    if (verify && (!verify.active() || spec !== `window:${verify.window.id}`)) return null;
+    const res = await helper(['capture', file, spec, '1568'], verify?.proof).catch((e) => { if (process.platform === 'win32' && t === 'screen') return null; throw e; });
     if (!res) return null;
+    if (verify && (!verify.active() || res.ok !== true || res.cancelled || res.file !== file || res.readback !== verify.proof ||
+        res.shown || res.area || res.what || !sameFrame(verify.window, res.window) ||
+        !Array.isArray(res.pixels) || res.pixels.length !== 2 || !res.pixels.every(v => Number.isInteger(v) && v > 0 && v <= 1568) ||
+        !shotFits(res.window.bounds, ...res.pixels))) return null;
     // The window in the picture is checked like read_file first; for the whole screen, every window on it (V8-5: an
     // editor showing a key beside the front app is in the picture too). A helper that doesn't list them (Windows'):
     // every window 'windows' lists, as draw checks the screen (R11h-7). main.swift lists at most 60 in it.
@@ -649,9 +699,11 @@ export function createTools({ voiceFloor = null, ringCursor = null, onAction = n
     // A picture that isn't the shape of the area it's said to show would point in the wrong place: refuse to point.
     // The model's way of pointing (pixels or a 0–1000 grid), read once per screenshot: the model can change between requests.
     const scale = pointScale();
-    lastShot = !size || !bounds ? null : shotFits(area, ...size) ? { ...shotMap(area, ...size, scale), bounds, win: res.window?.id ?? null, turn } : { unmapped: true, turn };
+    const mapping = !size || !bounds ? null : shotFits(area, ...size) ? { ...shotMap(area, ...size, scale), bounds, win: res.window?.id ?? null, turn } : { unmapped: true, turn };
     const what = res.window ? `the ${res.window.app} window${res.window.title ? ` "${res.window.title}"` : ''}` : 'the whole screen';
-    const dims = lastShot?.unmapped ? ` (it doesn't line up with the window on screen, so don't point or click by its pixels; use visible words)` : size ? shotUnits(...size, scale) : '';
+    if (verify) verify.mapping = mapping;
+    else lastShot = mapping;
+    const dims = mapping?.unmapped ? ` (it doesn't line up with the window on screen, so don't point or click by its pixels; use visible words)` : size ? shotUnits(...size, scale) : '';
     return { content: [{ type: 'text', text: `Screenshot of ${what}${dims}.` }, await imageBlock(file, 'image/jpeg')] };
   }
   // target: "screen", "front" (the window you're working in), an app name ("browser", "Safari", "Figma"),
@@ -1088,8 +1140,10 @@ export function createTools({ voiceFloor = null, ringCursor = null, onAction = n
       },
       {
         name: 'act_in_app',
-        description: "Do things in another app: click, fill forms, pick from dropdowns and date pickers, scroll, press keys. Steps run in order: put a whole task in one call. {do:'click_text', text}: a link, button or tab by its visible words (no read_window needed). {do:'fill', field, text}: one text field by its label, placeholder or id; replaces its text and checks it took (never click a label and type). {do:'choose', field, option}: an option in a dropdown, menu, type-to-search box or picker, however long the list (never scroll a list yourself). {do:'hover', text, near} (or id, or x, y): rests the pointer to show hidden controls (a ⋯ menu), then click_text what appears, in the same call. {do:'scroll', direction, amount, text or id}: only for content that loads as you scroll; to_end: true keeps going until a feed stops loading (things already on the page need no scrolling: click_text, fill and draw find them). {do:'click', id}; {do:'key', key} ('return', 'tab', 'escape'); {do:'type', text} only with the cursor already in a field; {do:'click_at', x, y} screenshot pixels, last resort; {do:'wait', seconds}. near: words from one item (its author, a post's first words) when many controls look alike (a Reply under every post). Dates: fill them as the page writes them (10/30/2026); if a calendar opens, choose the month and year, then click_text the day. Web addresses: use open, not the address bar; to search a site, open its search URL (youtube.com/results?search_query=…) unless asked to use its box (then fill it and press return). The result shows the window after the steps, with fresh ids and values: check it there, not with read_window. Every item on a long page: to_end if it loads more, one read_window, then one call doing every item with near; never survey a page by scrolling and screenshots. Never pay, send or delete unless asked for exactly that; pointing at a button isn't a request to click it. Every call asks the user first, showing them every step in full, so put the whole task in one call and call it straight away instead of asking.",
+        description: "Do things in another app: click, fill forms, pick from dropdowns and date pickers, scroll, press keys. Steps run in order: put a whole task in one call. {do:'click_text', text}: a link, button or tab by its visible words (no read_window needed). {do:'fill', field, text}: one text field by its label, placeholder or id; replaces its text and checks it took (never click a label and type). {do:'choose', field, option}: an option in a dropdown, menu, type-to-search box or picker, however long the list (never scroll a list yourself). {do:'hover', text, near} (or id, or x, y): rests the pointer to show hidden controls (a ⋯ menu), then click_text what appears, in the same call. {do:'scroll', direction, amount, text or id}: only for content that loads as you scroll; to_end: true keeps going until a feed stops loading (things already on the page need no scrolling: click_text, fill and draw find them). {do:'click', id}; {do:'key', key} ('return', 'tab', 'escape'); {do:'type', text} only with the cursor already in a field; {do:'click_at', x, y} screenshot pixels, last resort; {do:'wait', seconds}. near: words from one item (its author, a post's first words) when many controls look alike (a Reply under every post). Dates: fill them as the page writes them (10/30/2026); if a calendar opens, choose the month and year, then click_text the day. Web addresses: use open, not the address bar; to search a site, open its search URL (youtube.com/results?search_query=…) unless asked to use its box (then fill it and press return). The result shows the window after the steps, with fresh ids and values: check it there, not with read_window. Every item on a long page: to_end if it loads more, one read_window, then one call doing every item with near; never survey a page by scrolling and screenshots. Never pay, send or delete unless asked for exactly that; pointing at a button isn't a request to click it. Every call asks the user first, showing them every step in full, so put the whole task in one call and call it straight away instead of asking." +
+          (canRequestImage ? " Set verifyImage:true only when the visual result matters (e.g. a canvas). A checked image of the same window may accompany the receipt. Never repeat an action for a missing image." : ""),
         parameters: z.object({
+          ...(canRequestImage ? { verifyImage: z.boolean().optional() } : {}),
           target: z.string().optional(),
           steps: z.array(z.object({
             // read_window and take_screenshot aren't steps (the result already shows the window), but models put them
@@ -1101,7 +1155,10 @@ export function createTools({ voiceFloor = null, ringCursor = null, onAction = n
           })).min(1).max(40),
         }),
         executionMode: 'sequential',
-        execute: async ({ target = 'front', steps: given }, ctx) => {
+        execute: async ({ target = 'front', steps: given, verifyImage }, ctx) => {
+          const started = turn;
+          const active = () => canRequestImage && verifyImage === true && ctx?.signal && !ctx.signal.aborted &&
+            turn === started && !remote() && allowActions() && visualReadback(ctx.signal) === true;
           const asked = String(target || 'front');
           const steps = given.filter((s) => !['read_window', 'take_screenshot', 'screenshot'].includes(s.do));
           // Only reading steps (models sometimes send read_window here): read the window instead of failing the call.
@@ -1295,7 +1352,8 @@ export function createTools({ voiceFloor = null, ringCursor = null, onAction = n
           // refuses a plan without it, or in another app, and still stops at each risky step for its own yes.
           // The window the steps start in, checked before the ask and before any step (H5): a password manager, a web
           // vault (by its address) or a secret file's window is refused up front, never acted in.
-          const win0 = await hands('locate', spec).then((r) => r?.window ?? null, () => null);
+          const marker = !hidden && active() ? '1' : '';
+          const win0 = await helper(['locate', spec], marker).then((r) => r?.window ?? null, () => null);
           const where = win0?.app ?? null;
           if ([where, appName].some(isPasswordApp)) refuseVault(where ?? appName);
           const v0 = win0 ? checkWindow(win0, HOME, { viewers: !remote() }) : null;
@@ -1357,7 +1415,8 @@ export function createTools({ voiceFloor = null, ringCursor = null, onAction = n
           const ran = [];
           const told = (before) => (remote() ? plain(ran) : before.join(', '));
           const unq = (t) => actWords(t, inWhat);
-          const actOnce = () => hands('act', JSON.stringify(plan));
+          let attempts = 0;
+          const actOnce = () => helper(['act', JSON.stringify(plan)], ++attempts === 1 ? marker : '');
           const act = async () => {
             let r = await actOnce(), before = [];
             ran.length = 0;
@@ -1472,7 +1531,24 @@ export function createTools({ voiceFloor = null, ringCursor = null, onAction = n
               if (!/said no/.test(e.message)) throw e;
               return `In ${res.window.app}: ${remote() ? plain(mapped) : res.done.join(', ')}. ${userName} said no to reading the window after, so I can't see what it shows now.`;
             }
-            return finish(res);
+            const receipt = finish(res);
+            if (!marker || attempts !== 1 || !res.readback || res.ok !== true || res.cancelled || res.done.length !== mapped.length ||
+                !sameFrame(win0, res.window) || v0?.level !== SAFE || signin || pay || !Array.isArray(res.controls) ||
+                res.controls.some(c => credentialField(c)) || signinPage([res.window.title, ...(res.texts ?? [])])) return receipt;
+            // An optional image failure must never enter the action retry path.
+            try {
+              if (!active()) return receipt;
+              const verify = { active, window: res.window, proof: res.readback };
+              const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hydra-readback-'));
+              const shot = await handsShot(path.join(dir, 'window.jpg'), `window:${win0.id}`, ctx, verify)
+                .finally(() => fs.rm(dir, { recursive: true, force: true }));
+              if (!shot?.content[1]?.data || !active()) return receipt;
+              lastShot = verify.mapping;
+              shot.content[0].text = receipt + '\n' + shot.content[0].text;
+              return shot;
+            } catch {
+              return receipt;
+            }
           }
           function finish(res) {
             if (!res.controls) return `In ${res.window.app}: ${res.done.join(', ')}.`;
@@ -1926,9 +2002,9 @@ A drawing stays on screen until the user closes it. Every drawing is saved to th
   ];
 
   // What's in front, for the live state. Quick and never fails: '' if the helper is missing, slow or denied.
-  async function whereNow() {
+  async function whereNow(signal) {
     if (!HANDS) return '';
-    const r = await runHands(['front'], { timeout: 900 });
+    const r = await runHands(['front'], { timeout: 900, signal });
     try { return frontLine(JSON.parse(r.stdout.trim().split('\n').pop() || '{}'), userName); } catch { return ''; }
   }
   // The window in front as data ({ app, title, url }), for focus mode; null if the helper is missing or slow.

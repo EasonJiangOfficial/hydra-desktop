@@ -1,6 +1,7 @@
 // The voice side of a turn (W5 voice contract 2 and 3), out of sidekick.mjs so it is tested by behavior
 // (test/voiceturn.test.mjs): what the owner really heard of a reply when he talked over it, the filler when no answer
 // has started, and words added while Hydra thinks.
+import { createHash } from 'node:crypto';
 import { ADDED_PREFIX as INPUT_PREFIX } from './relayschema.mjs';
 import { spokenText } from './sysvoice.mjs';
 import { PROGRESS, pickFiller } from './speaker.mjs';
@@ -8,6 +9,56 @@ import { PROGRESS, pickFiller } from './speaker.mjs';
 export const FILLER_MS = 1100;
 // A progress line after this long with nothing new (no model text, no audio still playing): every 5 to 6 s (E4).
 export const PROGRESS_MS = 5500;
+
+// Freefall EarlyTranscriber.feed/take and session.listen, adapted to Apple's partial words.
+// Reuse the first lookup only for an exact final. After an edit, wait Freefall's 250 ms quiet period before preparing again.
+export function createEarlyFront({ read, signals, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
+  const keyOf = (text) => createHash('sha256').update(text.trim()).digest('hex');
+  let key = null, task = null, timer = null, heard = false, retired = false;
+  const life = AbortSignal.any(signals);
+  function discard() {
+    clearTimer(timer);
+    timer = null;
+    task?.controller.abort();
+    task = null;
+    key = null;
+  }
+  function start() {
+    clearTimer(timer);
+    timer = null;
+    if (task || retired || life.aborted || (heard && !key)) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([life, controller.signal]);
+    const p = (async () => {
+      try { return await read(signal); }
+      catch { return ''; }
+    })();
+    task = { at: now(), p, signal, controller };
+  }
+  return {
+    feed(text) {
+      heard = true;
+      if (retired || life.aborted || typeof text !== 'string' || !text.trim() || voiceInstruction(text) === 'stop' ||
+          isStandaloneApprovalAnswer(text)) return discard();
+      const next = keyOf(text);
+      if (next === key) return;
+      const revised = !!task || timer !== null;
+      discard();
+      key = next;
+      if (revised) timer = setTimer(start, 250);
+      else start();
+    },
+    processing: start,
+    take(text) {
+      const result = task && !life.aborted && (!key || key === keyOf(text)) ? task : null;
+      retired = true;
+      if (result) task = null;
+      discard();
+      return result;
+    },
+    cancel() { retired = true; discard(); },
+  };
+}
 
 /** One model run: internal retries are logged too, but only announced delays count toward the cap. */
 export function retryGate({ capMs = 30_000 } = {}) {
@@ -96,6 +147,28 @@ const ACTION_LINES = new Map([
   ['youtube_search', 'I’m searching YouTube.'],
   ['type', 'I’m typing it in.'],
   ['scroll', 'I’m scrolling.'],
+  ['click', 'I’m clicking it.'],
+  ['manage_app', 'I’m checking the app.'],
+  ['list_windows', 'I’m checking the open windows.'],
+  ['take_screenshot', 'I’m checking the screen.'],
+  ['see_photo', 'I’m looking at the image.'],
+  ['web_fetch', 'I’m checking the page.'],
+  ['list_files', 'I’m checking the folder.'],
+  ['write_file', 'I’m preparing the file.'],
+  ['draw', 'I’m lining that up.'],
+  ['send_agent', 'I’m getting that task ready.'],
+  ['remember_commitment', 'I’m getting the reminder ready.'],
+  ['update_commitment', 'I’m checking the reminder.'],
+  ['list_commitments', 'I’m checking your reminders.'],
+  ['snooze_reminder', 'I’m checking the timing.'],
+  ['schedule_job', 'I’m getting the schedule ready.'],
+  ['update_job', 'I’m checking the schedule.'],
+  ['list_jobs', 'I’m checking your scheduled tasks.'],
+  ['start_focus', 'I’m getting focus mode ready.'],
+  ['stop_focus', 'I’m checking focus mode.'],
+  ['hydra_show', 'I’m finding that view.'],
+  ['hydra', 'I’m working on that in Hydra.'],
+  ['other', 'I’m on it.'],
   ['read_file', 'I’m checking the file.'],
   ['search_files', 'I’m looking through the files.'],
 ]);
@@ -133,8 +206,9 @@ export function startProgress({ voice, live, muted = () => false, waiting = () =
   }
   arm(quietFrom + ms);
   return {
-    action(name) {
-      const line = ACTION_LINES.get(name);
+    action(name, fallback = false) {
+      const inApp = typeof name === 'string' && name.startsWith('hydra_');
+      const line = ACTION_LINES.get(name) ?? (inApp ? ACTION_LINES.get('hydra') : fallback ? ACTION_LINES.get('other') : null);
       if (!line || stopped || paused || !live() || muted() || waiting() || pendingAudio || quietFrom > now() || line === lastAction) return false;
       if (!voice.progress?.(line, 'action')) return false;
       pendingAudio = true;
@@ -288,6 +362,20 @@ export function createVoiceFloor() {
     speaking(on) {
       if (on) listening ??= Promise.withResolvers();
       else { listening?.resolve(); listening = null; }
+    },
+    tools(items) {
+      return items.map((tool) => typeof tool.execute !== 'function' ? tool : {
+        ...tool,
+        execute: (args, ctx) => this.dispatch(ctx.signal, () => tool.execute(args, ctx)),
+      });
+    },
+    async connector(authorize, name, input, signal) {
+      try {
+        return await this.dispatch(signal, () => authorize(name, input, signal));
+      } catch (error) {
+        if (signal.aborted) return false;
+        throw error;
+      }
     },
     async dispatch(signal, send) {
       signal.throwIfAborted();
