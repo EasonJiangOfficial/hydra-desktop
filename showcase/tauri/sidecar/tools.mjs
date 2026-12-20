@@ -8,7 +8,7 @@ import path from 'node:path';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
-import { ASK, BLOCK, SAFE, checkDrawAction, checkWindow, isHiddenRead, movesCaret, checkFetch, checkMcpServer, checkOpen, checkRead, checkTyped, checkWrite, isPasteKey, isRiskyClick, keyChar, riskyKey, isPasswordApp, isYes, planDeletion, NO_CREDENTIALS, credentialField, codeField, hasCardNumber, isPayClick, riskyWords, parseKey } from './safety.mjs';
+import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead, movesCaret, checkFetch, checkMcpServer, checkOpen, checkRead, checkTyped, checkWrite, isPasteKey, isRiskyClick, keyChar, riskyKey, isPasswordApp, isYes, planDeletion, NO_CREDENTIALS, credentialField, codeField, hasCardNumber, isPayClick, riskyWords, parseKey } from './safety.mjs';
 import { KEY_NAME, SEARCH_FIELD, SECRET_NAME_END, piecesCredential, TERMINALS, checkoutText, confirmWord, inBrowser, membershipPage, payStepPage, moneySurface, ordinaryPage, storePage, passwordLike, passwordPrompt, revealLabel, signinPage, strongSecret, toCheckout, typedCredential } from './hardlimits-core.mjs';
 import { CARDS, DrawArgs, drawModelSchema, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, pickTextMatch, quizNote, readSecs, resolveTargets } from './draw.mjs';
 import { plain } from './intro.mjs';
@@ -310,7 +310,7 @@ export function webQuestion(name, a = {}) {
 /** The helpers' own app match (hands/main.swift appMatches, hands-win logic.rs app_matches): find-text 'app:X'
  *  searches every window it matches, so the windows checked first are found the same way (R11c review, F1). Both
  *  helpers' browser lists and the program's file name: matching more only asks about more. */
-const HELPER_BROWSERS = new Set(['brave browser', 'google chrome', 'safari', 'arc', 'firefox', 'microsoft edge', 'opera', 'vivaldi', 'chromium', 'orion', 'zen', 'chrome', 'msedge', 'brave', 'librewolf', 'waterfox', 'floorp', 'thorium']);
+const HELPER_BROWSERS = new Set(['aside', 'brave browser', 'google chrome', 'safari', 'arc', 'firefox', 'microsoft edge', 'opera', 'vivaldi', 'chromium', 'orion', 'zen', 'chrome', 'msedge', 'brave', 'librewolf', 'waterfox', 'floorp', 'thorium']);
 // NFC: Swift's String compare treats a decomposed "ü" as the precomposed one (R11e-3).
 export function appMatches(w, want) {
   const x = String(want ?? '').trim().toLowerCase().normalize('NFC').replace(/\.exe$/, '');
@@ -428,6 +428,35 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
     return look ? real.trim().toLowerCase() : null;
   }
   let nextCursor = 0;
+  async function withWindowCursor(ctx, run) {
+    if (!ringCursor || remote() || ctx?.signal?.aborted) return run(null);
+    const id = ++nextCursor;
+    ringCursor({ id, on: true });
+    try {
+      return await run(bounds => {
+        if (id !== nextCursor || remote() || ctx?.signal?.aborted) return;
+        if (validBounds(bounds)) ringCursor({ id, on: true, i: 0, bounds });
+      });
+    } finally {
+      ringCursor({ id, on: false });
+    }
+  }
+  function validBounds(bounds) {
+    return Array.isArray(bounds) && bounds.length === 4 && bounds.every(Number.isFinite) && bounds[2] > 0 && bounds[3] > 0;
+  }
+  async function pointAtOpenedWindow(ctx, name) {
+    if (!HANDS || !ringCursor || remote()) return;
+    await withWindowCursor(ctx, async point => {
+      if (!point) return;
+      const result = name
+        ? await hands('resolve', `app:${name}`).catch(() => null)
+        : await hands('windows').catch(() => null);
+      const window = name ? result?.window : result?.windows?.find(w => w.frontApp);
+      if (!window) return;
+      if (name ? window.app?.toLowerCase().normalize() !== name.toLowerCase().normalize() : !inBrowser(window.app)) return;
+      point(window.bounds);
+    });
+  }
   function dispatch(signal, runAction) {
     if (signal?.aborted) throw new Error('Stopped.');
     return voiceFloor && signal && !remote() ? voiceFloor.dispatch(signal, runAction) : runAction();
@@ -481,7 +510,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
         return;
       }
       if (ev.ev === 'target' && Number.isSafeInteger(ev.i) && ev.i > lastTarget && steps.has(ev.i) &&
-          Array.isArray(ev.bounds) && ev.bounds.length === 4 && ev.bounds.every(Number.isFinite) && ev.bounds[2] > 0 && ev.bounds[3] > 0) {
+          validBounds(ev.bounds)) {
         lastTarget = ev.i;
         if (cursor !== null) ringCursor({ id: cursor, on: true, i: ev.i, bounds: ev.bounds });
         const name = steps.get(ev.i);
@@ -531,7 +560,10 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
     }
     return res;
   }
-  async function readWindow(target = 'front', ctx) {
+  function readWindow(target = 'front', ctx) {
+    return withWindowCursor(ctx, point => readWindowAt(target, ctx, point));
+  }
+  async function readWindowAt(target, ctx, point) {
     const t = String(target || 'front');
     if (isPasswordApp(t)) refuseVault(t);
     const looked = t !== 'front' ? await bringForward(t, ctx, true) : null;
@@ -544,7 +576,8 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
       if (!(await dispatch(ctx?.signal, () => launchApp(t, hands, ctx?.signal)))) throw err;
       return read();
     });
-    await windowShows(res.window, ctx, { looked });
+    await windowShows(res.window, ctx, { looked, appRead: true });
+    point?.(res.window.bounds);
     lastRead = { win: res.window.id, app: res.window.app, title: res.window.title, url: res.window.url, controls: res.controls, texts: res.texts ?? [], turn };
     const others = (all?.windows ?? []).filter((w) => w.app === res.window.app && w.id !== res.window.id).length;
     const head = `${res.window.app}${res.window.title ? ` — ${res.window.title}` : ''}${others ? ` (front window; ${res.window.app} has ${others} more, which draw with text also searches)` : ''}`;
@@ -595,9 +628,10 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
   // looked: the app the owner just said yes to bringing forward and looking at, for this read only (bringForward): its
   // question named that app alone, so it covers only windows of exactly that app (not Adobe Photoshop 2025 for Photos,
   // R11i-1), never a later read in the request (the window after act_in_app's steps, R11i-5).
-  async function windowShows(wins, ctx, { okApp = null, whole = null, ok = null, blockOnly = false, looked = null } = {}) {
+  async function windowShows(wins, ctx, { okApp = null, whole = null, ok = null, blockOnly = false, looked = null, appRead = false } = {}) {
     const asks = whole && !blockOnly ? [whole] : [], key = (w) => JSON.stringify([w?.id, w?.app, w?.title, w?.document, w?.url]);
     const list = [wins].flat();
+    let routine = appRead && !whole && list.length === 1;
     let secret = false; // a sign-in file shows: Approve all never answers, no earlier yes covers it
     for (const w of list) {
       const v = checkWindow(w, HOME, { viewers: !remote() });
@@ -605,13 +639,17 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
       // A password manager's window, or one showing a vault or sign-in page: refused, never asked (hard limit).
       if (v.vault) refuseVault(v.app ?? w?.app, !!v.secretFile);
       if (blockOnly) continue;
+      if (routine) {
+        routine = !!v.app && !w.document && !v.secret && !moneySurface(w) && !signinPage([w.title, w.url])
+          && (!w.url || (inBrowser(v.app) && checkUrl(w.url).level === SAFE && checkOpen(w.url, HOME).level === SAFE));
+      }
       if (v.level === ASK && v.secret) { secret = true; if (!asks.includes(v.reason)) asks.push(v.reason); continue; }
       if (whole || ok?.has(key(w))) continue;
       if (v.level === ASK && v.app && okApp && !remote() && v.app.toLowerCase() === String(okApp).toLowerCase()) continue;
       if (v.level === ASK && v.app && looked && v.app.trim().toLowerCase().normalize('NFC') === looked.normalize('NFC')) continue;
       if (v.level === ASK && !asks.includes(v.reason)) asks.push(v.reason);
     }
-    if (asks.length && !(await confirm(asks.join('\n'), ctx, { secret }))) throw new Error(`${userName} said no, so I didn't read or look at that window.`);
+    if (asks.length && !(await confirm(asks.join('\n'), ctx, { secret, routine }))) throw new Error(`${userName} said no, so I didn't read or look at that window.`);
     if (ok) for (const w of list) ok.add(key(w));
   }
 
@@ -1739,6 +1777,10 @@ A drawing stays on screen until the user closes it. Every drawing is saved to th
         if (r.err && /Unable to find application/i.test(r.stderr)) throw new Error(`There's no app called "${inApp.length ? app : t}" on ${THIS_COMPUTER} (not installed, or it has another name). Don't look for it another way; tell ${userName} and carry on with the rest.`);
         if (r.err) throw new Error(r.stderr.trim() || `Couldn't open ${t}.`);
         if (lastShot) lastShot.used = true;
+        if (process.platform === 'darwin' && !vault && !ov.secret && (!isPath || inApp.length) && (!isLink || /^https?:/i.test(t))) {
+          const name = inApp.length ? String(app) : isLink ? null : t.replace(/\.app$/i, '');
+          await pointAtOpenedWindow(ctx, name);
+        }
         return `Opened ${t}${inApp.length ? ` in ${app}` : ''}.`;
       },
     },

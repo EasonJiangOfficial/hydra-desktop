@@ -103,7 +103,7 @@ test('paired desktop tool uses typed playback only after a successful correlated
     name: PLAY_MOVIE, arguments: { current: true }, _meta: { [MOVIE_PAGE_META]: title },
   });
   assert.equal(calls.at(-1).path, '/api/mcp/agent');
-  assert.deepEqual(calls.at(-1).caps, { approveAllDeletionTags: 1, hardTags: 1, moviePlayback: 1 });
+  assert.deepEqual(calls.at(-1).caps, { hardTags: 1, moviePlayback: 1 });
   assert.deepEqual(requests.map(({ deadlineMs, ...request }) => request), [
     { type: 'movie_page', id: 1 },
     { type: 'movie_play', id: 2, action: contextual, expectedPath: title },

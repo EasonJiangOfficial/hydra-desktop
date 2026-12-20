@@ -77,7 +77,13 @@ test('the approved remote Finder uses the system launcher and keeps ordinary app
   const dispatchEnd = source.indexOf('\n  }', dispatchStart);
   assert.ok(dispatchStart >= 0 && dispatchEnd > dispatchStart);
   const dispatch = source.slice(dispatchStart, dispatchEnd + '\n  }'.length);
-  const execute = vm.runInNewContext(`${dispatch}\n(${body})`, {
+  const pointStart = source.indexOf('  async function pointAtOpenedWindow(');
+  const pointEnd = source.indexOf('\n  }', pointStart);
+  assert.ok(pointStart >= 0 && pointEnd > pointStart);
+  const point = source.slice(pointStart, pointEnd + '\n  }'.length);
+  const execute = vm.runInNewContext(`${dispatch}\n${point}\n(${body})`, {
+    HANDS: true, ringCursor: {}, remote: () => true,
+    withWindowCursor: () => assert.fail('Remote opens must leave the local rings docked'),
     URL, voiceFloor: null, onAction: (name) => actions.push(name),
     process: { platform: 'darwin' }, path, HOME: '/tmp/finder-fixture',
     userName: 'Fixture owner', lastShot: null, checkOpen, isPasswordApp, ASK, SAFE,

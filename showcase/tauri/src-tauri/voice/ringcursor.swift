@@ -45,6 +45,8 @@ final class RingCursor: NSObject {
     private var panel: NSPanel?
     private var visibleID: Int?
     private let body = CALayer()
+    private var flight = 0
+    private var travelling = false
 
     init(report: @escaping ([String: Any]) -> Void) {
         self.report = report
@@ -53,7 +55,9 @@ final class RingCursor: NSObject {
     }
 
     func receive(_ msg: [String: Any]) {
-        switch session.receive(msg) {
+        let action = session.receive(msg)
+        if travelling, msg["on"] as? Bool == false, msg["reset"] as? Bool != true { return }
+        switch action {
         case .hide: hide()
         case .show(let point): fly(to: point, returning: false)
         case .home(let point): if panel != nil { fly(to: point, returning: true) }
@@ -64,6 +68,8 @@ final class RingCursor: NSObject {
     @objc private func screenChanged(_ note: Notification) { hide() }
 
     private func hide() {
+        flight += 1
+        travelling = false
         body.removeAllAnimations()
         panel?.orderOut(nil)
         panel = nil
@@ -112,25 +118,37 @@ final class RingCursor: NSObject {
         guard let image = RingMark.image(dark: dark) else { return hide() }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        flight += 1
+        let token = flight
+        travelling = !returning
         body.removeAllAnimations()
         body.bounds = CGRect(x: 0, y: 0, width: RingMark.size, height: RingMark.size)
         body.contents = image
         body.setAffineTransform(CGAffineTransform(scaleX: 1, y: flip ? -1 : 1))
         body.position = to
+        let animation: CABasicAnimation
         if !reduce, let from {
-            let flight = CABasicAnimation(keyPath: "position")
-            flight.fromValue = from
-            flight.toValue = to
-            flight.duration = 0.2
-            flight.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            if returning {
-                CATransaction.setCompletionBlock { [weak self, weak panel] in
-                    guard let self, let panel, self.panel === panel, !self.session.active else { return }
-                    self.hide()
-                }
-            }
-            body.add(flight, forKey: "flight")
+            animation = CABasicAnimation(keyPath: "position")
+            animation.fromValue = from
+            animation.toValue = to
+        } else {
+            animation = CABasicAnimation(keyPath: "opacity")
+            animation.fromValue = reduce ? 1 : 0
+            animation.toValue = 1
         }
+        animation.duration = 0.2
+        animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        CATransaction.setCompletionBlock { [weak self] in
+            guard let self, self.flight == token else { return }
+            self.travelling = false
+            guard !self.session.active else { return }
+            if !returning, let dock = self.session.dock {
+                self.fly(to: dock, returning: true)
+            } else {
+                self.hide()
+            }
+        }
+        body.add(animation, forKey: "flight")
         CATransaction.commit()
         if !same { panel.orderFrontRegardless() }
         if visibleID == nil {

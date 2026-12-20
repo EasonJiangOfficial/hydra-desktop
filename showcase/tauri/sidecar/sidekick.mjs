@@ -89,6 +89,7 @@ import { createMcp, createMcpTools } from './mcp.mjs';
 // device key and the log are read when used.
 import { createViewGate, guardPhoneMacTool, nativeToolNeedsMac } from './viewgate.mjs';
 import { createRemoteView } from './remoteview.mjs';
+import { launchTargets, resolveLaunch, launchEvents } from './voice-launch.mjs';
 import { openOwnerFinder } from './owner-finder.mjs';
 import { createPhoneViewConsent } from './phoneview-consent.mjs';
 import { setHandsStep } from './tools.mjs';
@@ -431,7 +432,7 @@ const TAKE_HOLD_MS = 3 * 60_000;
 let voiceBusySince = null, voiceHoldTimer = null;
 function clearWakeTake() {
   wakeTake = pendingWake = autoTurn = null;
-  if (voicePairing?.via === 'conversation') voicePairing.finalized = true;
+  if (voicePairing?.continuous) voicePairing.finalized = true;
 }
 function prepareOrbTap(from) {
   if (power.asleep) return true;
@@ -461,7 +462,7 @@ const LOCAL_CHAT_LIMIT_MS = 6 * 60_000; // The web turn can stream for five minu
 let localChatTurn = null, localChatTimer = null;
 const power = createPower({
   working: () => busy || queued > 0 || localChatTurn?.active || pending.size > 0,
-  taking: () => voiceBusy && Date.now() - voiceBusySince < TAKE_HOLD_MS,
+  taking: () => voiceBusy && (voicePairing?.continuous || Date.now() - voiceBusySince < TAKE_HOLD_MS),
   onChange: ({ asleep, why }) => {
     wakeTake = null;
     pendingWake = asleep || why === 'talk' ? null : { why, wokeAt: Date.now(), sentAt: null };
@@ -1369,7 +1370,7 @@ const livePrompt = (context = '') => {
   const open = commitmentsText(), done = doneTodayText(), working = agents.liveText(), scheduled = jobsText(fmtWhen), learned = skillIndex(), linked = mcp.liveText();
   const turn = `Live state (current as of this moment):
 ${frontNow ? `${frontNow}\n` : ''}${hydraPage.context()}${lookLine(session?.looks, config.look ?? 'hydra', nameOfLook, userName)}${inkLine()}${focusLine()}${crewLine()}${linked ? `- Connections (connection_tools shows a server's tools, use_connection calls one):\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it)`}.
-${VOICE_OK ? `- Voice: ${!config.voice ? 'off' : voiceReady() ? `on; ${HOTKEYS_OK ? `${userName} holds ${talkWords()} to talk` : `${userName} presses the key they bound to ${BIND.talk} to start talking and again to send (a pause sends too)`}${config.autoListen ? `. Auto-listen is on: after you finish a question or a statement, the mic stays open ${MAC && phraseOn() && !langInfo?.online ? 'until idle sleep' : 'for ' + listenSecs() + ' seconds'} so they can answer or add a thought without the wake phrase. If they talk over you, that keeps the take` : ''}${!WAKE_OK ? '. There is no wake word on this computer: to talk they use the talk keys' : ''}${phraseOn() ? `. Wake word is on: ${userName} can also say "${wakePhraseNow()}" to start talking hands-free, and what they say right after it is the request (a request that still starts with "${wakePhraseNow()}" is them waking you, not calling you by another name: never correct it)${config.wakeName ? ` (they chose "${config.wakeName}" as the wake word; your own name is unchanged)` : ''}` : ''}` : `on, but the speech model isn't downloaded yet (${voiceModel.status === 'downloading' ? 'downloading now' : `the Listening page in ${PANEL}`})`}.` : ''}
+${VOICE_OK ? `- Voice: ${!config.voice ? 'off' : voiceReady() ? `on; ${HOTKEYS_OK ? `${userName} holds ${talkWords()} to talk` : `${userName} presses the key they bound to ${BIND.talk} to start talking and again to send (a pause sends too)`}${config.autoListen ? `. Auto-listen is on: after you finish a question or a statement, the mic stays open ${MAC && phraseOn() && !langInfo?.online ? 'until they stop listening or put Hydra to sleep' : 'for ' + listenSecs() + ' seconds'} so they can answer or add a thought without the wake phrase. If they talk over you, that keeps the take` : ''}${!WAKE_OK ? '. There is no wake word on this computer: to talk they use the talk keys' : ''}${phraseOn() ? `. Wake word is on: ${userName} can also say "${wakePhraseNow()}" to start talking hands-free, and what they say right after it is the request (a request that still starts with "${wakePhraseNow()}" is them waking you, not calling you by another name: never correct it)${config.wakeName ? ` (they chose "${config.wakeName}" as the wake word; your own name is unchanged)` : ''}` : ''}` : `on, but the speech model isn't downloaded yet (${voiceModel.status === 'downloading' ? 'downloading now' : `the Listening page in ${PANEL}`})`}.` : ''}
 - Shortcuts: ${HOTKEYS_OK ? `${keys().write ? `type a question to you: a quick tap of ${writeWords()} (press both and let go), which opens a text field beside the cursor (Enter sends, Shift+Enter adds a line, Esc or another tap closes it)` : `the tap that opens a text field to type a question is turned off (the Ask button in ${PANEL} still opens it; the Shortcuts page there turns the tap back on)`}; show or hide you ${keyWords(keys().summon)}` : `on this Wayland desktop no app can have global shortcuts, so ${userName} binds keys to these commands in their desktop's keyboard settings: ${BIND.summon} (show or hide you), ${BIND.ask} (ask you), ${BIND.list} (the list), ${BIND.talk} (talk) and ${BIND.panel} (the panel)`}${SNAP_OK ? `; ask about an area ${keyWords(keys().snap)}` : ''}${CIRCLE_OK ? "; while holding the talk keys, moving the cursor round something circles it (no clicking; it snaps shut with a click when the circle closes, and loose lines don't count) and you'll see what they circled" : ''}${HOTKEYS_OK ? `; show the list ${keyWords(keys().list)}` : ''}.${HANDS_OK ? '' : ' Asking about an area, reading app windows, finding things on screen by their words and working other apps need the Hydra app, which isn\'t running here; draw there with x, y from a screenshot.'}`;
   const memory = `${open ? `Open commitments:\n${open}` : 'No open commitments.'}${done ? `\nDone today (ticked off on the list or by you; still shown struck through until midnight):\n${done}` : ''}
 ${facts.length ? `What you know about ${userName}${total > facts.length ? ` (${facts.length} most relevant of ${total})` : ''}:\n${facts.map((f) => `- ${f.id}: ${f.text}`).join('\n')}` : `You don't know anything lasting about ${userName} yet.`}${working ? `\n${working}` : ''}${scheduled ? `\nScheduled jobs (update_job changes them):\n${scheduled}` : ''}${learned ? `\nSkills you've learned (use_skill reads the steps):\n${learned}` : ''}`;
@@ -1738,9 +1739,9 @@ const withoutLive = (msgs) => msgs.map((m) => {
 });
 // upTo: only the history before that index (a run retried after a usage limit is left out: its words go along with
 // the retry, so they are saved once).
-const syncSession = (upTo) => {
+const syncSession = (upTo, exchange = []) => {
   if (!session || !agent) return;
-  const all = agent.getMessages();
+  const all = [...agent.getMessages(), ...exchange];
   session.messages = forDisk(withoutLive(Number.isInteger(upTo) && upTo >= 0 ? all.slice(0, upTo) : all));
   session.lastActiveAt = Date.now();
   if (pendingFold?.session === session) applyPendingFold(); else saveSession(session);
@@ -2145,6 +2146,8 @@ async function runVpsNativeTurn(text, { byVoice, listenAfter, pairBinding, signa
   controller = new AbortController();
   const active = AbortSignal.any([signal, gate.signal, controller.signal]);
   const followEpoch = voiceTakeEpoch;
+  const listenDuringTurn = MAC && byVoice && autoListenOn() && phraseOn() && bargeOn() && !langInfo?.online && !hydraRevoked;
+  if (listenDuringTurn) send({ type: 'voice_turn', on: true });
   busy = true; quiet = false; autoTurn = null;
   lastReply = ''; lastFailed = false; lastRequest = rateTarget(lastRequest, { req: null, rated: false, theirs: true });
   contextChanged(); saidPending = true; clearTimeout(saidCap); stir(); holdWake(true);
@@ -2159,6 +2162,7 @@ async function runVpsNativeTurn(text, { byVoice, listenAfter, pairBinding, signa
     onLine: (line) => ui({ kind: 'agent', e: { type: 'thinking', text: `${line} ` } }),
   });
   pendingVoice = voice; answerSaid = false; pendingNow();
+  if (listenDuringTurn && !voiceMuted && !voiceBusy && !yesNoOpen.size && !approvalOpen) voice?.beat();
   let appendChain = Promise.resolve(), turnId = null;
   const waiting = [];
   const defer = (words) => enqueue(words, { byVoice: true, pairBinding });
@@ -2206,8 +2210,12 @@ async function runVpsNativeTurn(text, { byVoice, listenAfter, pairBinding, signa
       : endNote({ how: 'error', message: error.message, voice: !!voice });
     if (active.aborted) voice?.abort();
     else { spoken?.flush(); if (ended.spoken) voice?.say(ended.line); voice?.end(); }
-    ui({ kind: 'agent', e: { type: 'error', message: ended.line, speech: voice?.id ?? null } });
+    const listen = listenDuringTurn && !active.aborted && followEpoch === voiceTakeEpoch && autoListenOn()
+      ? { turn, speech: voice?.id ?? null } : null;
+    if (listen) autoTurn = { turn, follow: true };
+    ui({ kind: 'agent', e: { type: 'error', message: ended.line, speech: voice?.id ?? null, ...(listen && { listen }) } });
   } finally {
+    if (listenDuringTurn) send({ type: 'voice_turn', on: false });
     vpsNativeInput = null;
     progress.stop(); if (turnProgress === progress) turnProgress = null;
     gate.done(); if (rvTurn === gate) rvTurn = null;
@@ -2416,6 +2424,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     return say(notReady, 'concerned');
   }
   const followEpoch = voiceTakeEpoch;
+  const listenDuringTurn = MAC && byVoice && autoListenOn() && phraseOn() && bargeOn() && !langInfo?.online && !hydraRevoked;
+  if (listenDuringTurn) send({ type: 'voice_turn', on: true });
   busy = true; quiet = false; autoTurn = null; rvTurn?.done(); rvTurn = viewGate.turn(); // RV
   contextChanged();
   saidPending = !retrying?.quietVoice; clearTimeout(saidCap); stir();
@@ -2454,6 +2464,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   let runFrom = -1, runTag = null; // where this request's own messages start in the agent's history; its first one's tag
   let lastSeen = 0; // the newest call's whole prompt (cache log): tools, system prompt and chat
   let usageReport = null;
+  let directExchange;
   let drawTurn = null; // this request's number, so its drawings' note is ended even when it throws (finally)
   const saveReply = (signal) => {
     replySaveStarted = true;
@@ -2518,6 +2529,11 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     logLine('request', { turn, model: config.model, chars: text.length, image: !!image, session: session?.id });
     const use = { t: Date.now(), model: config.model, calls: 0, tools: 0, in: 0, cacheRead: 0, cacheWrite: 0, out: 0 };
     learn = { ok: 0, bad: 0, saved: false }; // for the skill pass: tools that worked, ones that failed
+    const direct = MAC && HANDS_OK && byVoice && own && request?.submitted && !guide && !image && !news &&
+      !retrying && !config.lite && !viewGate.owner() && !relayAsk.getStore() && !hydraRevoked && !intro &&
+      !pending.size && !yesNoOpen.size && !approvalOpen && !foldImages?.length && !handoff && !config.morningBrief
+      ? launchTargets(turnWords) : null;
+    if (!direct && listenDuringTurn && own && !voiceMuted && !voiceBusy && !yesNoOpen.size && !approvalOpen) voice?.beat();
     const soon = request?.frontSoon;
     const foreground = viewGate.foregroundSignal();
     const lookup = new AbortController();
@@ -2525,10 +2541,11 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const readFront = async () => frontSignal.aborted ? '' : whereNow(frontSignal);
     // A phone takeover invalidates even a lookup that finished before the owner handed back.
     const reusable = soon && !soon.signal.aborted && Date.now() - soon.at < 8000;
+    const targets = direct ? await (reusable && soon.prepared || resolveLaunch(direct, hands)) : null;
     let front = '';
     try {
       if (!reusable) soon?.controller?.abort();
-      if (frontSignal) front = await frontWithin(reusable ? soon.p.then((line) => line || readFront()) : readFront());
+      if (!targets && frontSignal) front = await frontWithin(reusable ? soon.p.then((line) => line || readFront()) : readFront());
     } finally {
       lookup.abort();
       soon?.controller?.abort();
@@ -2575,7 +2592,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     runFrom = agent.getMessages().length;
     if (pairingChanged()) { voice?.abort(); return; }
     ctl.signal.throwIfAborted();
-    if (MAC && request && own && !config.lite) {
+    if (!targets && MAC && request && own && !config.lite) {
       if (byVoice && getModel(config.model)?.supportsImages === true) {
         const { provider, model } = config;
         request.visualReadback = () => !ctl.signal.aborted && !foreground.aborted && !pairingChanged()
@@ -2588,9 +2605,16 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         signal.throwIfAborted();
       }
     }
-    const run = agent.prompt(content);
-    runTag = tagRun(agent.getMessages()[runFrom]); // found by its tag after the run (runStart): a hard trim moves it
-    for await (const e of agentEvents(run)) {
+    const open = targets && tools.find(t => t.name === 'open');
+    let events;
+    if (open) {
+      events = launchEvents(targets, open.execute, AbortSignal.any([ctl.signal, pairingSignal, foreground, turnSignal]));
+    } else {
+      const run = agent.prompt(content);
+      runTag = tagRun(agent.getMessages()[runFrom]);
+      events = agentEvents(run);
+    }
+    for await (const e of events) {
       if (e.type === 'retry') {
         logLine('model_retry', { turn, reason: e.reason, attempt: e.attempt, max: e.maxAttempts, delayMs: e.delayMs, ...responseFailureFields(e.responseFailure) });
         if (ctl.signal.aborted) continue;
@@ -2691,6 +2715,11 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       else if (e.type === 'max_turns') hitMax = true;
       else if (e.type === 'error') throw e.error;
     }
+    if (open && !ctl.signal.aborted && lastReply) {
+      directExchange = [{ role: 'user', content: stamped }, { role: 'assistant', content: [{ type: 'text', text: lastReply }] }];
+      reply.endTurn();
+      releaseBeat(false);
+    }
     if (retryEnd) throw retryEnd;
     doneWriting();
     if (hold != null) { hold += echo.flush(); release(); }
@@ -2790,9 +2819,13 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       let sid = voice?.id ?? null;
       if (ending.spoken && !controller.signal.aborted && !historyFailed) voice.say(msg); else if (ending.spoken && !voiceInterrupted()) sid = sayAside(msg) || sid;
       if (!controller.signal.aborted && !historyFailed) voice?.end();
-      ui({ kind: 'agent', e: { type: 'error', message: msg, speech: sid } });
+      const listen = listenDuringTurn && drawTurn != null && how === 'error' && !historyFailed && !prepSignal.aborted &&
+        !voiceInterrupted() && followEpoch === voiceTakeEpoch && autoListenOn() ? { turn: drawTurn, speech: sid } : null;
+      if (listen) autoTurn = { turn: drawTurn, follow: true };
+      ui({ kind: 'agent', e: { type: 'error', message: msg, speech: sid, ...(listen && { listen }) } });
     }
   } finally {
+    if (listenDuringTurn) send({ type: 'voice_turn', on: false });
     if (request) delete request.visualReadback;
     request?.layoutLife?.abort();
     localMcpTurn = null;
@@ -2815,11 +2848,12 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     for (const id of activity.stopped()) ui({ kind: 'agent', e: { type: 'tool_end', id, isError: true } });
     if (!guide || (guide === intro && !pairingSignal.aborted)) {
       if (session && !retryNext) session.contextUsage = usageReport;
-      syncSession(retryNext || request?.historyInvalidated ? runStart(agent?.getMessages?.() ?? [], runTag, runFrom) : undefined);
+      if (retryNext || request?.historyInvalidated) syncSession(runStart(agent?.getMessages?.() ?? [], runTag, runFrom));
+      else syncSession(undefined, directExchange);
       contextChanged();
     }
     // Its history is saved without the run the retry repeats: no later sync may write that run back.
-    if (retryNext || request?.historyInvalidated) agent = null;
+    if (directExchange || retryNext || request?.historyInvalidated) agent = null;
     // This request's turns, once they're in the session: the skill pass may learn from them (after their next message).
     let req = null;
     if ((learnAfter || rated) && session) {
@@ -3727,8 +3761,7 @@ function voiceTakeChanged(wasBusy, state) {
   clearTimeout(voiceHoldTimer);
   voiceBusySince = voiceBusy ? Date.now() : null;
   voiceHoldTimer = null;
-  // Waiting quietly for a follow-up counts toward idle sleep. Other takes hold sleep until idle or the cap.
-  if (voiceBusy && voicePairing?.via !== 'conversation') {
+  if (voiceBusy && !voicePairing?.continuous) {
     voiceHoldTimer = setTimeout(() => { voiceHoldTimer = null; power.busy(); }, TAKE_HOLD_MS);
     voiceHoldTimer.unref?.();
   }
@@ -3773,7 +3806,8 @@ function discardVoiceArea(area) {
 
 function endConversation() {
   autoTurn = null;
-  if (voicePairing?.via !== 'conversation' || voicePairing.finalized) return;
+  if (MAC) send({ type: 'voice_turn', on: false });
+  if (!voicePairing?.continuous || voicePairing.finalized) return;
   voicePairing.finalized = true;
   send({ type: 'chat_listen_cancel', take: voicePairing.takeID });
 }
@@ -3847,11 +3881,19 @@ function onVoice(m) {
     if (m.type === 'voice') discardVoiceArea(m.area);
     return;
   }
-  if (listening && m.via === 'conversation' && take && (!takeID || !autoListenOn() || !phraseOn() || power.asleep ||
-      hydraRevoked || onboarding || localChatTurn?.active || pending.size || yesNoOpen.size || approvalOpen ||
-      take.hadApproval || take.nativeApproval || m.chatApproval || take.pairingSignal.aborted || take.voiceEpoch !== voiceTakeEpoch)) {
-    send({ type: 'chat_listen_cancel', take: takeID });
-    take.captureDeclined = true;
+  if (listening && take && (m.via === 'conversation' || ['wake', 'orb', 'clap', 'phrase'].includes(m.via))) {
+    const allowed = MAC && takeID && autoListenOn() && phraseOn() && !langInfo?.online && !power.asleep &&
+      !hydraRevoked && !onboarding && !take.onboarding && !localChatTurn?.active && !pending.size && !yesNoOpen.size &&
+      !approvalOpen && !take.hadApproval && !take.nativeApproval && !m.chatApproval && !m.ask && !m.capture &&
+      !take.finalized && !take.pairingSignal.aborted && take.pairBinding === notePairing() && take.voiceEpoch === voiceTakeEpoch;
+    if (allowed && !take.continuous) {
+      take.continuous = true;
+      power.talked();
+      if (m.via !== 'conversation') send({ type: 'continue_take', take: takeID });
+    } else if (!allowed && m.via === 'conversation') {
+      send({ type: 'chat_listen_cancel', take: takeID });
+      take.captureDeclined = true;
+    }
   }
   if (playbackInterrupt && (typeof m.playback !== 'string' || m.playback !== speech.playbackId)) {
     if (take.captureDeclined !== true) send({ type: 'chat_listen_cancel', take: takeID });
@@ -3871,6 +3913,10 @@ function onVoice(m) {
     if (claim === undefined && !take.chatSpeech && !take.hadApproval && !take.nativeApproval && !m.ask &&
         !take.onboarding && !viewGate.owner() && !hostedLiveModel(agentSettings.current)) {
       take.earlyFront ??= createEarlyFront({
+        prepare: words => {
+          const targets = launchTargets(words);
+          return targets && resolveLaunch(targets, hands);
+        },
         read: whereNow, signals: [take.pairingSignal, localTurnLife.signal, viewGate.foregroundSignal()],
       });
     }
@@ -3898,8 +3944,8 @@ function onVoice(m) {
       if (final) discardVoiceArea(m.area);
       return;
     }
+    ui(MAC ? { ...display, text: '' } : display);
     if (take.chatSpeech) {
-      ui(display);
       if (final) {
         if (m.text?.trim()) chatVoice?.heard(takeID, m.text.trim());
         emptyTake = false;
@@ -3907,8 +3953,7 @@ function onVoice(m) {
       }
       return;
     }
-    ui(display);
-    pushWeb({ heard: { text: m.text ?? null, final }, reply: null });
+    pushWeb({ heard: MAC ? null : { text: m.text ?? null, final }, reply: null });
     if (!final) {
       if (MAC && takeID !== null && take.voiceEpoch === voiceTakeEpoch) take.earlyFront?.feed(m.text);
       return;

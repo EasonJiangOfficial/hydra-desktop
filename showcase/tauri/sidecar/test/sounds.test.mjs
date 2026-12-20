@@ -83,7 +83,7 @@ for (const [stalled, aborted, quiet, retryEnd, viewStopped, want] of [
   const got = vm.runInNewContext(`${failure}\nhow`, { stalled, quiet, retryEnd, controller: { signal: { aborted } }, rvTurn: { signal: { aborted: viewStopped } } });
   assert.equal(got, want);
 }
-assert.match(side, /ui\(\{ kind: 'agent', e: \{ type: 'error', message: msg, speech: sid \} \}\);/);
+assert.match(side, /ui\(\{ kind: 'agent', e: \{ type: 'error', message: msg, speech: sid, \.\.\.\(listen && \{ listen \}\) \} \}\);/);
 assert.doesNotMatch(host.match(/\n      case 'error':\n([\s\S]*?)\n        break;/)[1], /sfx\?\.play\('done'\)/, 'every error ending remains silent');
 // The real case 'done' block, run against stubs: one chime with tools, none without, none when stopped.
 const doneCase = host.match(/\n      case 'done':\n([\s\S]*?)\n        break;/)[1].split('\n').slice(0, 3).join('\n');

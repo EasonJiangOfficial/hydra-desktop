@@ -59,7 +59,7 @@ func windows() -> [Win] {
 }
 
 /// Fuzzy app match: "browser" finds the frontmost known browser; otherwise a case-insensitive name match.
-let BROWSERS = ["Brave Browser", "Google Chrome", "Safari", "Arc", "Firefox", "Microsoft Edge", "Opera", "Vivaldi", "Chromium", "Orion", "Zen"]
+let BROWSERS = ["Aside", "Brave Browser", "Google Chrome", "Safari", "Arc", "Firefox", "Microsoft Edge", "Opera", "Vivaldi", "Chromium", "Orion", "Zen"]
 func appMatches(_ app: String, _ want: String) -> Bool {
     let w = want.lowercased().trimmingCharacters(in: .whitespaces)
     if ["browser", "web browser", "my browser"].contains(w) { return BROWSERS.contains(app) }
@@ -2401,6 +2401,13 @@ case "--self-test":
     for t in ["Sign in", "Two-step verification", "Enter the code we sent", "Anmelden", "ログイン"] { check("\"\(t)\" is a sign-in window", signinTitle(t)) }
     for t in ["Project 1", "Untitled - Figma", "Budget 2026"] { check("\"\(t)\" is not", !signinTitle(t)) }
     exit(bad == 0 ? 0 : 1)
+
+case "default-browser":
+    guard let url = URL(string: "https://example.com"),
+          let bundle = NSWorkspace.shared.urlForApplication(toOpen: url) else { out(["ok": false]) }
+    let name = bundle.deletingPathExtension().lastPathComponent
+    guard BROWSERS.contains(name) else { out(["ok": false]) }
+    out(["ok": true, "app": name])
 
 case "trusted":
     let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: args.contains("--prompt")] as CFDictionary

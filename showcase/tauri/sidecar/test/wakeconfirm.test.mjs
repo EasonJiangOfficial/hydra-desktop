@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { launchTargets, resolveLaunch } from '../voice-launch.mjs';
 import { keepListening } from '../speech.mjs';
 import * as powerModule from '../power.mjs';
 import { addOnTo, askForTake, bindAskForTake, createEarlyFront, createVoiceApprovalScope, createVoiceFloor, voiceInstruction, isStandaloneApprovalAnswer } from '../voiceturn.mjs';
@@ -96,7 +97,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     ...powerModule,
     createPower: (options) => powerModule.createPower({ ...options, ...clock }),
     Date: { now: clock.now }, setTimeout: clock.setTimer, clearTimeout: clock.clearTimer,
-    config, createEarlyFront, hostedLiveModel: () => false, localTurnLife: new AbortController(), voiceFloor: createVoiceFloor(), voiceInstruction, chatVoice: null, notificationPull: null, vpsNativeInput: null,
+    config, launchTargets, resolveLaunch, hands: async () => null, createEarlyFront, hostedLiveModel: () => false, localTurnLife: new AbortController(), voiceFloor: createVoiceFloor(), voiceInstruction, chatVoice: null, notificationPull: null, vpsNativeInput: null,
     voiceApproval: createVoiceApprovalScope({ token: () => 'approval-' + sent.length, send: (token) => sent.push({ nativeApproval: token }) }),
     agentSettings: { current: {} }, servedNow: (field) => Object.hasOwn(state.agentSettings.current, field),
     VOICE_OK: true, MAC: mac, NEEDS_MODEL: false, viewGate: { owner: () => false, stop: noop, foregroundSignal: () => new AbortController().signal },
@@ -245,15 +246,33 @@ test('an approval arriving before capture cancels an ordinary conversation take'
   assert.deepEqual(r.requests, ['Open the calendar']);
 });
 
-test('silence in a conversation cannot extend five-minute sleep or revive a cancelled take', () => {
+test('a local hands-free activation holds the first take, but never a manual or approval take', () => {
+  for (const via of ['phrase', 'clap', 'wake', 'orb', 'keys', 'ask', 'listen', 'chat_speech']) {
+    const r = sidecar({ realSpoken: true, mac: true });
+    r.state.config.autoListen = true;
+    r.state.phraseOn = () => true;
+    r.route({ type: 'agent_power', on: true, from: 'phrase' });
+    r.onVoice({ type: 'voice_take_started', take: 'first' });
+    r.onVoice({ type: 'voice_state', state: 'listening', mode: via === 'phrase' ? 'wake' : 'handsfree', via, ask: via === 'ask', take: 'first' });
+    const held = ['phrase', 'clap', 'wake', 'orb'].includes(via);
+    assert.equal(r.sent.some(m => m.type === 'continue_take' && m.take === 'first'), held, via);
+    if (!held) continue;
+    r.clock.advance(2 * powerModule.SLEEP_AFTER_MS);
+    assert.equal(r.power.asleep, false);
+    r.onVoice({ type: 'voice', take: 'first', text: 'Open Finder' });
+    assert.deepEqual(r.requests, ['Open Finder']);
+  }
+});
+
+test('quiet conversation stays active across idle deadlines until explicit sleep', () => {
   const r = conversation();
   r.reply(1);
   r.route({ type: 'auto_listen', turn: 1 });
   r.onVoice({ type: 'voice_take_started', take: 'silent' });
   r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'conversation', take: 'silent' });
-  r.clock.advance(powerModule.SLEEP_AFTER_MS - 1);
+  r.clock.advance(3 * powerModule.SLEEP_AFTER_MS);
   assert.equal(r.power.asleep, false);
-  r.clock.advance(1);
+  r.route({ type: 'agent_power', on: false, from: 'sleep_word' });
   assert.equal(r.power.asleep, true);
   assert.ok(r.sent.some((m) => m.type === 'listen_cancel'));
   r.onVoice({ type: 'voice', text: 'Late words', take: 'silent' });

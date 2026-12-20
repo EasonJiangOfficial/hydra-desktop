@@ -43,7 +43,7 @@ function main(a) {
   const onScreen = st.wins.filter((w) => !hidden.has(w.app));
   const listed = onScreen.filter((w) => w.listed !== false);
   const lines = (w) => String(w.text ?? '').split('\n');
-  const BROWSERS = ['Brave Browser', 'Google Chrome', 'Safari', 'Arc', 'Firefox', 'Microsoft Edge', 'Opera', 'Vivaldi', 'Chromium', 'Orion', 'Zen'];
+  const BROWSERS = ['Aside', 'Brave Browser', 'Google Chrome', 'Safari', 'Arc', 'Firefox', 'Microsoft Edge', 'Opera', 'Vivaldi', 'Chromium', 'Orion', 'Zen'];
   const BROWSER_EXES = ['chrome', 'msedge', 'brave', 'firefox', 'opera', 'vivaldi', 'chromium', 'arc', 'zen', 'librewolf', 'waterfox', 'floorp', 'thorium'];
   // hands-win's exe: the program's file name without .exe (win.rs proc_names).
   const exe = (w) => String(w.exe ?? w.app.toLowerCase()).replace(/\.exe$/i, '');

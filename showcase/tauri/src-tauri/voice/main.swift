@@ -578,6 +578,9 @@ enum WakeWord {
         return String(text[words[n].range.lowerBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    static func conversationText(_ text: String) -> String {
+        tokens(text).isEmpty ? "" : text
+    }
     static func tokens(_ text: String) -> [(word: String, range: Range<String.Index>)] { Spoken.words(text) }
     /// Whether the reading ends inside a word that may still grow (no full stop, comma or question mark after it).
     static func endsOpen(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespaces).last.map { $0.isLetter || $0.isNumber } ?? false }
@@ -1355,7 +1358,7 @@ final class Voice {
             if chord && !prevChord && !blocked { phase = .holding; releasedAt = nil; askTake = false; return }
             let quiet = now - max(heardAt, voiceAt)
             // Steady sound in the room (a fan, music) keeps the level up, so words that stopped coming end it too.
-            if !best.isEmpty && (quiet > Self.pauseEnds || now - heardAt > Self.wordsEnd) { end(quiet > Self.pauseEnds ? "pause" : "no new words"); finish() }
+            if !best.isEmpty && (quiet > Self.pauseEnds || now - heardAt > Self.wordsEnd) { end(quiet > Self.pauseEnds ? "pause" : "no new words"); finish(alreadyQuiet: quiet > Self.pauseEnds) }
             else if best.isEmpty && now - listenAt > nothingWait {
                 if inConversation { refreshConversation(now) }
                 else { end("nothing heard"); cancel() }
@@ -1438,8 +1441,21 @@ final class Voice {
     /// The take a wake opens (via 'wake'): if it hears nothing, Hydra just stays awake, with no "I didn't hear anything".
     private var quietEmpty = false
     private var takeVia = ""
+    private var continuedTake: String?
+    private var voiceTurn = false
+    func setVoiceTurn(_ on: Bool) {
+        guard voiceTurn != on else { return }
+        voiceTurn = on
+        if phase == .wake { recycleWake(uptime(), preroll: false) }
+    }
+    func continueTake(_ id: String) {
+        guard currentTake == id, phase == .handsFree, !askTake, currentChatCapture == nil,
+              ["wake", "orb", "clap", "phrase"].contains(takeVia), conversationAllowed else { return }
+        continuedTake = id
+        quietEmpty = true
+    }
     private var inConversation: Bool {
-        currentTake != nil && takeVia == "conversation"
+        currentTake != nil && (takeVia == "conversation" || continuedTake == currentTake)
     }
     private var conversationAllowed: Bool {
         wakeOn && !asleep && !speaking && approvalScopes.native == nil && approvalScopes.chat == nil && authorized()
@@ -1519,7 +1535,7 @@ final class Voice {
         if !best.isEmpty { emit(["type": "partial", "text": best, "take": currentTake ?? ""]) }
     }
 
-    private func finish(recognizerDone: Bool = false) {
+    private func finish(recognizerDone: Bool = false, alreadyQuiet: Bool = false) {
         guard phase == .armed || phase == .holding || phase == .handsFree else { return }
         let shown = phase != .armed
         reportEmpty = shown && !failed && !quietEmpty
@@ -1531,15 +1547,17 @@ final class Voice {
         if shown { emit(["type": "state", "state": "processing", "take": currentTake ?? ""]) }
         if recognizerDone { finalize(); return }
         guard let r = rec, !failed else { stopAudio(); endedVia = "failed"; finalize(); return }
-        // Keep the mic open a moment after release so a word said while letting go isn't clipped.
-        let tail = Timer(timeInterval: 0.3, repeats: false) { [weak self] _ in
+        let closeInput = { [weak self] in
             guard let self, self.phase == .finishing, self.rec === r else { return }
             self.stopAudio()
-            r.end()
             let t = Timer(timeInterval: 2.5, repeats: false) { [weak self] _ in self?.endedVia = "cap"; self?.finalize() }
             RunLoop.main.add(t, forMode: .common)
             self.finishTimer = t
+            r.end()
         }
+        if alreadyQuiet { closeInput(); return }
+        // Only an explicit release needs a tail for a word still being spoken.
+        let tail = Timer(timeInterval: 0.3, repeats: false) { _ in closeInput() }
         RunLoop.main.add(tail, forMode: .common)
         finishTimer = tail
     }
@@ -1639,6 +1657,7 @@ final class Voice {
     func externalCancel(onlyAsk: Bool = false) {
         guard Self.cancels(onlyAsk: onlyAsk, askTake: askTake) else { return }
         claps.reset()
+        if !onlyAsk { setVoiceTurn(false) }
         afterVoiceGen += 1 // a take still waiting for Hydra's voice (listenAfterVoice) never opens
         endBarge("cancelled")
         if phase == .armed || phase == .holding || phase == .handsFree { cancel() }
@@ -1684,7 +1703,7 @@ final class Voice {
         wakeOn = on
         if on { wakeRetryAt = 0 }
         log("wake word \(on ? "on" : "off")")
-        if !on { stopWake() }
+        if !on { voiceTurn = false; stopWake() }
     }
 
     // Never asks for permission: wake listening starts only once talking has been allowed.
@@ -1825,6 +1844,7 @@ final class Voice {
     private func refreshConversation(_ now: Double) {
         guard conversationAllowed, hub.running, let next = makeRecognizer() else { cancel(); return }
         let previous = rec
+        woke = false
         rec = next
         feed.set(next, preroll: true)
         previous?.cancel()
@@ -1887,7 +1907,7 @@ final class Voice {
             return fail("no_input", ["reason": "failed"])
         }
         rec = r
-        feed.set(r, preroll: phase == .wake && !speaking)
+        feed.set(r, preroll: phase == .wake && !speaking && !voiceTurn)
     }
 
     /// The recogniser's side of the mic, on the tap's thread: the orb's spectrum while a take listens, the quiet-mic
@@ -1931,7 +1951,18 @@ final class Voice {
     }
 
     private func onText(_ raw: String) {
-        if phase == .wake { return heardWhileWaiting(raw) }
+        if phase == .wake {
+            guard voiceTurn, bargeOn, conversationAllowed, hub.running, !WakeWord.conversationText(raw).isEmpty else {
+                return heardWhileWaiting(raw)
+            }
+            phase = .handsFree
+            askTake = false
+            nothingWait = Self.phraseWait
+            chordAt = uptime()
+            best = raw
+            showListening("handsfree", chordAt, via: "conversation", approval: VoiceApprovalScopes())
+            return
+        }
         if phase == .barge { return heardOverVoice(raw) }
         if bargeWoke, SleepWord.heard(in: raw, strict: true) {
             bargeWoke = false
@@ -1939,7 +1970,8 @@ final class Voice {
         }
         // A take started by the wake phrase: the phrase itself isn't part of what was said.
         let wakeRest = takeVia == "barge_name" ? WakeWord.interruption(raw)?.rest : WakeWord.match(raw)
-        let text = woke ? (wakeRest ?? WakeWord.dropping(wakeWords, from: raw)) : raw
+        let heard = woke ? (wakeRest ?? WakeWord.dropping(wakeWords, from: raw)) : raw
+        let text = inConversation ? WakeWord.conversationText(heard) : heard
         // Speech already running while the chime plays does not confirm the take. Words after the chime do.
         if Self.chimeCovers(quietEmpty: quietEmpty && takeVia != "barge_name", via: takeVia, now: uptime(), cueUntil: Cue.until) { return }
         guard text != best else { return }
@@ -2081,6 +2113,12 @@ if args.contains("--test-wake") {
         let got = WakeWord.match(text)
         print("\(got == want ? "ok" : "FAIL") \"\(text)\" -> \(got.map { "\"\($0)\"" } ?? "no wake")")
         if got != want { bad += 1 }
+    }
+    for (reading, expected) in [(".", ""), (" …？！", ""), ("No.", "No."), ("0", "0"), ("打开访达。", "打开访达。")] {
+        if WakeWord.conversationText(reading) != expected {
+            print("FAIL hands-free recognition: \(reading)")
+            bad += 1
+        }
     }
     check("Hey Hydra", "")
     check("Hey Hydra, open Safari.", "open Safari.")
@@ -2422,6 +2460,12 @@ Thread.detachNewThread {
                 let token = (msg["token"] as? String).flatMap { UUID(uuidString: $0) != nil ? $0 : nil }
                 DispatchQueue.main.async { voice.setApprovalScope(lane: lane, token: token) }
             }
+        case "voice_turn":
+            let on = msg["on"] as? Bool == true
+            DispatchQueue.main.async { voice.setVoiceTurn(on) }
+        case "continue_take":
+            guard let id = msg["take"] as? String else { continue }
+            DispatchQueue.main.async { voice.continueTake(id) }
         case "cancel_chat":
             let take = msg["take"] as? String, capture = msg["capture"] as? String
             DispatchQueue.main.async { voice.cancelChat(take: take, capture: capture) }

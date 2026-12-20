@@ -7,6 +7,7 @@ struct Session {
     active: bool,
     visible: bool,
     target_sent: bool,
+    navigation_pending: bool,
 }
 
 impl Session {
@@ -16,6 +17,7 @@ impl Session {
         if on && source > self.source && msg.get("bounds").is_none() && msg.get("i").is_none() {
             self.id += 1;
             self.source = source;
+            self.navigation_pending = false;
             self.active = true;
             self.visible = false;
             self.target_sent = false;
@@ -62,6 +64,7 @@ static SESSION: Mutex<Session> = Mutex::new(Session {
     active: false,
     visible: false,
     target_sent: false,
+    navigation_pending: false,
 });
 
 fn window(app: &AppHandle) -> Option<WebviewWindow> {
@@ -69,11 +72,11 @@ fn window(app: &AppHandle) -> Option<WebviewWindow> {
         .filter(|w| w.url().is_ok_and(|url| hydra::is_hydra(&url)))
 }
 
+const RING_DOCK: &str = include_str!("ring-dock.js");
+
 fn show_cursor(app: &AppHandle, visible: bool) {
     if let Some(w) = window(app) {
-        let _ = w.eval(format!(
-            "document.documentElement.toggleAttribute('data-hydra-ring-cursor',{visible})"
-        ));
+        let _ = w.eval(format!("{RING_DOCK}({visible})"));
     }
 }
 
@@ -133,19 +136,11 @@ pub(super) fn route(app: &AppHandle, msg: &Value) {
     };
     let id = command["id"].as_u64().unwrap();
     let handle = app.clone();
-    let _ = w.eval_with_callback(include_str!("ring-dock.js"), move |raw| {
+    let _ = w.eval_with_callback(format!("{RING_DOCK}()"), move |raw| {
         let Ok([x, y, dpr]) = serde_json::from_str::<[f64; 3]>(&raw) else {
             return;
         };
-        let Some(main) = window(&handle) else { return };
-        let (Ok(origin), Ok(scale)) = (main.inner_position(), main.scale_factor()) else {
-            return;
-        };
-        let origin = origin.to_logical::<f64>(scale);
-        let rect = json!([origin.x, origin.y, x - 1., y - 1., 2., 2., dpr]);
-        let OrbDropTarget::Dock(dock) = OrbDropTarget::from_bridge(&handle, Some(&rect)) else {
-            return;
-        };
+        let Some(dock) = screen_rect(&handle, x, y, dpr) else { return };
         let current = {
             let session = SESSION.lock().unwrap();
             session.active && session.id == id
@@ -156,6 +151,50 @@ pub(super) fn route(app: &AppHandle, msg: &Value) {
                 &json!({"cmd":"ring_cursor","id":id,"on":true,"dock":dock}),
             );
         }
+    });
+}
+
+fn screen_rect(app: &AppHandle, x: f64, y: f64, dpr: f64) -> Option<[f64; 4]> {
+    let main = window(app)?;
+    let origin = main.inner_position().ok()?.to_logical::<f64>(main.scale_factor().ok()?);
+    let rect = json!([origin.x, origin.y, x - 1., y - 1., 2., 2., dpr]);
+    match OrbDropTarget::from_bridge(app, Some(&rect)) {
+        OrbDropTarget::Dock(bounds) => Some(bounds),
+        _ => None,
+    }
+}
+
+pub(super) fn navigate(app: &AppHandle, href: &str) {
+    if DETACHED.load(Ordering::Relaxed) || app.state::<Voice>().0.lock().unwrap().is_none() {
+        return;
+    }
+    let Some(w) = window(app)
+        .filter(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true))
+    else { return };
+    let id = {
+        let mut session = SESSION.lock().unwrap();
+        if session.active || session.visible { return; }
+        session.id += 1;
+        session.target_sent = false;
+        session.navigation_pending = true;
+        session.id
+    };
+    let handle = app.clone();
+    let _ = w.eval_with_callback(format!("{RING_DOCK}({})", json!(href)), move |raw| {
+        let Ok([x, y, dpr, tx, ty]) = serde_json::from_str::<[f64; 5]>(&raw) else {
+            return;
+        };
+        let Some(dock) = screen_rect(&handle, x, y, dpr) else { return };
+        let Some(bounds) = screen_rect(&handle, tx, ty, dpr) else { return };
+        {
+            let mut session = SESSION.lock().unwrap();
+            if session.id != id || !session.navigation_pending || DETACHED.load(Ordering::Relaxed) { return; }
+            session.navigation_pending = false;
+            session.target_sent = true;
+        }
+        to_voice(&handle, &json!({"cmd":"ring_cursor","id":id,"on":true,"dock":dock}));
+        to_voice(&handle, &json!({"cmd":"ring_cursor","id":id,"on":true,"i":0,"bounds":bounds}));
+        to_voice(&handle, &json!({"cmd":"ring_cursor","id":id,"on":false}));
     });
 }
 

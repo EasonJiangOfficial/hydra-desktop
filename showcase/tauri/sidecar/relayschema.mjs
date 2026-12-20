@@ -187,21 +187,6 @@ export const relayApprovalSchema = z.object({
   hard: hardTagSchema,
 });
 
-/**
- * 0200: what a Mac can do, declared on every relay request (GET /relay/next records it for the device; an older Mac
- * sends none, which clears it) and on GET /api/agent/jobs (a risky step approve all let through goes only to a pull
- * that declares it) as JSON in the CAPABILITIES_HEADER header, like {"approveAllDeletionTags":1}.
- * approveAllDeletionTags 1: every approval POST carries `deletion` from its own per-action tag, and for a queued Mac
- * step it asks locally before any deletion-class action. hardTags 1 (A3): every approval POST carries `hard`, the Mac
- * model's verdict on that action ("money" | "credential" | "none"); approve all runs an ask without the owner only
- * with this declared and hard "none" (a missing verdict asks, like a missing deletion). signedIn (models): the services this Mac is signed in to and
- * runs turns on, like ["chatgpt"]; ChatGPT models are pickable only while a live Mac reports "chatgpt".
- * modelRoute 1: honors the claim's immutable model and effort and reports its actual route.
- * vpsQwen 1: a Linux brain can run the private Qwen route and report its pinned model.
- * vpsQwenOnly 1: this brain can poll for Qwen while its other models are unavailable.
- * moviePlayback 1: the client understands typed movie playback actions.
- * Unknown keys and unknown sign-in names are dropped; anything unreadable is {}.
- */
 export const CAPABILITIES_HEADER = "x-hydra-capabilities";
 export const CHOOSE_MAC_MESSAGE = "Choose a Mac in Computer, then send the task there.";
 export const PORTABLE_NATIVE_TOOLS = Object.freeze(["about_roamies", "web_search"]);
@@ -225,7 +210,6 @@ export const capabilitiesSchema = z.preprocess(
   },
   z
     .object({
-      approveAllDeletionTags: z.literal(1).optional().catch(undefined),
       hardTags: z.literal(1).optional().catch(undefined),
       attachments: z.literal(1).optional().catch(undefined),
       modelRoute: z.literal(1).optional().catch(undefined),
