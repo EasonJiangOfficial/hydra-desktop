@@ -352,6 +352,22 @@ const EDIT_CLICK = /^\s*(?:select(?: all)?|cut|copy|paste(?: and match style)?|d
 // in the safe set), DEL and the Mac's function-key characters. In Cocoa 0x7F and 0x08 delete back, U+F728 forward,
 // 0x0B kills the line, a tab moves to the next field (selecting its text).
 const KEY_CHARS = /[\x00-\x09\x0B\x0C\x0E-\x1F\x7F\uF700-\uF8FF]/;
+export function emptyDraftPlan(steps, controls, win) {
+  if (steps.length !== 1 || !Number.isSafeInteger(win?.id) || win.id < 1 || !win.app) return;
+  const [step] = steps;
+  if (step.do !== 'fill' || step.near != null || typeof step.text !== 'string' || !step.text.trim() ||
+      KEY_CHARS.test(step.text) || /[\r\n\u0080-\u009f\u2028\u2029]/.test(step.text)) return;
+  const name = step.field?.trim?.().toLowerCase();
+  if (step.id == null && !name || step.id != null && step.field != null) return;
+  const matches = controls.filter(c => step.id != null ? c.id === step.id : c.label?.trim().toLowerCase() === name);
+  if (matches.length !== 1) return;
+  const [c] = matches;
+  if (!Number.isSafeInteger(c.id) || c.id < 1 || !c.label?.trim() || c.offscreen || c.value ||
+      typeof c.draftGuard !== 'string' || !c.draftGuard || credentialField(c) || !['text field','text area'].includes(c.role)) return;
+  return { emptyDraft:true, draftGuard:c.draftGuard, window:win.id, planApp:win.app,
+    steps:[{do:'fill',id:c.id,label:c.label,text:step.text}] };
+}
+
 // A step after which typing can replace a selection it made: Tab or shift+Tab (focus moving into a field selects its
 // whole text), a click at a spot or on a control with no name (it may be the Edit menu's Select All).
 const selects = (s) => s?.do === 'click_at' || (['click', 'focus'].includes(s?.do) && !String(s.shown ?? s.label ?? '').trim())

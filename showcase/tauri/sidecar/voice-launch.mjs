@@ -21,7 +21,7 @@ for (const [label, host] of sites) {
 }
 names.set('you tube', names.get('youtube'));
 
-function commandWords(text) {
+export function commandWords(text) {
   if (typeof text !== 'string' || text.length > 512 || /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(text)) return null;
   return text.trim().toLowerCase().replace(/ +/g, ' ').replace(/[.?!]+$/, '')
     .replace(/^(?:okay|ok|um|uh),? /, '').replace(/^(?:hey )?hydra[,.:]? /, '')
