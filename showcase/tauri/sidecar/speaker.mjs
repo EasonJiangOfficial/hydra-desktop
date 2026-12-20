@@ -261,7 +261,9 @@ export function createSpeaker({ nameEchoRisk = null, emit, onProblem = () => {},
       // the player reports when it has played it (voice_played); a progress line, true.
       progress(line, kind = 'progress') {
         if (done || !String(line ?? '').trim()) return false;
-        kinds.push(true);
+        if (kind === 'action' && kinds.length) return false;
+        if (kind === 'action') filled = true;
+        kinds.push(kind);
         log('speech_beat', { id, ms: Date.now() - t0, [kind]: true });
         if (kind !== 'ask') { v.say(line); return true; }
         const m = `${id}q${++asks}`;
@@ -275,8 +277,10 @@ export function createSpeaker({ nameEchoRisk = null, emit, onProblem = () => {},
       voice: localVoice,
       onAudio: (pcm, rate, text) => {
         if (done) return;
+        const kind = kinds.shift();
+        if (kind === 'action' && (kinds.includes(false) || kinds.includes('ask'))) return;
         if (!heard) { heard = true; log('speech_first_audio', { id, provider: 'voicestudio', ms: Date.now() - t0 }); if (local && !local.ok) checkLocal(); } // working again: refresh the panel's status
-        const filler = kinds.shift() === true;
+        const filler = !!kind;
         publish({ rate, pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64'), ...echoField(echoFor(text)), ...(filler ? { filler: true } : {}) });
       },
       onEnd: () => finish(true),

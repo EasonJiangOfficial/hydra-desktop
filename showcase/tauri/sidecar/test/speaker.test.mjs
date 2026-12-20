@@ -602,3 +602,25 @@ console.log('bundled beats: passed');
   assert.ok(out.filter((m) => 'feel' in m).every((m) => m.id === r.id && m.kind === 'speech'));
   console.log('speaker feeling tests: passed');
 }
+
+{
+  const packets = [];
+  let producer;
+  class Delayed {
+    constructor(callbacks) { producer = callbacks; }
+    say() {}
+    abort() {}
+  }
+  const speaker = createSpeaker({ emit: m => packets.push(m), LocalVoiceImpl: Delayed, localStatus: async () => ({ ok: true }), bundled: () => null });
+  speaker.setProvider('voicestudio');
+  const turn = speaker.start();
+  assert.equal(turn.progress('I’m searching the web.', 'action'), true);
+  turn.say('The answer.');
+  producer.onAudio(new Int16Array([1]), 16000);
+  assert.equal(packets.some(m => m.pcm), false, 'the answer beat the pending narration');
+  producer.onAudio(new Int16Array([2]), 16000);
+  assert.equal(packets.filter(m => m.pcm).length, 1);
+  speaker.stop();
+  producer.onAudio(new Int16Array([3]), 16000);
+  assert.equal(packets.filter(m => m.pcm).length, 1);
+}

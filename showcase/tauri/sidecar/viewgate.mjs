@@ -38,6 +38,7 @@ const withLine = (res, line) => (typeof res === 'string' ? `${line}\n\n${res}`
 
 export function createViewGate({ clock = { now: Date.now, setTimeout, clearTimeout }, onStop = () => {} } = {}) {
   let owner = null, view = null, running = 0, lastEnd = -Infinity;
+  let foreground = new AbortController();
   const waiters = new Set();
   // The agent's turns now running here (a local prompt, a phone or web relay turn, a brain sub-turn): busy all the
   // way through, model thinking included; Stop from the phone aborts each one.
@@ -64,12 +65,13 @@ export function createViewGate({ clock = { now: Date.now, setTimeout, clearTimeo
     /** The live session's publisher ({ agent(state) }), or null when none is live. */
     tap(v) { view = v || null; },
     owner: () => !!owner,
+    foregroundSignal: () => foreground.signal,
     /** A Mac tool runs, or ran in the last 3 s (the agent is between steps). */
     active: () => running > 0 || clock.now() - lastEnd < AFTER_MS,
     /** Closes the gate at once; resolves when the running Mac tool call has ended (the owner's hands work then). */
     takeover() {
       const first = !owner;
-      if (first) owner = { since: clock.now() };
+      if (first) { owner = { since: clock.now() }; foreground.abort(); }
       if (running === 0) {
         if (first) publish({ busy: turns.size > 0, paused: true, caption: 'You are in control' });
         return Promise.resolve();
@@ -101,6 +103,7 @@ export function createViewGate({ clock = { now: Date.now, setTimeout, clearTimeo
       if (!owner) return;
       const secs = Math.max(0, Math.round((clock.now() - owner.since) / 1000));
       owner = null;
+      foreground = new AbortController();
       settle((w) => w.resolve({ secs }));
       publish({ busy: running > 0, paused: false });
     },
@@ -109,6 +112,8 @@ export function createViewGate({ clock = { now: Date.now, setTimeout, clearTimeo
      *  that Stop path itself (the menu Stop, Esc). */
     stop({ quiet = false } = {}) {
       owner = null;
+      foreground.abort();
+      foreground = new AbortController();
       settle((w) => w.reject(new Error('Stopped by the owner.')));
       for (const t of turns) t.c.abort();
       if (!quiet) onStop();

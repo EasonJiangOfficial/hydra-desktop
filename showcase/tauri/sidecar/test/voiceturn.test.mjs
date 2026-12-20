@@ -1,7 +1,7 @@
 // Tenth review R10-13, R10-14, R10-15, R10-17: the voice side of a turn, tested by behavior (voiceturn.mjs,
 // agentsettings.mjs) with a fake clock, fake voice and fake agent. Run: npm test
 import assert from 'node:assert/strict';
-import { FILLER_MS, addOnTo, createSpokenTrack, isStandaloneApprovalAnswer, startProgress } from '../voiceturn.mjs';
+import { FILLER_MS, createEarlyFront, addOnTo, createSpokenTrack, createVoiceFloor, voiceInstruction, isStandaloneApprovalAnswer, startProgress } from '../voiceturn.mjs';
 import { createSettingsWatch, hydraModelPick, wakePhraseFor } from '../agentsettings.mjs';
 import { INPUT_PREFIX } from '../relay.mjs';
 
@@ -92,7 +92,6 @@ import { INPUT_PREFIX } from '../relay.mjs';
   assert.equal(hydraModelPick({ provider: null, model: null, want, routed: true, canRun }), null, 'a routed turn keeps its model');
   assert.equal(hydraModelPick({ provider: null, model: null, want, canRun: () => false }), null, 'not signed in with Claude');
 }
-console.log('voice turn: passed');
 
 // Whole approval responses stay out of the model when they have no witnessed approval.
 for (const answer of ['yes', 'Ｙｅｓ！', '“Yes, please.”', 'do it', 'go ahead', 'approved', 'decline', 'no thanks', 'Don’t.', 'stop']) {
@@ -101,3 +100,124 @@ for (const answer of ['yes', 'Ｙｅｓ！', '“Yes, please.”', 'do it', 'go 
 for (const command of ['okay', 'maybe', 'Yes, list all.', 'yes, open Finder', 'no, close the tab', 'approve my draft']) {
   assert.equal(isStandaloneApprovalAnswer(command), false, command);
 }
+
+{
+  let t = 0;
+  const track = createSpokenTrack({ now: () => t, cps: 10 });
+  const chunk = { id: 'take', pcm: Buffer.alloc(2000).toString('base64'), rate: 1000 };
+  track.start('take');
+  track.line('One.');
+  track.line('Another line.');
+  track.audio(chunk);
+  t = 8_000;
+  track.audio(chunk);
+  t += 150;
+  assert.equal(track.interrupted(), 'One.', 'a gap waiting for audio is not time spent hearing the next sentence');
+}
+
+{
+  let t = 0;
+  const track = createSpokenTrack({ now: () => t, cps: 10 });
+  const chunk = { id: 'pause', pcm: Buffer.alloc(2000).toString('base64'), rate: 1000 };
+  track.start('pause');
+  track.line('One.');
+  track.line('Another line.');
+  track.audio(chunk);
+  t = 300;
+  track.pause(true);
+  t = 6_000;
+  track.audio(chunk);
+  track.pause(false);
+  t += 200;
+  assert.equal(track.interrupted(), 'One.');
+}
+
+for (const text of ['Actually, change the date.', 'Play the live version instead.', 'No, use the green one.', 'Don’t click that.']) {
+  assert.equal(voiceInstruction(text), 'redirect');
+}
+for (const text of ['and Rome', 'also check Friday', 'What does stop mean?', 'stopwatch', '', null, '查看明天的天气']) {
+  assert.equal(voiceInstruction(text), 'add');
+}
+for (const text of ['Stop.', 'Hydra, stop now.', 'Cancel that!', 'Never mind.']) assert.equal(voiceInstruction(text), 'stop');
+
+{
+  const floor = createVoiceFloor(), sends = [];
+  const first = new AbortController(), second = new AbortController();
+  const late = Promise.withResolvers();
+  const before = floor.dispatch(first.signal, () => { sends.push('first'); return late.promise; });
+  floor.speaking(true);
+  const held = floor.dispatch(first.signal, () => sends.push('cancelled'));
+  first.abort();
+  await assert.rejects(held, { name: 'AbortError' });
+  const next = floor.dispatch(second.signal, () => sends.push('replacement'));
+  floor.speaking(false);
+  floor.speaking(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sends, ['first']);
+  floor.speaking(false);
+  await next;
+  late.resolve('late answer');
+  await assert.rejects(before, { name: 'AbortError' });
+  await assert.rejects(floor.dispatch(first.signal, () => sends.push('stale')), { name: 'AbortError' });
+  assert.deepEqual(sends, ['first', 'replacement']);
+}
+
+{
+  const spoken = [];
+  let now = 0, muted = true, waiting = false;
+  const progress = startProgress({ voice: { progress: (...args) => spoken.push(args) }, live: () => true,
+    muted: () => muted, waiting: () => waiting, setTimer: () => null, now: () => now });
+  assert.equal(progress.action('youtube_search'), false);
+  muted = false; waiting = true;
+  assert.equal(progress.action('youtube_search'), false);
+  waiting = false;
+  assert.equal(progress.action('youtube_search'), true);
+  assert.equal(progress.action('type'), false);
+  progress.touch(1);
+  assert.equal(progress.action('scroll'), false);
+  now += 1100;
+  assert.equal(progress.action('youtube_search'), false);
+  assert.equal(progress.action('untrusted tool name'), false);
+  assert.equal(progress.action('type'), true);
+  progress.stop();
+  assert.equal(progress.action('open'), false);
+  assert.deepEqual(spoken, [['I’m searching YouTube.', 'action'], ['I’m typing it in.', 'action']]);
+}
+{
+  const timers = new Set(), reads = [];
+  const create = () => createEarlyFront({
+    signals: [], read: async (signal) => { reads.push(signal); return 'App'; },
+    setTimer: (fn, ms) => { assert.equal(ms, 250); timers.add(fn); return fn; },
+    clearTimer: (fn) => timers.delete(fn),
+  });
+  const early = create();
+  for (const word of ['', null, '   ', 'Stop', 'yes', 'approve']) early.feed(word);
+  early.processing();
+  assert.equal(reads.length, 0);
+  early.feed('Open');
+  early.feed(' Open ');
+  assert.equal(reads.length, 1);
+  early.feed('Open the');
+  assert.ok(reads[0].aborted);
+  early.feed('Open the document');
+  assert.equal(timers.size, 1);
+  assert.equal(reads.length, 1);
+  [...timers][0]();
+  early.processing();
+  assert.equal(reads.length, 2);
+  assert.equal(await early.take('Open the document').p, 'App');
+  assert.equal(early.take('Open the document'), null);
+  assert.equal(timers.size, 0);
+  const cancelled = create();
+  cancelled.feed('Read');
+  cancelled.feed('Read this');
+  cancelled.cancel();
+  assert.equal(timers.size, 0);
+  cancelled.processing();
+  assert.equal(reads.length, 3);
+  assert.ok(reads[2].aborted);
+  const legacy = create();
+  legacy.processing();
+  assert.equal(await legacy.take('No partial delivered').p, 'App');
+}
+console.log('voice turn: passed');

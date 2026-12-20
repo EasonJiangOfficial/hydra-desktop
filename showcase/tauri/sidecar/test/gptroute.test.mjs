@@ -57,6 +57,7 @@ const outside = new Proxy(function () {}, {
 });
 function sidekick(stubs) {
   stubs.chatVoice ??= null;
+  stubs.voiceFloor ??= voiceTurn.createVoiceFloor();
   stubs.checkLocalHistory ??= async () => undefined;
   stubs.canReplayLocal ??= async (_session, signal) => !signal?.aborted;
   stubs.namedInterruptedVoices ??= new WeakSet();
@@ -66,7 +67,7 @@ function sidekick(stubs) {
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
   const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
-  signatures.push('async function runVpsNativeTurn', 'function nativeContext');
+  signatures.push('function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
   const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};')].join('\n');
@@ -169,7 +170,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
     system: () => '', getModel: () => ({}), forProvider: () => [], thinkingFor: () => 'low',
     preferAccountModel: false, hydraRevoked: false, intro: null, retryInfo: null, retryNext: null, session: null, hydraKey: null, pendingNativeModel: null, skillsUsed: new Set(),
     heardSleepWord: () => false, takeAt: null, addOnTake: false, takeSnap: () => null, queued: 0, localStopSequence: 0, pendingLocalStop: null, running: Promise.resolve(),
-    routeForTurn: () => null, foldFirst: () => null, frontWithin: async () => '', briefNote: () => null,
+    routeForTurn: () => null, foldFirst: () => null, frontWithin: async () => '', whereNow: async () => '', briefNote: () => null,
     interruptedAfter: '', takeQuizNote: () => '', ink: { listNote: () => '' }, desk: { along: () => '', started: noop },
     delegateNote: () => '', wantsAgent: () => false, foldImages: null, yesNoOpen: new Map(),
     activity: { asked: noop, stopped: () => [] }, logLine: (kind, fields) => logs.push({ kind, ...fields }),
@@ -2905,13 +2906,13 @@ test('native current layout targets are read at tool time and stay off historica
     packets.push(type);
     moviePlayer.answer({ request: type, id, pathname: actualPage, layoutTab: settingsTab });
   });
-  f = fixture({ script: async function* ({ tools }) {
+  f = fixture({ script: async function* ({ tools, signal }) {
     oldRequest = f.st.localRequestPair.getStore();
     oldEdit = tools.find((tool) => tool.name === 'hydra_edit_layout');
     actualPage = '/settings';
     settingsTab = 'general';
     for (const name of ['hydra_get_app_map', 'hydra_edit_layout']) {
-      await tools.find((tool) => tool.name === name).execute({ page: 'current' }, {});
+      await tools.find((tool) => tool.name === name).execute({ page: 'current' }, { signal });
     }
     yield* reply('Done.');
   } });
@@ -2924,7 +2925,7 @@ test('native current layout targets are read at tool time and stay off historica
   assert.deepEqual(packets, ['movie_page', 'movie_page'], 'each requested current page is read at the point of use');
   f.st.notePairing = () => 'second-pair';
   actualPage = '/notes';
-  await assert.rejects(f.st.localRequestPair.run(oldRequest, () => oldEdit.execute({ page: 'current' }, {})), /Open the Hydra page/);
+  await assert.rejects(f.st.localRequestPair.run(oldRequest, () => oldEdit.execute({ page: 'current' }, { signal: new AbortController().signal })), /Open the Hydra page/);
   assert.equal(calls.length, 2);
   assert.equal(packets.length, 2);
   assert.doesNotMatch(side, /Hydra window pathname|hydraPath/);
@@ -2987,10 +2988,10 @@ test('a pending native pathname is discarded if the paired request retires', asy
   } } });
   await hydraTools.refresh();
   const moviePlayer = createMoviePlayerBridge(reading.resolve);
-  f = fixture({ script: async function* ({ tools }) {
+  f = fixture({ script: async function* ({ tools, signal }) {
     const edit = tools.find((tool) => tool.name === 'hydra_edit_layout');
     // Install the rejection assertion before cancelling, so the pending promise has an observer.
-    const checked = assert.rejects(edit.execute({ page: 'current' }), /fixture retired/);
+    const checked = assert.rejects(edit.execute({ page: 'current' }, { signal }), /fixture retired/);
     const { id, type } = await reading.promise;
     f.st.pairingLife.abort(new Error('fixture retired'));
     moviePlayer.answer({ id, request: type, pathname: '/content/brand' });
@@ -3003,4 +3004,222 @@ test('a pending native pathname is discarded if the paired request retires', asy
   });
   await f.enqueue('Arrange this page.', { byVoice: true });
   assert.equal(layoutCalls, 0);
+});
+
+test('a correction retires a live Mac voice turn before idle, ignoring duplicate finals and late model events', async () => {
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  const f = fixture({ script: async function* (_, round) {
+    if (round === 1) {
+      started.resolve();
+      await finish.promise;
+      yield* reply('Obsolete result.');
+    } else yield* reply('New result.');
+  } });
+  Object.assign(f.st, { MAC: true, voiceApproval: { read: () => null }, voicePairing: null, chatVoice: null,
+    takeVia: null, cutTake: false, modelWait: null, power: { talked: noop, busy: noop }, onSpoken: f.onSpoken });
+  const first = f.enqueue('Find the studio version.', { byVoice: true });
+  await started.promise;
+  const take = 'correction-1';
+  f.onVoice({ type: 'voice_take_started', take });
+  f.onVoice({ type: 'voice_state', state: 'listening', mode: 'hold', take });
+  f.onVoice({ type: 'voice_partial', take, text: 'Actually' });
+  assert.equal(f.runs[0].signal.aborted, false);
+  const text = 'Actually, play the acoustic one instead.';
+  f.onVoice({ type: 'voice', take, text });
+  f.onVoice({ type: 'voice', take, text });
+  const retired = f.runs[0].signal.aborted;
+  f.onVoice({ type: 'voice_state', take, state: 'idle' });
+  finish.resolve();
+  await first;
+  await f.st.running;
+  assert.equal(retired, true);
+  assert.equal(f.runs.length, 2);
+  assert.ok(f.runs[1].text.includes(text));
+  assert.equal(f.runs[1].signal.aborted, false);
+  assert.deepEqual(f.spoken, ['New result.']);
+  assert.doesNotMatch(textOf(f.ui), /Obsolete/);
+});
+
+test('repeated native corrections during model preparation dispatch only the latest request', async () => {
+  const f = fixture({ script: async function* () { yield* reply('Fresh answer.'); } });
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  const ready = f.st.readyAgent;
+  Object.assign(f.st, { MAC: true, voiceApproval: { read: () => null }, chatVoice: null,
+    takeVia: null, cutTake: false, modelWait: null, foldWait: null, power: { talked: noop, busy: noop },
+    readyAgent: async () => { started.resolve(); await finish.promise; return ready(); } });
+  f.st.speech.prewarm = noop;
+  f.enqueue('Find the original.', { byVoice: true });
+  await started.promise;
+  for (const [take, text] of [['two', 'Actually, find the remix.'], ['three', 'Play the acoustic one instead.']]) {
+    f.onVoice({ type: 'voice_take_started', take });
+    f.onVoice({ type: 'voice_state', state: 'listening', mode: 'hold', take });
+    f.onVoice({ type: 'voice', take, text });
+    f.onVoice({ type: 'voice_state', take, state: 'idle' });
+  }
+  finish.resolve();
+  await f.st.running;
+  assert.equal(f.runs.length, 1);
+  assert.match(f.runs[0].text, /Play the acoustic one instead/);
+  assert.deepEqual(f.spoken, ['Fresh answer.']);
+});
+
+test('an active native tool gets a short spoken cue without arguments and the answer stays separate', async () => {
+  for (const [event, expected] of [
+    [{ type: 'server_tool_call', id: 'a' }, 'I’m searching the web.'],
+    [{ type: 'tool_call_start', name: 'read_window', toolCallId: 'b', args: { target: 'private window' } }, 'I’m checking the window.'],
+    [{ type: 'tool_call_start', name: 'open', toolCallId: 'c' }, null],
+  ]) {
+    const f = fixture({ script: async function* () {
+      yield event;
+      yield* reply('Result.');
+    } });
+    f.st.activity.start = () => false;
+    await f.enqueue('Look it up.', { byVoice: true });
+    assert.deepEqual(f.spoken, expected ? [expected, 'Result.'] : ['Result.']);
+    assert.equal(textOf(f.ui), 'Result.');
+  }
+});
+
+function preparingVoice() {
+  const f = fixture({ script: async function* () { yield* reply('Ready.'); } });
+  const reads = [];
+  Object.assign(f.st, {
+    MAC: true, voiceApproval: { read: () => null }, power: { asleep: false, talked: noop, busy: noop },
+    takeVia: null, cutTake: false, warmUp: noop, VOICE_ON: () => false, frontNow: '',
+    frontWithin: async (p) => p, onSpoken: f.onSpoken, whereNow: (signal) => {
+      const read = Promise.withResolvers();
+      reads.push({ ...read, signal });
+      return read.promise;
+    },
+  });
+  const start = (take) => {
+    f.onVoice({ type: 'voice_take_started', take });
+    f.onVoice({ type: 'voice_state', state: 'listening', mode: 'hold', take });
+  };
+  const partial = (take, text) => f.onVoice({ type: 'voice_partial', take, text });
+  const finish = (take, text) => {
+    f.onVoice({ type: 'voice_state', state: 'processing', mode: 'hold', take });
+    f.onVoice({ type: 'voice', text, take });
+    f.onVoice({ type: 'voice', text, take });
+    f.onVoice({ type: 'voice_state', state: 'idle', take });
+  };
+  return { f, reads, start, partial, finish };
+}
+
+test('a useful partial overlaps Mac context preparation with speech for every native action, without submitting', async () => {
+  for (const text of ['Open Finder', 'Create a new reminder', 'Explain this', '把这行移到顶部']) {
+    const { f, reads, start, partial, finish } = preparingVoice();
+    start('first');
+    partial('first', text);
+    partial('first', text);
+    assert.equal(reads.length, 1);
+    assert.deepEqual(f.runs, []);
+    assert.deepEqual(f.spoken, []);
+    reads[0].resolve('Synthetic active app');
+    finish('first', text);
+    await f.st.running;
+    assert.equal(reads.length, 1);
+    assert.equal(f.runs.length, 1);
+    assert.equal(f.st.frontNow, 'Synthetic active app');
+    assert.ok(f.runs[0].text.includes(text));
+  }
+});
+
+test('a corrected final, failed lookup, or phone takeover cannot reuse the first window', async () => {
+  for (const reason of ['edited', 'new partial', 'error', 'empty', 'handback', 'takeover', 'expired']) {
+    const { f, reads, start, partial, finish } = preparingVoice();
+    const original = 'Inspect this', correction = 'Inspect that';
+    if (reason === 'expired') f.st.createEarlyFront = (opts) => voiceTurn.createEarlyFront({ ...opts, now: () => Date.now() - 8001 });
+    start('native');
+    partial('native', original);
+    assert.equal(reads.length, 1);
+    if (reason === 'new partial') partial('native', correction);
+    if (reason === 'error') reads[0].reject(new Error('Helper unavailable'));
+    if (reason === 'empty') reads[0].resolve('');
+    if (['takeover', 'handback'].includes(reason)) await f.viewGate.takeover();
+    if (reason === 'handback') f.viewGate.handback();
+    const final = ['edited', 'new partial'].includes(reason) ? correction : original;
+    finish('native', final);
+    await new Promise(resolve => setImmediate(resolve));
+    if (reason === 'takeover') assert.equal(reads.length, 1);
+    else {
+      assert.equal(reads.length, 2, reason);
+      reads[1].resolve('Fresh context');
+    }
+    reads[0].resolve('Obsolete');
+    await f.st.running;
+    assert.equal(f.st.frontNow, reason === 'takeover' ? '' : 'Fresh context', reason);
+    assert.equal(f.runs.length, 1);
+    assert.ok(f.runs[0].text.includes(final));
+    if (!['empty', 'error'].includes(reason)) assert.equal(reads[0].signal.aborted, true, reason);
+  }
+});
+
+test('a late lookup from a discarded take cannot influence the next command or submit an action', async () => {
+  for (const reason of ['replace', 'idle', 'stop', 're-pair']) {
+    const { f, reads, start, partial, finish } = preparingVoice();
+    start('first');
+    partial('first', 'Call a tool');
+    if (reason === 'idle') f.onVoice({ type: 'voice_state', state: 'idle', cancelled: true, take: 'first' });
+    if (reason === 'stop') f.cancelLocalTurns('stop');
+    if (reason === 're-pair') {
+      f.st.pairingLife.abort();
+      f.st.pairingLife = new AbortController();
+      f.onVoice({ type: 'voice', text: 'Call a tool', take: 'first' });
+    }
+    if (reason !== 'replace') assert.ok(reads[0].signal.aborted, reason);
+    start('second');
+    assert.ok(reads[0].signal.aborted, reason);
+    partial('first', 'Obsolete');
+    partial('second', 'Plan the afternoon');
+    reads[0].resolve('Previous context');
+    assert.equal(f.runs.length, 0);
+    reads[1].resolve('Current context');
+    finish('second', 'Plan the afternoon');
+    await f.st.running;
+    assert.equal(f.st.frontNow, 'Current context', reason);
+    assert.equal(f.runs.length, 1, reason);
+    assert.equal(reads.length, 2, reason);
+  }
+});
+
+test('a context deadline cancels the early read and a late error does not start another one', async () => {
+  const { f, reads, start, partial, finish } = preparingVoice();
+  f.st.frontWithin = async () => '';
+  start('slow');
+  partial('slow', 'Read this');
+  finish('slow', 'Read this');
+  await f.st.running;
+  assert.equal(f.runs.length, 1);
+  assert.equal(f.st.frontNow, '');
+  assert.ok(reads[0].signal.aborted);
+  reads[0].reject(new Error('Late failure'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads.length, 1);
+});
+
+test('same-call image verification stays with the active voice model and ends at takeover, stop or retirement', async () => {
+  for (const scenario of ['ordinary', 'no-vision', 'typed', 'pairing', 'model', 'takeover']) {
+    const seen = [];
+    let check;
+    const f = fixture({ script: async function* ({ signal }) {
+      const owner = f.st.localRequestPair.getStore();
+      check = () => f.st.localRequestPair.run(owner, () => f.permitVisualReadback(signal));
+      seen.push(check());
+      seen.push(f.permitVisualReadback(AbortSignal.abort()));
+      seen.push(f.st.relayAsk.run({live: true}, check));
+      f.st.voiceBusy = true;
+      seen.push(check());
+      f.st.voiceBusy = false;
+      if (scenario === 'pairing') f.st.pairingLife.abort();
+      if (scenario === 'model') f.st.config.model = 'other';
+      if (scenario === 'takeover') { await f.viewGate.takeover(); f.viewGate.handback(); }
+      seen.push(check());
+      yield* reply('Finished.');
+    } });
+    Object.assign(f.st, { MAC: true, getModel: () => ({ supportsImages: scenario !== 'no-vision' }) });
+    await f.enqueue('Check the diagram.', { byVoice: scenario !== 'typed' });
+    assert.deepEqual(seen, [!['no-vision', 'typed'].includes(scenario), false, false, false, scenario === 'ordinary'], scenario);
+    assert.equal(check(), false);
+  }
 });

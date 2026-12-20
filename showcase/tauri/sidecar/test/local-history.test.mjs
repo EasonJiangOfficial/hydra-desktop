@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { ClaudeCodeAgent } from '../claudecode.mjs';
 import { matchesLocalHistory, replaceLocalHistory } from '../local-history.mjs';
+import { createVoiceFloor, startProgress } from '../voiceturn.mjs';
 import { createLocalSync } from '../relay.mjs';
 import { hydraApi } from '../hydramcp.mjs';
 import { CAPABILITIES_HEADER, capabilitiesSchema, localTurnSchema } from '../relayschema.mjs';
@@ -140,7 +141,7 @@ test('the Mac rebuilds both provider families on a revision advance, clears deri
     freshSession: () => { scope.session = { id: 'new' }; }, replaceLocalHistory, matchesLocalHistory,
     config: { model: 'claude-opus-4-6', provider: 'anthropic', lite: true },
     AbortController, forProvider: (messages) => messages, system: () => 'System',
-    tools: [], LITE_TOOLS: new Set(), LITE_TURNS: 4,
+    MAC: true, voiceFloor: createVoiceFloor(), tools: [], LITE_TOOLS: new Set(), LITE_TURNS: 4,
     routed: null, thinkingFor: fn, fitContext: (msgs) => msgs, requestBudget: fn, withLive: (msgs) => msgs,
     touchFacts: fn, lastFactIds: [], WORKDIR: '/fictional', connectorGate: fn,
     controller: null, agentRoute: null, ClaudeCodeAgent, Agent, credsBaseUrl: undefined,
@@ -385,4 +386,83 @@ test('an empty native installation uses the eligible recent chat; New and expire
   latest = empty; // The server supplies null when no shared thread was active in the last 30 minutes.
   assert.deepEqual(await check(macPair), empty);
   assert.deepEqual(scopes, [null, null, null, null, null]);
+});
+
+test('local agent holds every tool family across both providers and drops interrupted calls, including future tools', async () => {
+  const sends = [];
+  const make = (name) => ({ name, executionMode: 'sequential', execute: async ({ id }, ctx) => {
+    sends.push([name, id, ctx.toolCallId]);
+    return id;
+  } });
+  const capture = class { constructor(options) { this.options = options; } };
+  const scope = {
+    MAC: true, voiceFloor: createVoiceFloor(), config: { provider: 'openai', model: 'fixture' },
+    controller: null, session: { id: 'example' }, agent: null, agentRoute: null, ccResume: null, credsBaseUrl: undefined,
+    forProvider: () => [], system: () => '', thinkingFor: () => undefined, routed: null, WORKDIR: '/fictional',
+    ClaudeCodeAgent: capture, Agent: capture, connectorGate: async () => { sends.push('connector'); return true; },
+    tools: [make('write_file'), make('send_agent'), make('future_tool')],
+    hydraLink: { tools: () => [make('remember_commitment')] }, leanTools: (items) => items,
+    localHydraTools: () => [make('hydra_show')], LITE_TOOLS: new Set(['write_file']), LITE_TURNS: 4,
+  };
+  const build = sidekickFunction('function makeAgent(', 'let credsBaseUrl;', scope);
+  for (const cc of [null, { executable: 'fixture' }]) for (const lite of [true, false]) {
+    scope.config.lite = lite;
+    build(cc);
+    const { tools, gate } = scope.agent.options;
+    assert.equal(tools.length, lite ? 1 : 5);
+    const stale = new AbortController(), current = new AbortController();
+    const call = (tool, signal) => tool.execute({ id: 1 }, { toolCallId: 'request', signal });
+    scope.voiceFloor.speaking(true);
+    const cancelled = tools.map((t) => call(t, stale.signal));
+    const permission = cc && gate('fixture', {}, stale.signal);
+    const held = tools.map((t) => call(t, current.signal));
+    await new Promise(setImmediate);
+    assert.deepEqual(sends, []);
+    stale.abort();
+    await Promise.all(cancelled.map((done) => assert.rejects(done, { name: 'AbortError' })));
+    if (cc) assert.equal(await permission, false);
+    scope.voiceFloor.speaking(false);
+    scope.voiceFloor.speaking(true);
+    await new Promise(setImmediate);
+    assert.deepEqual(sends, []);
+    scope.voiceFloor.speaking(false);
+    assert.deepEqual(await Promise.all(held), tools.map(() => 1));
+    assert.deepEqual(sends.splice(0), tools.map((t) => [t.name, 1, 'request']));
+    assert.ok(tools.every((t) => t.executionMode === 'sequential'));
+    if (cc) {
+      assert.equal(await gate('fixture', {}, current.signal), true);
+      assert.deepEqual(sends.splice(0), ['connector']);
+    }
+  }
+});
+
+test('voice covers native and in-app actions without reading arbitrary tool names or arguments aloud', () => {
+  for (const name of ['click', 'manage_app', 'write_file', 'list_windows', 'web_fetch', 'remember_commitment', 'schedule_job', 'start_focus', 'hydra_show', 'hydra_update_task']) {
+    const spoken = [];
+    const progress = startProgress({ live: () => true, voice: { progress(line) { spoken.push(line); return true; } } });
+    try {
+      assert.equal(progress.action(name), true, name);
+      assert.equal(spoken.length, 1);
+      assert.doesNotMatch(spoken[0], /_|hydra_update_task|fixture/i);
+    } finally { progress.stop(); }
+  }
+});
+
+test('an approval during dictation cannot resume a superseded local write, remote asks retain their own owner', async () => {
+  const ctl = new AbortController();
+  const next = Promise.withResolvers();
+  const floor = createVoiceFloor();
+  const scope = { relayAsk: { getStore: () => null }, autoYes: () => false, askQueued: () => next.promise, MAC: true,
+    voiceFloor: floor, isYes: (answer) => answer === 'yes' };
+  const ask = sidekickFunction('function ask(opts, signal)', '// While the orb', scope);
+  const opts = { choices: ['Allow', "Don’t allow"] };
+  const value = ask(opts, ctl.signal);
+  floor.speaking(true);
+  next.resolve('yes');
+  await new Promise(setImmediate);
+  scope.relayAsk.getStore = () => ({ live: true, ask: async () => 'remote' });
+  assert.equal(await ask(opts, ctl.signal), 'remote');
+  ctl.abort();
+  floor.speaking(false);
+  assert.equal(await value, null);
 });

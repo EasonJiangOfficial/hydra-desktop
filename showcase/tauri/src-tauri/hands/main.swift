@@ -18,6 +18,7 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import CryptoKit
 import Foundation
 import ImageIO
 import Security
@@ -155,6 +156,30 @@ func winInfo(_ w: Win) -> [String: Any] { ["id": w.id, "app": w.app, "title": w.
 /// and for the windows the sidecar checks before it reads any (windows, locate). url: false leaves out a browser's
 /// address (a walk of its window), so the whole window list stays cheap.
 func winShows(_ w: Win, url: Bool = true) -> [String: Any] { winInfo(w).merging(shows(w, url: url)) { a, _ in a } }
+let readback = ProcessInfo.processInfo.environment["ROAMIES_READBACK"] ?? ""
+func actionWindow(_ w: Win) -> [String: Any] {
+    var info = winShows(w)
+    if !readback.isEmpty { info["pid"] = w.pid }
+    return info
+}
+
+// Bind a fresh capture to the checked result without passing its title, URL or file in the process environment.
+func windowFingerprint(_ info: [String: Any]) -> String? {
+    guard let data = try? JSONSerialization.data(withJSONObject: info, options: .sortedKeys) else { return nil }
+    return Data(SHA256.hash(data: data)).base64EncodedString()
+}
+func checkedFrame(_ target: String) -> [String: Any] {
+    guard AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), let w = resolveWin(target),
+          target == "window:\(w.id)", !signinTitle(w.title) else { fail("Window unavailable.") }
+    let app = AXUIElementCreateApplication(w.pid)
+    AXUIElementSetMessagingTimeout(app, 0.25)
+    guard let win = axWindow(app, w), frame(win) == CGRect(x: w.x, y: w.y, width: w.w, height: w.h),
+          !walk(app, w).contains(where: { credentialEl($0.0, label: ($0.1["label"] as? String) ?? "") }),
+          let current = resolveWin(target) else { fail("Window unavailable.") }
+    let info = actionWindow(current)
+    guard windowFingerprint(info) == readback else { fail("Window changed.") }
+    return info
+}
 /// The file a window's document is (AXDocument, a file URL), as a path; nil for none.
 func documentPath(_ win: AXUIElement) -> String? {
     guard let d = str(win, "AXDocument") ?? (attr(win, "AXDocument") as? URL)?.absoluteString, let u = URL(string: d), u.isFileURL else { return nil }
@@ -1396,6 +1421,16 @@ func progress(_ d: [String: Any]) {
     guard let data = try? JSONSerialization.data(withJSONObject: d), let line = String(data: data, encoding: .utf8) else { return }
     FileHandle.standardError.write(("@" + line + "\n").data(using: .utf8)!)
 }
+// One reply on this invocation's own stdin releases one step, never an approval.
+func continueStep(_ index: Int, target: pid_t, front: () -> pid_t? = frontPid,
+                  request: ([String: Any]) -> Void = progress,
+                  read: () -> String? = { readLine(strippingNewline: false) }) -> Bool {
+    let wasFront = front() == target
+    request(["ev": "before_step", "i": index])
+    guard read() == "continue \(index)\n" else { return false }
+    return !wasFront || front() == target
+}
+
 /// Before taking the real cursor: tell the user (the Sidekick says so), and if they're using the mouse or keyboard
 /// right now give them a moment to let go. Returns what to restore afterwards.
 func borrowBegin() -> (CGPoint?, NSRunningApplication?)? {
@@ -2044,6 +2079,27 @@ switch cmd {
 case "--self-test":
     var bad = 0
     func check(_ name: String, _ ok: Bool) { print("\(ok ? "ok" : "FAIL") \(name)"); if !ok { bad += 1 } }
+    let fixture: [String: Any] = ["id": 7, "pid": 42, "app": "TextEdit", "bounds": [0, 0, 800, 600]]
+    let proof = windowFingerprint(fixture)
+    check("same window matches", proof != nil && proof == windowFingerprint(fixture))
+    for (key, value) in ["id": 8, "pid": 43, "app": "Preview", "bounds": [0, 0, 801, 600]] as [String: Any] {
+        var changed = fixture
+        changed[key] = value
+        check("readback rejects a changed " + key, proof != windowFingerprint(changed))
+    }
+    var boundary: [String: Any] = [:]
+    func permit(_ reply: String?, switched: Bool = false) -> Bool {
+        var owner: pid_t? = 7
+        return continueStep(2, target: 7, front: { owner }, request: { boundary = $0 }, read: {
+            if switched { owner = 8 }
+            return reply
+        })
+    }
+    check("one step gets the matching continuation", permit("continue 2\n"))
+    check("step request carries no app or input", boundary.count == 2 && boundary["ev"] as? String == "before_step" && boundary["i"] as? Int == 2)
+    check("EOF or truncated input stops the plan", !permit(nil) && !permit("continue 2"))
+    check("no replay or out-of-order continuation", !permit("continue 1\n") && !permit("continue 3\n"))
+    check("a changed foreground app retires the step", !permit("continue 2\n", switched: true))
     let win = { (id: Int, title: String, w: Double, h: Double) in Win(id: id, pid: 1, app: "App", title: title, x: 0, y: 0, w: w, h: h) }
     check("a small untitled button over the main window is passed over", mainWindow([win(1, "", 183, 88), win(2, "CapCut", 1800, 1066)])?.id == 2)
     check("even when the main window is untitled", mainWindow([win(1, "", 183, 88), win(2, "", 1800, 1066)])?.id == 2)
@@ -2399,7 +2455,7 @@ case "locate":
     guard args.count >= 2 else { fail("usage: locate <target>") }
     if args[1] == "screen" { out(["ok": true, "what": "screen"]) }
     guard let w = resolve(args[1]) else { fail("No matching window is open\(args[1].hasPrefix("app:") ? " for \(args[1].dropFirst(4))" : "").") }
-    out(["ok": true, "window": winShows(w)])
+    out(["ok": true, "window": actionWindow(w)])
 
 case "capture":
     // capture <out> <target> [max]: with max, the image is shrunk here to at most max px on its long side
@@ -2427,6 +2483,9 @@ case "capture":
         CGImageDestinationAddImage(dst, img, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
         return CGImageDestinationFinalize(dst) ? [img.width, img.height] : nil
     }
+    if !readback.isEmpty && (!target.hasPrefix("window:") || thumb != nil || maxPx != 1568) {
+        fail("Expected one window.")
+    }
     if target == "screen" {
         // The main display without Roamies on it (shared/shot.swift); older macOS: screencapture, Roamies and all.
         let px = Shot.capture(nil, to: file, png: false, maxPx: maxPx)
@@ -2441,8 +2500,10 @@ case "capture":
         out(o)
     }
     guard let w = resolve(target) else { fail("No matching window is open\(target.hasPrefix("app:") ? " for \(target.dropFirst(4))" : "").") }
+    if !readback.isEmpty { _ = checkedFrame(target) }
     guard run("/usr/sbin/screencapture", ["-x", "-o", "-t", "jpg", "-l", String(w.id), file]) == 0 else { fail("Window capture failed. Hydra may need Screen Recording permission.") }
-    var o: [String: Any] = ["ok": true, "file": file, "window": winShows(w)]
+    var o: [String: Any] = ["ok": true, "file": file, "window": readback.isEmpty ? winShows(w) : checkedFrame(target)]
+    if !readback.isEmpty { o["readback"] = readback }
     if let px = shrink() {
         o["pixels"] = px
         if let r = shotArea(w, windows(), px) { o["area"] = [Int(r.minX), Int(r.minY), Int(r.width), Int(r.height)] }
@@ -2535,6 +2596,7 @@ case "act":
     let target = (plan["window"] as? Int).map { "window:\($0)" } ?? (plan["app"] as? String).map { "app:\($0)" } ?? "front"
     moneyPlan = (plan["money"] as? Bool) == true
     guard var w = resolve(target) else { fail("No matching window is open.") }
+    let original = w
     var switched = false
     if let name = handsOff(w.pid) {
         fail("Blocked for safety: I can point at things in \(name), but I never type or click in it. Show the user where to click instead.")
@@ -2572,9 +2634,11 @@ case "act":
     }
     progress(["ev": "start", "window": winInfo(w), "steps": steps.count])
     // What a step is about to touch (global points) and what it types. Password fields only send dots.
-    func emitStep(_ i: Int, _ what: String, _ e: AXUIElement?, at: CGPoint? = nil, label: String = "", text: String? = nil) {
+    @discardableResult
+    func emitStep(_ i: Int, _ what: String, _ e: AXUIElement?, at: CGPoint? = nil, label: String = "", text: String? = nil) -> CGRect? {
         var d: [String: Any] = ["ev": "step", "i": i, "do": what, "label": String(label.prefix(60))]
-        if let e, let f = frame(e) { d["bounds"] = [Int(f.minX), Int(f.minY), Int(f.width), Int(f.height)] }
+        let box = e.flatMap(frame)
+        if let f = box { d["bounds"] = [Int(f.minX), Int(f.minY), Int(f.width), Int(f.height)] }
         else if let p = at { d["bounds"] = [Int(p.x) - 6, Int(p.y) - 6, 12, 12] }
         if let t = text {
             let secure = e.map { axRole($0) == "AXSecureTextField" || str($0, kAXSubroleAttribute) == "AXSecureTextField" } ?? false
@@ -2582,6 +2646,12 @@ case "act":
             if secure { d["secure"] = true }
         }
         progress(d)
+        return box
+    }
+    func emitTarget(_ i: Int, _ box: CGRect?) {
+        guard let target = RingTarget(box),
+              let event = target.event(step: i, foreground: frontPid() == w.pid, interrupted: userBusy || wrongFront != nil) else { return }
+        progress(event)
     }
     func el(_ s: [String: Any]) -> (AXUIElement, [String: Any])? {
         guard let id = s["id"] as? Int, id >= 1, id <= controls.count else { return nil }
@@ -2610,7 +2680,11 @@ case "act":
     let earlyWaits = reactWaits(steps.map { $0["do"] as? String ?? "" })
     var sigBefore: String?
     var clickedSpot = false
+    let gateSteps = ProcessInfo.processInfo.environment["ROAMIES_ACT_STEP_GATE"] == "1"
     for (i, s) in steps.enumerated() {
+        if gateSteps, !continueStep(i, target: w.pid) {
+            out(["ok": false, "error": "Stopped before step \(i + 1). No further steps ran.", "done": done])
+        }
         let what = s["do"] as? String ?? ""
         usedRealCursor = false
         userBusy = false
@@ -2667,7 +2741,7 @@ case "act":
                 out(["ok": false, "error": "Blocked for safety: step \(i + 1) \(CRED_REFUSAL)", "refused": "credential", "done": done])
             }
             if what == "set", typedCard(s["text"] as? String ?? "", newPiece: true) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) \(CARD_REFUSAL)", "refused": "credential", "done": done]) }
-            emitStep(i, what, e, label: (info["label"] as? String) ?? "", text: what == "set" ? s["text"] as? String : nil)
+            let targetBox = emitStep(i, what, e, label: (info["label"] as? String) ?? "", text: what == "set" ? s["text"] as? String : nil)
             if (what == "click" || what == "press_button"), case let l = (info["label"] as? String) ?? "", revealRefused(l) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) clicks \"\(l)\", which copies or shows a password, code or key. I never type or read passwords, credentials or card numbers, Approve all or not. Ask the user to do it themselves.", "refused": "credential", "done": done]) }
             if (what == "click" || what == "press_button"), case let l = (info["label"] as? String) ?? "", stopsAt(l), !sameYes(s, l) {
                 out(["ok": false, "needsConfirm": true, "step": i, "label": l, "why": "Click \"\(l)\" in \(w.app)? It could delete, send, quit or sign out.", "done": done])
@@ -2681,18 +2755,24 @@ case "act":
                 if !typeInto(app, e, text).ok {
                     out(["ok": false, "error": "Step \(i + 1): couldn't put the cursor in \"\(info["label"] ?? "that field")\", so nothing was typed.", "done": done])
                 }
+                emitTarget(i, targetBox)
                 done.append("set \(info["label"] ?? "field \(info["id"]!)")")
             } else if what == "focus" {
                 AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-                if let f = frame(e) { click(CGPoint(x: f.midX, y: f.midY)) }
+                if let f = frame(e) { click(CGPoint(x: f.midX, y: f.midY)); emitTarget(i, f) }
                 done.append("focused \(info["label"] ?? "field")")
             } else if ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(str(e, kAXRoleAttribute) ?? "") {
                 // "Pressing" a text box doesn't put the cursor in it; focus and click so typing lands there.
                 AXUIElementSetAttributeValue(e, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-                if let f = frame(e) { click(CGPoint(x: f.midX, y: f.midY)) }
+                if let f = frame(e) { click(CGPoint(x: f.midX, y: f.midY)); emitTarget(i, f) }
                 done.append("clicked \(info["label"] ?? "field")")
             } else {
-                if AXUIElementPerformAction(e, kAXPressAction as CFString) != .success, let f = frame(e) { click(CGPoint(x: f.midX, y: f.midY)) }
+                if AXUIElementPerformAction(e, kAXPressAction as CFString) == .success {
+                    emitTarget(i, targetBox)
+                } else if let f = frame(e) {
+                    click(CGPoint(x: f.midX, y: f.midY))
+                    emitTarget(i, f)
+                }
                 done.append("clicked \(info["label"] ?? "control")")
             }
             Thread.sleep(forTimeInterval: 0.15)
@@ -2731,14 +2811,17 @@ case "act":
             if case let l = (info["text"] as? String) ?? q, stopsAt(l), !sameYes(s, l) {
                 out(["ok": false, "needsConfirm": true, "step": i, "label": l, "why": "Click \"\(l)\" in \(w.app)? It could delete, send, quit or sign out.", "done": done])
             }
-            emitStep(i, "click_text", e, label: (info["text"] as? String) ?? q)
-            if !pressText(e) {
+            let targetBox = emitStep(i, "click_text", e, label: (info["text"] as? String) ?? q)
+            if pressText(e) {
+                emitTarget(i, targetBox)
+            } else {
                 guard let f = frame(e) else { out(["ok": false, "error": "Step \(i + 1): couldn't click \"\(q)\".", "done": done]) }
                 let p = CGPoint(x: f.midX, y: f.midY)
                 if let under = windows().first(where: { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h).contains(p) }), let name = handsOff(under.pid) {
                     out(["ok": false, "error": "Blocked for safety: that spot is on \(name), and I never click in it.", "done": done])
                 }
                 click(p)
+                emitTarget(i, f)
             }
             done.append("clicked \"\(info["text"] ?? q)\"\(opened)")
             Thread.sleep(forTimeInterval: 0.15)
@@ -2760,7 +2843,7 @@ case "act":
                case let both = needs.map(\.label).joined(separator: " + "), !sameYes(s, both) {
                 out(["ok": false, "needsConfirm": true, "step": i, "label": both, "why": "A line break acts as Return. " + needs.map(\.why).joined(separator: " "), "done": done])
             }
-            emitStep(i, "type", into, text: text)
+            let targetBox = emitStep(i, "type", into, text: text)
             typeText(text)
             // Typing the app dropped (some ignore keys sent in the background) must stop here: a following
             // Return would submit whatever the field held before.
@@ -2771,6 +2854,7 @@ case "act":
                     out(["ok": false, "error": "Step \(i + 1): typed, but the text field still shows \"\(now.prefix(80))\", so I stopped before the next step. Use {do:'fill', field, text} instead, or the open tool for a web address or a site's search results page.", "done": done])
                 }
             }
+            if !text.isEmpty { emitTarget(i, targetBox) }
             done.append(hidden ? "typed text (the app doesn't show its fields, so check the result on screen)" : "typed text")
         case "fill":
             // A form field by its label, placeholder or id: put the cursor in it, replace its text, check it took.
@@ -2801,7 +2885,7 @@ case "act":
                case let both = needs.map(\.label).joined(separator: " + "), !sameYes(s, both) {
                 out(["ok": false, "needsConfirm": true, "step": i, "label": both, "why": "A line break acts as Return. " + needs.map(\.why).joined(separator: " "), "done": done])
             }
-            emitStep(i, "fill", e, label: label, text: text)
+            let targetBox = emitStep(i, "fill", e, label: label, text: text)
             let isDate = ["AXDateField", "AXTimeField", "AXDateTimeArea"].contains(axRole(e))
             func took(_ r: (ok: Bool, shows: String)) -> Bool {
                 guard r.ok else { return false }
@@ -2831,6 +2915,7 @@ case "act":
                 }
                 out(["ok": false, "error": "Step \(i + 1): typed into \"\(label)\" but it shows \"\(shows.prefix(80))\". If a cookie banner or pop-up covers the page, close it first (click_text its button), then fill again; otherwise check the field with read_window.", "done": done])
             }
+            emitTarget(i, targetBox)
             done.append("\(label) = \"\(axRole(e) == "AXSecureTextField" ? "••••" : String(shows.prefix(60)))\"")
             controls = walk(app, w)
         case "choose":
@@ -2850,7 +2935,7 @@ case "act":
             // choose types its option into a type-to-search box (and, with no option shown, presses Return): into a
             // password or credential field it is typing one (B1), refused like type and fill.
             if credentialEl(e, label: label) || credentialLabel(name) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) \(CRED_REFUSAL)", "refused": "credential", "done": done]) }
-            emitStep(i, "choose", e, label: label, text: option)
+            let targetBox = emitStep(i, "choose", e, label: label, text: option)
             if revealRefused(option) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) clicks \"\(option)\", which copies or shows a password, code or key. I never type or read passwords, credentials or card numbers, Approve all or not. Ask the user to do it themselves.", "refused": "credential", "done": done]) }
             if stopsAt(option), !sameYes(s, option) {
                 out(["ok": false, "needsConfirm": true, "step": i, "label": option, "why": "Choose \"\(option)\" in \(w.app)? It could delete, send, quit or sign out.", "done": done])
@@ -2882,6 +2967,7 @@ case "act":
             Thread.sleep(forTimeInterval: 0.45)
             let shows = [str(e, kAXValueAttribute), str(e, kAXTitleAttribute)].compactMap { $0 }.first { !$0.isEmpty } ?? ""
             let took = shows.isEmpty || fold(shows).contains(fold(option).prefix(40))
+            if took { emitTarget(i, targetBox) }
             done.append(took ? "chose \"\(option)\" in \(label)\(shows.isEmpty ? "" : " (shows \"\(shows.prefix(60))\")")" : "tried to choose \"\(option)\" in \(label), but it still shows \"\(shows.prefix(60))\"")
             controls = walk(app, w)
         case "scroll":
@@ -2919,6 +3005,7 @@ case "act":
                     if sig == last { same += 1 } else { same = 0; rounds += 1 }
                     last = sig
                 }
+                emitTarget(i, RingTarget.spot(p))
                 done.append("scrolled to the \(dir == "up" ? "top" : "end")\(rounds > 2 ? " (more loaded \(rounds - 1) times)" : "")")
                 controls = walk(app, w)
                 continue
@@ -2930,6 +3017,7 @@ case "act":
             if inBackground, pageText(app, w, cap: 4000).joined(separator: "|") == before {
                 withRealCursor { for _ in 0..<n { scrollAt(p, dy: dy, dx: dx); Thread.sleep(forTimeInterval: 0.04) }; Thread.sleep(forTimeInterval: 0.25) }
             }
+            emitTarget(i, RingTarget.spot(p))
             done.append("scrolled \(dir)")
             controls = walk(app, w)
         case "key":
@@ -2999,6 +3087,7 @@ case "act":
             }
             emitStep(i, "click_at", nil, at: global ? CGPoint(x: x, y: y) : CGPoint(x: w.x + x, y: w.y + y))
             click(global ? CGPoint(x: x, y: y) : CGPoint(x: w.x + x, y: w.y + y)); done.append("clicked at \(Int(x)),\(Int(y))")
+            emitTarget(i, RingTarget.spot(spot))
             clickedSpot = true
         case "hover":
             // Rests the pointer on something without clicking, so controls that only show on hover (a card's ⋯ menu)
@@ -3035,6 +3124,7 @@ case "act":
                 moveTo(CGPoint(x: p.x - 6, y: p.y - 6)); Thread.sleep(forTimeInterval: 0.06); moveTo(p); return true
             }
             guard moved != nil else { break }
+            emitTarget(i, RingTarget.spot(p))
             Thread.sleep(forTimeInterval: 0.4)
             controls = settle(app, w)
             let shown = revealed(before: before, after: controls.map { ($0.1["label"] as? String) ?? "" })
@@ -3066,7 +3156,12 @@ case "act":
         let w2 = (switched ? windows().first { $0.id == w.id } : nil) ?? resolve(target) ?? w
         let app2 = w2.pid == w.pid ? app : axApp(w2)
         let now = settle(app2, w2).map { $0.1 }
-        out(["ok": true, "done": done, "window": winShows(w2), "controls": now, "texts": pageText(app2, w2, cap: 2000)])
+        let info = actionWindow(w2)
+        var result: [String: Any] = ["ok": true, "done": done, "window": info, "controls": now, "texts": pageText(app2, w2, cap: 2000)]
+        if readback == "1", !switched, original.id == w2.id, original.pid == w2.pid {
+            result["readback"] = windowFingerprint(info)
+        }
+        out(result)
     }
     out(["ok": true, "done": done, "window": winShows(w)])
 
@@ -3079,6 +3174,9 @@ case "manage":
     manage(spec)
 
 case "secret-get":
+    if args.dropFirst(2).first == "--no-ui" {
+        guard SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { fail("noninteractive keychain unavailable") }
+    }
     var q = secretQuery(secretName(1))
     q[kSecReturnData as String] = true
     q[kSecMatchLimit as String] = kSecMatchLimitOne

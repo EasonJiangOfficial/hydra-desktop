@@ -143,7 +143,11 @@ pub(crate) fn start_voice(app: &AppHandle) {
         {
             let app2 = app.clone();
             let _ = app.run_on_main_thread(move || {
-                if app2.state::<Voice>().2.owns(epoch) { to_sidekick_buddy(&app2, &json!({ "state": "gone" })); }
+                if app2.state::<Voice>().2.owns(epoch) {
+                    #[cfg(target_os = "macos")]
+                    ring_cursor::reset(&app2);
+                    to_sidekick_buddy(&app2, &json!({ "state": "gone" }));
+                }
             });
         }
         // If it is still the wanted helper, it died on its own: retry a few times.
@@ -182,6 +186,8 @@ pub(crate) fn stop_voice(app: &AppHandle) {
 }
 
 fn retire_voice(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    ring_cursor::reset(app);
     let state = app.state::<Voice>();
     state.2.advance();
     let child = state.0.lock().unwrap().take();
@@ -423,6 +429,8 @@ pub(crate) fn bands_push(msg: &Value) -> Option<Value> {
 }
 
 fn handle_voice(app: &AppHandle, msg: Value) {
+    #[cfg(target_os = "macos")]
+    if msg["type"] == "ring_cursor" { return ring_cursor::acknowledge(app, &msg); }
     let mut ui = msg.clone();
     ui["kind"] = json!("voice");
     if msg.get("type").and_then(Value::as_str) == Some("buddy") {

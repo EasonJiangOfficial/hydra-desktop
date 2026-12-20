@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import * as powerModule from '../power.mjs';
-import { addOnTo, askForTake, bindAskForTake, createVoiceApprovalScope, isStandaloneApprovalAnswer } from '../voiceturn.mjs';
+import { addOnTo, askForTake, bindAskForTake, createEarlyFront, createVoiceApprovalScope, createVoiceFloor, voiceInstruction, isStandaloneApprovalAnswer } from '../voiceturn.mjs';
 import { createChatVoice } from '../chatvoice.mjs';
 
 function fakeClock() {
@@ -92,15 +92,15 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     ...powerModule,
     createPower: (options) => powerModule.createPower({ ...options, ...clock }),
     Date: { now: clock.now }, setTimeout: clock.setTimer, clearTimeout: clock.clearTimer,
-    config, chatVoice: null, notificationPull: null, vpsNativeInput: null,
+    config, createEarlyFront, hostedLiveModel: () => false, localTurnLife: new AbortController(), voiceFloor: createVoiceFloor(), voiceInstruction, chatVoice: null, notificationPull: null, vpsNativeInput: null,
     voiceApproval: createVoiceApprovalScope({ token: () => 'approval-' + sent.length, send: (token) => sent.push({ nativeApproval: token }) }),
     agentSettings: { current: {} }, servedNow: (field) => Object.hasOwn(state.agentSettings.current, field),
-    VOICE_OK: true, MAC: mac, NEEDS_MODEL: false, viewGate: { owner: () => false, stop: noop },
+    VOICE_OK: true, MAC: mac, NEEDS_MODEL: false, viewGate: { owner: () => false, stop: noop, foregroundSignal: () => new AbortController().signal },
     voiceReady: () => true, speechLangId: () => 'auto', phraseListening: () => false, phraseOn: () => false, wakePhraseNow: () => 'Hey Hydra',
     clapTalkOn: () => false, bargeOn: () => false, clapSensitivity: () => 0.5, notchMode: () => 'off',
     busy, queued: 0, voiceBusy: false, voiceHelperUp: true, saidPending: false, emptyTake: false, addOnTake: false,
     voicePairing: null, voiceResetPending: null, voiceTakeEpoch: 0, notePairing: () => null, pairingLife: new AbortController(),
-    pending: new Map(), yesNoOpen: new Map(), approvalOpen: 0, askTake: null, takeVia: null, cutTake: false, snap: null,
+    pendingLocalStop: null, pending: new Map(), yesNoOpen: new Map(), approvalOpen: 0, askTake: null, takeVia: null, cutTake: false, snap: null,
     clapCalibrating: false, trayClapMeter: false, desktopClapMeter: false, bargeUnavailable: false,
     autoTurn: null, voiceOnOverlay: false, stopRevision: 0, voiceMuted: false,
     localChatTurn: null, modelWait: null, controller: null, foldWait: null, barAsk: null, ink: { stop: noop },
@@ -952,5 +952,39 @@ test('a failed or restarted helper clears the wake take without a retry line', (
     voiceState('idle');
     assert.equal(power.asleep, false);
     assert.deepEqual(said, message.type === 'voice_error' ? ['Recognition failed'] : []);
+  }
+});
+
+test('the final spoken Stop uses the existing all-turn stop even over native playback', () => {
+  const r = sidecar({ busy: true, realSpoken: true, mac: true });
+  r.power.wake('phrase');
+  const stops = [];
+  r.state.onMenu = (id) => stops.push(id);
+  r.state.controller = new AbortController();
+  r.onVoice({ type: 'voice_take_started', take: 'stop' });
+  r.onVoice({ type: 'voice_state', state: 'listening', via: 'barge', take: 'stop' });
+  r.onVoice({ type: 'voice_partial', text: 'Stop', take: 'stop' });
+  assert.deepEqual(stops, []);
+  r.onVoice({ type: 'voice', text: 'Ｓｔｏｐ！', take: 'stop' });
+  assert.deepEqual(stops, ['stop']);
+  assert.deepEqual(r.additions, []);
+  assert.deepEqual(r.requests, []);
+});
+
+test('only an active native Mac command may prepare foreground context from partial speech', () => {
+  for (const mode of ['command', 'hosted', 'approval', 'ask', 'chat', 'setup', 'deafened', 'windows']) {
+    const r = sidecar({ mac: mode !== 'windows' });
+    r.power.wake('phrase');
+    let reads = 0;
+    r.state.whereNow = async () => { reads++; return 'Synthetic window'; };
+    r.state.ob = () => {};
+    if (mode === 'hosted') r.state.hostedLiveModel = () => true;
+    if (mode === 'chat') r.state.chatVoice = { claim: () => true };
+    if (mode === 'deafened') r.setDeafened(true);
+    const take = { take: 'current', onboarding: mode === 'setup' };
+    r.onVoice({ type: 'voice_take_started', ...take, nativeApproval: mode === 'approval' ? 'pending' : null });
+    r.onVoice({ type: 'voice_state', ...take, state: 'listening', mode: 'hold', ask: mode === 'ask' });
+    r.onVoice({ type: 'voice_partial', ...take, text: 'Move this' });
+    assert.equal(reads, mode === 'command' ? 1 : 0, mode);
   }
 });

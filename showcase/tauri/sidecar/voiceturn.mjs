@@ -1,6 +1,7 @@
 // The voice side of a turn (W5 voice contract 2 and 3), out of sidekick.mjs so it is tested by behavior
 // (test/voiceturn.test.mjs): what the owner really heard of a reply when he talked over it, the filler when no answer
 // has started, and words added while Hydra thinks.
+import { createHash } from 'node:crypto';
 import { ADDED_PREFIX as INPUT_PREFIX } from './relayschema.mjs';
 import { spokenText } from './sysvoice.mjs';
 import { PROGRESS, pickFiller } from './speaker.mjs';
@@ -8,6 +9,56 @@ import { PROGRESS, pickFiller } from './speaker.mjs';
 export const FILLER_MS = 1100;
 // A progress line after this long with nothing new (no model text, no audio still playing): every 5 to 6 s (E4).
 export const PROGRESS_MS = 5500;
+
+// Freefall EarlyTranscriber.feed/take and session.listen, adapted to Apple's partial words.
+// Reuse the first lookup only for an exact final. After an edit, wait Freefall's 250 ms quiet period before preparing again.
+export function createEarlyFront({ read, signals, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
+  const keyOf = (text) => createHash('sha256').update(text.trim()).digest('hex');
+  let key = null, task = null, timer = null, heard = false, retired = false;
+  const life = AbortSignal.any(signals);
+  function discard() {
+    clearTimer(timer);
+    timer = null;
+    task?.controller.abort();
+    task = null;
+    key = null;
+  }
+  function start() {
+    clearTimer(timer);
+    timer = null;
+    if (task || retired || life.aborted || (heard && !key)) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([life, controller.signal]);
+    const p = (async () => {
+      try { return await read(signal); }
+      catch { return ''; }
+    })();
+    task = { at: now(), p, signal, controller };
+  }
+  return {
+    feed(text) {
+      heard = true;
+      if (retired || life.aborted || typeof text !== 'string' || !text.trim() || voiceInstruction(text) === 'stop' ||
+          isStandaloneApprovalAnswer(text)) return discard();
+      const next = keyOf(text);
+      if (next === key) return;
+      const revised = !!task || timer !== null;
+      discard();
+      key = next;
+      if (revised) timer = setTimer(start, 250);
+      else start();
+    },
+    processing: start,
+    take(text) {
+      const result = task && !life.aborted && (!key || key === keyOf(text)) ? task : null;
+      retired = true;
+      if (result) task = null;
+      discard();
+      return result;
+    },
+    cancel() { retired = true; discard(); },
+  };
+}
 
 /** One model run: internal retries are logged too, but only announced delays count toward the cap. */
 export function retryGate({ capMs = 30_000 } = {}) {
@@ -43,7 +94,7 @@ export const pcmSecs = (msg) => Buffer.byteLength(String(msg?.pcm ?? ''), 'base6
 export function createSpokenTrack({ now = Date.now, cps = CHARS_PER_SEC } = {}) {
   let cur = null, last = null;
   return {
-    start(id) { cur = { id, said: [], first: null, filler: 0, secs: 0, finished: false }; last = null; },
+    start(id) { cur = { id, said: [], playing: [], pausedAt: null, secs: 0, finished: false }; last = null; },
     /** Every line of the reply handed to the voice so far (the one interrupted() just ended, too): what Hydra's own
      *  voice could put back in the mic. */
     said() { return (cur ?? last)?.said.join(' ') ?? ''; },
@@ -51,19 +102,31 @@ export function createSpokenTrack({ now = Date.now, cps = CHARS_PER_SEC } = {}) 
     audio(msg) {
       if (!cur || msg?.id !== cur.id || !msg.pcm) return;
       const secs = pcmSecs(msg);
-      cur.first ??= now();
-      if (msg.filler) cur.filler += secs; else cur.secs += secs;
+      const start = Math.max(cur.pausedAt ?? now(), cur.playing.at(-1)?.end ?? 0);
+      cur.playing.push({ start, end: start + secs * 1000, offset: cur.secs * 1000, filler: msg.filler });
+      if (!msg.filler) cur.secs += secs;
+    },
+    pause(on) {
+      if (!cur || on === (cur.pausedAt !== null)) return;
+      if (on) { cur.pausedAt = now(); return; }
+      const gap = now() - cur.pausedAt;
+      for (const item of cur.playing) {
+        if (item.end > cur.pausedAt) { item.start += gap; item.end += gap; }
+      }
+      cur.pausedAt = null;
     },
     finished() { if (cur) cur.finished = true; },
     get id() { return cur?.id ?? null; },
     /** The answer's own audio is playing (a progress line does not count: filler is not the answer). */
-    get playing() { return !!cur && !cur.finished && cur.first != null && cur.secs > 0; },
+    get playing() { return !!cur && !cur.finished && cur.secs > 0; },
     interrupted() {
       const s = cur;
       cur = null; last = s;
-      if (!s || s.finished || s.first == null || !s.secs) return '';
-      // Played so far: from the first chunk, the filler first, never more than was handed on.
-      const heard = Math.min(Math.max(0, (now() - s.first) / 1000 - s.filler), s.secs);
+      if (!s || s.finished || !s.secs) return '';
+      // OpenBot websocket.ts truncates at the active chunk's offset. Hydra's helper plays queued PCM in milliseconds.
+      const time = s.pausedAt ?? now();
+      const active = s.playing.find((item) => item.end > time);
+      const heard = active ? Math.floor(active.offset + (active.filler ? 0 : Math.max(0, time - active.start))) / 1000 : s.secs;
       const out = [];
       let used = 0;
       for (const line of s.said) {
@@ -76,6 +139,40 @@ export function createSpokenTrack({ now = Date.now, cps = CHARS_PER_SEC } = {}) 
   };
 }
 
+const ACTION_LINES = new Map([
+  ['web_search', 'I’m searching the web.'],
+  ['read_window', 'I’m checking the window.'],
+  ['open', 'Okay, I’m opening it.'],
+  ['youtube', 'I’m opening YouTube.'],
+  ['youtube_search', 'I’m searching YouTube.'],
+  ['type', 'I’m typing it in.'],
+  ['scroll', 'I’m scrolling.'],
+  ['click', 'I’m clicking it.'],
+  ['manage_app', 'I’m checking the app.'],
+  ['list_windows', 'I’m checking the open windows.'],
+  ['take_screenshot', 'I’m checking the screen.'],
+  ['see_photo', 'I’m looking at the image.'],
+  ['web_fetch', 'I’m checking the page.'],
+  ['list_files', 'I’m checking the folder.'],
+  ['write_file', 'I’m preparing the file.'],
+  ['draw', 'I’m lining that up.'],
+  ['send_agent', 'I’m getting that task ready.'],
+  ['remember_commitment', 'I’m getting the reminder ready.'],
+  ['update_commitment', 'I’m checking the reminder.'],
+  ['list_commitments', 'I’m checking your reminders.'],
+  ['snooze_reminder', 'I’m checking the timing.'],
+  ['schedule_job', 'I’m getting the schedule ready.'],
+  ['update_job', 'I’m checking the schedule.'],
+  ['list_jobs', 'I’m checking your scheduled tasks.'],
+  ['start_focus', 'I’m getting focus mode ready.'],
+  ['stop_focus', 'I’m checking focus mode.'],
+  ['hydra_show', 'I’m finding that view.'],
+  ['hydra', 'I’m working on that in Hydra.'],
+  ['other', 'I’m on it.'],
+  ['read_file', 'I’m checking the file.'],
+  ['search_files', 'I’m looking through the files.'],
+]);
+
 /**
  * The opener and the progress lines of a spoken turn (owner: "it's still not saying phrases like "still checking"
  * "almost there""). The opener ("Let me check.", voice.beat()) after ms when nothing has come yet, as before; then each
@@ -87,7 +184,8 @@ export function createSpokenTrack({ now = Date.now, cps = CHARS_PER_SEC } = {}) 
  */
 export function startProgress({ voice, live, muted = () => false, waiting = () => false, onLine = () => {}, ms = FILLER_MS, every = PROGRESS_MS, lines = PROGRESS,
   random = Math.random, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
-  if (!voice) return { touch() {}, stop() {}, pause() {}, resume() {} };
+  if (!voice) return { touch() {}, stop() {}, pause() {}, resume() {}, action() { return false; } };
+  let lastAction = null, pendingAudio = false;
   let t = null, stopped = false, paused = false, opened = false, quietFrom = now(), last = null;
   const arm = (at) => { if (t) clearTimer(t); t = stopped || paused ? null : setTimer(fire, Math.max(0, at - now())); t?.unref?.(); };
   const stop = () => { stopped = true; if (t) clearTimer(t); t = null; };
@@ -108,7 +206,20 @@ export function startProgress({ voice, live, muted = () => false, waiting = () =
   }
   arm(quietFrom + ms);
   return {
+    action(name, fallback = false) {
+      const inApp = typeof name === 'string' && name.startsWith('hydra_');
+      const line = ACTION_LINES.get(name) ?? (inApp ? ACTION_LINES.get('hydra') : fallback ? ACTION_LINES.get('other') : null);
+      if (!line || stopped || paused || !live() || muted() || waiting() || pendingAudio || quietFrom > now() || line === lastAction) return false;
+      if (!voice.progress?.(line, 'action')) return false;
+      pendingAudio = true;
+      lastAction = line;
+      opened = true;
+      quietFrom = now();
+      arm(quietFrom + every);
+      return true;
+    },
     touch(secs = 0) {
+      if (secs > 0) pendingAudio = false;
       if (stopped) return;
       opened = true; // something came: no opener after it
       quietFrom = Math.max(quietFrom, now()) + Math.max(0, secs) * 1000;
@@ -234,6 +345,55 @@ export function isStandaloneApprovalAnswer(text) {
   if (APPROVAL_ONLY.has(phrase) || YES_PHRASES.has(phrase)) return true;
   return !ACK.has(phrase) && !words.some((word) => VERB_WORDS.has(word)) && spokenAnswer(phrase) !== null;
 }
+export function voiceInstruction(text, asked = false) {
+  const words = wordsOf(String(text ?? '').normalize('NFKC')).join(' ');
+  if (/^(?:hydra )?(?:please )?stop(?: now| everything)?(?: please)?$/.test(words)) return 'stop';
+  if (asked) return 'answer';
+  if (/^(?:hydra )?(?:please )?(?:cancel|cancel that|never ?mind|wait|hold on)(?: please)?$/.test(words)) return 'stop';
+  if (/^(?:hydra )?(?:actually|instead|wait|no|scratch that|change that|i meant|don't|do not) .+/.test(words) ||
+      / instead$/.test(words)) return 'redirect';
+  return 'add';
+}
+
+// Adapted from OpenBot session.ts and agent-bridge.ts. Hold the action through recognition and recheck its owner at dispatch.
+export function createVoiceFloor() {
+  let listening = null;
+  return {
+    speaking(on) {
+      if (on) listening ??= Promise.withResolvers();
+      else { listening?.resolve(); listening = null; }
+    },
+    tools(items) {
+      return items.map((tool) => typeof tool.execute !== 'function' ? tool : {
+        ...tool,
+        execute: (args, ctx) => this.dispatch(ctx.signal, () => tool.execute(args, ctx)),
+      });
+    },
+    async connector(authorize, name, input, signal) {
+      try {
+        return await this.dispatch(signal, () => authorize(name, input, signal));
+      } catch (error) {
+        if (signal.aborted) return false;
+        throw error;
+      }
+    },
+    async dispatch(signal, send) {
+      signal.throwIfAborted();
+      while (listening) {
+        const cancel = Promise.withResolvers();
+        const aborted = () => cancel.reject(signal.reason);
+        signal.addEventListener('abort', aborted, { once: true });
+        try { await Promise.race([listening.promise, cancel.promise]); }
+        finally { signal.removeEventListener('abort', aborted); }
+        signal.throwIfAborted();
+      }
+      const answer = await send();
+      signal.throwIfAborted();
+      return answer;
+    },
+  };
+}
+
 const short = (q) => String(q ?? '').trim().replace(/\bhttps?:\/\//g, '').replace(/\/(?=[?\s]|$)/g, '');
 const TARGET_WORDS = { '_': 'underscore', '#': 'hash', '*': 'asterisk', '`': 'backtick', '[': 'left bracket', ']': 'right bracket', '>': 'greater than', '<': 'less than' };
 const sayTarget = (text) => text.replace(/[_#*`\[\]<>]/g, (mark) => ` ${TARGET_WORDS[mark]} `).replace(/ +/g, ' ').trim();

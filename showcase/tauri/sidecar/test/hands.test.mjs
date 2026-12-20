@@ -2,6 +2,7 @@
 // resize, and an app that isn't installed gives a plain answer. Run: npm test
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createVoiceFloor } from '../voiceturn.mjs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -15,11 +16,37 @@ const swap = ${JSON.stringify(path.join(dir, 'front.json'))};
 const win = fs.existsSync(swap) ? JSON.parse(fs.readFileSync(swap, 'utf8')) : { id: 7, app: 'TextEdit', title: 'notes.txt', bounds: [0, 0, 800, 600] };
 let o = { ok: true, window: win };
 if (a[0] === 'act') { const p = JSON.parse(a[1]); o = p.app === 'NoSuchAppRoamiesTest' ? { ok: false, error: 'No matching window is open.' } : { ok: true, done: p.steps.map((s) => s.do), window: win }; }
+if (a[0] === 'act' && win.gate) {
+  const { createInterface } = await import('node:readline');
+  const gated = process.env.ROAMIES_ACT_STEP_GATE === '1';
+  const input = gated ? createInterface({ input: process.stdin }) : null;
+  const lines = input?.[Symbol.asyncIterator]();
+  const emit = event => console.error('@' + JSON.stringify(event));
+  for (const [i, step] of JSON.parse(a[1]).steps.entries()) {
+    if (gated) {
+      emit({ ev: 'before_step', i });
+      if (i && win.gate === 'duplicate') emit({ ev: 'before_step', i });
+      if (i && win.gate === 'exit') process.exit(1);
+      const line = await lines.next();
+      if (line.done) fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(['released', i]) + '\\n');
+      if (line.done || line.value !== 'continue ' + i) process.exit(1);
+    }
+    fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(['dispatched', i]) + '\\n');
+    emit({ ev: 'step', i, do: step.do });
+    const target = { ev: 'target', i, bounds: [100 + i, 200, 80, 24] };
+    emit(target);
+    emit(target);
+  }
+  input?.close();
+  process.stdin.pause();
+}
 // Live progress on stderr, as the real helpers write it: where each step lands, what it types, when it takes the cursor.
 if (a[0] === 'act' && JSON.parse(a[1]).app === 'HopTest') {
   for (const d of [{ ev: 'start', window: win, steps: 3 }, { ev: 'step', i: 0, do: 'click', label: 'Save', bounds: [100, 200, 80, 24] }, { ev: 'step', i: 1, do: 'key', label: 'cmd+a' },
     { ev: 'borrow' }, { ev: 'step', i: 2, do: 'type', label: '', text: 'my secret words', bounds: [300, 400, 200, 30] }, { ev: 'return' }]) console.error('@' + JSON.stringify(d));
   console.error('not progress');
+  for (const ev of [{ ev: 'target', i: -1, bounds: [1,2,3,4] }, { ev: 'target', i: 0, bounds: [100,200,80,24], text: 'my secret words' },
+    { ev: 'target', i: 1, bounds: [0,0,0,0] }, { ev: 'target', i: 2, bounds: [300,400,200,30] }]) console.error('@' + JSON.stringify(ev));
 }
 if (a[0] === 'act' && JSON.parse(a[1]).app === 'HoverTest') console.error('@' + JSON.stringify({ ev: 'step', i: 0, do: 'hover', label: 'Q3 report', bounds: [100, 200, 80, 24] }));
 if (a[0] === 'find-text') o = { ok: true, matches: [{ text: a[2], match: 'exact', role: 'button', bounds: [100, 100, 80, 24], window: win }] };
@@ -76,6 +103,80 @@ assert.equal(calls().find((c) => c[0] === 'capture').length, 4, 'no preview thum
   seen.length = 0;
   await made.hands('ui', 'front');
   assert.deepEqual(seen, []);
+}
+
+{
+  const events = [], changes = [], actions = [];
+  const voiceFloor = createVoiceFloor();
+  const made = createTools({ allowActions: () => true, ui: (m) => { if (m.kind === 'hands') changes.push(m); },
+    ringCursor: (event) => events.push(event), voiceFloor, onAction: (name) => actions.push(name),
+    ask: async () => 'Allow', userName: 'Test' });
+  await made.hands('act', JSON.stringify({ app: 'HopTest', steps: [{ do: 'click', id: 1 }, { do: 'key', key: 'cmd+a' }, { do: 'type', text: 'my secret words' }] }));
+  assert.deepEqual(events, [
+    { id: 1, on: true }, { id: 1, on: true, i: 0, bounds: [100, 200, 80, 24] },
+    { id: 1, on: true, i: 2, bounds: [300, 400, 200, 30] }, { id: 1, on: false },
+  ]);
+  assert.deepEqual(actions.splice(0), ['click', 'type']);
+  events.length = 0;
+  changes.length = 0;
+  fs.writeFileSync(log, '');
+  const ctl = new AbortController();
+  const pending = Promise.withResolvers();
+  const dispatch = voiceFloor.dispatch;
+  voiceFloor.dispatch = (...args) => { pending.resolve(); return dispatch(...args); };
+  voiceFloor.speaking(true);
+  const old = made.tools.find(t => t.name === 'act_in_app').execute({ target: 'TextEdit', steps: [{ do: 'key', key: 'cmd+end' }] }, { ...ctx, signal: ctl.signal });
+  await pending.promise;
+  ctl.abort();
+  voiceFloor.speaking(false);
+  await assert.rejects(old, /abort|Stopped/i);
+  assert.equal(calls().some(([cmd]) => cmd === 'act'), false);
+  assert.deepEqual(events, []);
+  assert.deepEqual(changes.at(-1), { kind: 'hands', on: false });
+  if (process.platform === 'darwin') {
+    await made.tools.find(t => t.name === 'open').execute({ target: 'https://www.youtube.com/results?search_query=private' }, ctx);
+    assert.deepEqual(actions, ['youtube_search']);
+  }
+}
+
+if (process.platform === 'darwin') {
+  for (const mode of ['stop', 'resume', 'disabled', 'changedOwner', 'duplicate', 'exit']) {
+    const file = path.join(dir, 'front.json');
+    fs.writeFileSync(file, JSON.stringify({ id: 7, app: 'TextEdit', title: 'notes.txt', bounds: [0, 0, 800, 600], gate: mode }));
+    fs.writeFileSync(log, '');
+    const ctl = new AbortController(), voiceFloor = createVoiceFloor(), held = Promise.withResolvers();
+    const actions = [], events = [], changes = [];
+    let enabled = true, remote = false;
+    const dispatch = voiceFloor.dispatch;
+    voiceFloor.dispatch = (...args) => {
+      if (events.some(e => e.i === 0)) held.resolve('held');
+      return dispatch(...args);
+    };
+    const made = createTools({ allowActions: () => enabled, remote: () => remote, voiceFloor,
+      ui: m => { if (m.kind === 'hands') changes.push(m); }, ask: async () => 'Allow', userName: 'Test',
+      ringCursor: event => { events.push(event); if (event.i === 0) voiceFloor.speaking(true); },
+      onAction: (...args) => actions.push(args) });
+    const act = made.tools.find(t => t.name === 'act_in_app');
+    const result = act.execute({ target: 'TextEdit', steps: [{ do: 'click_text', text: 'First' }, { do: 'click_text', text: 'Second' }] }, { ...ctx, signal: ctl.signal });
+    const dispatched = () => calls().filter(([cmd]) => cmd === 'dispatched').map(([, i]) => i);
+    assert.equal(await Promise.race([held.promise, result.then(() => 'ran', () => 'failed')]), 'held', mode);
+    assert.deepEqual(dispatched(), [0], mode);
+    if (mode === 'stop') ctl.abort();
+    if (mode === 'disabled') enabled = false;
+    if (mode === 'changedOwner') remote = true;
+    if (mode !== 'exit' && mode !== 'duplicate') voiceFloor.speaking(false);
+    if (mode === 'resume') await result;
+    else await assert.rejects(result, /abort|Stopped|switched off|hands helper/i);
+    voiceFloor.speaking(false);
+    const expected = mode === 'resume' ? [0, 1] : [0];
+    assert.deepEqual(dispatched(), expected, mode);
+    if (mode === 'stop') assert.ok(calls().some(([name, i]) => name === 'released' && i === 1));
+    assert.deepEqual(actions, expected.map(() => ['click']), mode);
+    assert.deepEqual(events.filter(e => e.i != null).map(e => e.i), expected, mode);
+    assert.equal(events.at(-1).on, false);
+    assert.deepEqual(changes.at(-1), { kind: 'hands', on: false });
+    fs.rmSync(file);
+  }
 }
 
 // Hover: rests the pointer on a card so its hover-only ⋯ menu shows; the overlay's hand hops there without a tap.

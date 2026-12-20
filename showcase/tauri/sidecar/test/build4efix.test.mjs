@@ -94,7 +94,7 @@ function fakeClock() {
   c.advance(5_500); assert.equal(said.length, 3);
   p.stop(); p.resume(); c.advance(60_000); assert.equal(said.length, 3, 'stopped (the turn ended) stays stopped');
   assert.match(side, /else if \(e\.type === 'tool_call_start'\) \{\n        progress\.resume\(\);/, 'a tool after the answer resumes it');
-  assert.match(side, /e\.type === 'server_tool_call' && \(progress\.resume\(\),/);
+  assert.match(side, /e\.type === 'server_tool_call'\) \{\s*progress\.resume\(\);/);
   assert.match(side, /if \(e\.stopReason !== 'tool_use'\) progress\.pause\(\);/);
 }
 

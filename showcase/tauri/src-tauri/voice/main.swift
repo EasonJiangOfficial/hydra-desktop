@@ -1267,6 +1267,7 @@ final class Voice {
     let ink = Ink()
     let wave = Wave()
     let buddy = Buddy()
+    let ringCursor = RingCursor(report: emit)
 
     // ---------- clicks under a drawing ----------
     // Only while the sidekick has a drawing on a window (it says so): each click on another app is reported, with
@@ -2432,6 +2433,7 @@ Thread.detachNewThread {
         // The sidekick is answering (it appears where the cursor is): the listening pill can go.
         case "handoff": DispatchQueue.main.async { voice.wave.handoff() }
         // The sidekick following the cursor in its cursor form, drawn here (buddy.swift) until the page takes it back.
+        case "ring_cursor": DispatchQueue.main.async { voice.ringCursor.receive(msg) }
         case "buddy": DispatchQueue.main.async { if msg["on"] as? Bool == true { voice.buddy.show(msg) } else { voice.buddy.hide() } }
         case "buddy_alpha": if let a = msg["a"] as? Double { DispatchQueue.main.async { voice.buddy.setHidden(a < 0.5) } }
         case "chord": if let mods = msg["mods"] as? [String] { DispatchQueue.main.async { voice.setChord(mods) } }
