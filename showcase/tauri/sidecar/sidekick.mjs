@@ -89,6 +89,7 @@ import { createMcp, createMcpTools } from './mcp.mjs';
 // device key and the log are read when used.
 import { createViewGate, guardPhoneMacTool, nativeToolNeedsMac } from './viewgate.mjs';
 import { createRemoteView } from './remoteview.mjs';
+import { callContext } from './call-context.mjs';
 import { createFreefallPlanner } from './freefall-plan.mjs';
 import { createLiveActions, freefallWorker } from './freefall.mjs';
 import { launchTargets, resolveLaunch, launchEvents, prepareLaunch, voiceAction, actionEvents } from './voice-launch.mjs';
@@ -218,6 +219,7 @@ function nativeNow() {
 // The reply being spoken (W5 contract 3): its sentences, how much has played, and whether it has all been said.
 const heardTrack = createSpokenTrack();
 const voiceFloor = createVoiceFloor();
+const dialogue = callContext();
 // The turn's opener and progress lines (voiceturn.mjs startProgress), touched by its audio as it comes (ui above).
 let turnProgress = null;
 // The soft pending sound (the voice helper's loop, cue.swift) and the orb's pending look while a spoken turn works (E4):
@@ -240,7 +242,9 @@ function pendingNow() {
 }
 let interruptedAfter = '';
 function noteInterrupted() {
+  const id = heardTrack.id;
   const heard = heardTrack.interrupted();
+  dialogue.interrupt(id, heard);
   if (!heard) return;
   interruptedAfter = heard;
   logLine('barge', { heard: interruptedAfter.length });
@@ -436,7 +440,7 @@ let voiceBusySince = null, voiceHoldTimer = null;
 function liveCall(on) {
   if (!MAC || !!voiceFloor.active === on) return;
   voiceFloor.active = on;
-  if (!on) voiceFloor.takeLife?.abort();
+  if (!on) { voiceFloor.takeLife?.abort(); dialogue.clear(); }
   send({ type: 'voice_turn', on });
   ui({ kind: 'voice', type: 'session', on });
   power.busy();
@@ -2396,13 +2400,15 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     lastFailed = liveResult.failed === true;
     ui({ kind: 'agent', e: { type: 'start' } });
     ui({ kind: 'agent', e: { type: 'text', text: lastReply } });
-    const speech = !voiceBusy && !voiceMuted ? sayAside(lastReply) : null;
+    const speech = !voiceBusy && !voiceMuted ? sayAside(lastReply, true) : null;
+    request.frontSoon.dialogue?.record(text, lastFailed ? null : lastReply, speech);
     const follow = autoListenOn() && phraseOn() && !langInfo?.online && !hydraRevoked;
     autoTurn = follow ? { turn, follow } : null;
     ui({ kind: 'agent', e: { type: 'done', speech, ...(follow && { listen: { turn, speech, continuous: true } }) } });
     logLine('request_done', { turn, calls: 0, tools: 0, live: true, failed: lastFailed });
     return;
   }
+  request?.frontSoon?.dialogue?.begin(null);
   let settingsUnavailable = !drawPair && config.modelMode === 'shared' && !hydraKeyRead;
   if (own && drawPair && !retrying) {
     const fresh = await agentSettings.refreshForTurn(prepSignal);
@@ -2943,10 +2949,11 @@ function toThread(user, assistant, pairBinding, history, turnId) {
 }
 const STALL_MS = 120_000;
 // A line said on its own voice, for a turn whose voice was cut (the stall watch): its id, or null with replies off.
-function sayAside(line) {
+function sayAside(line, track = false) {
   if (!VOICE_ON()) return null;
   const v = startSpeech();
   if (!v) return null;
+  if (track) { heardTrack.start(v.id); heardTrack.line(line); }
   v.say(line); v.end();
   return v.id;
 }
@@ -3932,8 +3939,10 @@ function startLiveActions(take) {
   local.nextTurn();
   const show = showTool({ onUi: action => current() && pushWindowUi(action) });
   freefall.start();
+  take.dialogue = dialogue.bind(take.pairBinding, take.pairingSignal, provider, model);
   const plan = typeof freefall.decide === 'function' && createFreefallPlanner({
     worker: freefall, home: HOME, route: sideRoute, local,
+    dialogue: take.dialogue,
     allowImages: () => current() && !voiceBusy && getModel(model)?.supportsImages === true,
     progress: line => { if (current() && !voiceBusy && !voiceMuted) sayAside(line); },
     log: (phase, early) => logLine('voice_freefall', { phase, early }),
@@ -4686,6 +4695,8 @@ async function onSpoken(text, area, { pairBinding = notePairing(), pairingSignal
     voicePairing.committing = true;
     frontSoon ??= { at: Date.now(), signal: pairingSignal, p: Promise.resolve('') };
     frontSoon.liveSignal = voiceFloor.takeLife.signal;
+    frontSoon.dialogue = voicePairing.dialogue;
+    frontSoon.dialogue?.begin(text);
     frontSoon.live = live.finish(text);
   }
   if (!area?.file) return enqueue(text, { interrupt: !redirect, frontSoon, image: takeSnap(pairBinding), byVoice: true, pairBinding, pairingSignal });

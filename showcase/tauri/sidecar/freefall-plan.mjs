@@ -8,6 +8,7 @@ import { voiceAction, browserCommand, commandWords, matchesBrowserShortcut } fro
 import { voiceInstruction, isStandaloneApprovalAnswer } from './voiceturn.mjs';
 import { confirmed } from './freefall.mjs';
 import { createFrameStream } from './freefall-frames.mjs';
+import { liveReply } from './live-reply.mjs';
 import { streamFreefall } from './freefall-transport.mjs';
 
 const adapter = fileURLToPath(new URL('./freefall-brain.py', import.meta.url));
@@ -80,16 +81,37 @@ async function actionFor({verb,args}, frame, text, home) {
 }
 
 export function createFreefallPlanner({worker,route,local,home,allowImages,progress,log,launch=spawn,
-  stream=streamFreefall,observe=createFrameStream}) {
+  stream=streamFreefall,observe=createFrameStream,dialogue}) {
+  let anticipated = false;
   return async function plan({text,signal,current,committed,final,previous,execute}) {
     if (hasCardNumber(text) || voiceInstruction(text) === 'stop' || isStandaloneApprovalAnswer(text)) return null;
     const decision = await worker.decide(text,signal);
     if (!decision || decision.stop || decision.risky || !current()) return null;
-    const requestKind = computerRequest(text, decision.addressed);
-    if (!requestKind) return null;
-    if (requestKind === 'final' && !committed() && (!await final || !current())) return null;
+    let requestKind = computerRequest(text, decision.addressed);
+    if (!requestKind && (!dialogue || previous.length)) return null;
+    const words = commandWords(text);
+    if (!words) return null;
+    const anticipate = !requestKind && !anticipated && question.test(words) && words.split(' ').length >= 4;
+    if ((requestKind === 'final' || !requestKind && !anticipate) && !committed() && (!await final || !current())) return null;
     const model = await route();
     if (!current() || (!model.cc && !model.chatgptPlan)) return null;
+    if (!requestKind) {
+      anticipated = true;
+      log?.('conversation',!committed());
+      const response = await liveReply({model,text,signal,context:dialogue.read(text),stream});
+      if (!committed() && !await final) return null;
+      if (!current()) return null;
+      if (response.kind === 'reply') return {reply:response.reply,failed:false};
+      if (response.kind === 'tools') {
+        log?.('tools',false);
+        return null;
+      }
+      if (response.kind !== 'screen') return {failed:true,reply:'I couldn’t get an answer. Please try again.'};
+      if (negated.test(words) || /^(?:how|why|what if|explain|tell me how)\b/.test(words)) {
+        return {reply:'Do you want an explanation or should I use the screen?',failed:false};
+      }
+      requestKind = 'final';
+    }
     const active = new AbortController();
     const life = AbortSignal.any([signal, active.signal, AbortSignal.timeout(45000)]);
     const valid = () => !life.aborted && current();
@@ -107,7 +129,7 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
       if (!valid() || child.stdin.destroyed) throw new Error('Retired Freefall session');
       child.stdin.write(JSON.stringify(data) + '\n');
     };
-    let frame, generation, issued = false, count = 0, modelTurns = 0;
+    let frame, generation, stopFrames, issued = false, count = 0, modelTurns = 0;
     const seen = new Set();
     const finish = () => {
       if (!generation) return;
@@ -148,6 +170,7 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
           else if (!sample) frame ??= {stamp:randomUUID(),text:'No external window available. Only open is possible. Use open "Hydra Page" for a Hydra page.',app:'Hydra',images:[],elementIds:[],controls:[]};
           if (!frame || sample && frame.stamp !== sample.stamp) break;
           send(sample ?? frame);
+          if (sample?.target) stopFrames ??= frames.begin?.();
         } else if (request.type === 'plan') {
           if (!frame || generation || request.id !== ++modelTurns || modelTurns > 12) break;
           generation = new AbortController();
@@ -188,6 +211,7 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
     } catch {
       log?.('unavailable',!committed());
     } finally {
+      stopFrames?.();
       active.abort();
       life.removeEventListener('abort',stop);
     }
