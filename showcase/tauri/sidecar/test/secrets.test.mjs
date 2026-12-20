@@ -129,3 +129,51 @@ console.log('secrets tests: passed');
   await assert.rejects(read(), /keychain/);
   assert.deepEqual(calls, [['secret-get', 'hydra-device-key'], ['secret-get', 'hydra-device-key', '--no-ui']]);
 }
+
+{
+  const calls = [];
+  const store = createSecrets({ platform: 'darwin', hands: '/test/hands', exec: async (_, args, input, timeout) => {
+    calls.push({ args, timeout });
+    return { stdout: JSON.stringify({ ok: false, error: 'keychain read failed (-25293)' }) };
+  } });
+  const names = ['fish-audio', 'gemini-tts', 'mcp-env-0', 'hydra-device-key', 'hydra-device-key', 'sync-key'];
+  for (let launch = 0; launch < 2; launch++) {
+    await Promise.all(names.map(name => assert.rejects(store.get(name), /keychain read failed/)));
+  }
+  const prompts = calls.filter(({ args }) => !args.includes('--no-ui'));
+  assert.deepEqual(prompts.map(({ args }) => args), [['secret-get', 'hydra-device-key']]);
+  assert.ok(prompts[0].timeout > 15000, 'the owner has time to authorize the single system prompt');
+  assert.equal(calls.length, 10, 'same-key reads join, while all other reads retry silently');
+}
+
+{
+  let approved = false;
+  const calls = [];
+  const store = createSecrets({ platform: 'darwin', hands: '/test/hands', exec: async (_, args) => {
+    calls.push(args);
+    if (!approved) return { code: -1, stdout: '' };
+    return { stdout: JSON.stringify({ ok: true, found: true, value: 'fixture' }) };
+  } });
+  await assert.rejects(store.get('hydra-device-key'), /unavailable/);
+  approved = true;
+  assert.equal(await store.get('hydra-device-key'), 'fixture');
+  assert.equal(await store.get('fish-audio'), 'fixture');
+  assert.deepEqual(calls.slice(1), [['secret-get', 'hydra-device-key', '--no-ui'], ['secret-get', 'fish-audio', '--no-ui']]);
+}
+
+{
+  const previous = process.env.HYDRA_SILENT_KEYCHAIN;
+  const calls = [];
+  try {
+    process.env.HYDRA_SILENT_KEYCHAIN = '1';
+    const restarted = createSecrets({ platform: 'darwin', hands: '/test/hands', exec: async (_, args) => {
+      calls.push(args);
+      return { stdout: JSON.stringify({ ok: true, found: true, value: 'fixture' }) };
+    } });
+    assert.equal(await restarted.get('hydra-device-key'), 'fixture');
+    assert.deepEqual(calls, [['secret-get', 'hydra-device-key', '--no-ui']]);
+  } finally {
+    if (previous === undefined) delete process.env.HYDRA_SILENT_KEYCHAIN;
+    else process.env.HYDRA_SILENT_KEYCHAIN = previous;
+  }
+}
