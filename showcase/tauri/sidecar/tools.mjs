@@ -601,7 +601,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
     const t = String(target || 'front');
     if (isPasswordApp(t)) refuseVault(t);
     const looked = t !== 'front' ? await bringForward(t, ctx, true) : null;
-    const read = () => Promise.all([hands('ui', t === 'front' ? 'front' : `app:${t}`), hands('windows').catch(() => null)]);
+    const read = () => Promise.all([ctx?.onReadWindow ? hands('ui', 'front', 'observe') : hands('ui', t === 'front' ? 'front' : `app:${t}`), hands('windows').catch(() => null)]);
     const [res, all] = await read().catch(async (err) => {
       if (t === 'front' || !/No matching window/.test(String(err?.message ?? err))) throw err;
       // Opening an app isn't a plain read: it asks first (owner's rule, DESIGN.md "Mac actions").
@@ -611,10 +611,15 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
       return read();
     });
     await windowShows(res.window, ctx, { looked, appRead: true });
+    ctx?.onReadWindow?.(res.window, res.controls);
     point?.(res.window.bounds);
     lastRead = { win: res.window.id, app: res.window.app, title: res.window.title, url: res.window.url, controls: res.controls, texts: res.texts ?? [], turn };
     const others = (all?.windows ?? []).filter((w) => w.app === res.window.app && w.id !== res.window.id).length;
     const head = `${res.window.app}${res.window.title ? ` — ${res.window.title}` : ''}${others ? ` (front window; ${res.window.app} has ${others} more, which draw with text also searches)` : ''}`;
+    if (ctx?.onReadWindow) {
+      const visible = res.controls.filter(c => !c.offscreen);
+      return [head, controlList(visible, res.texts)].join('\n');
+    }
     if (!res.controls.length) return `${head}\n${res.note}`;
     return `${head}\n${controlList(res.controls, res.texts)}${res.elsewhere?.length ? `\nElsewhere on the page (scrolled out of view): ${res.elsewhere.join(' | ')}` : ''}`;
   }
@@ -749,7 +754,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
     // Windows: a whole screen the helper can't take falls back to PowerShell's (null). Only a failed capture does:
     // a no or a block below never falls through to a picture taken without them (R11c-3).
     if (verify && (!verify.active() || spec !== `window:${verify.window.id}`)) return null;
-    const res = await helper(['capture', file, spec, '1568'], verify?.proof).catch((e) => { if (process.platform === 'win32' && t === 'screen') return null; throw e; });
+    const res = await helper(['capture', file, spec, '1568', ...(verify?.foreground ? ['observe'] : [])], verify?.proof).catch((e) => { if (process.platform === 'win32' && t === 'screen') return null; throw e; });
     if (!res) return null;
     if (verify && (!verify.active() || res.ok !== true || res.cancelled || res.file !== file || res.readback !== verify.proof ||
         res.shown || res.area || res.what || !sameFrame(verify.window, res.window) ||
@@ -773,7 +778,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
     const scale = pointScale();
     const mapping = !size || !bounds ? null : shotFits(area, ...size) ? { ...shotMap(area, ...size, scale), bounds, win: res.window?.id ?? null, turn } : { unmapped: true, turn };
     const what = res.window ? `the ${res.window.app} window${res.window.title ? ` "${res.window.title}"` : ''}` : 'the whole screen';
-    if (verify) verify.mapping = mapping;
+    if (verify) Object.assign(verify, { mapping, pixels: size });
     else lastShot = mapping;
     const dims = mapping?.unmapped ? ` (it doesn't line up with the window on screen, so don't point or click by its pixels; use visible words)` : size ? shotUnits(...size, scale) : '';
     return { content: [{ type: 'text', text: `Screenshot of ${what}${dims}.` }, await imageBlock(file, 'image/jpeg')] };
@@ -781,6 +786,23 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
   // target: "screen", "front" (the window you're working in), an app name ("browser", "Safari", "Figma"),
   // or "window:<id>" from list_windows. Apps that are open but hidden or minimised are brought forward after a yes.
   async function screenshot({ target = 'screen' } = {}, ctx) {
+    if (ctx?.frameObservation) {
+      const { active, window, proof } = ctx.frameObservation;
+      const started = turn;
+      const verify = { window, proof, foreground: true,
+        active: () => turn === started && !remote() && localOwner() && allowActions() && !ctx.signal.aborted && active() };
+      if (!proof || !verify.active() || target !== 'window:' + window.id) return null;
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hydra-frame-'));
+      try {
+        const shot = await handsShot(path.join(dir, 'window.jpg'), target, ctx, verify);
+        if (!shot || !verify.active() || !verify.mapping?.size) return null;
+        lastShot = verify.mapping;
+        ctx.onReadImage(window, verify.pixels);
+        return shot;
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    }
     const file = path.join(os.tmpdir(), `sidekick-${Date.now()}.jpg`);
     // Windows without the helper (or when it fails on the whole screen): PowerShell's screenshot below.
     const viaHands = process.platform === 'darwin' || (process.platform === 'win32' && HANDS);

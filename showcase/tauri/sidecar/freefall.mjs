@@ -3,16 +3,26 @@ import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 import { existsSync, readdirSync } from 'node:fs';
 import { checkOpen, checkUrl, isPasswordApp, SAFE } from './safety.mjs';
-import { launchTargets, resolveLaunch, voiceAction, browserCommand } from './voice-launch.mjs';
+import { launchTargets, resolveLaunch, voiceAction, browserCommand, hydraDestination } from './voice-launch.mjs';
 
 const worker = `
-import json, sys
+import asyncio, json, sys
+from freefall.decide.local import LocalDecider
+from freefall.decide.base import addressed_to_agent, risk
+decider = LocalDecider()
+loop = asyncio.new_event_loop()
 from freefall.instant import match
 from freefall.audio.utterance import clean_transcript, is_stop
 for line in sys.stdin:
     result = None
     try:
-        text = clean_transcript(json.loads(line))
+        data = json.loads(line)
+        if isinstance(data, dict):
+            text = clean_transcript(data["decide"])
+            addressed, risk_level = loop.run_until_complete(decider.decide([addressed_to_agent(), risk()], text=text))
+            print(json.dumps(dict(addressed=addressed.probability > 0.5, risky=risk_level.score >= 4, stop=is_stop(text))), flush=True)
+            continue
+        text = clean_transcript(data)
         intent = None if is_stop(text) else match(text, platform="macos")
         if intent and intent.kind in ("press", "open", "scroll"):
             result = [intent.kind, intent.text, intent.keys, intent.dy, intent.pages]
@@ -64,7 +74,8 @@ export function freefallWorker(home, launch = spawn) {
       signal.removeEventListener('abort', abort);
     });
   }
-  return { start, recognize, close };
+  const decide = (text, signal) => recognize({ decide: text }, signal);
+  return { start, recognize, close, decide, python };
 }
 
 const shortcuts = new Map([
@@ -83,7 +94,7 @@ function instruction(input) {
 }
 
 function canonical(words, intent) {
-  if (!intent || launchTargets(words) || browserCommand(words)) return words;
+  if (!intent || hydraDestination(words) || launchTargets(words) || browserCommand(words)) return words;
   const [kind, name, keys, dy, pages] = intent;
   if (kind === 'open') return 'open ' + name.replace(/^https:\/\//, '').replace(/\/$/, '');
   if (kind === 'press' && !/^press\b/i.test(words)) return shortcuts.get(keys.join('+')) ?? words;
@@ -103,11 +114,52 @@ function installedApp(name) {
   }
 }
 
-export function createLiveActions({ recognize, current, signal, home, hands, execute, findApp = installedApp }) {
+export function confirmed(action, result) {
+  if (action.name === 'open') return result === 'Opened ' + action.args.target + '.';
+  if (action.name === 'hydra_show') return result === 'Shown.';
+  if (action.name === 'manage_app') return /^Done: .+/.test(result);
+  return action.name === 'act_in_app' && /^In .+: .+/.test(result);
+}
+
+export function createLiveActions({ recognize, current, signal, home, hands, execute, plan, findApp = installedApp }) {
   let latest = '', revision = 0, pending = Promise.resolve(), closed = false;
   const receipts = [];
+  let task, blocked, dispatching;
+  async function executePlan(action, words, bound) {
+    if (bound.aborted || !current()) return;
+    const key = JSON.stringify([action.name, action.args]);
+    const last = receipts.at(-1);
+    if (last?.key === key && last.input !== words) return last.result;
+    const receipt = { input: words, words, key, action, ok:false };
+    receipts.push(receipt);
+    dispatching = Promise.resolve(execute(action, words, bound));
+    try {
+      receipt.result = await dispatching;
+      receipt.ok = confirmed(action, receipt.result);
+      return receipt.result;
+    } finally { dispatching = null; }
+  }
+  const cancelled = { cancelled: true };
+  function startPlan(text) {
+    const controller = new AbortController();
+    const life = AbortSignal.any([signal, controller.signal]);
+    const final = Promise.withResolvers();
+    const stopped = Promise.withResolvers();
+    const committed = () => closed && !life.aborted;
+    const stop = () => { stopped.resolve(cancelled); final.resolve(false); };
+    life.addEventListener('abort', stop, { once: true });
+    const previous = receipts.filter(r => r.ok).map(r => r.action);
+    const job = { controller, final };
+    task = job;
+    if (closed) final.resolve(true);
+    const work = async () => plan({ text, signal: life, final: final.promise, committed, previous,
+      current: () => !life.aborted && current(), execute: executePlan });
+    job.result = Promise.race([work(), stopped.promise]).catch(() => null)
+      .finally(() => life.removeEventListener('abort', stop));
+  }
   async function apply(input, version) {
     const valid = () => !signal.aborted && current() && revision === version;
+    if (dispatching) await dispatching.catch(() => null);
     if (!input || !valid()) return;
     const intent = await recognize(input, signal);
     const words = canonical(input, intent);
@@ -127,7 +179,12 @@ export function createLiveActions({ recognize, current, signal, home, hands, exe
     }
     if (target && (isPasswordApp(target) || checkOpen(target, home).level !== SAFE)) return;
     const action = target ? { name: 'open', args: { target } } : other;
-    if (!action || action.error || !valid()) return;
+    if (!valid()) return;
+    if (action?.error) blocked = action.error;
+    if (!action || action.error) {
+      if (plan && !action?.error && !browserCommand(input)) startPlan(input);
+      return;
+    }
     if (action.name === 'act_in_app') {
       const [step] = action.args.steps;
       if (step.do === 'key' && !action.browserGuard) return;
@@ -151,9 +208,8 @@ export function createLiveActions({ recognize, current, signal, home, hands, exe
     } else {
       receipts.push(receipt);
       const result = await execute(action, words, signal);
-      receipt.ok = action.name === 'open' ? result === 'Opened ' + target + '.' :
-        action.name === 'hydra_show' ? result === 'Shown.' :
-        action.name === 'manage_app' ? /^Done: .+/.test(result) : /^In .+: .+/.test(result);
+      receipt.result = result;
+      receipt.ok = confirmed(action, result);
     }
     if (receipt.ok && target && site(target) && !signal.aborted) {
       const front = await hands('locate', 'front').catch(() => null);
@@ -167,6 +223,9 @@ export function createLiveActions({ recognize, current, signal, home, hands, exe
   function feed(text) {
     const input = instruction(text);
     if (closed || latest === input || signal.aborted) return pending;
+    task?.controller.abort();
+    task = null;
+    blocked = null;
     latest = input;
     const version = ++revision;
     pending = pending.then(() => apply(input, version)).catch(() => {
@@ -178,15 +237,22 @@ export function createLiveActions({ recognize, current, signal, home, hands, exe
     const input = instruction(text);
     const done = feed(text);
     closed = true;
+    task?.final.resolve(true);
     await done;
+    if (task) {
+      const result = await task.result;
+      if (result) return result;
+    }
+    if (plan && signal.aborted) return cancelled;
     const last = receipts.at(-1);
+    if (!last && blocked) return {failed:true,reply:blocked};
     if (!last || !input) return null;
     const targets = launchTargets(input);
     if (last.input !== input && !(targets?.length === 1 && targets[0] === last.action.args.target)) {
       return { previous: last.ok ? JSON.stringify([last.action.name, last.action.args]) : null, opened: last.ok && last.action.name === 'open' ? last.action.args.target : null };
     }
     const target = last.action.args.target;
-    const label = last.action.reply ?? (site(target) ? 'Opened the site.' : 'Opened ' + target + '.');
+    const label = last.action.reply ?? (last.action.name !== 'open' ? 'Done.' : site(target) ? 'Opened the site.' : 'Opened ' + target + '.');
     return { failed: !last.ok, reply: last.ok ? label : 'I couldn’t verify that action. Please try again.' };
   }
   return { feed, finish };

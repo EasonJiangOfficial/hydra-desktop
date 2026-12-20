@@ -22,10 +22,16 @@ for (const [label, host] of sites) {
 names.set('you tube', names.get('youtube'));
 
 function commandWords(text) {
-  if (typeof text !== 'string' || /[\r\n\u2028\u2029]/.test(text)) return null;
-  return text.trim().toLowerCase().replace(/ +/g, ' ')
-    .replace(/^(?:hey )?hydra[,.:]? /, '').replace(/[.?!]$/, '')
-    .replace(/,? (?:for me|please)$/, '').replace(/^(?:(?:can|could|would) you )?(?:please )?/, '');
+  if (typeof text !== 'string' || text.length > 512 || /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(text)) return null;
+  return text.trim().toLowerCase().replace(/ +/g, ' ').replace(/[.?!]+$/, '')
+    .replace(/^(?:okay|ok|um|uh),? /, '').replace(/^(?:hey )?hydra[,.:]? /, '')
+    .replace(/^(?:(?:can|could|would|will) you|i (?:want|need) you to) /, '')
+    .replace(/^(?:please,? )?(?:just )?(?:go ahead and )?/, '')
+    .replace(/(?:,? (?:for me|please|right now)){1,2}$/, '');
+}
+
+function navigationRequest(words) {
+  return words?.match(/^(open(?: up)?|launch|show(?: me)?|go (?:back )?to|navigate (?:me )?to|take me (?:back )?to|switch to|bring up|pull up|visit) (.+)$/);
 }
 
 export function launchTargets(text) {
@@ -34,12 +40,13 @@ export function launchTargets(text) {
   const parts = words.split(/ and (?:then )?/);
   if (parts.length > 2) return null;
   const targets = parts.map((part, index) => {
-    const command = part.match(/^(?:(open(?: up)?|launch|navigate to|go to|take me to|pull up|visit) )?(?:my |the )?(.+)$/);
-    if (!command || (!command[1] && !index)) return null;
-    const value = command[2].replace(/ in (?:my |the )?browser$/, '');
+    const command = navigationRequest(part);
+    if ((!command && !index) || command?.[1] === 'switch to') return null;
+    const subject = (command?.[2] ?? part).replace(/^(?:my|the) /, '');
+    const value = subject.replace(/ in (?:my |the )?browser$/, '');
     const target = names.get(value);
     if (siteNames.has(target)) return target;
-    if (value !== command[2] || (command[1] && !['open', 'open up', 'launch', 'pull up'].includes(command[1]))) return null;
+    if (value !== subject || (command && !['open', 'open up', 'launch', 'pull up', 'bring up'].includes(command[1]))) return null;
     return target;
   });
   if (!targets.every(Boolean) || new Set(targets).size !== targets.length) return null;
@@ -70,18 +77,45 @@ export async function resolveLaunch(targets, hands) {
   return [...new Set(targets.map(name => name === 'browser' ? browser.app : name))];
 }
 
-const pages = new Map([
-  ['Home', '/'], ['Planning', '/planning'], ['Money', '/money'], ['Transactions', '/money/transactions'],
-  ['Budgets', '/money/budgets'], ['Accounts', '/money/accounts'], ['Taxes', '/money/taxes'],
-  ['Content', '/content'], ['UGC', '/content'], ['Personal brand', '/content/brand'],
-  ['Settings', '/settings'], ['Routines', '/routines'], ['Entertainment', '/entertainment'],
-  ['Fitness', '/fitness'], ['Activity', '/activity'], ['Development', '/development/agents'],
-].map(([label, href]) => [label.toLowerCase(), { label, href }]));
+const pages = new Map();
+for (const [label, href, ...aliases] of [
+  ['Home', '/', 'dashboard'], ['Planning', '/planning', 'plan'], ['Money', '/money', 'money overview'],
+  ['Transactions', '/money/transactions'], ['Budgets', '/money/budgets'], ['Accounts', '/money/accounts'],
+  ['Taxes', '/money/taxes'], ['File return', '/money/taxes/file-return'],
+  ['Content', '/content'], ['UGC', '/content', 'u g c'], ['Personal brand', '/content/brand', 'brand'],
+  ['Settings', '/settings'], ['Routines', '/routines'], ['Activity', '/activity'], ['Notes', '/notes'],
+  ['Entertainment', '/entertainment', 'entertainment home'], ['Movies', '/entertainment/movies'],
+  ['TV', '/entertainment/tv', 'tv shows', 't v'], ['Anime', '/entertainment/anime'],
+  ['My List', '/entertainment/list'], ['Discover', '/entertainment/discover'],
+  ['Entertainment search', '/entertainment/search'],
+  ['Fitness', '/fitness', 'fitness train'], ['Eat', '/fitness/eat'], ['Progress', '/fitness/progress'],
+  ['Exercises', '/fitness/progress/exercises'], ['Development', '/development/agents'],
+  ['Agents', '/development/agents'], ['Bugs', '/development/bugs'], ['Config', '/development/config'],
+  ['Decisions', '/development/decisions'],
+]) {
+  const section = href.split('/')[1];
+  const destination = Object.freeze({ label, href });
+  for (const name of [label.toLowerCase(), ...aliases]) {
+    pages.set(name, destination);
+    if (section && name !== section && !name.startsWith(section + ' ')) pages.set(section + ' ' + name, destination);
+  }
+}
+
+export function hydraDestination(text) {
+  const request = navigationRequest(commandWords(text));
+  if (!request) return null;
+  const subject = request[2];
+  const target = subject.replace(/^(?:the |my (?!list\b))/, '')
+    .replace(/^hydra(?:['’]s)? /, '').replace(/ (?:of|in|inside|on) (?:the )?hydra(?: app)?$/, '');
+  const parts = target.match(/^(.+?)(?: (?:section|page|area|view|screen|tab|app))?(?: (?:in|under|of|on) (money|content|fitness|entertainment|development))?$/);
+  if (!parts) return null;
+  const [, name, section] = parts;
+  if (name === 'notes' && !/\bhydra\b/.test(subject)) return null;
+  return pages.get(section ? section + ' ' + name : name) ?? null;
+}
 
 const browserKeys = new Map([
-  ['open a new tab', 'cmd+t'], ['new tab', 'cmd+t'], ['open a new browser tab', 'cmd+t'],
-  ['next tab', 'ctrl+tab'], ['previous tab', 'ctrl+shift+tab'], ['switch to the next tab', 'ctrl+tab'],
-  ['switch to the previous tab', 'ctrl+shift+tab'], ['focus the address bar', 'cmd+l'],
+  ['focus the address bar', 'cmd+l'],
   ['go back', 'cmd+['], ['go forward', 'cmd+]'], ['reload the page', 'cmd+r'], ['refresh the page', 'cmd+r'],
   ['select the address bar', 'cmd+l'], ['zoom in', 'cmd+='], ['zoom out', 'cmd+-'],
 ]);
@@ -99,15 +133,19 @@ export function browserCommand(text) {
   if (scroll) return { scroll };
   const key = browserKeys.get(words);
   if (key) return { key };
-  if (/^close (?:(?:this|that|the|my) )?(?:(?:active|current|front) )?(?:browser )?tab$/.test(words)) return { key: 'cmd+w' };
-  const appTab = words.match(/^close (?:(?:this|the|my) )?(?:(?:current|active) )?(.+) tab$/);
-  const app = appTab && names.get(appTab[1]);
-  if (app && inBrowser(app)) return { key: 'cmd+w', app };
-  const match = words.match(/^close (?:(?:the|my) )?([a-z0-9 .-]+?)(?: tab)?$/);
-  if (!match || /^(?:all|other|it|window|windows|tabs|app|application|browser|this|that|everything)$/.test(match[1])) return null;
-  const known = names.get(match[1]);
-  if (known ? !siteNames.has(known) : !/^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/.test(match[1])) return null;
-  const host = known ? new URL(known).hostname : match[1];
+  if (/^(?:(?:open|create) )?(?:a )?new (?:browser )?tab$/.test(words)) return { key: 'cmd+t' };
+  const switchTab = words.match(/^(?:(?:switch|go|move) to )?(?:the )?(next|previous) (?:browser )?tab$/);
+  if (switchTab) return { key: switchTab[1] === 'next' ? 'ctrl+tab' : 'ctrl+shift+tab' };
+  const close = words.match(/^close (?:out (?:of )?|down )?(?:(?:this|that|the|my) )?(?:(?:active|current|front) )?(.+)$/);
+  if (!close) return null;
+  const target = close[1];
+  if (target === 'tab' || target === 'browser tab') return { key: 'cmd+w' };
+  const name = target.replace(/ (?:browser )?tab$/, '');
+  const known = names.get(name);
+  if (known && inBrowser(known) && name !== target) return { key: 'cmd+w', app: known };
+  if (/^(?:all|other|it|window|windows|tabs|app|application|browser|this|that|everything|out|down|of|the|my|active|current|front|not|no|and|or|you)$/.test(name)) return null;
+  if (known ? !siteNames.has(known) : !/^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/.test(name)) return null;
+  const host = known ? new URL(known).hostname : name;
   return { key: 'cmd+w', host: host.replace(/^www\./, '') };
 }
 
@@ -138,8 +176,7 @@ export function matchesBrowserWindow(command, win) {
 export async function voiceAction(text, hands, paired) {
   const words = commandWords(text);
   if (!words) return null;
-  const page = words.match(/^(?:open|show me|show|go to|navigate to|take me to|switch to) (?:the |my )?(?:hydra )?(.+?)(?: page)?(?: in hydra)?$/);
-  const dest = page && pages.get(page[1]);
+  const dest = hydraDestination(text);
   if (dest && paired) return { name: 'hydra_show', args: { kind: 'navigate', href: dest.href }, reply: 'Opening ' + dest.label + '.' };
   const command = browserCommand(text);
   const manage = !command && words.match(/^(switch to|hide|minimize|maximize|center|move) (?:my |the )?(.+?)(?: window)?(?: (?:to the |to )?(left|right|top|bottom))?$/);

@@ -262,6 +262,11 @@ func replaceSite(_ change: SiteChange) {
     out(["ok": true])
 }
 
+func requireForeground(_ w: Win) {
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == w.pid,
+          resolveWin("front")?.id == w.id else { fail("Foreground changed.") }
+}
+
 func checkedFrame(_ target: String) -> [String: Any] {
     guard AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), let w = resolveWin(target),
           target == "window:\(w.id)", !signinTitle(w.title) else { fail("Window unavailable.") }
@@ -270,6 +275,7 @@ func checkedFrame(_ target: String) -> [String: Any] {
     guard let win = axWindow(app, w), frame(win) == CGRect(x: w.x, y: w.y, width: w.w, height: w.h),
           !walk(app, w).contains(where: { credentialEl($0.0, label: ($0.1["label"] as? String) ?? "") }),
           let current = resolveWin(target) else { fail("Window unavailable.") }
+    if args.count == 5 && args[4] == "observe" { requireForeground(current) }
     let info = actionWindow(current)
     guard windowFingerprint(info) == readback else { fail("Window changed.") }
     return info
@@ -2590,6 +2596,11 @@ case "locate":
     let info = actionWindow(w)
     var result: [String: Any] = ["ok": true, "window": info]
     if args[1] == "front" { result["browserGuard"] = browserStamp(info, pid: w.pid) }
+    if args.count == 3 && args[1] == "front" && args[2] == "observe" {
+        requireForeground(w)
+        result["proof"] = windowFingerprint(info.merging(["pid": w.pid]) { _, b in b })
+        result["pid"] = w.pid
+    }
     out(result)
 
 case "capture":
@@ -2656,11 +2667,14 @@ case "select":
 case "ui":
     guard AXIsProcessTrusted() else { fail("Hydra needs Accessibility permission to read other apps.") }
     guard args.count >= 2, let w = resolve(args[1]) else { fail("No matching window is open.") }
+    let observing = args.count == 3 && args[1] == "front" && args[2] == "observe"
+    if observing { requireForeground(w) }
     let uiApp = axApp(w)
     let items = walk(uiApp, w).map { $0.1 }
     // ui <target> controls: just the controls (to re-find ids before acting), without the page's text.
     if args.count >= 3, args[2] == "controls" { out(["ok": true, "window": winShows(w), "controls": items]) }
     let scan = scanText(uiApp, w)
+    if observing { requireForeground(w) }
     out(["ok": true, "window": winShows(w), "controls": items, "texts": pageText(uiApp, w, cap: 5000, scan: scan), "elsewhere": offscreenText(uiApp, w, cap: 4000, scan: scan), "note": items.isEmpty ? "This app shares no controls. Use a screenshot plus click at coordinates instead." : ""])
 
 case "locate-control":
