@@ -1156,3 +1156,21 @@ test('a new spoken direction supersedes the active Mac action without requiring 
     assert.deepEqual(r.requests, ['Open Documents']);
   }
 });
+
+test('a hands-free session outlives silence and finished turns until explicit cancellation', () => {
+  const r = conversation();
+  const turns = () => r.sent.filter(m => m.type === 'voice_turn').map(m => m.on);
+  for (const take of ['one', 'two']) {
+    r.onVoice({ type: 'voice_take_started', take });
+    r.onVoice({ type: 'voice_state', state: 'listening', via: 'conversation', take });
+    r.onVoice({ type: 'voice', text: 'Next tab', take });
+    r.onVoice({ type: 'voice_state', state: 'idle', take });
+    r.clock.advance(360_000);
+    assert.deepEqual(turns(), [true]);
+    assert.equal(r.power.asleep, false);
+  }
+  r.route({ type: 'listen_cancel' });
+  assert.deepEqual(turns(), [true, false]);
+  r.clock.advance(360_000);
+  assert.equal(r.power.asleep, true);
+});

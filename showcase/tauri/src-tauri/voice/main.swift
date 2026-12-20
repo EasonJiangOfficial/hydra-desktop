@@ -337,6 +337,15 @@ final class Feed {
         lock.lock(); defer { lock.unlock() }
         guard playing != on else { return }
         playing = on
+        discardRecent(at: time)
+    }
+
+    func discardPreroll() {
+        lock.lock(); defer { lock.unlock() }
+        discardRecent(at: uptime())
+    }
+
+    private func discardRecent(at time: Double) {
         playbackBoundary = time
         recent.removeAll(keepingCapacity: true)
         recentDuration = 0
@@ -351,14 +360,14 @@ final class Feed {
         }
     }
 
-    func set(_ r: Recognizer?, preroll: Bool = false) {
+    func set(_ r: Recognizer?, preroll: Bool = false, endingTake: Bool = false) {
         lock.lock(); defer { lock.unlock() }
+        if endingTake && target != nil { discardRecent(at: uptime()) }
         expirePreroll(at: uptime())
         if let r, preroll, !playing { for b in recent { r.append(b.audio) } }
         target = r
     }
-    func append(_ buffer: AVAudioPCMBuffer) {
-        let arrived = uptime()
+    func append(_ buffer: AVAudioPCMBuffer, arrived: Double = uptime()) {
         let duration = Double(buffer.frameLength) / buffer.format.sampleRate
         let start = arrived - duration
         lock.lock()
@@ -712,7 +721,10 @@ final class Voice {
     private var meterAt = 0.0
     func setClap(_ on: Bool, asleep: Bool? = nil, talk: Bool? = nil, sensitivity: Double? = nil, calibration: ClapDetector.Calibration?? = nil) {
         if on != clapOn || asleep.map({ $0 != self.asleep }) == true || talk.map({ $0 != clapTalk }) == true { claps.reset() }
-        if let asleep { self.asleep = asleep }
+        if let asleep {
+            self.asleep = asleep
+            if asleep { setVoiceTurn(false) }
+        }
         if let talk { clapTalk = talk }
         var changed = false
         if let k = sensitivity, k != clapSensitivity { clapSensitivity = min(1, max(0, k)); changed = true }
@@ -921,7 +933,7 @@ final class Voice {
     private var spokeAt = -100.0
     private var echoWanted: Bool {
         guard #available(macOS 14, *) else { return false }
-        let take = phase == .barge || phase == .armed || phase == .holding || phase == .handsFree || phase == .finishing
+        let take = (voiceTurn && wakeOn && !asleep) || phase == .barge || phase == .armed || phase == .holding || phase == .handsFree || phase == .finishing
         return Self.echoWanted(barge: bargeOn, speaking: speaking, spokeAgo: uptime() - spokeAt, take: take, echoNow: hub.echoCancel, ownEngineBusy: out.onOwnEngine && out.busy)
     }
     static func echoWanted(barge: Bool, speaking: Bool, spokeAgo: Double, take: Bool, echoNow: Bool, ownEngineBusy: Bool) -> Bool {
@@ -1256,7 +1268,8 @@ final class Voice {
     // ---------- hotkey ----------
 
     private func keysDown() -> Set<CGKeyCode> {
-        Set((CGKeyCode(0) ..< 0x80).filter { !Self.modifierKeys.contains($0) && CGEventSource.keyState(.combinedSessionState, key: $0) })
+        guard LiveTest.url == nil else { return [] }
+        return Set((CGKeyCode(0) ..< 0x80).filter { !Self.modifierKeys.contains($0) && CGEventSource.keyState(.combinedSessionState, key: $0) })
     }
 
     /// At the chord's first moment: an extra ⇧ or ⌘, or a key pressed since the chord went down, makes it a shortcut
@@ -1298,7 +1311,7 @@ final class Voice {
         // Drawing follows the keys: only while ⌃⌥ is down for a talk.
         defer { ink.setArmed(phase == .armed || phase == .holding); ink.follow(); wave.tick(); buddy.tick() }
         let now = uptime()
-        let f = CGEventSource.flagsState(.combinedSessionState).intersection(Self.allMods)
+        let f: CGEventFlags = LiveTest.url == nil ? CGEventSource.flagsState(.combinedSessionState).intersection(Self.allMods) : []
         let held = f.intersection(chordMask)
         let down = held == chordMask // once talking, a stray extra modifier doesn't count as letting go
         let extra = !f.subtracting(chordMask).isEmpty
@@ -1315,6 +1328,7 @@ final class Voice {
 
         if inConversation && (!conversationAllowed || !hub.running) { cancel() }
         syncMic(now)
+        updateInputBands()
         listenOverSpeech()
 
         switch phase {
@@ -1396,9 +1410,14 @@ final class Voice {
     /// The mic was opened again (a device change, or another way): wake listening starts a fresh recogniser on it.
     func micReopened() {
         claps.reset()
+        feed.discardPreroll()
         if phase == .wake { recycleWake(uptime(), preroll: false) }
         if phase == .barge { endBarge("mic changed") }
-        if inConversation { cancel() }
+        if inConversation && phase == .handsFree {
+            if !best.isEmpty { finish(recognizerDone: true) }
+            else if conversationAllowed && hub.running { refreshConversation(uptime(), preroll: false) }
+            else { cancel() }
+        }
     }
 
     private func end(_ why: String) { log("session end: \(why) after \(String(format: "%.1f", uptime() - listenAt))s, mic boost \(String(format: "%.1f", autoGain.gain))x") }
@@ -1434,9 +1453,27 @@ final class Voice {
         LiveTest.url != nil || AVCaptureDevice.authorizationStatus(for: .audio) == .authorized && (!needsSpeechPermission(wake: wake) || SFSpeechRecognizer.authorizationStatus() == .authorized)
     }
 
-    /// A take is listening: the mic's spectrum goes to the orb (read on the audio thread too).
-    private var takeBands = false {
-        didSet { if oldValue && !takeBands { emit(["type": "bands", "b": [Double](repeating: 0, count: Spectrum.count)]) } }
+    private var bandGeneration = 0
+    private func updateInputBands() {
+        let listening = phase == .holding || phase == .handsFree
+        let wanted = hub.running && !asleep && !audibleSpeech && (listening || listeningBetweenTakes)
+        guard wanted != hub.has("bands") else { return }
+        bandGeneration += 1
+        if !wanted {
+            hub.remove("bands")
+            if !audibleSpeech { emit(["type": "bands", "b": [Double](repeating: 0, count: Spectrum.count)]) }
+            return
+        }
+        let generation = bandGeneration
+        var pacer = BandPacer()
+        hub.add("bands") { [weak self] buffer in
+            guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0, pacer.ready(uptime()) else { return }
+            let b = Spectrum.bands(samples, count: Int(buffer.frameLength), rate: buffer.format.sampleRate)
+            DispatchQueue.main.async {
+                guard let self, self.bandGeneration == generation, !self.audibleSpeech else { return }
+                emit(["type": "bands", "b": b.map { ($0 * 1000).rounded() / 1000 }])
+            }
+        }
     }
     /// The take a wake opens (via 'wake'): if it hears nothing, Hydra just stays awake, with no "I didn't hear anything".
     private var quietEmpty = false
@@ -1446,19 +1483,25 @@ final class Voice {
     func setVoiceTurn(_ on: Bool) {
         guard voiceTurn != on else { return }
         voiceTurn = on
-        if phase == .wake { recycleWake(uptime(), preroll: false) }
+        if !on { feed.discardPreroll() }
+        if phase == .wake { stopWake() }
+        updateInputBands()
     }
     func continueTake(_ id: String) {
         guard currentTake == id, phase == .handsFree, !askTake, currentChatCapture == nil,
               ["wake", "orb", "clap", "phrase"].contains(takeVia), conversationAllowed else { return }
         continuedTake = id
+        nothingWait = Self.wakeRecycle
         quietEmpty = true
     }
     private var inConversation: Bool {
         currentTake != nil && (takeVia == "conversation" || continuedTake == currentTake)
     }
+    private var listeningBetweenTakes: Bool {
+        voiceTurn && wakeOn && !asleep && approvalScopes.native == nil && approvalScopes.chat == nil
+    }
     private var interruptingTurn: Bool {
-        inConversation && takeVia == "conversation" && !best.isEmpty
+        inConversation && !best.isEmpty
     }
     private var conversationAllowed: Bool {
         let quiet = !shellSpeaking && (!out.busy || (interruptingTurn && out.paused))
@@ -1485,10 +1528,15 @@ final class Voice {
     private var currentApproval = VoiceApprovalScopes()
     func setApprovalScope(lane: String, token: String?) {
         switch lane {
-        case "native": approvalScopes.native = token
-        case "chat": approvalScopes.chat = token
-        default: break
+        case "native" where approvalScopes.native != token: approvalScopes.native = token
+        case "chat" where approvalScopes.chat != token: approvalScopes.chat = token
+        default: return
         }
+        feed.discardPreroll()
+        if phase == .wake { stopWake() }
+        if phase == .barge { endBarge("approval changed") }
+        if inConversation { cancel() }
+        updateInputBands()
     }
 
     private func beginTake(approval: VoiceApprovalScopes? = nil) {
@@ -1506,7 +1554,7 @@ final class Voice {
     private func showListening(_ mode: String, _ now: Double, via: String, armed: Bool = false, playback: String? = nil, capture: String? = nil, approval: VoiceApprovalScopes? = nil, captureDelay: Double = 0, waitForOverlay: Bool = false) {
         if !armed || currentTake == nil { beginTake(approval: approval) }
         listenAt = now; heardAt = now; voiceAt = now
-        takeBands = true
+        updateInputBands()
         if waitForOverlay, let playback, let take = currentTake {
             overlayDrain = (playback, take)
         } else if captureDelay > 0 {
@@ -1626,7 +1674,17 @@ final class Voice {
     /// Start listening hands-free without a key press (after an area snap). Ends on a pause or a tap.
     /// via: what opened it (the cue plays for an orb tap, not for auto-listen or the take after a wake).
     func listenNow(wait: Double? = nil, via: String = "listen", ask: Bool = false, capture: String? = nil) {
-        if via == "conversation" && !conversationAllowed { return }
+        if via == "conversation" {
+            guard conversationAllowed else { return }
+            if phase == .wake && listeningBetweenTakes && hub.running && rec != nil {
+                phase = .handsFree
+                askTake = false
+                nothingWait = Self.wakeRecycle
+                chordAt = uptime()
+                showListening("handsfree", chordAt, via: via)
+                return
+            }
+        }
         if let capture {
             if phase == .wake { stopWake() }
             guard !asleep, authorized(), [.idle, .barge].contains(phase) else {
@@ -1664,7 +1722,7 @@ final class Voice {
         if !onlyAsk { setVoiceTurn(false) }
         afterVoiceGen += 1 // a take still waiting for Hydra's voice (listenAfterVoice) never opens
         endBarge("cancelled")
-        if phase == .armed || phase == .holding || phase == .handsFree { cancel() }
+        if phase == .armed || phase == .holding || phase == .handsFree || phase == .finishing { cancel() }
         blocked = true
     }
 
@@ -1707,13 +1765,13 @@ final class Voice {
         wakeOn = on
         if on { wakeRetryAt = 0 }
         log("wake word \(on ? "on" : "off")")
-        if !on { voiceTurn = false; stopWake() }
+        if !on { setVoiceTurn(false); stopWake(); feed.discardPreroll() }
     }
 
     // Never asks for permission: wake listening starts only once talking has been allowed.
     private func wakeAllowed(_ now: Double) -> Bool {
         // Asleep too: the phrase wakes it (W5 contract 4). Held only while Hydra's own voice plays.
-        let listeningForCorrection = voiceTurn && bargeWanted && !asleep
+        let listeningForCorrection = listeningBetweenTakes
         return wakeOn && !speaking && !dryRun && (listeningForCorrection || now >= wakeCooldownUntil) && now >= wakeRetryAt && authorized(wake: true)
     }
 
@@ -1846,12 +1904,12 @@ final class Voice {
     // ---------- audio + recognition ----------
 
     // Rotate the recognizer without changing the take, its approval scope, or the sidecar's idle deadline.
-    private func refreshConversation(_ now: Double) {
+    private func refreshConversation(_ now: Double, preroll: Bool = true) {
         guard conversationAllowed, hub.running, let next = makeRecognizer() else { cancel(); return }
         let previous = rec
         woke = false
         rec = next
-        feed.set(next, preroll: true)
+        feed.set(next, preroll: preroll)
         previous?.cancel()
         listenAt = now
         nothingWait = Self.wakeRecycle
@@ -1912,22 +1970,16 @@ final class Voice {
             return fail("no_input", ["reason": "failed"])
         }
         rec = r
-        feed.set(r, preroll: phase == .wake && !speaking && !voiceTurn)
+        feed.set(r, preroll: phase == .wake && !speaking && (!voiceTurn || listeningBetweenTakes))
     }
 
-    /// The recogniser's side of the mic, on the tap's thread: the orb's spectrum while a take listens, the quiet-mic
+    /// The recogniser's side of the mic, on the tap's thread: the quiet-mic
     /// boost, the feed (which keeps the last moment for the next wake window), and the level for pauses.
     private func makeIngest() -> MicHub.Consumer {
         let gain = autoGain, feed = feed
-        var pacer = BandPacer()
         return { [weak self] buffer in
             guard let samples = buffer.floatChannelData?[0] else { feed.append(buffer); return }
             let n = Int(buffer.frameLength)
-            // The orb's spectrum while a take listens (W5 contract 5): the mic's own sound, before the boost.
-            if self?.takeBands == true, pacer.ready(uptime()) {
-                let b = Spectrum.bands(samples, count: n, rate: buffer.format.sampleRate)
-                DispatchQueue.main.async { if self?.takeBands == true { emit(["type": "bands", "b": b.map { ($0 * 1000).rounded() / 1000 }]) } }
-            }
             var sum: Float = 0
             for i in 0 ..< n { sum += samples[i] * samples[i] }
             let rms = sqrt(sum / Float(max(n, 1)))
@@ -1941,8 +1993,7 @@ final class Voice {
 
     /// The take or wake window is over: its recogniser hears nothing more. The mic stays with whoever else listens.
     private func stopAudio() {
-        takeBands = false
-        feed.set(nil)
+        feed.set(nil, endingTake: true)
     }
 
     private func onLevel(_ v: Double) {
@@ -1950,14 +2001,15 @@ final class Voice {
         if phase == .wake { if v > 0.2 { wakeLoud += min(0.2, now - wakeLevelAt) }; wakeLevelAt = now }
         if v > 0.2 { voiceAt = now }
         if phase == .holding || phase == .handsFree { wave.setLevel(v) }
-        guard phase == .holding || phase == .handsFree, now - levelAt >= 0.05 else { return }
+        guard hub.has("bands"), !audibleSpeech, now - levelAt >= 0.05 else { return }
         levelAt = now
         emit(["type": "level", "v": (v * 100).rounded() / 100])
     }
 
     private func onText(_ raw: String) {
         if phase == .wake {
-            guard voiceTurn, bargeWanted, conversationAllowed, hub.running, !WakeWord.conversationText(raw).isEmpty else {
+            guard listeningBetweenTakes, conversationAllowed, hub.running, !SleepWord.heard(in: raw, strict: wakeHold),
+                  !WakeWord.conversationText(raw).isEmpty else {
                 return heardWhileWaiting(raw)
             }
             phase = .handsFree
@@ -2082,7 +2134,28 @@ if args.contains("--test-pairing-feed") {
     fresh.set(after, preroll: true)
     let empty = after.frames == 0
     fresh.append(buffer)
-    let ok = before.frames == 8 && empty && after.frames == 8
+    var ok = before.frames == 8 && empty && after.frames == 8
+    let gap = Feed(), first = Recorder(), next = Recorder()
+    gap.set(first)
+    gap.append(buffer)
+    gap.set(nil, endingTake: true)
+    gap.append(buffer, arrived: uptime() + 0.01)
+    gap.set(nil, endingTake: true)
+    gap.set(next, preroll: true)
+    ok = ok && first.frames == 8 && next.frames == 8
+    gap.set(nil)
+    gap.set(next, preroll: true)
+    ok = ok && next.frames == 16
+    gap.set(nil)
+    gap.discardPreroll()
+    gap.set(next, preroll: true)
+    ok = ok && next.frames == 16
+    gap.set(nil)
+    gap.setPlayback(true, at: uptime())
+    gap.append(buffer)
+    gap.setPlayback(false, at: uptime())
+    gap.set(next, preroll: true)
+    ok = ok && next.frames == 16
     print(ok ? "new voice worker has no old preroll" : "voice worker preroll reset failed")
     exit(ok ? 0 : 1)
 }

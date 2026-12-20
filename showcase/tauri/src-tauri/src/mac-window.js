@@ -117,7 +117,7 @@
     }
     speaking = state.state === 'Speaking';
     const volume = speaking ? !state.muted && !state.paused && state.outputLevel
-      : state.state === 'Listening' && !state.deafened && state.micLevel;
+      : !state.deafened && state.micLevel;
     target = Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 0;
     if (!frame && !document.hidden) frame = requestAnimationFrame(draw);
   }
