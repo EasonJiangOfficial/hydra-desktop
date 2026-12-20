@@ -32,15 +32,21 @@ export function createFrameStream({ hands, tools, current, signal: owner, home =
     return result;
   }
 
-  async function sample(binding, visual, frameRefresh) {
-    let visible;
+  async function sample(binding, visual, frameRefresh, pointed) {
+    let visible, pointer;
     const w = binding.window;
     const raw = await read.execute({ target: 'front' }, {
-      signal, frameRefresh,
-      onReadWindow(actual, controls) {
+      signal, frameRefresh, pointed,
+      onReadWindow(actual, controls, hit) {
         if (identity(actual) !== identity(w) || controls.some(c => credentialField(c))) return;
         visible = controls.filter(c => !c.offscreen && Number.isSafeInteger(c.id) && c.id >= 0)
           .map(({ id, role, label }) => ({ id, role: String(role ?? ''), label: String(label ?? '') }));
+        if (!pointed || !Array.isArray(hit?.at) || hit.at.length !== 2 || !hit.at.every(Number.isFinite) || !Array.isArray(hit.ids)) return;
+        const [x,y,width,height] = w.bounds;
+        const [px,py] = hit.at;
+        if (px < x || px >= x+width || py < y || py >= y+height) return;
+        const ids = [...new Set(hit.ids.filter(id=>visible.some(control=>control.id===id)))];
+        if (ids.length) pointer = {at:hit.at,bounds:w.bounds,ids};
       },
     });
     if (!authorized(visual) || !visible || typeof raw !== 'string' || !raw.trim() || hasCardNumber(raw) ||
@@ -66,10 +72,10 @@ export function createFrameStream({ hands, tools, current, signal: owner, home =
     }
     if (!same(binding, await foreground()) || !authorized(visual)) return null;
     const digest = createHash('sha256').update(JSON.stringify([text, visible, width, height])).update(images[0]?.data ?? '').digest('hex');
-    return { digest, text, images, width, height, elementIds, controls: visible, app: w.app, target, at: Date.now(), browserGuard: binding.browserGuard };
+    return { digest, ...(pointer && {pointer}), text, images, width, height, elementIds, controls: visible, app: w.app, target, at: Date.now(), browserGuard: binding.browserGuard };
   }
 
-  async function update(visual, settle, frameRefresh) {
+  async function update(visual, settle, frameRefresh, pointed = false) {
     const previous = latest;
     latest = null;
     if (!read || !authorized(visual)) return;
@@ -77,7 +83,7 @@ export function createFrameStream({ hands, tools, current, signal: owner, home =
     if (!binding || !authorized(visual) || frameRefresh && !same(binding, previous?.binding)) return;
     let last;
     for (let i = 0; i < (settle ? 3 : 1); i++) {
-      const frame = await sample(binding, visual, frameRefresh);
+      const frame = await sample(binding, visual, frameRefresh, pointed);
       if (!frame || !authorized(visual)) return;
       if (last?.digest === frame.digest) break;
       last = frame;
@@ -86,6 +92,7 @@ export function createFrameStream({ hands, tools, current, signal: owner, home =
     const changed = !same(binding, previous?.binding) || digest !== previous.digest;
     const stamp = changed ? randomUUID() : previous.stamp;
     latest = { binding, digest, stamp, withImage: visual, buffered: frameRefresh, frame };
+    if (frameRefresh && changed && streaming) publish?.({...frame,stamp,changed:true});
   }
 
   function schedule() {
@@ -114,7 +121,9 @@ export function createFrameStream({ hands, tools, current, signal: owner, home =
     lifetime.abort();
   }
 
-  function begin() {
+  let publish;
+  function begin(onChange) {
+    publish = onChange;
     if (!streaming && latest && active()) {
       streaming = true;
       signal.addEventListener('abort', stop, { once: true });
@@ -123,7 +132,7 @@ export function createFrameStream({ hands, tools, current, signal: owner, home =
     return stop;
   }
 
-  async function observe({ visual = false, settle = false } = {}) {
+  async function observe({ visual = false, settle = false, pointed = false } = {}) {
     signal.throwIfAborted();
     if (busy || !active()) return null;
     busy = true;
@@ -133,7 +142,7 @@ export function createFrameStream({ hands, tools, current, signal: owner, home =
       const withImage = Boolean(visual && capture && allowImages() === true);
       if (streaming && !latest && !settle) return null;
       if (!latest?.buffered || settle || latest.withImage !== withImage) {
-        await update(withImage, settle, false);
+        await update(withImage, settle, false, pointed);
       } else if (!same(latest.binding, await foreground()) || !authorized(withImage)) {
         latest = null;
       }

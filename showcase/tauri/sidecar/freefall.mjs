@@ -96,6 +96,8 @@ const shortcuts = new Map([
 function instruction(input) {
   if (typeof input !== 'string' || input.length > 512 || /[\x00-\x1f\u2028\u2029]/.test(input)) return '';
   const text = input.trim().replace(/[.!?]+$/, '').replace(/ +/g, ' ');
+  const revised = text.match(/^(?:actually|instead|no|i meant|scratch that)[, ]+((?:open|launch|show|switch to|go to|navigate to|focus|select|click|scroll|bring up) .+)$/i);
+  if (revised) return revised[1].replace(/ instead$/i,'');
   const correction = text.match(/^(?:open|go to|navigate to|show|switch to) .+?[, ]+(?:actually|no|i meant|instead)[, ]+(.+)$/i);
   if (!correction) return text;
   const target = correction[1].replace(/ instead$/i, '');
@@ -291,7 +293,9 @@ export function createLiveActions({ recognize, current, signal, home, hands, exe
     const destination = last.action.name === 'open' ? target : last.action.args.app;
     const app = last.ok && destination && !URL.canParse(destination) && !inBrowser(destination) ? destination : null;
     const label = last.action.reply ?? (last.action.name !== 'open' ? 'Done.' : site(target) ? 'Opened the site.' : 'Opened ' + target + '.');
-    return { ...(app && {app}), failed: !last.ok, reply: last.ok ? label : 'I couldn’t verify that action. Please try again.' };
+    const revised = /^(?:actually|instead|no|i meant|scratch that)[, ]/i.test(text) || receipts.length > 1;
+    const reply = revised && app ? 'Switched to ' + app + ' instead.' : label;
+    return { ...(app && {app}), failed: !last.ok, reply: last.ok ? reply : 'I couldn’t verify that action. Please try again.' };
   }
   return { feed, finish };
 }

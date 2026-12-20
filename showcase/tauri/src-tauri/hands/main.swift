@@ -523,6 +523,21 @@ func nearbyLabel(_ e: AXUIElement) -> String? {
     return nil
 }
 
+func pointedControls(_ w: Win, _ controls: [(AXUIElement, [String: Any])]) -> [String: Any]? {
+    guard let p = CGEvent(source: nil)?.location, CGRect(x: w.x, y: w.y, width: w.w, height: w.h).contains(p) else { return nil }
+    var hit: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success,
+          var el = hit else { return nil }
+    var ids: [Int] = []
+    for _ in 0..<12 {
+        if let match = controls.first(where: { CFEqual($0.0, el) }),
+           match.1["offscreen"] == nil, let id = match.1["id"] as? Int { ids.append(id) }
+        guard let next = attr(el, kAXParentAttribute), CFGetTypeID(next) == AXUIElementGetTypeID() else { break }
+        el = next as! AXUIElement
+    }
+    return ids.isEmpty ? nil : ["at": [p.x, p.y], "ids": ids]
+}
+
 /// Controls scrolled out of view come after the visible ones (marked offscreen), so long pages and chat
 /// histories can't push what's actually on screen off the list.
 func walk(_ app: AXUIElement, _ w: Win? = nil, limit: Int = 260) -> [(AXUIElement, [String: Any])] {
@@ -3057,7 +3072,8 @@ case "select":
 case "ui":
     guard AXIsProcessTrusted() else { fail("Hydra needs Accessibility permission to read other apps.") }
     guard args.count >= 2, let w = resolve(args[1]) else { fail("No matching window is open.") }
-    let observing = args.count == 3 && args[1] == "front" && args[2] == "observe"
+    let pointed = args.count == 4 && args[3] == "pointed"
+    let observing = (args.count == 3 || pointed) && args[1] == "front" && args[2] == "observe"
     if observing { requireForeground(w) }
     let uiApp = axApp(w)
     let uiControls = walk(uiApp, w)
@@ -3071,7 +3087,12 @@ case "ui":
     if args.count >= 3, args[2] == "controls" { out(["ok": true, "window": uiWindow, "controls": items]) }
     let scan = scanText(uiApp, w)
     if observing { requireForeground(w) }
-    out(["ok": true, "window": winShows(w), "controls": items, "texts": pageText(uiApp, w, cap: 5000, scan: scan), "elsewhere": offscreenText(uiApp, w, cap: 4000, scan: scan), "note": items.isEmpty ? "This app shares no controls. Use a screenshot plus click at coordinates instead." : ""])
+    var response: [String: Any] = ["ok": true, "window": winShows(w), "controls": items, "texts": pageText(uiApp, w, cap: 5000, scan: scan), "elsewhere": offscreenText(uiApp, w, cap: 4000, scan: scan), "note": items.isEmpty ? "This app shares no controls. Use a screenshot plus click at coordinates instead." : ""]
+    if observing && pointed {
+        if let pointer = pointedControls(w, uiControls) { response["pointer"] = pointer }
+        requireForeground(w)
+    }
+    out(response)
 
 case "locate-control":
     guard AXIsProcessTrusted() else { fail("Hydra needs Accessibility permission to read other apps.") }

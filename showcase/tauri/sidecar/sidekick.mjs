@@ -2426,7 +2426,17 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     lastFailed = liveResult.failed === true;
     ui({ kind: 'agent', e: { type: 'start' } });
     ui({ kind: 'agent', e: { type: 'text', text: lastReply } });
-    const speech = !voiceBusy && !voiceMuted ? sayAside(lastReply, true) : null;
+    const voice = request.frontSoon.voice?.();
+    let speech = null;
+    if (voice) {
+      if (!voiceBusy && !voiceMuted && VOICE_ON()) {
+        heardTrack.start(voice.id);
+        heardTrack.line(lastReply);
+        voice.say(lastReply);
+        speech = voice.id;
+      }
+      voice.end();
+    } else if (!voiceBusy && !voiceMuted) speech = sayAside(lastReply, true);
     request.frontSoon.dialogue?.record(text, lastReply, speech, lastFailed ? null : liveResult.app);
     const follow = autoListenOn() && phraseOn() && !langInfo?.online && !hydraRevoked;
     autoTurn = follow ? { turn, follow } : null;
@@ -3946,7 +3956,25 @@ function startLiveActions(take) {
     worker: freefall, home: HOME, route: sideRoute, local, onScreen,
     dialogue: take.dialogue,
     allowImages: () => current() && !voiceBusy && getModel(model)?.supportsImages === true,
-    progress: line => { if (current() && !voiceBusy && !voiceMuted) sayAside(line); },
+    progress: line => {
+      if (!current() || voiceBusy || voiceMuted || !VOICE_ON()) return;
+      if (take.narration) {
+        if (speech.playbackId === take.narration.id && take.lastProgress !== line) {
+          take.lastProgress = line;
+          take.narration.progress(line);
+        }
+        return;
+      }
+      const voice = startSpeech();
+      if (!voice) return;
+      take.narration = voice;
+      take.lastProgress = line;
+      voice.progress(line);
+      signal.addEventListener('abort', () => {
+        if (take.narration === voice && speech.playbackId === voice.id) speech.stop();
+      }, {once:true});
+    },
+    timing: (questions, ms, received) => logLine('voice_decision', { questions, ms, received }),
     log: (phase, early) => logLine('voice_freefall', { phase, early }),
   });
   const live = createLiveActions({
@@ -4710,6 +4738,12 @@ async function onSpoken(text, area, { pairBinding = notePairing(), pairingSignal
     frontSoon.liveSignal = voiceFloor.takeLife.signal;
     frontSoon.dialogue = voicePairing.dialogue;
     frontSoon.dialogue?.begin(text);
+    const take = voicePairing;
+    frontSoon.voice = () => {
+      const voice = take.narration;
+      take.narration = null;
+      return voice && speech.playbackId === voice.id ? voice : null;
+    };
     frontSoon.live = () => live.finish(text);
   }
   if (!area?.file) return enqueue(text, { interrupt: !redirect, frontSoon, image: takeSnap(pairBinding), byVoice: true, pairBinding, pairingSignal });
