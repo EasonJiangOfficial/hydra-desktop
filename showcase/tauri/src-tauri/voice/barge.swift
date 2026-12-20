@@ -201,10 +201,40 @@ extension BargeGate {
 }
 
 // ---------- --test-triggers: the decisions, and the talk detector on made-up sound ----------
+struct CallInput {
+    private var lastEscape: Double?
+    private var held = false
+    private var count: UInt32?
+
+    mutating func changed(_ value: UInt32) -> Bool {
+        defer { count = value }
+        return count.map { $0 != value } ?? false
+    }
+
+    // Freefall safety/killswitch.py uses two key downs within one second.
+    mutating func stop(escape: Bool, at now: Double) -> Bool {
+        defer { held = escape }
+        guard escape && !held else { return false }
+        if let last = lastEscape, (0...1).contains(now - last) {
+            lastEscape = nil
+            return true
+        }
+        lastEscape = now
+        return false
+    }
+}
+
 enum TriggerTest {
     static func run() -> Int32 {
         var bad = 0
         func check(_ name: String, _ ok: Bool) { print("\(ok ? "ok" : "FAIL") \(name)"); if !ok { bad += 1 } }
+        var input = CallInput()
+        check("first sample ignores movement before the call", !input.changed(90))
+        check("only new input pauses work", input.changed(91) && !input.changed(91))
+        check("holding Escape does not stop", !input.stop(escape:true, at:0) && !input.stop(escape:true, at:0.2))
+        check("late second Escape rearms", !input.stop(escape:false, at:0.3) && !input.stop(escape:true, at:1.5))
+        check("double Escape stops at the inclusive boundary", !input.stop(escape:false, at:1.6) && input.stop(escape:true, at:2.5))
+        check("the stop consumes the pair", !input.stop(escape:false, at:2.6) && !input.stop(escape:true, at:2.7))
         let d = { (e: Trigger.Event, asleep: Bool, speaking: Bool) in Trigger.decide(e, asleep: asleep, speaking: speaking, clapTalk: true, phrase: true, barge: true) }
         check("clap while awake starts a take", d(.clap, false, false) == .take)
         check("phrase while awake starts a take", d(.phrase, false, false) == .take)

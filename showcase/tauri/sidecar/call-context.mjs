@@ -28,13 +28,16 @@ export function callContext() {
         const context = addition ? [...turns, {question:previous, interrupted:true}] : turns;
         return context.length ? JSON.stringify(context) : '';
       },
-      record(text, reply, id) {
+      app() {
+        return owner === active ? turns.at(-1)?.app : undefined;
+      },
+      record(text, reply, id, app) {
         if (owner !== active) return;
         pending = null;
         playback = null;
         if (!safe(text) || !safe(reply)) return;
         playback = id;
-        turns = [...turns.slice(-3), {question:text.slice(0,512),reply:reply.slice(0,256)}];
+        turns = [...turns.slice(-5), {question:text.slice(0,512),reply:reply.slice(0,256), ...(safe(app) && {app})}];
       },
     };
   }

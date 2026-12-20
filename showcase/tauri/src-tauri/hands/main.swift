@@ -7,6 +7,7 @@
 //   roamies-hands locate front|app:<name>|window:<id>   which window that is, without capturing (for the animation)
 //   roamies-hands resolve app:<name>           its window on screen and the running app it would bring forward, doing neither
 //                                              (only the app named in ROAMIES_FORWARD is ever brought forward for app:<name>)
+//   roamies-hands select-tab <json>           select one verified browser tab without sending a shortcut
 //   roamies-hands select <out.png>             drag to choose an area (built-in macOS selection UI)
 //   roamies-hands ui front|app:<name>          the window's buttons, fields, etc. with ids
 //   roamies-hands act <json>                   {"app":"Brave","steps":[{"do":"focus","id":3},{"do":"type","text":"hi"}]}
@@ -2229,11 +2230,223 @@ func allWindowCount(_ pid: pid_t) -> Int {
     }.count
 }
 
+// Use the Freefall AX press route only for a pinned native control. Never click a guessed point.
+struct VoiceWindow {
+    let window: Win
+    let app: AXUIElement
+    let ax: AXUIElement
+
+    init?(_ w: Win) {
+        guard handsOff(w.pid) == nil, !vaultTitle(w.title), !signinTitle(w.title) else { return nil }
+        let app = axApp(w)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        guard let win = axWindow(app, w, strict: true) else { return nil }
+        self.window = w
+        self.app = app
+        self.ax = win
+        guard unobstructed() else { return nil }
+    }
+
+    func unobstructed() -> Bool {
+        let fields = attrs(ax, [kAXRoleAttribute, kAXSubroleAttribute, kAXModalAttribute, kAXChildrenAttribute])
+        guard strOf(fields[0]) == "AXWindow", !["AXDialog", "AXSystemDialog"].contains(strOf(fields[1]) ?? ""),
+              fields[2] as? Bool != true, let children = fields[3] as? [AXUIElement] else { return false }
+        return !children.contains { str($0, kAXRoleAttribute) == "AXSheet" }
+    }
+
+    func focused() -> Bool {
+        frontPid() == window.pid && attr(app, kAXFocusedWindowAttribute).map { CFEqual($0, ax) } == true
+    }
+
+    func current() -> Win? {
+        guard focused(), let w = resolveWin("front"), w.id == window.id, w.pid == window.pid,
+              let match = axWindow(app, w, strict: true), CFEqual(match, ax), unobstructed() else { return nil }
+        return w
+    }
+
+    func raise() -> Bool {
+        guard let w = resolveWin("window:\(window.id)"), w.pid == window.pid, w.title == window.title,
+              let match = axWindow(app, w, strict: true), CFEqual(match, ax), unobstructed() else { return false }
+        if !focused() {
+            AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
+        }
+        return waitForWindow { focused() && current() != nil }
+    }
+}
+
+func waitForWindow(_ ready: () -> Bool) -> Bool {
+    let deadline = ProcessInfo.processInfo.systemUptime + 1.2
+    while !ready() {
+        guard ProcessInfo.processInfo.systemUptime < deadline else { return false }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.025))
+    }
+    return true
+}
+
+func voiceTarget(_ bounds: CGRect) {
+    guard let event = RingTarget(bounds)?.event(step: 0, foreground: true, interrupted: false) else { return }
+    progress(["ev":"step", "i":0, "do":"click"])
+    progress(event)
+}
+
+struct VoiceClose: Decodable {
+    let id: Int
+    let app: String
+    let bundle: String
+    let title: String
+    let bounds: [Int]
+
+    func matches(_ w: Win, bundleID: String?) -> Bool {
+        id == w.id && app == w.app && !app.isEmpty && !BROWSERS.contains(app) &&
+        !bundle.isEmpty && bundle == bundleID && title == w.title &&
+        bounds == [Int(w.x), Int(w.y), Int(w.w), Int(w.h)]
+    }
+
+    func unique(_ all: [Win]) -> Win? {
+        let found = all.filter { $0.app == app }
+        return found.count == 1 && found[0].id == id ? found[0] : nil
+    }
+
+    func perform(_ all: [Win]) -> Never {
+        let changed = "The requested window changed. Nothing was closed."
+        guard let w = unique(all), let owner = NSRunningApplication(processIdentifier: w.pid),
+              matches(w, bundleID: owner.bundleIdentifier), !BROWSERS.contains(owner.localizedName ?? ""),
+              let target = VoiceWindow(w) else { fail(changed) }
+        func checkEdits() {
+            if edited(target.ax) {
+                out(["ok":false, "needsConfirm":true, "why":"That window has unsaved changes.", "app":app])
+            }
+        }
+        checkEdits()
+        guard target.raise(), let current = target.current(), matches(current, bundleID: owner.bundleIdentifier),
+              let button = attr(target.ax, kAXCloseButtonAttribute), CFGetTypeID(button) == AXUIElementGetTypeID() else { fail(changed) }
+        let close = button as! AXUIElement
+        guard let box = frame(close), (attr(close, kAXEnabledAttribute) as? Bool) == true,
+              attr(close, kAXWindowAttribute).map({ CFEqual($0, target.ax) }) == true,
+              let fresh = target.current(), matches(fresh, bundleID: owner.bundleIdentifier),
+              attr(target.ax, kAXCloseButtonAttribute).map({ CFEqual($0, close) }) == true else { fail(changed) }
+        checkEdits()
+        guard let last = unique(windows()), last.pid == w.pid, matches(last, bundleID: owner.bundleIdentifier),
+              target.focused() && target.unobstructed() else { fail(changed) }
+        voiceTarget(box)
+        guard AXUIElementPerformAction(close, kAXPressAction as CFString) == .success else { fail("That window did not close.") }
+        let closed = waitForWindow {
+            var role: CFTypeRef?
+            let gone = owner.isTerminated || AXUIElementCopyAttributeValue(target.ax, kAXRoleAttribute as CFString, &role) == .invalidUIElement
+            return gone && !windows().contains { $0.id == id && $0.pid == w.pid }
+        }
+        guard closed else { fail("I couldn't verify that the window closed.") }
+        out(["ok":true, "done":"closed a \(app) window", "closed":true])
+    }
+}
+
+struct VoiceTab: Decodable {
+    let host: String
+    let path: String?
+    let video: Bool?
+
+    var domain: String { host.contains(".") ? host : host + ".com" }
+
+    func matches(_ address: String?) -> Bool {
+        guard let address, let url = URLComponents(string: address), url.scheme?.lowercased() == "https",
+              let site = url.host?.lowercased(), site == domain || (path == nil && site == "www." + domain),
+              url.user == nil, url.password == nil, url.port == nil,
+              path.map({ url.percentEncodedPath.hasPrefix($0) }) ?? true else { return false }
+        guard video == true else { return true }
+        return domain == "youtube.com" && ((url.percentEncodedPath == "/watch" && url.queryItems?.contains(where: { $0.name == "v" && !($0.value ?? "").isEmpty }) == true) ||
+            (url.percentEncodedPath.hasPrefix("/shorts/") && url.path.count > "/shorts/".count))
+    }
+
+    func hint(_ title: String) -> Bool {
+        guard !vaultTitle(title), !signinTitle(title) else { return false }
+        let site: String
+        switch (domain, path) {
+        case ("youtube.com",nil): site = "YouTube"
+        case ("mail.google.com",nil): site = "Gmail"
+        case ("github.com",nil): site = "GitHub"
+        case ("instagram.com",nil): site = "Instagram"
+        case ("netflix.com",nil): site = "Netflix"
+        case ("chatgpt.com",nil): site = "ChatGPT"
+        case ("tiktok.com",nil): site = "TikTok"
+        case ("docs.google.com","/document/"): site = "Google Docs"
+        case ("docs.google.com","/spreadsheets/"): site = "Google Sheets"
+        case ("docs.google.com","/presentation/"): site = "Google Slides"
+        default: return false
+        }
+        return (video != true && title == site) || [" - "," – "," — "].contains { title.hasSuffix($0 + site) }
+    }
+
+    func candidates(_ win: VoiceWindow) -> (selected: AXUIElement?, matches: [AXUIElement]) {
+        var stack = [win.ax], result: [AXUIElement] = []
+        var selected: AXUIElement?
+        var seen = 0
+        while let node = stack.popLast() {
+            seen += 1
+            if seen > 1000 { out(["ok":true,"ambiguous":true]) }
+            let data = attrs(node, [kAXRoleAttribute, kAXSubroleAttribute, kAXChildrenAttribute])
+            guard let role = strOf(data[0]), !["AXWebArea","AXSheet","AXMenu","AXDocument"].contains(role) else { continue }
+            guard role == "AXTab" || (role == "AXRadioButton" && strOf(data[1]) == "AXTabButton") else {
+                if let children = data[2] as? [AXUIElement] { stack.append(contentsOf: children) }
+                continue
+            }
+            let v = attrs(node,[kAXTitleAttribute,kAXDescriptionAttribute,"AXURL",kAXSelectedAttribute,kAXValueAttribute,kAXEnabledAttribute])
+            let title = strOf(v[0]) ?? strOf(v[1]) ?? ""
+            let address = (v[2] as? URL)?.absoluteString ?? strOf(v[2])
+            guard v[5] as? Bool != false, !vaultTitle(title), !signinTitle(title) else { continue }
+            if v[3] as? Bool == true || v[4] as? Bool == true {
+                selected = node
+            } else if (address == nil ? hint(title) : matches(address)), !inWebPage(node),
+                      attr(node,kAXWindowAttribute).map({ CFEqual($0,win.ax) }) == true, frame(node) != nil {
+                result.append(node)
+            }
+        }
+        return (selected,result)
+    }
+
+    func select() -> Never {
+        var found: [(VoiceWindow, AXUIElement?, Bool)] = []
+        for w in windows() where BROWSERS.contains(w.app) {
+            guard let win = VoiceWindow(w), documentPath(win.ax) == nil else { continue }
+            let tabs = candidates(win)
+            if matches(browserURL(win.ax)) { found.append((win, tabs.selected, false)) }
+            for tab in tabs.matches { found.append((win, tab, true)) }
+            if found.count > 1 { out(["ok":true,"ambiguous":true]) }
+        }
+        guard let (win,tab,press) = found.first else { out(["ok":true,"missing":true]) }
+        let changed = "The browser tab changed. No shortcut was sent."
+        guard win.raise(), let current = win.current(), current.title == win.window.title else { fail(changed) }
+        if press, let tab {
+            let fresh = candidates(win).matches
+            guard fresh.count == 1, CFEqual(fresh[0], tab), let box = frame(tab), win.current() != nil else { fail(changed) }
+            voiceTarget(box)
+            guard AXUIElementPerformAction(tab, kAXPressAction as CFString) == .success else { fail(changed) }
+        } else {
+            guard matches(browserURL(win.ax)) else { fail(changed) }
+            if let box = tab.flatMap(frame) ?? frame(win.ax) { voiceTarget(box) }
+        }
+        guard waitForWindow({ win.focused() && matches(browserURL(win.ax)) }), let front = win.current(),
+              !vaultTitle(front.title), !signinTitle(front.title) else { fail(changed) }
+        let info = actionWindow(front)
+        guard matches(info["url"] as? String), let stamp = browserStamp(info,pid:front.pid) else { fail(changed) }
+        requireBrowserTab(stamp,front,win.app)
+        out(["ok":true,"window":info,"browserGuard":stamp])
+    }
+}
+
 func manage(_ spec: [String: Any]) -> Never {
     let what = spec["do"] as? String ?? ""
     let confirmed = spec["confirmed"] as? Bool == true
     let appName = (spec["app"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
     let all = windows()
+    if let voice = spec["voiceWindow"] {
+        guard what == "close", let fields = voice as? [String:Any],
+              let data = try? JSONSerialization.data(withJSONObject: fields),
+              let pin = try? JSONDecoder().decode(VoiceClose.self, from: data),
+              spec["window"] == nil || spec["window"] as? Int == pin.id,
+              spec["app"] == nil || appName == pin.app else { fail("Invalid window to close.") }
+        pin.perform(all)
+    }
     var target: Win? = nil
     if let id = spec["window"] as? Int { target = all.first { $0.id == id }; if target == nil { fail("No window with id \(id) (it may have closed). Call list_windows again.") } }
     let running: NSRunningApplication? = {
@@ -2304,6 +2517,25 @@ switch cmd {
 case "--self-test":
     var bad = 0
     func check(_ name: String, _ ok: Bool) { print("\(ok ? "ok" : "FAIL") \(name)"); if !ok { bad += 1 } }
+    let movie = Win(id: 42, pid: 9, app: "QuickTime Player", title: "Clip.mov", x: -700, y: 38, w: 600, h: 400)
+    let playerID = "com.apple.QuickTimePlayerX"
+    let pin = VoiceClose(id: 42, app: movie.app, bundle: playerID, title: movie.title, bounds: [-700,38,600,400])
+    check("voice close pins an exact window on another display", pin.matches(movie,bundleID:playerID))
+    check("voice close requires one remaining matching window", pin.unique([movie])?.id == movie.id && pin.unique([movie,movie]) == nil && pin.unique([]) == nil)
+    check("voice close refuses another app", !pin.matches(movie,bundleID:"com.example.unrelated"))
+    check("voice close refuses a moved window", !VoiceClose(id:42,app:movie.app,bundle:playerID,title:movie.title,bounds:[0,38,600,400]).matches(movie,bundleID:playerID))
+    check("voice close refuses a different title", !VoiceClose(id:42,app:movie.app,bundle:playerID,title:"Other",bounds:pin.bounds).matches(movie,bundleID:playerID))
+    check("voice close refuses a different id", !VoiceClose(id:4,app:movie.app,bundle:playerID,title:movie.title,bounds:pin.bounds).matches(movie,bundleID:playerID))
+    let videoTab = VoiceTab(host:"youtube.com",path:nil,video:true)
+    check("video selection accepts only watch and shorts URLs", videoTab.matches("https://www.youtube.com/watch?v=42") && videoTab.matches("https://youtube.com/shorts/42"))
+    for address in ["https://youtube.com/", "http://youtube.com/watch?v=a", "https://youtube.com/watch?", "https://youtube.com/watch?v=", "https://youtube.com/shorts/", "https://youtube.com.attacker.test/watch?v=x", "https://youtube.com@bad.test/watch?v=1", "file:///watch?v=x"] {
+        check("video selection refuses \(address)", !videoTab.matches(address))
+    }
+    check("video hint alone never verifies a URL", videoTab.hint("A clip - YouTube") && !videoTab.matches(nil) && !videoTab.hint("YouTube"))
+    check("bare spoken site has a single exact domain", VoiceTab(host:"example",path:nil,video:nil).matches("https://example.com/"))
+    let docsTab = VoiceTab(host:"docs.google.com",path:"/document/",video:nil)
+    check("document selection keeps the path boundary", docsTab.matches("https://docs.google.com/document/d/1") && !docsTab.matches("https://docs.google.com/documentation/"))
+    check("document title hints are scoped to Docs", docsTab.hint("Test - Google Docs") && !docsTab.hint("Test - Google Sheets") && !docsTab.hint("Sign in - Google Docs"))
     let fixture: [String: Any] = ["id": 7, "pid": 42, "app": "TextEdit", "bounds": [0, 0, 800, 600]]
     let proof = windowFingerprint(fixture)
     check("same window matches", proof != nil && proof == windowFingerprint(fixture))
@@ -2735,6 +2967,12 @@ case "resolve":
     if let r = runningPick(name), let n = r.localizedName { o["running"] = n; o["runningPid"] = Int(r.processIdentifier) }
     out(o)
 
+case "select-tab":
+    guard args.count == 2, let tab = try? JSONDecoder().decode(VoiceTab.self, from: Data(args[1].utf8)),
+          SiteChange.isRoot("https://\(tab.domain)/"), tab.path.map({ $0.hasPrefix("/") }) ?? true else { fail("Invalid tab selection.") }
+    guard AXIsProcessTrusted() else { fail("Hydra needs Accessibility permission to select a browser tab.") }
+    tab.select()
+
 case "replace-site":
     guard ProcessInfo.processInfo.environment["ROAMIES_REPLACE_SITE"] == "1", args.count == 2,
           let change = try? JSONDecoder().decode(SiteChange.self, from: Data(args[1].utf8)) else { fail("Invalid site change.") }
@@ -2936,6 +3174,7 @@ case "act":
     /// The window shows a password or credential field (B1, typing where focus can't be seen).
     func pageHasCredential() -> Bool { controls.contains { credentialEl($0.0, label: ($0.1["label"] as? String) ?? "") } }
     var done: [String] = []
+    var closingTab: AXUIElement?
     // Files the user said yes to acting in (the sidecar checked each against its write rules first).
     let docOk = Set((plan["docOk"] as? [String]) ?? [])
     // What the user said yes to as a whole plan, having seen every step: a file panel, Finder.
@@ -3397,10 +3636,15 @@ case "act":
             let keyName = s["key"] as? String ?? ""
             if let stamp = browserGuard {
                 let selectedTab = controls.first { el, info in
-                    info["role"] as? String == "tab" && (attr(el, kAXSelectedAttribute) as? Bool) == true && !inWebPage(el)
-                }
+                    guard let role = info["role"] as? String, role == "tab" ||
+                        (role == "radio" && str(el, kAXSubroleAttribute) == "AXTabButton") else { return false }
+                    return !inWebPage(el) && ((attr(el, kAXSelectedAttribute) as? Bool) == true ||
+                        (attr(el, kAXValueAttribute) as? Bool) == true)
+                }?.0
+                let targetBox = selectedTab.flatMap(frame)
                 requireBrowserTab(stamp, w, app)
-                emitTarget(i, selectedTab.flatMap { frame($0.0) } ?? CGRect(x: w.x, y: w.y, width: w.w, height: w.h))
+                emitTarget(i, targetBox)
+                if ["cmd+w", "command+w"].contains(combo) { closingTab = selectedTab }
                 guard pressKey(keyName, target: w.pid) else { fail("Invalid browser shortcut.") }
                 done.append("pressed \(keyName)")
                 break
@@ -3505,6 +3749,10 @@ case "act":
         let now = settle(app2, w2).map { $0.1 }
         let info = actionWindow(w2)
         var result: [String: Any] = ["ok": true, "done": done, "window": info, "controls": now, "texts": pageText(app2, w2, cap: 2000)]
+        if let closingTab {
+            var role: CFTypeRef?
+            result["tabClosed"] = AXUIElementCopyAttributeValue(closingTab, kAXRoleAttribute as CFString, &role) == .invalidUIElement
+        }
         if readback == "1", !switched, original.id == w2.id, original.pid == w2.pid {
             result["readback"] = windowFingerprint(info)
         }

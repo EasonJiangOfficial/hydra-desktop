@@ -426,6 +426,7 @@ fn orb_state(app: AppHandle, window: WebviewWindow, msg: Value, playback: Option
 fn sidecar_send(app: AppHandle, msg: Value) {
     // These messages originate in the shell after verifying the bundled Settings view.
     if msg["type"].as_str().is_some_and(|kind| kind.starts_with("desktop_settings_")) { return; }
+    if msg["type"] == "menu" && msg["id"].as_str().is_some_and(|id| id.starts_with("approve-session:")) { return; }
     if msg["type"] == "menu" && matches!(msg["id"].as_str(), Some("phoneview" | "phoneview:end" | "phoneview:retry-off")) { return; }
     to_sidecar(&app, &msg);
 }

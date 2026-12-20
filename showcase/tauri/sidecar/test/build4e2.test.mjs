@@ -47,7 +47,7 @@ const { CAPABILITIES_HEADER, capabilitiesSchema, relayApprovalSchema } = await i
 {
   const src = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
   // build4efix.test.mjs exercises the actual local, guide, and relay approval paths.
-  assert.match(src, /const autoYes = \(opts\) => approveAllSays\(approveAll\(\), opts\);/);
+  assert.match(src, /if \(!opts\.deletion && approveAllSays\(approveAll\(\), opts\)\) return true;/);
   assert.match(src, /const approveAll = \(\) => agentSettings\.current\.approveAll === true;/);
   assert.match(src, /approveAll: \(\) => approveAll\(\),/, 'the background agents get it');
   assert.match(src, /confirm: async \(question, signal\) => isYes\(await ask\(\{ placeholder: question, choices: \['Allow', "Don't allow"\], always: true, deletion: false \}, signal\)\),/, 'starting or copying from an agent is not a deletion');

@@ -3204,7 +3204,7 @@ test('a context deadline cancels the early read and a late error does not start 
   assert.equal(reads.length, 1);
 });
 
-test('same-call image verification stays with the active voice model and ends at takeover, stop or retirement', async () => {
+test('general agent cannot capture the screen on behalf of voice, including after takeover', async () => {
   for (const scenario of ['ordinary', 'no-vision', 'typed', 'pairing', 'model', 'takeover']) {
     const seen = [];
     let check;
@@ -3225,34 +3225,43 @@ test('same-call image verification stays with the active voice model and ends at
     } });
     Object.assign(f.st, { MAC: true, getModel: () => ({ supportsImages: scenario !== 'no-vision' }) });
     await f.enqueue('Check the diagram.', { byVoice: scenario !== 'typed' });
-    assert.deepEqual(seen, [!['no-vision', 'typed'].includes(scenario), false, false, false, scenario === 'ordinary'], scenario);
+    assert.deepEqual(seen, [false,false,false,false,false], scenario);
     assert.equal(check(), false);
   }
 });
 
 
-test('a hands-free Mac routes final app commands through the wrapped open tool and stays ready', async () => {
-  const f = fixture({ script: async function* () { yield* reply('Model response.'); } });
+for (const takeover of [false,true]) test(takeover
+  ? 'manual input pauses a live command between launches and leaves listening on'
+  : 'a final-only hands-free take uses Freefall for both launches and stays ready', async () => {
+  const {f,finish} = preparingVoice();
   const calls = [];
-  Object.assign(f.st, { MAC: true, HANDS_OK: true, onboarding: false, langInfo: { online: false }, pending: new Map(),
-    autoListenOn: () => true, phraseOn: () => true, bargeOn: () => true, hands: async () => ({ ok: true, app: 'Safari' }),
-    noteTool: noop, anim: noop, panel: noop, redactArgs: (_name, args) => args,
-    activity: { asked: noop, stopped: () => [], start: noop, end: noop } });
-  f.st.tools.push(f.viewGate.wrap({ name: 'open', execute: async ({ target }, { signal }) => {
+  Object.assign(f.st, {
+    HANDS_OK:true, onboarding:false, langInfo:{online:false}, pending:new Map(),
+    autoListenOn:()=>true, phraseOn:()=>true, bargeOn:()=>true, voiceHelperUp:true,
+    localChatTurn:null, saidPending:false, HOME:os.homedir(), hydraRevoked:false,
+    notePairing:()=> 'fixture', hands:async()=>({ok:true,app:'Safari'}),
+    freefall:{start:noop,recognize:async()=>null},
+    createTools:()=>({tools:f.st.tools,hands:f.st.hands,nextTurn:noop}),
+  });
+  f.st.config.allowActions = true;
+  f.st.tools.push(f.viewGate.wrap({name:'open',execute:async ({target},{signal})=>{
     signal.throwIfAborted();
     calls.push(target);
+    if (takeover) f.onVoice({type:'voice_manual_input'});
     return 'Opened ' + target + '.';
   }}));
-  await f.enqueue('Open Finder and my browser', { byVoice: true });
-  assert.deepEqual(calls, ['Finder', 'Safari']);
-  assert.deepEqual(f.runs, []);
-  assert.equal(textOf(f.ui), 'Opened Finder and Safari.');
+  const take = 'final-only';
+  f.onVoice({type:'voice_take_started',take});
+  f.onVoice({type:'voice_state',state:'listening',mode:'handsfree',via:'orb',take});
+  f.onVoice({type:'voice_manual_input'});
+  finish(take,'Open Finder and my browser');
+  await f.st.running;
+  assert.deepEqual(calls,takeover ? ['Finder'] : ['Finder','Safari']);
+  assert.deepEqual(f.runs,[]);
+  assert.equal(textOf(f.ui),takeover ? 'Paused. What would you like me to do next?' : 'Opened Finder and Safari.');
   assert.ok(f.ui.at(-1).listen);
-  assert.deepEqual(f.sent.filter(e => e.type === 'voice_turn').map(e => e.on), [true, false]);
-  await f.enqueue('Open Finder and show the calendar', { byVoice: true });
-  assert.deepEqual(calls, ['Finder', 'Safari']);
-  assert.equal(f.runs.length, 1);
-  assert.deepEqual(f.spoken.slice(-2), ['filler', 'Model response.']);
+  assert.equal(f.logs.filter(e=>e.kind==='voice_live_action').length,takeover ? 1 : 2);
 });
 
 test('a failed spoken model turn makes another hands-free turn possible without resending the request', async () => {
@@ -3345,6 +3354,13 @@ test('a correction while the selected provider is preparing cancels the old inst
     actions.push(target);
     return 'Opened ' + target + '.';
   }}));
+  f.st.freefall = { start: noop, recognize: async () => null };
+  f.st.createTools = () => ({ tools: f.st.tools, hands: f.st.hands, nextTurn: noop });
+  f.st.config.allowActions = true;
+  Object.assign(f.st, {
+    voiceHelperUp: true, saidPending: false, HOME: os.homedir(), hydraRevoked: false,
+    notePairing: () => 'fixture', hands: async () => ({ ok: true, app: 'Safari' }),
+  });
   const first = f.enqueue('Check my calendar for next Monday', { byVoice: true });
   await waiting.promise;
   assert.deepEqual(f.sent.filter(e => e.type === 'voice_turn').map(e => e.on), [true]);

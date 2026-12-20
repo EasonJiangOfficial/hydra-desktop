@@ -463,6 +463,8 @@ fn handle_voice(app: &AppHandle, msg: Value) {
         return;
     }
     match kind {
+        Some("emergency_stop") => to_sidecar(app, &json!({ "type": "menu", "id": "stop", "via": "esc" })),
+        Some("manual_input") => to_sidecar(app, &json!({ "type": "voice_manual_input" })),
         Some("take_started") => to_sidecar(app, &json!({ "type": "voice_take_started", "take": msg.get("take"), "capturedAt": msg.get("capturedAt"), "nativeApproval": msg.get("nativeApproval"), "onboarding": onboarding })),
         Some("state") => {
             // mode: what opened a take (hold, handsfree, wake): a phrase take while Hydra thinks adds to the turn.

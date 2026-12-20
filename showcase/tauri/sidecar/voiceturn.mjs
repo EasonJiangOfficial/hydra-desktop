@@ -2,7 +2,7 @@
 // (test/voiceturn.test.mjs): what the owner really heard of a reply when he talked over it, the filler when no answer
 // has started, and words added while Hydra thinks.
 import { createHash } from 'node:crypto';
-import { ADDED_PREFIX as INPUT_PREFIX } from './relayschema.mjs';
+import { MAC_SCREEN_TOOLS, ADDED_PREFIX as INPUT_PREFIX } from './relayschema.mjs';
 import { spokenText } from './sysvoice.mjs';
 import { PROGRESS, pickFiller } from './speaker.mjs';
 
@@ -364,7 +364,9 @@ export function createVoiceFloor() {
       if (on) listening ??= Promise.withResolvers();
       else { listening?.resolve(); listening = null; }
     },
-    tools(items) {
+    tools(items, freefallOnly = false) {
+      if (freefallOnly) items = items.filter(({ name }) => !MAC_SCREEN_TOOLS.includes(name) &&
+        !['hydra_show', 'send_agent', 'mcp_call'].includes(name));
       return items.map((tool) => typeof tool.execute !== 'function' ? tool : {
         ...tool,
         execute: (args, ctx) => this.dispatch(ctx.signal, () => tool.execute(args, ctx)),

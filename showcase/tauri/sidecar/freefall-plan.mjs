@@ -43,7 +43,7 @@ function canStart({verb,args},frame,text) {
   }
   if (verb !== 'el_press') return false;
   const item = frame.controls.find(c => c.id === args.el);
-  return !!item?.label && ['AXTab','AXRadioButton','AXLink'].includes(item.role) &&
+  return !!item?.label && ['AXTab','AXRadioButton','AXLink','tab','radio','link'].includes(item.role) &&
     !isRiskyClick(item.label) && text.toLowerCase().includes(item.label.toLowerCase());
 }
 
@@ -80,10 +80,10 @@ async function actionFor({verb,args}, frame, text, home) {
   return { name:'act_in_app', args:{target:frame.target,steps:[step]}, ...(shortcut && {browserGuard:frame.browserGuard}) };
 }
 
-export function createFreefallPlanner({worker,route,local,home,allowImages,progress,log,launch=spawn,
+export function createFreefallPlanner({worker,route,local,home,allowImages,progress,onScreen,log,launch=spawn,
   stream=streamFreefall,observe=createFrameStream,dialogue}) {
   let anticipated = false;
-  return async function plan({text,signal,current,committed,final,previous,execute}) {
+  return async function plan({text,signal,current,committed,final,previous,execute,within}) {
     if (hasCardNumber(text) || voiceInstruction(text) === 'stop' || isStandaloneApprovalAnswer(text)) return null;
     const decision = await worker.decide(text,signal);
     if (!decision || decision.stop || decision.risky || !current()) return null;
@@ -94,7 +94,8 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
     const anticipate = !requestKind && !anticipated && question.test(words) && words.split(' ').length >= 4;
     if ((requestKind === 'final' || !requestKind && !anticipate) && !committed() && (!await final || !current())) return null;
     const model = await route();
-    if (!current() || (!model.cc && !model.chatgptPlan)) return null;
+    if (!current()) return null;
+    if (!model.cc && !model.chatgptPlan) return within ? {failed:true,reply:'I couldn’t access the planner for that app.'} : null;
     if (!requestKind) {
       anticipated = true;
       log?.('conversation',!committed());
@@ -112,6 +113,7 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
       }
       requestKind = 'final';
     }
+    onScreen?.();
     const active = new AbortController();
     const life = AbortSignal.any([signal, active.signal, AbortSignal.timeout(45000)]);
     const valid = () => !life.aborted && current();
@@ -156,7 +158,8 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
       log?.('start',!committed());
       const context = previous.length ? '\nAlready performed during this utterance. Do not repeat: ' +
         JSON.stringify(previous.map(({name,args})=>[name,args])) : '';
-      send({task:text + context});
+      const history = dialogue?.read(text);
+      send({task:text + context, history:history ? JSON.parse(history) : [], within});
       for await (const line of lines) {
         if (!valid()) break;
         const request = JSON.parse(line);
@@ -169,6 +172,9 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
           if (sample?.changed) frame = sample;
           else if (!sample) frame ??= {stamp:randomUUID(),text:'No external window available. Only open is possible. Use open "Hydra Page" for a Hydra page.',app:'Hydra',images:[],elementIds:[],controls:[]};
           if (!frame || sample && frame.stamp !== sample.stamp) break;
+          if (within && (frame.app !== within || !frame.target)) {
+            return {failed:true,reply:'I couldn’t verify the active window in ' + within + '. Please bring it forward.'};
+          }
           send(sample ?? frame);
           if (sample?.target) stopFrames ??= frames.begin?.();
         } else if (request.type === 'plan') {
@@ -189,6 +195,7 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
             send({ok:true});
             continue;
           }
+          if (within && request.verb === 'open') return {failed:true,reply:'I couldn’t find that inside ' + within + '.'};
           const action = await actionFor(request,frame,text,home);
           if (!action || !valid()) break;
           const key = JSON.stringify([frame.stamp,action.name,action.args]);
@@ -205,7 +212,7 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
           send({ok:true});
         } else if (request.type === 'done') {
           if (!issued || !request.ok) break;
-          return {failed:false,reply:request.reply?.trim() || 'Done.'};
+          return {failed:false,reply:request.reply?.trim() || 'Done.', ...(dialogue && frame?.target && {app:frame.app})};
         } else break;
       }
     } catch {
@@ -215,6 +222,6 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
       active.abort();
       life.removeEventListener('abort',stop);
     }
-    return issued ? failed : null;
+    return issued ? failed : dialogue ? {failed:true,reply:'I couldn’t verify that target. Please try again.'} : null;
   };
 }

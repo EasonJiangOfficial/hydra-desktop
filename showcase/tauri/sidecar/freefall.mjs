@@ -3,7 +3,8 @@ import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 import { existsSync, readdirSync } from 'node:fs';
 import { checkOpen, checkUrl, isPasswordApp, SAFE } from './safety.mjs';
-import { launchTargets, resolveLaunch, voiceAction, browserCommand, hydraDestination } from './voice-launch.mjs';
+import { inBrowser } from './hardlimits-core.mjs';
+import { commandWords, launchTargets, resolveLaunch, voiceAction, browserCommand, hydraDestination } from './voice-launch.mjs';
 
 const worker = `
 import asyncio, json, sys
@@ -35,11 +36,16 @@ export function freefallWorker(home, launch = spawn) {
   const python = join(home, 'Library/Application Support/Hydra/Freefall/67d37571/bin/python');
   let child, disabled = false;
   const pending = new Set();
-  function close() {
-    disabled = true;
-    child?.kill();
+  function retire(proc) {
+    if (!proc || proc !== child) return;
+    child = null;
+    proc.kill();
     for (const resolve of pending) resolve(null);
     pending.clear();
+  }
+  function close() {
+    disabled = true;
+    retire(child);
   }
   function start() {
     if (disabled || child) return;
@@ -48,23 +54,26 @@ export function freefallWorker(home, launch = spawn) {
       child = launch(python, ['-I', '-B', '-u', '-c', worker], {
         cwd: '/', env: { PATH: '/usr/bin:/bin' }, stdio: ['pipe', 'pipe', 'ignore'],
       });
-    } catch { return close(); }
-    child.once('error', close);
-    child.once('exit', close);
-    child.stdin.on('error', close);
-    createInterface({ input: child.stdout }).on('line', line => {
+    } catch { return; }
+    const proc = child;
+    const failed = () => retire(proc);
+    proc.once('error', failed);
+    proc.once('exit', failed);
+    proc.stdin.on('error', failed);
+    createInterface({ input: proc.stdout }).on('line', line => {
+      if (proc !== child) return;
       const [resolve] = pending;
-      if (!resolve) return close();
+      if (!resolve) return failed();
       try { resolve(JSON.parse(line)); }
-      catch { close(); }
+      catch { return failed(); }
       pending.delete(resolve);
     });
   }
   function recognize(text, signal) {
     start();
-    if (disabled || signal.aborted) return null;
+    if (!child || signal.aborted) return null;
     const response = Promise.withResolvers();
-    const timeout = setTimeout(close, 1000);
+    const timeout = setTimeout(retire, 1000, child);
     const abort = () => response.resolve(null);
     signal.addEventListener('abort', abort, { once: true });
     pending.add(response.resolve);
@@ -121,7 +130,7 @@ export function confirmed(action, result) {
   return action.name === 'act_in_app' && /^In .+: .+/.test(result);
 }
 
-export function createLiveActions({ recognize, current, signal, home, hands, execute, plan, findApp = installedApp }) {
+export function createLiveActions({ recognize, current, signal, home, hands, execute, plan, dialogue, findApp = installedApp }) {
   let latest = '', revision = 0, pending = Promise.resolve(), closed = false;
   const receipts = [];
   let task, blocked, dispatching;
@@ -140,7 +149,7 @@ export function createLiveActions({ recognize, current, signal, home, hands, exe
     } finally { dispatching = null; }
   }
   const cancelled = { cancelled: true };
-  function startPlan(text) {
+  function startPlan(text, within) {
     const controller = new AbortController();
     const life = AbortSignal.any([signal, controller.signal]);
     const final = Promise.withResolvers();
@@ -152,7 +161,7 @@ export function createLiveActions({ recognize, current, signal, home, hands, exe
     const job = { controller, final };
     task = job;
     if (closed) final.resolve(true);
-    const work = async () => plan({ text, signal: life, final: final.promise, committed, previous,
+    const work = async () => plan({ text, signal: life, final: final.promise, committed, previous, within,
       current: () => !life.aborted && current(), execute: executePlan });
     job.result = Promise.race([work(), stopped.promise]).catch(() => null)
       .finally(() => life.removeEventListener('abort', stop));
@@ -161,12 +170,32 @@ export function createLiveActions({ recognize, current, signal, home, hands, exe
     const valid = () => !signal.aborted && current() && revision === version;
     if (dispatching) await dispatching.catch(() => null);
     if (!input || !valid()) return;
-    const intent = await recognize(input, signal);
+    const rawTargets = launchTargets(input);
+    const app = dialogue?.app?.();
+    const destination = commandWords(input)?.match(/^(?:go to|navigate to|take me to|switch to) (.+)$/)?.[1];
+    if (plan && app && destination && !findApp(destination) && !rawTargets && !browserCommand(input) && !hydraDestination(input) &&
+        !/\b(?:browser|website|https?|www)\b|\.[a-z]{2,}\b/.test(destination)) {
+      startPlan(input, app);
+      return;
+    }
+    const intent = rawTargets || commandWords(input)?.startsWith('close ') || browserCommand(input) || hydraDestination(input) ? null : await recognize(input, signal);
     const words = canonical(input, intent);
     if (!valid()) return;
     const targets = launchTargets(words);
+    if (targets?.length > 1) {
+      const launches = await resolveLaunch(targets,hands);
+      if (!launches || launches.some(t => isPasswordApp(t) || checkOpen(t,home).level !== SAFE)) return;
+      for (const target of launches) {
+        if (!valid()) return;
+        const prior = receipts.find(r => r.action.name === 'open' && r.action.args.target === target);
+        if (prior) { prior.input = input; continue; }
+        await executePlan({name:'open',args:{target}},input,signal);
+        if (!receipts.at(-1)?.ok) return;
+      }
+      return;
+    }
     let target = targets?.length === 1 && (await resolveLaunch(targets, hands))?.[0];
-    const other = !target && await voiceAction(words, hands, true);
+    const other = !target && await voiceAction(words, hands, true, signal);
     if (!target && !other && intent?.[0] === 'open') {
       const name = intent[1];
       const url = URL.parse(name);
@@ -210,6 +239,9 @@ export function createLiveActions({ recognize, current, signal, home, hands, exe
       const result = await execute(action, words, signal);
       receipt.result = result;
       receipt.ok = confirmed(action, result);
+      if (receipt.ok && action.args.steps?.[0]?.key === 'cmd+w' && result.endsWith(': closed tab.')) {
+        action.reply = 'Closed the tab.';
+      }
     }
     if (receipt.ok && target && site(target) && !signal.aborted) {
       const front = await hands('locate', 'front').catch(() => null);
@@ -251,9 +283,15 @@ export function createLiveActions({ recognize, current, signal, home, hands, exe
     if (last.input !== input && !(targets?.length === 1 && targets[0] === last.action.args.target)) {
       return { previous: last.ok ? JSON.stringify([last.action.name, last.action.args]) : null, opened: last.ok && last.action.name === 'open' ? last.action.args.target : null };
     }
+    if (targets?.length === 2 && receipts.length === 2 && receipts.every(r=>r.ok && r.action.name === 'open')) {
+      const labels = receipts.map(r => site(r.action.args.target) ? 'the site' : r.action.args.target);
+      return {failed:false,reply:'Opened ' + labels.join(' and ') + '.'};
+    }
     const target = last.action.args.target;
+    const destination = last.action.name === 'open' ? target : last.action.args.app;
+    const app = last.ok && destination && !URL.canParse(destination) && !inBrowser(destination) ? destination : null;
     const label = last.action.reply ?? (last.action.name !== 'open' ? 'Done.' : site(target) ? 'Opened the site.' : 'Opened ' + target + '.');
-    return { failed: !last.ok, reply: last.ok ? label : 'I couldn’t verify that action. Please try again.' };
+    return { ...(app && {app}), failed: !last.ok, reply: last.ok ? label : 'I couldn’t verify that action. Please try again.' };
   }
   return { feed, finish };
 }

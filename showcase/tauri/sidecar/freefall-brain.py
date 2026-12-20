@@ -181,7 +181,8 @@ class Dispatcher:
 
 
 async def run():
-    task = required(receive()["task"])
+    request = receive()
+    task = required(request["task"])
     clock = SessionClock()
     frames = Frames(clock)
     planner = Planner()
@@ -194,6 +195,13 @@ async def run():
                                max_turns=12, replan_check=False, verify_done=False),
             printer=lambda message: None,
         )
+        if request.get("history"):
+            from freefall.server.session import history_hint
+            hint = history_hint([(item["question"], item["reply"], True) for item in request["history"]])
+            brain.hints.append(hint)
+            brain.private_hints.append(hint)
+        if request.get("within"):
+            brain.hints.append("Stay inside the current application. Use its controls, never open a website or another app.")
         result = await brain.run(task)
         if result.status in ("done", "asked"):
             planner.finish()

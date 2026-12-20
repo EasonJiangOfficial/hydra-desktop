@@ -92,7 +92,7 @@ import { createRemoteView } from './remoteview.mjs';
 import { callContext } from './call-context.mjs';
 import { createFreefallPlanner } from './freefall-plan.mjs';
 import { createLiveActions, freefallWorker } from './freefall.mjs';
-import { launchTargets, resolveLaunch, launchEvents, prepareLaunch, voiceAction, actionEvents } from './voice-launch.mjs';
+
 import { openOwnerFinder } from './owner-finder.mjs';
 import { createPhoneViewConsent } from './phoneview-consent.mjs';
 import { setHandsStep } from './tools.mjs';
@@ -585,7 +585,30 @@ const agentSettings = createSettingsWatch({ api: hydraHttp, log: (k, d) => logLi
   onChange: (next, before) => applyHydraSettings(next, before),
 });
 const approveAll = () => agentSettings.current.approveAll === true;
-const autoYes = (opts) => approveAllSays(approveAll(), opts);
+let sessionGrant = null, sessionOffer = null;
+function currentSession(item) {
+  return MAC && item?.signal === pairingLife.signal && !item.signal.aborted && !changingPairing &&
+    !!item.pair && item.pair === notePairing();
+}
+function sessionApproves(opts) {
+  return currentSession(sessionGrant) && !viewGate.owner() && !relayAsk.getStore() &&
+    !opts?.guideEpoch && approveAllSays(true, opts);
+}
+function autoYes(opts) {
+  if (!opts.deletion && approveAllSays(approveAll(), opts)) return true;
+  if (!sessionApproves(opts)) return false;
+  const request = localRequestPair.getStore();
+  const receipt = localMcpTurn?.receipt;
+  return busy && controller && !controller.signal.aborted && request?.submitted === true && !request.guide &&
+    !!request.turnId && request.turnId === receipt?.turnId && request.pairBinding === receipt.pairBinding &&
+    request.pairBinding === sessionGrant.pair && request.pairingSignal === sessionGrant.signal ? sessionGrant : false;
+}
+function sessionMenuItem() {
+  if (!currentSession(sessionGrant)) sessionGrant = null;
+  sessionOffer = { id: `approve-session:${randomUUID()}`, signal: pairingLife.signal, pair: notePairing() };
+  return { id: sessionOffer.id, label: 'Approve everything (including deletions) — this session',
+    checked: !!sessionGrant, enabled: currentSession(sessionOffer) };
+}
 const previewFile = path.join(DATA_DIR, 'notification-previews.json');
 const notificationPreviews = MAC ? createNotificationPreviewLedger({
   load: readJson(previewFile), save: (saved) => writeJson(previewFile, saved, { verify: true }), log: logLine,
@@ -1533,7 +1556,7 @@ function thinkingFor(slot, provider, model) {
   if (!supported.length) return setting === 'off' ? undefined : (setting || CHAT_THINKING) ?? undefined;
   return resolveEffort(setting, supported, CHAT_THINKING) ?? undefined;
 }
-function makeAgent(cc, plan) {
+function makeAgent(cc, plan, freefallOnly = false) {
   const { provider, model } = config;
   controller = new AbortController();
   const sourceSession = session;
@@ -1545,7 +1568,7 @@ function makeAgent(cc, plan) {
     model: config.model,
     system: system(),
     priorMessages: prior,
-    tools: MAC ? voiceFloor.tools(available) : available,
+    tools: MAC ? voiceFloor.tools(available, freefallOnly) : available,
     maxTurns: config.lite ? LITE_TURNS : 24,
     transformContext: async (msgs, o) => {
       const request = localRequestPair.getStore();
@@ -1576,11 +1599,11 @@ function makeAgent(cc, plan) {
   if (cc) {
     const sid = session?.id;
     agent = new ClaudeCodeAgent({
-      ...common, executable: cc.executable, env: cc.env, cwd: WORKDIR, keepWarm: true, connectors: true,
+      ...common, executable: cc.executable, env: cc.env, cwd: WORKDIR, keepWarm: true, connectors: !freefallOnly,
       gate: MAC ? (name, input, signal) => voiceFloor.connector(connectorGate, name, input,
         signal ? AbortSignal.any([controller.signal, signal]) : controller.signal) : connectorGate,
-      resume: ccResume?.session === sid ? ccResume.state : null,
-      onResume: (state) => { ccResume = { session: sid, state }; },
+      resume: !freefallOnly && ccResume?.session === sid ? ccResume.state : null,
+      onResume: (state) => { if (!freefallOnly) ccResume = { session: sid, state }; },
     });
     return;
   }
@@ -1617,7 +1640,7 @@ function publishLocalStop() {
   menu();
 }
 function enqueue(text, { interrupt = false, frontSoon = null, image = null, note = '', byVoice = false, listenAfter = false, news = null, pairBinding = notePairing(), pairingSignal = pairingLife.signal, retry = null, guide = null, submitted = !news && !guide } = {}) {
-  if (submitted && !pairingSignal.aborted && interrupt && busy && !image && addOn(text, pairBinding)) return running;
+  if (submitted && !pairingSignal.aborted && interrupt && busy && !frontSoon?.live && !image && addOn(text, pairBinding)) return running;
   const stoppable = submitted && !guide && !news && !pairingSignal.aborted;
   const stop = stoppable ? (pendingLocalStop ??= { id: ++localStopSequence, turns: new Set() }) : null;
   const revision = stop && new AbortController();
@@ -1626,7 +1649,7 @@ function enqueue(text, { interrupt = false, frontSoon = null, image = null, note
   if (stop && stop.turns.add(revision).size === 1) publishLocalStop();
   let listeningForChanges = false;
   running = running.then(() => localRequestPair.run({
-    pairBinding, pairingSignal, guide, submitted, frontSoon, ownerWords: submitted ? text : null, turnId: retry?.turnId ?? randomUUID(),
+    pairBinding, pairingSignal, guide, submitted, frontSoon, byVoice, ownerWords: submitted ? text : null, turnId: retry?.turnId ?? randomUUID(),
     windowSequence: retry?.windowSequence ?? createWindowSequence(),
   }, () => {
     if (turnSignal.aborted) return;
@@ -2282,13 +2305,16 @@ async function readyAgent(current) {
   agentStale = false;
   const cc = await claudeCodeRoute();
   if (!current()) return null;
+  const freefallOnly = MAC && localRequestPair.getStore()?.byVoice === true;
+  if (agent && !!agent.freefallOnly !== freefallOnly) agent = null;
   if (agent && agentRoute !== (cc ? 'claude-code' : 'api')) agent = null; // signed in or out of Claude meanwhile
   if (!agent) {
     const c = plan ?? await credsFor().catch(() => null);
     if (!current()) return null;
     credsBaseUrl = c?.baseUrl;
     credsAccountId = c?.accountId;
-    makeAgent(cc, plan);
+    makeAgent(cc, plan, freefallOnly);
+    agent.freefallOnly = freefallOnly;
   }
   return null;
 }
@@ -2384,7 +2410,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     ui({ kind: 'agent', e: { type: 'error', message, speech, listen: { turn, speech, continuous: true } } });
   };
   const liveResult = byVoice && MAC && own && drawPair && request?.frontSoon?.live
-    ? await request.frontSoon.live : null;
+    ? await request.frontSoon.live() : null;
   if (liveResult?.cancelled || request?.frontSoon?.liveSignal?.aborted) return;
   if (liveResult?.reply) {
     const receiptSignal = AbortSignal.any([prepSignal, request.frontSoon.liveSignal]);
@@ -2401,7 +2427,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     ui({ kind: 'agent', e: { type: 'start' } });
     ui({ kind: 'agent', e: { type: 'text', text: lastReply } });
     const speech = !voiceBusy && !voiceMuted ? sayAside(lastReply, true) : null;
-    request.frontSoon.dialogue?.record(text, lastFailed ? null : lastReply, speech);
+    request.frontSoon.dialogue?.record(text, lastReply, speech, lastFailed ? null : liveResult.app);
     const follow = autoListenOn() && phraseOn() && !langInfo?.online && !hydraRevoked;
     autoTurn = follow ? { turn, follow } : null;
     ui({ kind: 'agent', e: { type: 'done', speech, ...(follow && { listen: { turn, speech, continuous: true } }) } });
@@ -2455,24 +2481,11 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       return;
     }
   }
-  const canLaunch = () => MAC && HANDS_OK && byVoice && own && request?.submitted && !guide && !image && !news &&
-    !retrying && !config.lite && !viewGate.owner() && !relayAsk.getStore() && !hydraRevoked && !intro &&
-    !pending.size && !yesNoOpen.size && !approvalOpen && !foldImages?.length && !handoff && !settingsUnavailable && !prepSignal.aborted;
-  const direct = canLaunch() ? launchTargets(turnWords) : null;
-  const launchLife = canLaunch() && viewGate.foregroundSignal();
-  const action = launchLife && !direct && await voiceAction(turnWords, hands, !!drawPair);
-  const tool = action?.name === 'hydra_show' ? localHydraTools().find(t => t.name === action.name)
-    : (direct || action) && tools.find(t => t.name === (action?.name ?? 'open'));
-  const cached = request?.frontSoon;
-  const prepared = cached && !cached.signal.aborted && Date.now() - cached.at < 8000 && cached.prepared;
-  const resolved = tool && direct ? await (prepared || resolveLaunch(direct, hands)) : null;
-  const targets = liveResult?.opened ? resolved?.filter(target => target !== liveResult.opened) : resolved;
-  const immediate = tool && (action || targets?.length);
   const prep = modelWait = {};
   const current = () => !prepSignal.aborted && pairingCurrent() && (!guide || guide === intro);
   let ready;
   try {
-    ready = settingsUnavailable ? { message: 'Hydra could not check your selected model. Try again when this Mac can reach Hydra.' } : immediate ? {} : await waitForModel(prepSignal, current);
+    ready = settingsUnavailable ? { message: 'Hydra could not check your selected model. Try again when this Mac can reach Hydra.' } : await waitForModel(prepSignal, current);
   }
   finally { if (modelWait === prep) modelWait = null; }
   if (pairingChanged() || (guide && guide !== intro)) return;
@@ -2491,7 +2504,6 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     if (retrying) toThread(turnWords, notReady, drawPair, history, request?.turnId);
     return unavailable(notReady);
   }
-  if (immediate && !session) freshSession();
   const followEpoch = voiceTakeEpoch;
   const listenDuringTurn = MAC && byVoice && autoListenOn() && phraseOn() && bargeOn() && !langInfo?.online && !hydraRevoked;
   busy = true; quiet = false; autoTurn = null; rvTurn?.done(); rvTurn = viewGate.turn(); // RV
@@ -2501,7 +2513,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   if (own) activity.asked(text);
   menu();
   controller = new AbortController(); { const c = controller; rvTurn.signal.addEventListener('abort', () => c.abort(), { once: true }); } // RV: any Stop ends it
-  if (!immediate) agent.setSignal(controller.signal);
+  agent.setSignal(controller.signal);
   // "Send an agent to…": the agents' corner hatches one instead of the thought cloud while the brief is written.
   const agentish = !intro && !news && wantsAgent(text);
   turnImage = image;
@@ -2532,7 +2544,6 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   let runFrom = -1, runTag = null; // where this request's own messages start in the agent's history; its first one's tag
   let lastSeen = 0; // the newest call's whole prompt (cache log): tools, system prompt and chat
   let usageReport = null;
-  let directExchange;
   let drawTurn = null; // this request's number, so its drawings' note is ended even when it throws (finally)
   const saveReply = (signal) => {
     replySaveStarted = true;
@@ -2597,18 +2608,18 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     logLine('request', { turn, model: config.model, chars: text.length, image: !!image, session: session?.id });
     const use = { t: Date.now(), model: config.model, calls: 0, tools: 0, in: 0, cacheRead: 0, cacheWrite: 0, out: 0 };
     learn = { ok: 0, bad: 0, saved: false }; // for the skill pass: tools that worked, ones that failed
-    if (!immediate && listenDuringTurn && own && !voiceMuted && !voiceBusy && !yesNoOpen.size && !approvalOpen) voice?.beat();
+    if (listenDuringTurn && own && !voiceMuted && !voiceBusy && !yesNoOpen.size && !approvalOpen) voice?.beat();
     const soon = request?.frontSoon;
     const foreground = viewGate.foregroundSignal();
     const lookup = new AbortController();
-    const frontSignal = viewGate.owner() ? null : AbortSignal.any([foreground, controller.signal, pairingSignal, lookup.signal]);
+    const frontSignal = viewGate.owner() || (MAC && byVoice && voiceFloor.active) ? null : AbortSignal.any([foreground, controller.signal, pairingSignal, lookup.signal]);
     const readFront = async () => frontSignal.aborted ? '' : whereNow(frontSignal);
     // A phone takeover invalidates even a lookup that finished before the owner handed back.
     const reusable = soon && !soon.signal.aborted && Date.now() - soon.at < 8000;
     let front = '';
     try {
       if (!reusable) soon?.controller?.abort();
-      if (!immediate && frontSignal) front = await frontWithin(reusable ? soon.p.then((line) => line || readFront()) : readFront());
+      if (frontSignal) front = await frontWithin(reusable ? soon.p.then((line) => line || readFront()) : readFront());
     } finally {
       lookup.abort();
       soon?.controller?.abort();
@@ -2617,7 +2628,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     controller.signal.throwIfAborted();
     frontNow = foreground.aborted ? '' : front;
     // The first spoken request of the day carries the morning briefing (brief.mjs).
-    const brief = intro || immediate ? null : briefNote({ on: !!config.morningBrief, lastDay: config.briefDay, byVoice, todoist: !!config.briefTodoist, canRead: HANDS_OK, name: userName });
+    const brief = intro ? null : briefNote({ on: !!config.morningBrief, lastDay: config.briefDay, byVoice, todoist: !!config.briefTodoist, canRead: HANDS_OK, name: userName });
     if (brief) { config.briefDay = brief.day; saveConfig(); logLine('brief', { todoist: !!config.briefTodoist && HANDS_OK }); }
     // Cut off by the owner talking over the last reply: what he actually heard of it (W5 contract 3).
     const cut = interruptedAfter; interruptedAfter = '';
@@ -2653,15 +2664,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     let retryWaiting = false;
     const providerLabel = PROVIDER_LABELS[config.provider] ?? 'The AI';
     watch = stallWatch(STALL_MS, () => { stalled = true; progress.pause(); logLine('stalled', { turn, ms: Date.now() - use.t }); ctl.abort(); });
-    if (!immediate) runFrom = agent.getMessages().length;
+    runFrom = agent.getMessages().length;
     if (pairingChanged()) { voice?.abort(); return; }
     ctl.signal.throwIfAborted();
-    if (!immediate && MAC && request && own && !config.lite) {
-      if (byVoice && getModel(config.model)?.supportsImages === true) {
-        const { provider, model } = config;
-        request.visualReadback = () => !ctl.signal.aborted && !foreground.aborted && !pairingChanged()
-          && !pairingSignal.aborted && provider === config.provider && model === config.model;
-      }
+    if (MAC && request && own && !config.lite) {
       if (drawPair && hydraTools.hasLayout) request.layoutLife = new AbortController();
       if (hydraTools.hasMoviePlayback) {
         const signal = AbortSignal.any([ctl.signal, pairingSignal]);
@@ -2669,16 +2675,9 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         signal.throwIfAborted();
       }
     }
-    let events;
-    if (immediate) {
-      if (!canLaunch() || launchLife.aborted) throw new Error('Control changed. Please ask again.');
-      const signal = AbortSignal.any([ctl.signal, pairingSignal, launchLife, turnSignal]);
-      events = action ? actionEvents(action, tool?.execute, signal) : launchEvents(targets, tool.execute, signal);
-    } else {
-      const run = agent.prompt(content);
-      runTag = tagRun(agent.getMessages()[runFrom]);
-      events = agentEvents(run);
-    }
+    const run = agent.prompt(content);
+    runTag = tagRun(agent.getMessages()[runFrom]);
+    const events = agentEvents(run);
     for await (const e of events) {
       if (e.type === 'retry') {
         logLine('model_retry', { turn, reason: e.reason, attempt: e.attempt, max: e.maxAttempts, delayMs: e.delayMs, ...responseFailureFields(e.responseFailure) });
@@ -2779,11 +2778,6 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       else if (e.type === 'server_tool_result') { ui({ kind: 'agent', e: { type: 'tool_end', id: e.toolUseId ?? e.id, isError: false } }); activity.end(e.toolUseId ?? e.id, false); panel(); }
       else if (e.type === 'max_turns') hitMax = true;
       else if (e.type === 'error') throw e.error;
-    }
-    if (immediate && !ctl.signal.aborted && lastReply) {
-      directExchange = [{ role: 'user', content: stamped }, { role: 'assistant', content: [{ type: 'text', text: lastReply }] }];
-      reply.endTurn();
-      releaseBeat(false);
     }
     if (retryEnd) throw retryEnd;
     doneWriting();
@@ -2913,11 +2907,11 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     if (!guide || (guide === intro && !pairingSignal.aborted)) {
       if (session && !retryNext) session.contextUsage = usageReport;
       if (retryNext || request?.historyInvalidated) syncSession(runStart(agent?.getMessages?.() ?? [], runTag, runFrom));
-      else syncSession(undefined, directExchange);
+      else syncSession();
       contextChanged();
     }
     // Its history is saved without the run the retry repeats: no later sync may write that run back.
-    if (directExchange || retryNext || request?.historyInvalidated) agent = null;
+    if (retryNext || request?.historyInvalidated) agent = null;
     // This request's turns, once they're in the session: the skill pass may learn from them (after their next message).
     let req = null;
     if ((learnAfter || rated) && session) {
@@ -2967,13 +2961,13 @@ function ask(opts, signal) {
   // Only while that turn runs: anything it started that asks later (it shouldn't) gets the local bubble.
   const relayed = relayAsk.getStore();
   if (relayed?.live) return relayed.ask(opts, signal);
-  // Foreground deletion prompts require a fresh answer even with Approve all enabled.
   // A relay turn's asks stay server approvals (above): the server applies it there, keeping the approval row.
   // A turn already stopped (Stop, the tool's timeout, Claude Code's cancel): no, before Approve all could say yes.
   if (signal?.aborted) return Promise.resolve(null);
   let decision;
-  if (!opts.guideEpoch && !opts.deletion && autoYes(opts)) {
-    logLine('ask_auto', { question: String(opts.placeholder ?? '').slice(0, 120) });
+  const automatic = !opts.guideEpoch && autoYes(opts);
+  if (automatic) {
+    logLine('ask_auto', { session: automatic !== true, deletion: !!opts.deletion });
     decision = Promise.resolve('yes');
   } else {
     askQueued ??= oneYesNoAtATime(showAsk);
@@ -2983,7 +2977,7 @@ function ask(opts, signal) {
   return decision.then(async (answer) => {
     if (!isYes(answer)) return answer;
     try {
-      return await voiceFloor.dispatch(signal, () => answer);
+      return await voiceFloor.dispatch(signal, () => !automatic || automatic === autoYes(opts) ? answer : null);
     } catch (error) {
       if (signal.aborted) return null;
       throw error;
@@ -3595,6 +3589,7 @@ function menu() {
     ...(power.asleep && voiceInputEnabled() ? [{ id: 'power:wake', label: 'Wake Hydra' }] : []),
     { id: 'voice:mute', label: 'Mute Hydra', checked: voiceMuted },
     { id: 'voice:deafen', label: 'Deafen Hydra', checked: config.voiceDeafened === true },
+    ...(MAC ? [sessionMenuItem()] : []),
     { id: orbDetached() ? 'orb:attach' : 'orb:detach', label: orbDetached() ? 'Attach Orb' : 'Detach Orb' },
     { id: 'show', label: `Show ${lookName()}`, ...(HOTKEYS_OK ? { accel: keys().summon } : {}) },
     { id: 'ask', label: `Ask ${lookName()}…`, enabled: !busy },
@@ -3917,11 +3912,14 @@ function setVoiceDeafened(on) {
 }
 
 function startLiveActions(take) {
+  const takeover = new AbortController();
+  let controlling = false;
+  const onScreen = () => { controlling = true; };
   const life = new AbortController();
   const { provider, model } = config;
   const replacing = () => take.owner && pendingLocalStop?.active === take.owner && pendingLocalStop.byVoice &&
     queued === 1 && (take.replaced || !take.owner.signal.aborted);
-  const signal = AbortSignal.any([life.signal, take.pairingSignal, localTurnLife.signal, viewGate.foregroundSignal()]);
+  const signal = AbortSignal.any([takeover.signal, life.signal, take.pairingSignal, localTurnLife.signal, viewGate.foregroundSignal()]);
   const current = () => !signal.aborted && voiceFloor.active && config.provider === provider && config.model === model && !!take.pairBinding && take.pairBinding === notePairing() &&
     (take.committing || take === voicePairing && !take.finalized) && take.voiceEpoch === voiceTakeEpoch &&
     !power.asleep && ((!busy && (!queued || take.committing && queued === 1)) || replacing()) && config.allowActions && !config.lite &&
@@ -3930,28 +3928,35 @@ function startLiveActions(take) {
     !agentSettings.routingUnknown && !heardTrack.playing && !cutTake && !relayAsk.getStore();
   if (!current()) return;
   voiceFloor.takeLife = life;
+  voiceFloor.pauseScreen = () => {
+    if (controlling && !signal.aborted) takeover.abort();
+  };
   const command = new AsyncLocalStorage();
   const local = createTools({
     localOwner: current, localCommand: () => command.getStore(), allowActions: current,
     remote: () => !!relayAsk.getStore(), ringCursor: event => send({ type: 'ring_cursor', ...event }),
-    userName, ui, ask: async () => null,
+    userName, ui, ask: async (opts, requestSignal) =>
+      take.committing && current() && !requestSignal?.aborted && sessionApproves(opts) ? 'yes' : null,
   });
   local.nextTurn();
   const show = showTool({ onUi: action => current() && pushWindowUi(action) });
   freefall.start();
   take.dialogue = dialogue.bind(take.pairBinding, take.pairingSignal, provider, model);
   const plan = typeof freefall.decide === 'function' && createFreefallPlanner({
-    worker: freefall, home: HOME, route: sideRoute, local,
+    worker: freefall, home: HOME, route: sideRoute, local, onScreen,
     dialogue: take.dialogue,
     allowImages: () => current() && !voiceBusy && getModel(model)?.supportsImages === true,
     progress: line => { if (current() && !voiceBusy && !voiceMuted) sayAside(line); },
     log: (phase, early) => logLine('voice_freefall', { phase, early }),
   });
-  return createLiveActions({
-    plan,
+  const live = createLiveActions({
+    plan, dialogue: take.dialogue,
     home: HOME, signal, current, recognize: freefall.recognize,
-    hands: (kind, arg, bound, words) => command.run(words, () => local.hands(kind, arg, bound)),
-    execute: ({ name, args, browserGuard }, words, signal) => command.run(words, async () => {
+    hands: (kind, arg, bound, words) => command.run(words, () => {
+      if (kind === 'select-tab' || kind === 'replace-site') onScreen();
+      return local.hands(kind, arg, bound);
+    }),
+    execute: ({ name, args, browserGuard, voiceWindow }, words, signal) => command.run(words, async () => {
       if (signal.aborted || !current()) return;
       if (replacing() && !take.replaced) {
         if (voiceInstruction(words, false, true) !== 'redirect') return;
@@ -3961,15 +3966,26 @@ function startLiveActions(take) {
         if (busy) controller?.abort();
         turnProgress?.stop();
       }
+      onScreen();
       const tool = name === 'hydra_show' ? show : local.tools.find(t => t.name === name);
-      const result = await tool.execute(args, { signal, browserGuard });
+      const result = await tool.execute(args, { signal, browserGuard, voiceWindow });
       logLine('voice_live_action', { name, early: !take.finalized });
       return result;
     }),
   });
+  return {
+    feed: live.feed,
+    async finish(text) {
+      try {
+        const result = await live.finish(text);
+        return takeover.signal.aborted ? {failed:true,reply:'Paused. What would you like me to do next?'} : result;
+      } finally { controlling = false; }
+    },
+  };
 }
 
 function onVoice(m) {
+  if (m.type === 'voice_manual_input') { voiceFloor.pauseScreen?.(); return; }
   if (m.type === 'voice_chat_listen_unavailable') { chatVoice?.listenFailed(m.capture); return; }
   if (m.type === 'voice_take_reset') {
     if (voiceResetPending && m.reset === voiceResetPending) { voiceResetPending = null; resetLostTake(); }
@@ -4034,18 +4050,7 @@ function onVoice(m) {
     if (claim === undefined && !take.chatSpeech && !take.hadApproval && !take.nativeApproval && !m.ask &&
         !take.onboarding && !viewGate.owner() && !hostedLiveModel(agentSettings.current)) {
       if (take.continuous && take.pairBinding && config.allowActions && HANDS_OK) take.live ??= startLiveActions(take);
-      take.earlyFront ??= createEarlyFront({
-        prepare: prepareLaunch({
-          hands, home: HOME,
-          current: () => !take.live && MAC && HANDS_OK && take === voicePairing && take.continuous && !take.finalized &&
-            take.voiceEpoch === voiceTakeEpoch && !!take.pairBinding && take.pairBinding === notePairing() &&
-            !power.asleep && !busy && !queued && config.allowActions && !config.lite && !hydraRevoked && !intro && !onboarding &&
-            !pending.size && !yesNoOpen.size && !approvalOpen && !viewGate.owner() && !localChatTurn?.active &&
-            !hostedLiveModel(agentSettings.current) && !agentSettings.routingUnknown && !saidPending && !cutTake,
-          warm: (browser, signal) => execFile('/usr/bin/open', ['-g', '-a', browser], { signal }, error => {
-            if (!signal.aborted) logLine('voice_browser_warm', { ok: !error });
-          }),
-        }),
+      if (!take.continuous) take.earlyFront ??= createEarlyFront({
         read: whereNow, signals: [take.pairingSignal, localTurnLife.signal, viewGate.foregroundSignal()],
       });
     }
@@ -4183,7 +4188,7 @@ function onVoice(m) {
     if (held === 'echo') { logLine('echo_words', { chars: m.text.trim().length }); return; }
     // Key release to the words arriving (mic tail and the recogniser finishing), to see what that step costs.
     if (typeof m.ms === 'number') logLine('voice_final', { ms: m.ms, via: String(m.via ?? ''), chars: m.text.trim().length });
-    if (take.via === 'barge' && voiceFloor.active && MAC && HANDS_OK && takeID && !m.area?.file &&
+    if ((take.continuous || take.via === 'barge') && config.allowActions && !take.captureDeclined && voiceFloor.active && MAC && HANDS_OK && takeID && !m.area?.file &&
         !take.hadApproval && !take.nativeApproval && !take.chatSpeech && !take.onboarding &&
         !m.ask && !m.chatApproval && !m.capture && autoListenOn() && phraseOn() && !langInfo?.online) {
       if (held === 'stop') noteInterrupted();
@@ -4301,6 +4306,14 @@ function onWriteTap() {
 async function onMenu(id, via, localTurnId) {
   // Escape reaches every overlay. A duplicate from a retired submission cannot stop a newer one.
   if (localTurnId !== undefined && (id !== 'stop' || via !== 'esc' || localTurnId !== pendingLocalStop?.id)) return;
+  if (id.startsWith('approve-session:')) {
+    if (via !== undefined || !MAC || id !== sessionOffer?.id) return;
+    if (currentSession(sessionOffer) && !viewGate.owner() && !relayAsk.getStore() && !localRequestPair.getStore()) {
+      sessionGrant = sessionGrant ? null : sessionOffer;
+    }
+    menu();
+    return;
+  }
   const askSetting = via === 'desktop-settings' ? askDesktopSetting : ask;
   const settingProblem = (text) => via === 'desktop-settings'
     ? send({ type: 'desktop_settings', msg: { kind: 'note', text, bad: true } }) : say(text, 'concerned');
@@ -4689,7 +4702,7 @@ async function onSpoken(text, area, { pairBinding = notePairing(), pairingSignal
   }
   hush(false);
   if (asked) { const { id, w, said } = asked; addOnTake = false; w.to({ kind: 'cancel_ask', id }); w.a.answer(said === 'yes' ? 'yes' : null, 'voice'); return; }
-  if (addOnTake) { addOnTake = false; if (addOn(text, pairBinding)) return; }
+  if (addOnTake) { addOnTake = false; if (!live && addOn(text, pairBinding)) return; }
   let frontSoon = earlyFront?.take(text);
   if (live && !area?.file && voicePairing?.live === live) {
     voicePairing.committing = true;
@@ -4697,7 +4710,7 @@ async function onSpoken(text, area, { pairBinding = notePairing(), pairingSignal
     frontSoon.liveSignal = voiceFloor.takeLife.signal;
     frontSoon.dialogue = voicePairing.dialogue;
     frontSoon.dialogue?.begin(text);
-    frontSoon.live = live.finish(text);
+    frontSoon.live = () => live.finish(text);
   }
   if (!area?.file) return enqueue(text, { interrupt: !redirect, frontSoon, image: takeSnap(pairBinding), byVoice: true, pairBinding, pairingSignal });
   try {
@@ -5024,6 +5037,7 @@ async function restorePairing() {
 
 function hydraOnline() {
   if (!hydraKey) return;
+  menu();
   if (!config.hydraUrl) { config.hydraUrl = HYDRA_ORIGIN; saveConfig(); }
   hydraLink.setKey(hydraKey);
   relay.start();

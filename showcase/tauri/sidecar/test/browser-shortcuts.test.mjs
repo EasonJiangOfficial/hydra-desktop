@@ -57,6 +57,8 @@ function setup(words, changes = {}, { owner = true, remote = false, switched = f
 
 test('voice closes just the requested active site in either browser without a launch or an approval', async () => {
   for (const [words, app, url] of [
+    ['Close Google Docs', 'Aside', 'https://docs.google.com/document/d/example/edit'],
+    ['Close the video', 'Aside', standard.url],
     ['Close YouTube.', 'Aside', standard.url],
     ['Close out of YouTube', 'Aside', standard.url],
     ['Hey Hydra, could you just close out of the YouTube tab for me, please?', 'Aside', standard.url],
@@ -230,4 +232,17 @@ test('a spoken close reaches the guarded native path once across a partial and f
   assert.equal(result?.failed, false);
   assert.equal(f.plans().length, 1);
   assert.deepEqual(f.asks, []);
+});
+
+test('a named workspace or video never closes an unrelated page on the same host', async () => {
+  for (const [words,url] of [
+    ['Close Google Docs','https://docs.google.com/spreadsheets/d/example'],
+    ['Close Google Docs','https://docs.google.com.evil.test/document/d/example'],
+    ['Close Google Docs','https://docs.google.com/documentation'],
+    ['Close the video','https://www.youtube.com/feed/subscriptions'],
+  ]) {
+    const f = setup(words,{url});
+    assert.match((await f.action()).error,/match the active tab/);
+    assert.deepEqual(f.plans(),[]);
+  }
 });
