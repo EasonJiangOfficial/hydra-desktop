@@ -233,7 +233,7 @@ const run = async (steps, { owner = () => null, on = true } = {}) => {
   assert.equal(runStart(msgs, null, 7), 7, 'no tag: the index as before');
   assert.equal(runStart(msgs, {}, 7), 7, 'not found: the index as before, never a cut-short history');
   // The prompt tags the run, and build4efix4 executes the matching save path.
-  assert.match(side, /const run = agent\.prompt\(content\);\n      runTag = tagRun\(agent\.getMessages\(\)\[runFrom\]\);/);
+  assert.match(side, /const run = agent\.prompt\(content\);\n    runTag = tagRun\(agent\.getMessages\(\)\[runFrom\]\);/);
   assert.match(side, /retryText\(\{ messages: msgs, from: runStart\(msgs, runTag, runFrom\), text,/);
   assert.doesNotMatch(side, /from: runFrom,/, 'never the stale index');
 }

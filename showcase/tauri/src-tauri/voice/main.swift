@@ -1325,10 +1325,27 @@ final class Voice {
         }
     }
 
+    private var callInput = CallInput()
+    private static let manualEvents: [CGEventType] = [.mouseMoved, .keyDown, .leftMouseDown, .rightMouseDown,
+                                                        .otherMouseDown, .scrollWheel, .leftMouseDragged, .rightMouseDragged]
+
+    private func pollCallInput(_ now: Double) {
+        guard voiceTurn, LiveTest.url == nil else { return }
+        if callInput.stop(escape: CGEventSource.keyState(.hidSystemState, key: 53), at: now) {
+            emit(["type": "emergency_stop"])
+            return
+        }
+        let count = Self.manualEvents.reduce(UInt32(0)) {
+            $0 &+ CGEventSource.counterForEventType(.hidSystemState, eventType: $1)
+        }
+        if callInput.changed(count) { emit(["type": "manual_input"]) }
+    }
+
     func tick() {
         // Drawing follows the keys: only while ⌃⌥ is down for a talk.
         defer { ink.setArmed(phase == .armed || phase == .holding); ink.follow(); wave.tick(); buddy.tick() }
         let now = uptime()
+        pollCallInput(now)
         let f: CGEventFlags = LiveTest.url == nil ? CGEventSource.flagsState(.combinedSessionState).intersection(Self.allMods) : []
         let held = f.intersection(chordMask)
         let down = held == chordMask // once talking, a stray extra modifier doesn't count as letting go
@@ -1502,6 +1519,7 @@ final class Voice {
     func setVoiceTurn(_ on: Bool) {
         guard voiceTurn != on else { return }
         voiceTurn = on
+        callInput = CallInput()
         recoveredStream = false
         if !on { feed.discardPreroll() }
         if phase == .wake { stopWake() }

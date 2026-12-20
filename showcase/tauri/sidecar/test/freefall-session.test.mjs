@@ -72,3 +72,27 @@ test('an action completed by the planner remains accounted for across a transcri
   assert.equal(calls.length,1);
   assert.deepEqual(history[1],calls);
 });
+
+test('a failed recognizer can recover on the next command without replaying or accepting stale output', {skip:!process.env.FREEFALL_TEST_HOME}, async () => {
+  const {EventEmitter} = await import('node:events');
+  const {PassThrough} = await import('node:stream');
+  const children = [];
+  const worker = freefallWorker(process.env.FREEFALL_TEST_HOME, () => {
+    const proc = Object.assign(new EventEmitter(), {stdin:new PassThrough(),stdout:new PassThrough(),kill(){}});
+    children.push(proc);
+    return proc;
+  });
+  const signal = new AbortController().signal;
+  const first = worker.recognize('one',signal);
+  children[0].emit('error',new Error('fixture'));
+  assert.equal(await first,null);
+  const second = worker.recognize('two',signal);
+  assert.equal(children.length,2);
+  children[0].stdout.write('["old"]\n');
+  children[0].emit('exit',1);
+  children[1].stdout.write('["new"]\n');
+  assert.deepEqual(await second,['new']);
+  worker.close();
+  assert.equal(await worker.recognize('three',signal),null);
+  assert.equal(children.length,2);
+});

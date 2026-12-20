@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { SAFE, checkOpen, checkUrl, parseKey } from './safety.mjs';
+import { isPasswordApp, SAFE, checkOpen, checkUrl, parseKey } from './safety.mjs';
 import { inBrowser } from './hardlimits-core.mjs';
 
 const applications = ['Finder', 'Safari', 'Google Chrome', 'Firefox', 'Aside', 'Notes', 'Calendar', 'Reminders', 'Music', 'Calculator', 'Mail', 'Maps', 'Photos', 'Messages', 'FaceTime', 'Preview', 'Slack', 'Spotify', 'Discord', 'Zoom', 'Visual Studio Code', 'Notion', 'System Settings', 'TextEdit', 'App Store', 'Activity Monitor', 'Clock', 'Weather', 'Podcasts', 'Freeform', 'Keynote', 'Numbers', 'Pages', 'Microsoft Word', 'Microsoft Excel', 'Microsoft Edge', 'Brave Browser', 'Arc', 'browser'];
@@ -19,6 +19,13 @@ for (const [label, host] of sites) {
   siteNames.set(url, label);
   for (const alias of [label.toLowerCase(), host, host.replace(/^www\./, '')]) names.set(alias, url);
 }
+for (const [label, path] of [['Google Docs', 'document'], ['Google Sheets', 'spreadsheets'], ['Google Slides', 'presentation']]) {
+  const url = 'https://docs.google.com/' + path + '/';
+  names.set(label.toLowerCase(), url);
+  siteNames.set(url, label);
+}
+names.set('google doc', names.get('google docs'));
+names.set('google documents', names.get('google docs'));
 names.set('you tube', names.get('youtube'));
 
 export function commandWords(text) {
@@ -141,7 +148,11 @@ export function browserCommand(text) {
   const target = close[1];
   if (target === 'tab' || target === 'browser tab') return { key: 'cmd+w' };
   const name = target.replace(/ (?:browser )?tab$/, '');
+  if (/^(?:youtube )?video$/.test(name)) return { key: 'cmd+w', host: 'youtube.com', video: true };
   const known = names.get(name);
+  if (known?.startsWith('https://docs.google.com/')) {
+    return { key: 'cmd+w', host: 'docs.google.com', path: new URL(known).pathname };
+  }
   if (known && inBrowser(known) && name !== target) return { key: 'cmd+w', app: known };
   if (/^(?:all|other|it|window|windows|tabs|app|application|browser|this|that|everything|out|down|of|the|my|active|current|front|not|no|and|or|you)$/.test(name)) return null;
   if (known ? !siteNames.has(known) : !/^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/.test(name)) return null;
@@ -168,17 +179,46 @@ export function matchesBrowserWindow(command, win) {
   if (!command.host) return true;
   if (checkUrl(win.url).level !== SAFE) return false;
   const url = new URL(win.url);
+  if (command.path && (url.hostname !== command.host || !url.pathname.startsWith(command.path))) return false;
+  if (command.video && !(url.pathname === '/watch' && url.searchParams.get('v') || url.pathname.startsWith('/shorts/'))) return false;
   const host = url.hostname.replace(/^www\./, '');
   return url.protocol === 'https:' && !url.port &&
     (host === command.host || (!command.host.includes('.') && host === command.host + '.com'));
 }
 
-export async function voiceAction(text, hands, paired) {
+export function namedWindow(text, win) {
+  const words = commandWords(text);
+  const match = words?.match(/^close (?:out of )?(?:(?:this|that|the|my) )?(.+?)(?: (?:tab|window))?$/);
+  if (!match || !win?.app || inBrowser(win.app) || isPasswordApp(win.app) ||
+      !Number.isSafeInteger(win.id) || win.id <= 0 || !win.bundle) return false;
+  const name = match[1];
+  if (/^(?:active|front|current|window|tab|tabs|browser|all|other|it|everything|video)$/.test(name) ||
+      siteNames.has(names.get(name))) return false;
+  const compact = value => value.toLowerCase().replace(/ /g, '');
+  return [win.app,win.app.replace(/ Player$/i,'')].some(app=>compact(app)===compact(name));
+}
+
+export async function voiceAction(text, hands, paired, signal) {
   const words = commandWords(text);
   if (!words) return null;
   const dest = hydraDestination(text);
   if (dest && paired) return { name: 'hydra_show', args: { kind: 'navigate', href: dest.href }, reply: 'Opening ' + dest.label + '.' };
   const command = browserCommand(text);
+  const closing = paired && signal && /^close /.test(words);
+  const unmatched = { name:'act_in_app', error:'I couldn’t find a matching tab or window.' };
+  const ambiguous = { name:'act_in_app', error:'I found multiple matches. Which window or tab do you mean?' };
+  if (closing && (!command || command.host && !command.host.includes('.'))) {
+    const list = await hands('windows','all').catch(()=>null);
+    if (signal.aborted) return unmatched;
+    const matches = list?.all && Array.isArray(list.windows) ? list.windows.filter(w=>namedWindow(text,w)) : [];
+    if (matches.length > 1) return ambiguous;
+    if (matches.length === 1) {
+      const win = matches[0];
+      const {id,app,bundle,title,bounds} = win;
+      return {name:'manage_app',args:{do:'close',window:id},voiceWindow:{id,app,bundle,title,bounds},
+        reply:'Closed the ' + app + ' window.'};
+    }
+  }
   const manage = !command && words.match(/^(switch to|hide|minimize|maximize|center|move) (?:my |the )?(.+?)(?: window)?(?: (?:to the |to )?(left|right|top|bottom))?$/);
   if (manage) {
     const [, verb, target, side] = manage;
@@ -203,11 +243,18 @@ export async function voiceAction(text, hands, paired) {
   const scroll = command?.scroll;
   const key = command?.key;
   if (!key && !scroll) return null;
-  const result = await hands('locate', 'front').catch(() => null);
+  let result = await hands('locate', 'front').catch(() => null);
+  if (closing && command.host && key === 'cmd+w' && !matchesBrowserWindow(command,result?.window)) {
+    const {host,path,video} = command;
+    if (signal.aborted) return unmatched;
+    result = await hands('select-tab', JSON.stringify({host,path,video}), signal, text).catch(()=>null);
+    if (result?.ambiguous) return ambiguous;
+    if (signal.aborted || !result?.ok || !result.browserGuard || !matchesBrowserWindow(command,result.window)) return unmatched;
+  }
   const win = result?.window;
   if (key && (!matchesBrowserWindow(command, win) || (key === 'cmd+w' && !result.browserGuard))) {
     if (key !== 'cmd+w') return null;
-    return { name: 'act_in_app', error: 'I couldn’t match the active tab. Bring the tab you want to close to the front and try again.' };
+    return { name: 'act_in_app', error: 'I couldn’t match the active tab. No tab was closed.' };
   }
   if (!Number.isSafeInteger(win?.id) || win.id <= 0 || !win.app) return null;
   const step = key ? { do: 'key', key } : scroll;

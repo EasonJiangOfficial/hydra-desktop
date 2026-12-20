@@ -159,3 +159,44 @@ test('Stop while the planner is speaking to the adapter prevents dispatch and fa
   assert.equal((await f.live.finish('Click the next button')).cancelled,true);
   assert.equal(f.actions.length,0);
 });
+
+test('a Discord follow-up reaches the real Brain with Freefall history, never a guessed website', installed, async t => {
+  const { callContext } = await import('../call-context.mjs');
+  const worker = freefallWorker(process.env.FREEFALL_TEST_HOME);
+  const ctl = new AbortController();
+  t.after(() => { ctl.abort(); worker.close(); });
+  const dialogue = callContext().bind('fixture',ctl.signal,'openai','fixture');
+  const calls = [], prompts = [];
+  let seq = 0, website = false;
+  const plan = createFreefallPlanner({
+    worker,dialogue,local:{},route:async()=>({chatgptPlan:true}),allowImages:()=>false,
+    observe:()=>({
+      observe:async()=>({stamp:String(++seq),app:'Discord',changed:true,target:'window:12',
+        text:'Servers',images:[],elementIds:[3],controls:[{id:3,label:'Fish Audio',role:'AXButton'}]}),
+      matches:async stamp=>stamp===String(seq),
+    }),
+    stream:async function* ({text}) {
+      prompts.push(text);
+      yield website ? 'open "https://fish.audio/"\n' : prompts.length === 1 ? 'press #3\n' : 'done "Opened the server."\n';
+    },
+  });
+  const take = () => createLiveActions({
+    plan,dialogue,recognize:async()=>['open','https://fish.audio/'],current:()=>true,
+    home:'/fixture',signal:ctl.signal,hands:async()=>null,
+    execute:async a=>{calls.push(a);return a.name==='open'?'Opened '+a.args.target+'.':'In Discord: clicked.';},
+  });
+  const launched = await take().finish('Open Discord');
+  dialogue.record('Open Discord',launched.reply,1,launched.app);
+  assert.equal(dialogue.app(),'Discord');
+  const next = await take().finish('Go to Fish Audio');
+  assert.match(prompts[0],/Earlier tasks in this conversation/);
+  assert.match(prompts[0],/Open Discord/);
+  assert.equal(next.reply,'Opened the server.');
+  assert.deepEqual(calls.map(a=>a.name),['open','act_in_app']);
+  assert.deepEqual(calls[1].args,{target:'window:12',steps:[{do:'click',id:3}]});
+  website = true;
+  assert.equal((await take().finish('Go to Fish Audio')).failed,true);
+  assert.equal(calls.length,2);
+  ctl.abort();
+  assert.equal(dialogue.app(),undefined);
+});

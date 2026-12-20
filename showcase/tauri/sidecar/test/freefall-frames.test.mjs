@@ -270,8 +270,7 @@ test('a guarded typed refresh never flashes the cursor or raises an approval', a
   const stream = createFrameStream({ ...local, home, current: () => true, signal: new AbortController().signal });
   const first = await stream.observe();
   assert.ok(first);
-  assert.ok(cursor.length);
-  cursor.length = 0;
+  assert.deepEqual(cursor, []);
   const stop = stream.begin();
   t.after(stop);
   await tick();

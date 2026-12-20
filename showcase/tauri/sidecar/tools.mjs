@@ -12,7 +12,7 @@ import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead,
 import { KEY_NAME, SEARCH_FIELD, SECRET_NAME_END, piecesCredential, TERMINALS, checkoutText, confirmWord, inBrowser, membershipPage, payStepPage, moneySurface, ordinaryPage, storePage, passwordLike, passwordPrompt, revealLabel, signinPage, strongSecret, toCheckout, typedCredential } from './hardlimits-core.mjs';
 import { CARDS, DrawArgs, drawModelSchema, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, pickTextMatch, quizNote, readSecs, resolveTargets } from './draw.mjs';
 import { plain } from './intro.mjs';
-import { browserCommand, launchTargets, matchesBrowserShortcut, matchesBrowserWindow } from './voice-launch.mjs';
+import { namedWindow, browserCommand, launchTargets, matchesBrowserShortcut, matchesBrowserWindow } from './voice-launch.mjs';
 import { linuxSession, seesPointer } from './platform.mjs';
 import { addCommitment, binKind, binLine, forgetFact, getBin, getCommitment, keepOldFile, listBin, listFacts, parseDue, parseRepeat, repeatLabel, restoreFromBin, updateCommitment } from './store.mjs';
 import { snoozeTarget, snoozeUntil } from './snooze.mjs';
@@ -345,6 +345,8 @@ export function stepsText(steps, { clipboard } = {}) {
 // RV: each act step (what it does and the element's name, never typed text) for the phone view's caption (viewgate.mjs).
 let handsStep = null;
 export const setHandsStep = (f) => { handsStep = f; };
+let cursorSequence = 0;
+
 export function createTools({ localOwner = () => false, localCommand = () => null, visualReadback = null, voiceFloor = null, ringCursor = null, onAction = null, allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, pointScale = () => 'pixels', jobs = null, skills = null, readClipboard = defaultClipboard, remote = () => false, onDrawn = () => {} }) {
   // Relative paths start in workdir: ~/Roamies for the chat, its own folder for an agent.
   const at = (p) => { const s = String(p ?? ''); return /^~(?=$|\/|\\)/.test(s) || path.isAbsolute(s) || /^[a-z]:[\\/]/i.test(s) ? s : path.join(workdir, s); };
@@ -433,8 +435,8 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
   }
   let nextCursor = 0;
   async function withWindowCursor(ctx, run) {
-    if (!ringCursor || remote() || ctx?.frameRefresh || ctx?.signal?.aborted) return run(null);
-    const id = ++nextCursor;
+    if (!ringCursor || remote() || ctx?.frameRefresh || ctx?.onReadWindow || ctx?.frameObservation || ctx?.signal?.aborted) return run(null);
+    const id = nextCursor = ++cursorSequence;
     ringCursor({ id, on: true });
     try {
       return await run(bounds => {
@@ -466,7 +468,19 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
     return voiceFloor && signal && !remote() ? voiceFloor.dispatch(signal, runAction) : runAction();
   }
   const canRequestImage = process.platform === 'darwin' && typeof visualReadback === 'function';
-  const hands = (...args) => args[0] === 'replace-site' ? replaceSite(args[1], args[2]) : helper(args);
+  function hands(...args) {
+    if (args[0] === 'replace-site') return replaceSite(args[1], args[2]);
+    if (args[0] !== 'select-tab') return helper(args);
+    const [, target, signal] = args;
+    const started = turn;
+    const valid = () => {
+      const command = browserIntent();
+      return signal instanceof AbortSignal && !signal.aborted && started === turn && allowActions() &&
+        command?.key === 'cmd+w' && command.host && target === JSON.stringify({host:command.host,path:command.path,video:command.video});
+    };
+    if (!valid()) return Promise.reject(new Error(staleTab));
+    return toolCall.run({signal}, () => helper(['select-tab',target], '', valid, true));
+  }
   let replacedTurn = -1;
   async function replaceSite(json, signal) {
     const { window, app, previous, next, browserGuard } = JSON.parse(json);
@@ -496,7 +510,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
       });
     });
   }
-  async function helper(args, readback = '', currentBrowser = null) {
+  async function helper(args, readback = '', currentBrowser = null, pointing = false) {
     if (!HANDS) throw new Error('This needs the Hydra app.');
     const app = appOf(args);
     if (app != null) await bringForward(app);
@@ -529,7 +543,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
     // The overlay turns click-through (and its Allow buttons dead) first, before any click can land on it.
     if (acting) { ui({ kind: 'hands', on: true }); await new Promise((r) => setTimeout(r, 150)); }
     // While it acts, the Sidekick hops to where each step lands. Only the spot is passed on, never what is typed.
-    const onLine = acting ? (line, input) => {
+    const onLine = acting || pointing ? (line, input) => {
       if (signal?.aborted || gate?.signal.aborted || line[0] !== '@') return;
       let ev;
       try { ev = JSON.parse(line.slice(1)); } catch { return; }
@@ -558,7 +572,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
     let r;
     const execute = () => {
       if (currentBrowser && !currentBrowser()) throw new Error(staleTab);
-      if (acting && ringCursor) { cursor = ++nextCursor; ringCursor({ id: cursor, on: true }); }
+      if ((acting || pointing) && ringCursor) { cursor = nextCursor = ++cursorSequence; ringCursor({ id: cursor, on: true }); }
       const env = { ...process.env, ROAMIES_REPLACE_SITE: args[0] === 'replace-site' ? '1' : '', ROAMIES_FORWARD: fwd ?? '', ROAMIES_ACT_STEP_GATE: gate ? '1' : '', ROAMIES_READBACK: readback };
       stepSignal?.throwIfAborted();
       if (gate) signal?.addEventListener('abort', stop, { once: true });
@@ -566,7 +580,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
     };
     try {
       if (signal?.aborted) throw new Error('Stopped.');
-      r = await (acting || args[0] === 'manage' || fwd ? dispatch(signal ?? stepSignal, execute) : execute());
+      r = await (acting || pointing || args[0] === 'manage' || fwd ? dispatch(signal ?? stepSignal, execute) : execute());
       stepSignal?.throwIfAborted();
       if (readback && args[0] === 'capture' && r.err) throw new Error('Window unavailable.');
       if (gate && r.err) throw new Error('The hands helper stopped before confirming the result.');
@@ -1659,6 +1673,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
           async function seen(res) {
             if (shortcut) {
               if (res.ok !== true || res.cancelled || res.done?.length !== 1) throw new Error('The browser did not confirm the shortcut.');
+              if (command.key === 'cmd+w' && res.tabClosed === true) return 'In ' + where + ': closed tab.';
               return 'In ' + where + ': ' + (command.scroll ? 'scrolled ' + command.scroll.direction : 'sent ' + command.key) + '.';
             }
             try { await windowShows(res.window, ctx, { okApp: plan.planApp }); } catch (e) {
@@ -1707,6 +1722,16 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
       executionMode: 'sequential',
       execute: async ({ do: what, app, window, layout }, ctx) => {
         if (what !== 'switch' && !allowActions()) throw new Error(actionsOff);
+        if (ctx?.voiceWindow) {
+          const win = ctx.voiceWindow;
+          const started = turn;
+          const valid = () => what === 'close' && window === win.id && !app && !remote() && localOwner() &&
+            started === turn && allowActions() && !ctx.signal?.aborted && namedWindow(localCommand(),win);
+          if (!valid()) throw new Error('The requested window changed.');
+          const result = await helper(['manage',JSON.stringify({do:'close',window,voiceWindow:win})], '', valid, true);
+          if (result?.ok !== true || !result.closed) throw new Error('The window did not close.');
+          return 'Done: closed the window.';
+        }
         if (browserIntent()?.key === 'cmd+w' && ['close', 'quit', 'force_quit'].includes(what)) {
           if (what !== 'close' || (window != null && app)) throw new Error('Only the active tab was requested.');
           const target = window != null ? 'window:' + window : app || 'front';
