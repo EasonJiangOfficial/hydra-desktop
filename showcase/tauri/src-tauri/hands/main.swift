@@ -168,6 +168,100 @@ func windowFingerprint(_ info: [String: Any]) -> String? {
     guard let data = try? JSONSerialization.data(withJSONObject: info, options: .sortedKeys) else { return nil }
     return Data(SHA256.hash(data: data)).base64EncodedString()
 }
+func browserStamp(_ info: [String: Any], pid: pid_t) -> String? {
+    guard let app = info["app"] as? String, BROWSERS.contains(app),
+          let url = info["url"] as? String, !url.isEmpty, info["document"] == nil else { return nil }
+    var current = info
+    current["pid"] = pid
+    return windowFingerprint(current)
+}
+
+func requireBrowserTab(_ stamp: String, _ w: Win, _ app: AXUIElement) {
+    guard frontPid() == w.pid, let current = resolveWin("front"), current.id == w.id, current.pid == w.pid,
+          let focused = attr(app, kAXFocusedWindowAttribute), let win = axWindow(app, current),
+          CFEqual(focused, win), (attr(win, kAXModalAttribute) as? Bool) != true,
+          !(attr(win, kAXChildrenAttribute) as? [AXUIElement] ?? []).contains(where: { str($0, kAXRoleAttribute) == "AXSheet" }),
+          browserStamp(actionWindow(current), pid: w.pid) == stamp, frontPid() == w.pid else {
+        fail("The active browser tab changed. No shortcut was sent.")
+    }
+}
+
+struct SiteChange: Decodable {
+    let window: Int
+    let app: String
+    let previous: String
+    let next: String
+    let browserGuard: String
+
+    static func isRoot(_ value: String) -> Bool {
+        guard value.utf8.count <= 262,
+              value.range(of: #"\Ahttps://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}/\z"#, options: .regularExpression) != nil,
+              let url = URL(string: value), let host = url.host, value == "https://\(host)/",
+              !host.hasSuffix(".localhost"), !host.hasSuffix(".local") else { return false }
+        return true
+    }
+
+    func matches(_ info: [String: Any], pid: pid_t) -> Bool {
+        window > 0 && info["id"] as? Int == window && info["app"] as? String == app &&
+        previous != next && Self.isRoot(previous) && Self.isRoot(next) && info["url"] as? String == previous &&
+        browserStamp(info, pid: pid) == browserGuard
+    }
+}
+
+func isLocationField(_ role: String, _ label: String, _ value: String, previous: String) -> Bool {
+    guard ["AXTextField", "AXComboBox", "AXSearchField"].contains(role),
+          ["address and search bar", "search or enter website name", "address bar", "smart search field", "url bar", "omnibox"].contains(label.lowercased()),
+          let host = URL(string: previous)?.host else { return false }
+    let bare = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    return [previous, String(previous.dropLast()), host, bare].contains(value)
+}
+
+func locationField(_ win: AXUIElement, previous: String) -> AXUIElement? {
+    var stack = [win], fields = [AXUIElement](), seen = 0
+    while let el = stack.popLast() {
+        seen += 1
+        if seen > 400 { return nil }
+        let role = axRole(el)
+        if ["AXWebArea", "AXSheet", "AXDialog", "AXMenu", "AXList"].contains(role) { continue }
+        if ["AXTextField", "AXComboBox", "AXSearchField"].contains(role),
+           let value = str(el, kAXValueAttribute), !credentialEl(el), !inWebPage(el),
+           [kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXTitleAttribute, "AXIdentifier"].contains(where: {
+               isLocationField(role, str(el, $0) ?? "", value, previous: previous)
+           }) {
+            fields.append(el)
+        }
+        stack.append(contentsOf: attr(el, kAXChildrenAttribute) as? [AXUIElement] ?? [])
+    }
+    return fields.count == 1 ? fields[0] : nil
+}
+
+func replaceSite(_ change: SiteChange) {
+    guard AXIsProcessTrusted(), let w = resolveWin("front"), change.matches(actionWindow(w), pid: w.pid),
+          handsOff(w.pid) == nil, !vaultTitle(w.title), !signinTitle(w.title) else { fail("The active site changed.") }
+    let app = axApp(w)
+    guard let win = axWindow(app, w), let field = locationField(win, previous: change.previous) else { fail("No verified address field.") }
+    var actions: CFArray?
+    guard AXUIElementCopyActionNames(field, &actions) == .success, (actions as? [String])?.contains(kAXConfirmAction) == true else {
+        fail("Browser does not support address confirmation.")
+    }
+    requireBrowserTab(change.browserGuard, w, app)
+    guard AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success,
+          let focused = focusedEl(app), CFEqual(focused, field),
+          let value = str(field, kAXValueAttribute), [change.previous, String(change.previous.dropLast())].contains(value) else {
+        fail("The address field changed.")
+    }
+    requireBrowserTab(change.browserGuard, w, app)
+    guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, change.next as CFString) == .success,
+          str(field, kAXValueAttribute) == change.next else { fail("Browser refused the new address.") }
+    requireBrowserTab(change.browserGuard, w, app)
+    guard let current = focusedEl(app), CFEqual(current, field), str(field, kAXValueAttribute) == change.next,
+          AXUIElementPerformAction(field, kAXConfirmAction as CFString) == .success else { fail("Browser declined navigation.") }
+    _ = settle(app, w)
+    guard let now = resolveWin("front"), now.id == w.id, now.pid == w.pid, frontPid() == w.pid,
+          actionWindow(now)["url"] as? String == change.next else { fail("Browser navigation was not verified.") }
+    out(["ok": true])
+}
+
 func checkedFrame(_ target: String) -> [String: Any] {
     guard AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), let w = resolveWin(target),
           target == "window:\(w.id)", !signinTitle(w.title) else { fail("Window unavailable.") }
@@ -1629,11 +1723,12 @@ func parseKey(_ combo: String) -> (flags: CGEventFlags, key: CGKeyCode)? {
     guard keys.count == 1, let k = KEYS[keys[0]] else { return nil }
     return (flags, k)
 }
-func pressKey(_ combo: String) -> Bool {
+func pressKey(_ combo: String, target: pid_t? = nil) -> Bool {
     guard let (flags, k) = parseKey(combo) else { return false }
     let d = CGEvent(keyboardEventSource: src, virtualKey: k, keyDown: true)!, u = CGEvent(keyboardEventSource: src, virtualKey: k, keyDown: false)!
     d.flags = flags; u.flags = flags
-    send(d); send(u)
+    if let pid = target { d.postToPid(pid); u.postToPid(pid) }
+    else { send(d); send(u) }
     Thread.sleep(forTimeInterval: 0.05)
     return true
 }
@@ -2087,6 +2182,30 @@ case "--self-test":
         changed[key] = value
         check("readback rejects a changed " + key, proof != windowFingerprint(changed))
     }
+    for browser in ["Safari", "Aside"] {
+        let tab: [String: Any] = ["id": 7, "app": browser, "url": "https://example.org/", "title": "First"]
+        let stamp = browserStamp(tab, pid: 42)
+        check("bind \(browser) even without image readback", stamp != nil && stamp == browserStamp(tab.merging(["pid": 42]) { $1 }, pid: 42))
+        check("reject a restarted browser", stamp != browserStamp(tab, pid: 43))
+        for (key, value) in ["id": 8, "app": "TextEdit", "title": "Second", "document": "/tmp/example", "url": "https://example.org/next"] as [String: Any] {
+            var changed = tab
+            changed[key] = value
+            check("reject a changed tab " + key, stamp != browserStamp(changed, pid: 42))
+        }
+        check("do not trust a page title alone", browserStamp(tab.filter { $0.key != "url" }, pid: 42) == nil)
+    }
+    let oldSite = "https://www.example.org/"
+    let newSite = "https://example.com/"
+    let oldTab: [String: Any] = ["id": 7, "app": "Aside", "url": oldSite, "title": "First"]
+    let change = SiteChange(window: 7, app: "Aside", previous: oldSite, next: newSite, browserGuard: browserStamp(oldTab, pid: 42)!)
+    check("one exact root site in its original browser", change.matches(oldTab, pid: 42))
+    check("do not change a different page", !change.matches(oldTab.merging(["url": newSite]) { $1 }, pid: 42))
+    for (i, bad) in ["http://example.com/", "https://example.com/path", "https://example.com/?x", "https://example.com/#x", "https://host@example.com/", "https://localhost/", "https://host.local/", "https://127.0.0.1/", "https://evil.org/\n", "https://example.com:444/"].enumerated() {
+        check("reject non-root site \(i)", !SiteChange.isRoot(bad))
+    }
+    check("browser address field", isLocationField("AXTextField", "Address and search bar", "example.org", previous: oldSite))
+    check("no search form", !isLocationField("AXTextField", "Search", "example.org", previous: oldSite))
+    check("do not replace an unsubmitted edit", !isLocationField("AXTextField", "Address bar", "example.net", previous: oldSite))
     var boundary: [String: Any] = [:]
     func permit(_ reply: String?, switched: Bool = false) -> Bool {
         var owner: pid_t? = 7
@@ -2458,11 +2577,20 @@ case "resolve":
     if let r = runningPick(name), let n = r.localizedName { o["running"] = n; o["runningPid"] = Int(r.processIdentifier) }
     out(o)
 
+case "replace-site":
+    guard ProcessInfo.processInfo.environment["ROAMIES_REPLACE_SITE"] == "1", args.count == 2,
+          let change = try? JSONDecoder().decode(SiteChange.self, from: Data(args[1].utf8)) else { fail("Invalid site change.") }
+    replaceSite(change)
+
 case "locate":
     guard args.count >= 2 else { fail("usage: locate <target>") }
     if args[1] == "screen" { out(["ok": true, "what": "screen"]) }
     guard let w = resolve(args[1]) else { fail("No matching window is open\(args[1].hasPrefix("app:") ? " for \(args[1].dropFirst(4))" : "").") }
-    out(["ok": true, "window": actionWindow(w)])
+    if args[1] == "front", BROWSERS.contains(w.app), AXIsProcessTrusted() { _ = axApp(w) }
+    let info = actionWindow(w)
+    var result: [String: Any] = ["ok": true, "window": info]
+    if args[1] == "front" { result["browserGuard"] = browserStamp(info, pid: w.pid) }
+    out(result)
 
 case "capture":
     // capture <out> <target> [max]: with max, the image is shrunk here to at most max px on its long side
@@ -2616,14 +2744,19 @@ case "act":
     }
     // Bring the target app forward so keystrokes land there, not in Roamies (in background mode it stays behind).
     let app = axApp(w)
+    let browserGuard = plan["browserGuard"] as? String
+    if let stamp = browserGuard {
+        guard steps.count == 1, ["key", "scroll"].contains(steps[0]["do"] as? String ?? "") else { fail("Expected one browser shortcut.") }
+        requireBrowserTab(stamp, w, app)
+    }
     bgWin = w; bgApp = app; bgPid = w.pid
     // Keys and clicks go to whichever app is in front, so the target must really be there first.
     // activate() alone is only a request since macOS 14 and is often ignored for a background helper.
-    if !bringToFront(w, app) {
+    if browserGuard == nil, !bringToFront(w, app) {
         out(["ok": false, "error": "Couldn't bring \(w.app) to the front, so nothing was typed or clicked. Ask the user to click its window once, then try again.", "done": []])
     }
     // With several windows of one app, keystrokes go to its main window: make that the one we read.
-    if let axw = axWindow(app, w), (attr(axw, kAXMainAttribute) as? Bool) != true {
+    if browserGuard == nil, let axw = axWindow(app, w), (attr(axw, kAXMainAttribute) as? Bool) != true {
         if !BG { AXUIElementPerformAction(axw, kAXRaiseAction as CFString) }
         AXUIElementSetAttributeValue(axw, kAXMainAttribute as CFString, kCFBooleanTrue)
         Thread.sleep(forTimeInterval: 0.15)
@@ -2721,7 +2854,7 @@ case "act":
             out(["ok": false, "error": "Blocked for safety: \(name) came to the front, and I never type or click in it.", "done": done])
         }
         // Raw keys and typing land in the front app: if another app took over, stop instead of typing into it.
-        if ["key", "type", "click_at", "hover"].contains(what), frontPid() != w.pid, !bringToFront(w, app) {
+        if browserGuard == nil, ["key", "type", "click_at", "hover"].contains(what), frontPid() != w.pid, !bringToFront(w, app) {
             let other = NSWorkspace.shared.frontmostApplication?.localizedName ?? "another app"
             out(["ok": false, "error": "Step \(i + 1): \(other) is in front instead of \(w.app), so I stopped before typing into the wrong app.", "done": done])
         }
@@ -2988,6 +3121,18 @@ case "act":
             else if let q = s["text"] as? String, let c = findTextEls(app, w, q).compactMap({ frame($0.0).flatMap(inWin) }).first { p = c }
             let (dy, dx): (Int32, Int32) = dir == "up" ? (3, 0) : dir == "left" ? (0, 3) : dir == "right" ? (0, -3) : (-3, 0)
             emitStep(i, "scroll", nil, at: p, label: (s["to_end"] as? Bool) == true ? "\(dir) to the end" : dir)
+            if let stamp = browserGuard {
+                let end = (s["to_end"] as? Bool) == true
+                requireBrowserTab(stamp, w, app)
+                emitTarget(i, RingTarget.spot(p))
+                let scale = Int32(end ? 10000 : n)
+                guard let event = CGEvent(scrollWheelEvent2Source: src, units: .line, wheelCount: 2, wheel1: dy * scale, wheel2: dx * scale, wheel3: 0) else { fail("Cannot scroll.") }
+                event.location = p
+                event.flags = []
+                event.postToPid(w.pid)
+                done.append("scrolled \(dir)")
+                break
+            }
             if (s["to_end"] as? Bool) == true, dir == "up" || dir == "down" {
                 // To the very end (or top): keep scrolling, giving a feed time to load more, until nothing changes.
                 let sign: Int32 = dir == "up" ? 1 : -1, deadline = Date().addingTimeInterval(25)
@@ -3067,6 +3212,16 @@ case "act":
             if inBackground, ["cmd+s", "command+s"].contains(combo), saveInBackground(w) { done.append("pressed \(s["key"]!) (saved)"); break }
             if inBackground, ["cmd+s", "command+s"].contains(combo) { if withRealCursor({ pressKey(combo) }) != nil { done.append("pressed \(s["key"]!)") }; break }
             let keyName = s["key"] as? String ?? ""
+            if let stamp = browserGuard {
+                let selectedTab = controls.first { el, info in
+                    info["role"] as? String == "tab" && (attr(el, kAXSelectedAttribute) as? Bool) == true && !inWebPage(el)
+                }
+                requireBrowserTab(stamp, w, app)
+                emitTarget(i, selectedTab.flatMap { frame($0.0) } ?? CGRect(x: w.x, y: w.y, width: w.w, height: w.h))
+                guard pressKey(keyName, target: w.pid) else { fail("Invalid browser shortcut.") }
+                done.append("pressed \(keyName)")
+                break
+            }
             let item = inBackground ? pressMenuShortcut(app, keyName, press: MENU_WORKS_BEHIND) : MenuShortcut.notFound
             var sent: Bool? = true
             switch shortcutRoute(item: item, appInFront: !inBackground, trustMenu: MENU_WORKS_BEHIND) {
@@ -3156,6 +3311,8 @@ case "act":
             out(["ok": false, "error": "Step \(i + 1): unknown action \(what)", "done": done])
         }
     }
+    // Closing a tab does not authorize reading the next one.
+    if browserGuard != nil { out(["ok": true, "done": done]) }
     // A click or key may have changed the page: hand back what's there now, so no read_window round trip is needed.
     let changing = steps.contains { ["click", "click_text", "press_button", "key", "click_at", "fill", "choose", "scroll", "set", "hover"].contains($0["do"] as? String ?? "") }
     if changing {

@@ -36,6 +36,11 @@ Adapted the macOS overlay and return animation for Hydra’s three rings. Adapte
 and [session.py](https://github.com/walidboulanouar/freefall/blob/67d375713405aab12cea4bc5eadab121d822af71/src/freefall/server/session.py#L650-L668)
 to prepare local foreground context during recognition, discard superseded results and fall back to the usual lookup.
 
+On macOS, [the local installer](scripts/install-freefall.sh) installs that revision in an isolated Python environment.
+During an active call Hydra passes candidate words to Freefall’s transcript cleanup and instant command matcher over a private pipe.
+Hydra owns the microphone, interruption handling, target checks and native execution. This integration starts no Freefall
+server or additional model provider. With no local Python runtime the native command path remains available.
+
 MIT License
 
 Copyright (c) 2026 Freefall contributors
@@ -60,7 +65,7 @@ SOFTWARE.
 
 ## [openbot](https://github.com/CopilotKit/openbot/tree/396ae50995f82e5919a21285ab37a74cd205fdfe)
 
-Adapted voice interruption and playback accounting for Hydra’s local voice turns.
+Adapted the call lifetime, voice interruption and playback accounting from the OpenBot voice session and audio transport for Hydra’s local voice turns.
 
 MIT License
 

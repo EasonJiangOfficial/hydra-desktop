@@ -496,14 +496,14 @@
   // Attached (the default): the orb lives in the Hydra window (the web app draws it from the bridge), so none floats
   // on the desktop. Detached: the docked desktop orb. The sidecar says which (orb_mode); drawings still use this layer.
   if (Roamie.orbAttached == null) Roamie.orbAttached = true;
-  let micLevel = 0, hearing2 = false, orbSent = '', orbAt = 0, wakePhrase = false;
+  let liveCall = false, micLevel = 0, hearing2 = false, orbSent = '', orbAt = 0, wakePhrase = false;
   // wake (docs/BRIDGE.md): 'phrase' while awake and idle with only the key phrase listening (no take is open, so
   // nothing said is answered until "Hey Hydra"); 'off' in a real take, thinking, speaking, asleep or with the phrase off.
   function orbNow() {
     const speaking = !!Roamie.voiceOut?.playing(), out = speaking ? Roamie.voiceOut.level() : 0;
     const state = Roamie.asleep ? 'Asleep' : speaking ? 'Speaking' : hearing2 ? 'Listening' : responding ? 'Thinking' : 'Listening';
-    const wake = !Roamie.asleep && wakePhrase && !speaking && !hearing2 && !responding ? 'phrase' : 'off';
-    return { state, wake, micLevel: hearing2 ? micLevel : 0, outputLevel: out, detached: !Roamie.orbAttached };
+    const wake = !Roamie.asleep && wakePhrase && !liveCall && !speaking && !hearing2 && !responding ? 'phrase' : 'off';
+    return { state, wake, micLevel: (hearing2 || liveCall) && !speaking && !Roamie.asleep ? micLevel : 0, outputLevel: out, detached: !Roamie.orbAttached };
   }
   function pushOrb(force = false, drainedPlayback = null) {
     const o = orbNow(), key = `${o.state}|${o.wake}|${o.micLevel.toFixed(2)}|${o.outputLevel.toFixed(2)}|${o.detached}`, now = performance.now();
@@ -638,6 +638,12 @@
     if (m.kind === 'orb_mode') {
       Roamie.orbAttached = !m.detached;
       if (Roamie.orbAttached) window.__roamieOrbDrop(undefined, undefined, true);
+      pushOrb(true);
+      return;
+    }
+    if (m.kind === 'voice' && m.type === 'session') {
+      liveCall = m.on === true;
+      micLevel = 0;
       pushOrb(true);
       return;
     }

@@ -12,6 +12,7 @@ import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead,
 import { KEY_NAME, SEARCH_FIELD, SECRET_NAME_END, piecesCredential, TERMINALS, checkoutText, confirmWord, inBrowser, membershipPage, payStepPage, moneySurface, ordinaryPage, storePage, passwordLike, passwordPrompt, revealLabel, signinPage, strongSecret, toCheckout, typedCredential } from './hardlimits-core.mjs';
 import { CARDS, DrawArgs, drawModelSchema, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, pickTextMatch, quizNote, readSecs, resolveTargets } from './draw.mjs';
 import { plain } from './intro.mjs';
+import { browserCommand, launchTargets, matchesBrowserShortcut, matchesBrowserWindow } from './voice-launch.mjs';
 import { linuxSession, seesPointer } from './platform.mjs';
 import { addCommitment, binKind, binLine, forgetFact, getBin, getCommitment, keepOldFile, listBin, listFacts, parseDue, parseRepeat, repeatLabel, restoreFromBin, updateCommitment } from './store.mjs';
 import { snoozeTarget, snoozeUntil } from './snooze.mjs';
@@ -344,7 +345,7 @@ export function stepsText(steps, { clipboard } = {}) {
 // RV: each act step (what it does and the element's name, never typed text) for the phone view's caption (viewgate.mjs).
 let handsStep = null;
 export const setHandsStep = (f) => { handsStep = f; };
-export function createTools({ localOwner = () => false, visualReadback = null, voiceFloor = null, ringCursor = null, onAction = null, allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, pointScale = () => 'pixels', jobs = null, skills = null, readClipboard = defaultClipboard, remote = () => false, onDrawn = () => {} }) {
+export function createTools({ localOwner = () => false, localCommand = () => null, visualReadback = null, voiceFloor = null, ringCursor = null, onAction = null, allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, pointScale = () => 'pixels', jobs = null, skills = null, readClipboard = defaultClipboard, remote = () => false, onDrawn = () => {} }) {
   // Relative paths start in workdir: ~/Roamies for the chat, its own folder for an agent.
   const at = (p) => { const s = String(p ?? ''); return /^~(?=$|\/|\\)/.test(s) || path.isAbsolute(s) || /^[a-z]:[\\/]/i.test(s) ? s : path.join(workdir, s); };
   let axNudged = 0;
@@ -352,6 +353,9 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
   let lastRead = null; // { win, controls } from the latest read_window, to catch ids that went stale
   // Bumped for every new request: what was seen before it may be another page, tab or app by now.
   let turn = 0;
+  let browserTurn = -1;
+  const browserIntent = () => !remote() && localOwner() ? browserCommand(localCommand()) : null;
+  const staleTab = 'The active browser tab changed or could not be verified. No shortcut was sent.';
   let typedSoFar = { turn: -1, text: '' }; // what act_in_app typed in this request, joined (V8-4)
   // What act_in_app typed into each field, for card numbers only (H4): key by key, a type after a type, and the next
   // request typing on into the same field are one text ("4242 4242", then "4242 4242" is one card). A fill replaces its
@@ -462,8 +466,37 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
     return voiceFloor && signal && !remote() ? voiceFloor.dispatch(signal, runAction) : runAction();
   }
   const canRequestImage = process.platform === 'darwin' && typeof visualReadback === 'function';
-  const hands = (...args) => helper(args);
-  async function helper(args, readback = '') {
+  const hands = (...args) => args[0] === 'replace-site' ? replaceSite(args[1], args[2]) : helper(args);
+  let replacedTurn = -1;
+  async function replaceSite(json, signal) {
+    const { window, app, previous, next, browserGuard } = JSON.parse(json);
+    const started = turn;
+    const allowedNow = () => {
+      if (!(signal instanceof AbortSignal) || signal.aborted || !allowActions() || !localOwner() || remote() || started !== turn) return false;
+      const targets = launchTargets(localCommand());
+      return targets?.length === 1 && targets[0] === next;
+    };
+    const root = url => typeof url === 'string' && /^https:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,}\/$/.test(url) &&
+      checkUrl(url).level === SAFE && checkOpen(url, HOME).level === SAFE && !moneySurface({ app, url });
+    if (!allowedNow() || !root(previous) || !root(next) || previous === next || !browserGuard || !inBrowser(app)) throw new Error(staleTab);
+    return toolCall.run({ signal }, async () => {
+      const current = await hands('locate', 'front');
+      const win = current.window;
+      const safety = win && checkWindow(win, HOME);
+      if (!allowedNow() || current.browserGuard !== browserGuard || replacedTurn === turn ||
+          !win || win.id !== window || win.app !== app || win.url !== previous || win.document ||
+          moneySurface(win) || signinPage([win.title, win.url]) || safety.level === BLOCK || safety.secret) throw new Error(staleTab);
+      replacedTurn = turn;
+      return withWindowCursor({ signal }, point => {
+        point?.(win.bounds);
+        return dispatch(signal, () => {
+          if (!allowedNow()) throw new Error(staleTab);
+          return helper(['replace-site', JSON.stringify({ window, app, previous, next, browserGuard })], '', allowedNow);
+        });
+      });
+    });
+  }
+  async function helper(args, readback = '', currentBrowser = null) {
     if (!HANDS) throw new Error('This needs the Hydra app.');
     const app = appOf(args);
     if (app != null) await bringForward(app);
@@ -486,7 +519,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
       if (i === 0) input.once('error', () => gate.abort(stopped));
       waiting = input;
       await voiceFloor.dispatch(stepSignal, () => {
-        if (!input.writable || remote()) throw stopped;
+        if (!input.writable || remote() || (currentBrowser && !currentBrowser())) throw stopped;
         if (!allowActions()) throw new Error(actionsOff);
         waiting = null;
         nextStep++;
@@ -524,8 +557,9 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
     } : undefined;
     let r;
     const execute = () => {
+      if (currentBrowser && !currentBrowser()) throw new Error(staleTab);
       if (acting && ringCursor) { cursor = ++nextCursor; ringCursor({ id: cursor, on: true }); }
-      const env = { ...process.env, ROAMIES_FORWARD: fwd ?? '', ROAMIES_ACT_STEP_GATE: gate ? '1' : '', ROAMIES_READBACK: readback };
+      const env = { ...process.env, ROAMIES_REPLACE_SITE: args[0] === 'replace-site' ? '1' : '', ROAMIES_FORWARD: fwd ?? '', ROAMIES_ACT_STEP_GATE: gate ? '1' : '', ROAMIES_READBACK: readback };
       stepSignal?.throwIfAborted();
       if (gate) signal?.addEventListener('abort', stop, { once: true });
       return runHands(args, { timeout: 120_000, onLine, env, signal: gate?.signal ?? signal });
@@ -1204,6 +1238,10 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
           if (!allowActions()) throw new Error(actionsOff);
           // A password manager is never acted in (hard limit): its window shows sign-ins, and typing there is credentials.
           if (isPasswordApp(asked)) refuseVault(asked);
+          const command = browserIntent();
+          const ownerWords = command && localCommand();
+          const shortcut = (!command?.scroll || !!ctx?.browserGuard) && matchesBrowserShortcut(command, given);
+          if ((command?.key === 'cmd+w' || ctx?.browserGuard) && !shortcut) throw new Error(staleTab);
           // "Type a web address into the browser's bar and press Return" is just opening a link: do that directly
           // (instant, and nothing can land in the wrong field) instead of clicking the bar and typing.
           const url = typedAddress(asked, steps);
@@ -1217,7 +1255,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
           // Ids up to the first click (or hover) come from read_window; after one the helper re-reads the page itself.
           const firstClick = steps.findIndex((s) => ['click', 'click_text', 'hover'].includes(s.do));
           const upTo = firstClick < 0 ? steps.length : firstClick + 1;
-          const spec = t === 'front' || t.startsWith('window:') ? t : `app:${t}`;
+          const spec = shortcut ? 'front' : t === 'front' || t.startsWith('window:') ? t : `app:${t}`;
           // Before the locate below, whose failure is passed over: a no ends it here.
           if (spec.startsWith('app:')) await bringForward(t, ctx);
           const appName = sameApp && lastRead.app ? lastRead.app : asked;
@@ -1385,13 +1423,11 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
             if (label && ['click', 'focus'].includes(s.do)) s.shown = label; // named in the question; the helper ignores it
             delete s.label;
           }
-          // Owner's rule (DESIGN.md "Mac actions"): every plan asks, every time, with the real app and every step in
-          // full (typed text whole, what a paste puts in). One yes covers exactly these steps in that app; the helper
-          // refuses a plan without it, or in another app, and still stops at each risky step for its own yes.
           // The window the steps start in, checked before the ask and before any step (H5): a password manager, a web
           // vault (by its address) or a secret file's window is refused up front, never acted in.
           const marker = !hidden && active() ? '1' : '';
-          const win0 = await helper(['locate', spec], marker).then((r) => r?.window ?? null, () => null);
+          const located = await helper(['locate', spec], marker).catch(() => null);
+          const win0 = located?.window ?? null;
           const where = win0?.app ?? null;
           if ([where, appName].some(isPasswordApp)) refuseVault(where ?? appName);
           const v0 = win0 ? checkWindow(win0, HOME, { viewers: !remote() }) : null;
@@ -1431,10 +1467,20 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
           let pay = mapped.some((s, i) => isPayClick(labelOf(s), { surface: mctx.surface || flowAt(i), amount: mctx.amount, membership: mctx.membership, store: mctx.store, payStep: mctx.payStep }))
             || mapped.some((s, i) => (mctx.surface || flowAt(i) || mctx.amount) && submits(s, i));
           const question = `In ${inWhat}, every step I'd take:\n${stepsText(mapped, { clipboard })}${notes.length ? `\n\n${notes.join('\n')}` : ''}`;
-          // planDeletion: a selection, a delete key, cut, copy, paste or a fill makes it a deletion, and so does anything
-          // in it that needs naming; Approve all runs those (owner's PR #8 decision), but never a plan that pays (pay).
-          // tagged: the strongest tag this plan was asked with, which every re-ask keeps (never weaker).
+          // One owner command covers one exact key on this tab, never a retry on the next tab.
+          if (shortcut) {
+            const targetMatches = (name) => ['front', 'browser', 'web browser', 'my browser', 'window:' + win0?.id, win0?.app?.toLowerCase()].includes(name.toLowerCase());
+            if (!matchesBrowserWindow(command, win0) || !targetMatches(asked) || !targetMatches(t) ||
+                !located.browserGuard || (ctx?.browserGuard && ctx.browserGuard !== located.browserGuard) ||
+                (lastRead?.turn === turn && (lastRead.win !== win0.id || lastRead.url !== win0.url)) ||
+                turn !== started || !localOwner() || remote() || browserTurn === started) throw new Error(staleTab);
+            browserTurn = started;
+          }
+          const routineKey = shortcut && !signin && !signinPage([win0.title, win0.url]) && !mctx.surface && !mctx.payStep &&
+            !mctx.amount && !v0.secret && v0.level !== BLOCK && (v0.level === SAFE || v0.app) &&
+            checkUrl(win0.url).level === SAFE && checkOpen(win0.url, HOME).level === SAFE;
           let tagged = notes.length > 0 || planDeletion(mapped, [inWhat, appName]);
+          if (shortcut) tagged = !routineKey || notes.length > 0 || [inWhat, appName].some(isPasswordApp);
           if (!(await confirm(question, ctx, { deletion: tagged, pay, routine: true }))) throw new Error(`${userName} said no, so nothing ran.`);
           // money: in a money surface the helper also stops at a plain Confirm, Continue or OK it reaches by a spot or an id,
           // so that ask names the label and is a hard one (B2).
@@ -1442,7 +1488,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
           // (a price, Long, Short), so the sidecar judges that label with the window it is in by then (B2).
           // money: only a plan in a money surface, next to an amount, heading to checkout or paying: elsewhere a Return on
           // OK, Go or Continue is no stop (round 3 L: every plan said money, so Finder's Go asked twice).
-          const plan = { steps: mapped, wholeOk: ['plan'], planApp: where ?? appName, money: !!(mctx.surface || mctx.amount || mctx.membership || mctx.store || pay || mapped.some((s) => toCheckout(labelOf(s)))), ...(t === 'front' ? {} : t.startsWith('window:') ? { window: +t.slice(7) } : { app: t }) };
+          const plan = { steps: mapped, wholeOk: ['plan'], planApp: where ?? appName, money: !!(mctx.surface || mctx.amount || mctx.membership || mctx.store || pay || mapped.some((s) => toCheckout(labelOf(s)))), ...(shortcut ? { window: win0.id, browserGuard: located.browserGuard } : t === 'front' ? {} : t.startsWith('window:') ? { window: +t.slice(7) } : { app: t }) };
           // The helper stops before a risky step it only sees there (a click at a spot on a Delete button, Return on a
           // dialog whose default button sends or deletes): ask, then go on from that step. A no stops the plan.
           // A relay turn, before the window is said yes to (R11c review, F4): the helper's words quote the window (what a
@@ -1454,7 +1500,9 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
           const told = (before) => (remote() ? plain(ran) : before.join(', '));
           const unq = (t) => actWords(t, inWhat);
           let attempts = 0;
-          const actOnce = () => helper(['act', JSON.stringify(plan)], ++attempts === 1 ? marker : '');
+          const currentBrowser = shortcut ? () => started === turn && localOwner() && !remote() && allowActions() &&
+            !ctx?.signal?.aborted && localCommand() === ownerWords : null;
+          const actOnce = () => helper(['act', JSON.stringify(plan)], ++attempts === 1 ? marker : '', currentBrowser);
           const act = async () => {
             let r = await actOnce(), before = [];
             ran.length = 0;
@@ -1478,6 +1526,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
               // The helper's own backstop: no yes for the whole plan in this app yet (a retry in an app just opened, or
               // another one came forward). Asked again with that app's real name.
               if (r.whole === 'plan') {
+                if (shortcut) throw new Error(staleTab);
                 const left = plan.steps.slice(r.step);
                 // The strongest of the first ask's tag and this one's (the steps left can't make a selection made
                 // before them safe, and the deletion's target changed with the app, so its yes doesn't carry).
@@ -1543,6 +1592,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
           try {
             try { res = await act(); }
             catch (err) {
+              if (shortcut) throw err;
               // The app isn't open yet: open it (the same check as the open tool) and go on, instead of a round trip.
               if (plan.app && /No matching window/.test(String(err?.message ?? err))) {
                 if (isPasswordApp(plan.app)) refuseVault(plan.app);
@@ -1563,6 +1613,10 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
           // The window after the steps is checked before its text reaches the model. A no (a relay turn asks, R11c-5)
           // still says what ran.
           async function seen(res) {
+            if (shortcut) {
+              if (res.ok !== true || res.cancelled || res.done?.length !== 1) throw new Error('The browser did not confirm the shortcut.');
+              return 'In ' + where + ': ' + (command.scroll ? 'scrolled ' + command.scroll.direction : 'sent ' + command.key) + '.';
+            }
             try { await windowShows(res.window, ctx, { okApp: plan.planApp }); } catch (e) {
               // The steps ran, and the window they left shows a vault or a secret file: refused, and said truthfully (H5).
               if (/^Blocked for safety: /.test(e.message)) throw new Error(`Blocked for safety after the steps ran (done: ${remote() ? plain(mapped) : res.done.join(', ')}): ${e.message.replace(/^Blocked for safety: /, '')}`);
@@ -1609,6 +1663,11 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
       executionMode: 'sequential',
       execute: async ({ do: what, app, window, layout }, ctx) => {
         if (what !== 'switch' && !allowActions()) throw new Error(actionsOff);
+        if (browserIntent()?.key === 'cmd+w' && ['close', 'quit', 'force_quit'].includes(what)) {
+          if (what !== 'close' || (window != null && app)) throw new Error('Only the active tab was requested.');
+          const target = window != null ? 'window:' + window : app || 'front';
+          return tools.find(t => t.name === 'act_in_app').execute({target, steps:[{do:'key',key:'cmd+w'}]}, ctx);
+        }
         if (what === 'arrange' && !layout) throw new Error('arrange needs a layout: left, right, top, bottom, full or center.');
         // Owner's rule (DESIGN.md "Mac actions"): every app action asks, naming the real app.
         // With a window, the helper acts on that window's own app, whatever app says (R11c-4): that app is named.

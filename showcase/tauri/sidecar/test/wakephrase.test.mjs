@@ -11,8 +11,8 @@ const rust = fs.readFileSync(new URL('../../src-tauri/src/hydra.rs', import.meta
 
 // The overlay's real orbNow, run against stubs.
 const body = host.match(/\n  function orbNow\(\) \{[\s\S]*?\n  \}\n/)[0];
-const run = ({ asleep = false, phrase = false, hearing = false, responding = false, speaking = false }) => {
-  const ctx = { Roamie: { asleep, orbAttached: true, voiceOut: { playing: () => speaking, level: () => 0.5 } }, wakePhrase: phrase, hearing2: hearing, responding, micLevel: 0.3 };
+const run = ({ liveCall = false, asleep = false, phrase = false, hearing = false, responding = false, speaking = false }) => {
+  const ctx = { liveCall, Roamie: { asleep, orbAttached: true, voiceOut: { playing: () => speaking, level: () => 0.5 } }, wakePhrase: phrase, hearing2: hearing, responding, micLevel: 0.3 };
   vm.runInNewContext(`${body}\nthis.o = orbNow();`, ctx);
   return ctx.o;
 };
@@ -23,6 +23,10 @@ assert.equal(run({ phrase: true, responding: true }).wake, 'off', 'thinking');
 assert.equal(run({ phrase: true, speaking: true }).wake, 'off', 'speaking');
 assert.equal(run({ phrase: true, asleep: true }).wake, 'off', 'asleep');
 assert.equal(run({ phrase: false }).wake, 'off', 'phrase off');
+assert.equal(run({ phrase: true, liveCall: true }).wake, 'off');
+assert.equal(run({ phrase: true, liveCall: true, responding: true }).micLevel, 0.3);
+assert.equal(run({ phrase: true, liveCall: true, asleep: true }).micLevel, 0);
+assert.equal(run({ phrase: true, liveCall: true, speaking: true }).micLevel, 0);
 // The key that throttles pushes changes with wake, so the switch reaches the page at once.
 assert.match(host, /key = `\$\{o\.state\}\|\$\{o\.wake\}\|/);
 // The overlay learns it from the sidecar, at every voice config change and when it (re)starts.

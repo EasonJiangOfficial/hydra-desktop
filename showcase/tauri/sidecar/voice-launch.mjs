@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { SAFE, checkOpen } from './safety.mjs';
+import { SAFE, checkOpen, checkUrl, parseKey } from './safety.mjs';
 import { inBrowser } from './hardlimits-core.mjs';
 
 const applications = ['Finder', 'Safari', 'Google Chrome', 'Firefox', 'Aside', 'Notes', 'Calendar', 'Reminders', 'Music', 'Calculator', 'Mail', 'Maps', 'Photos', 'Messages', 'FaceTime', 'Preview', 'Slack', 'Spotify', 'Discord', 'Zoom', 'Visual Studio Code', 'Notion', 'System Settings', 'TextEdit', 'App Store', 'Activity Monitor', 'Clock', 'Weather', 'Podcasts', 'Freeform', 'Keynote', 'Numbers', 'Pages', 'Microsoft Word', 'Microsoft Excel', 'Microsoft Edge', 'Brave Browser', 'Arc', 'browser'];
@@ -82,8 +82,58 @@ const browserKeys = new Map([
   ['open a new tab', 'cmd+t'], ['new tab', 'cmd+t'], ['open a new browser tab', 'cmd+t'],
   ['next tab', 'ctrl+tab'], ['previous tab', 'ctrl+shift+tab'], ['switch to the next tab', 'ctrl+tab'],
   ['switch to the previous tab', 'ctrl+shift+tab'], ['focus the address bar', 'cmd+l'],
+  ['go back', 'cmd+['], ['go forward', 'cmd+]'], ['reload the page', 'cmd+r'], ['refresh the page', 'cmd+r'],
   ['select the address bar', 'cmd+l'], ['zoom in', 'cmd+='], ['zoom out', 'cmd+-'],
 ]);
+
+function scrollCommand(words) {
+  const dir = words?.match(/^scroll (up|down|left|right|to the top|to the bottom)$/)?.[1];
+  if (!dir) return null;
+  return { do: 'scroll', direction: dir === 'to the top' ? 'up' : dir === 'to the bottom' ? 'down' : dir, to_end: dir.startsWith('to ') };
+}
+
+export function browserCommand(text) {
+  const words = commandWords(text);
+  if (!words) return null;
+  const scroll = scrollCommand(words);
+  if (scroll) return { scroll };
+  const key = browserKeys.get(words);
+  if (key) return { key };
+  if (/^close (?:(?:this|that|the|my) )?(?:(?:active|current|front) )?(?:browser )?tab$/.test(words)) return { key: 'cmd+w' };
+  const appTab = words.match(/^close (?:(?:this|the|my) )?(?:(?:current|active) )?(.+) tab$/);
+  const app = appTab && names.get(appTab[1]);
+  if (app && inBrowser(app)) return { key: 'cmd+w', app };
+  const match = words.match(/^close (?:(?:the|my) )?([a-z0-9 .-]+?)(?: tab)?$/);
+  if (!match || /^(?:all|other|it|window|windows|tabs|app|application|browser|this|that|everything)$/.test(match[1])) return null;
+  const known = names.get(match[1]);
+  if (known ? !siteNames.has(known) : !/^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/.test(match[1])) return null;
+  const host = known ? new URL(known).hostname : match[1];
+  return { key: 'cmd+w', host: host.replace(/^www\./, '') };
+}
+
+export function matchesBrowserShortcut(command, steps) {
+  if (!command || steps.length !== 1) return false;
+  if (command.scroll) {
+    const step = steps[0];
+    return step.do === 'scroll' && command.scroll.direction === step.direction &&
+      command.scroll.to_end === !!step.to_end && step.amount == null && step.id == null && !step.text;
+  }
+  if (steps[0].do !== 'key') return false;
+  const actual = parseKey(steps[0].key), wanted = parseKey(command.key);
+  return actual && wanted && actual.key === wanted.key && actual.mods.size === wanted.mods.size &&
+    [...wanted.mods].every(mod => actual.mods.has(mod));
+}
+
+export function matchesBrowserWindow(command, win) {
+  if (!Number.isSafeInteger(win?.id) || win.id <= 0 || !inBrowser(win.app) || win.document) return false;
+  if (command.app && win.app !== command.app) return false;
+  if (!command.host) return true;
+  if (checkUrl(win.url).level !== SAFE) return false;
+  const url = new URL(win.url);
+  const host = url.hostname.replace(/^www\./, '');
+  return url.protocol === 'https:' && !url.port &&
+    (host === command.host || (!command.host.includes('.') && host === command.host + '.com'));
+}
 
 export async function voiceAction(text, hands, paired) {
   const words = commandWords(text);
@@ -91,7 +141,8 @@ export async function voiceAction(text, hands, paired) {
   const page = words.match(/^(?:open|show me|show|go to|navigate to|take me to|switch to) (?:the |my )?(?:hydra )?(.+?)(?: page)?(?: in hydra)?$/);
   const dest = page && pages.get(page[1]);
   if (dest && paired) return { name: 'hydra_show', args: { kind: 'navigate', href: dest.href }, reply: 'Opening ' + dest.label + '.' };
-  const manage = words.match(/^(switch to|hide|minimize|maximize|center|move) (?:my |the )?(.+?)(?: window)?(?: (?:to the |to )?(left|right|top|bottom))?$/);
+  const command = browserCommand(text);
+  const manage = !command && words.match(/^(switch to|hide|minimize|maximize|center|move) (?:my |the )?(.+?)(?: window)?(?: (?:to the |to )?(left|right|top|bottom))?$/);
   if (manage) {
     const [, verb, target, side] = manage;
     if ((verb === 'move') !== !!side) return null;
@@ -112,33 +163,43 @@ export async function voiceAction(text, hands, paired) {
     }
     return { name: 'manage_app', args, reply: 'Done.' };
   }
-  const scroll = words.match(/^scroll (up|down|left|right|to the top|to the bottom)$/);
-  const key = browserKeys.get(words);
+  const scroll = command?.scroll;
+  const key = command?.key;
   if (!key && !scroll) return null;
-  const win = (await hands('locate', 'front').catch(() => null))?.window;
-  if (!Number.isSafeInteger(win?.id) || win.id <= 0 || !win.app || (key && !inBrowser(win.app))) return null;
-  const dir = scroll?.[1];
-  const step = key ? { do: 'key', key } : { do: 'scroll', direction: dir === 'to the top' ? 'up' : dir === 'to the bottom' ? 'down' : dir, to_end: dir.startsWith('to ') };
-  return { name: 'act_in_app', args: { target: 'window:' + win.id, steps: [step] }, reply: 'Done.' };
+  const result = await hands('locate', 'front').catch(() => null);
+  const win = result?.window;
+  if (key && (!matchesBrowserWindow(command, win) || (key === 'cmd+w' && !result.browserGuard))) {
+    if (key !== 'cmd+w') return null;
+    return { name: 'act_in_app', error: 'I couldn’t match the active tab. Bring the tab you want to close to the front and try again.' };
+  }
+  if (!Number.isSafeInteger(win?.id) || win.id <= 0 || !win.app) return null;
+  const step = key ? { do: 'key', key } : scroll;
+  return { name: 'act_in_app', args: { target: 'window:' + win.id, steps: [step] },
+    ...(result.browserGuard && { browserGuard: result.browserGuard }), reply: key === 'cmd+w' ? 'I sent the close tab shortcut.' : 'Done.' };
 }
 
 export async function* actionEvents(action, execute, signal) {
+  signal.throwIfAborted();
+  if (action.error) {
+    yield { type: 'text_delta', text: action.error };
+    return;
+  }
   const { name, args, reply } = action;
   const toolCallId = randomUUID();
-  signal.throwIfAborted();
   yield { type: 'tool_call_start', toolCallId, name, args };
   signal.throwIfAborted();
   const start = Date.now();
   let ok = false;
   try {
-    const result = await execute(args, { signal });
+    const result = await execute(args, { signal, browserGuard: action.browserGuard });
     ok = name === 'hydra_show' ? result === 'Shown.' : name === 'manage_app' ? /^Done: .+/.test(result) :
       name === 'act_in_app' && /^In .+: .+/.test(result);
   } catch {
     signal.throwIfAborted();
   }
   signal.throwIfAborted();
-  const line = ok ? reply : 'I couldn’t confirm that action. Check the window and try again.';
+  const line = ok ? reply : action.browserGuard ? 'I couldn’t verify the active tab. Check the browser and try again.'
+    : 'I couldn’t confirm that action. Check the window and try again.';
   yield { type: 'tool_call_end', toolCallId, name, isError: !ok, result: line, durationMs: Date.now() - start };
   yield { type: 'text_delta', text: line };
 }

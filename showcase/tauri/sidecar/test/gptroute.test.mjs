@@ -1,3 +1,4 @@
+import { createLiveActions } from '../freefall.mjs';
 import { launchTargets, launchEvents, resolveLaunch, prepareLaunch, voiceAction, actionEvents } from '../voice-launch.mjs';
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -68,7 +69,7 @@ function sidekick(stubs) {
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
   const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
-  signatures.push('function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
+  signatures.push('function liveCall', 'function startLiveActions', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
   const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};')].join('\n');
@@ -148,7 +149,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
   };
   let speechId = 0;
   const st = {
-    ...voiceTurn, launchTargets, launchEvents, resolveLaunch, prepareLaunch, voiceAction, actionEvents, SpeechText, CueFilter, ReplyStream, EchoFilter, FinalText, agentEvents, stallWatch,
+    ...voiceTurn, AsyncLocalStorage, createLiveActions, launchTargets, launchEvents, resolveLaunch, prepareLaunch, voiceAction, actionEvents, SpeechText, CueFilter, ReplyStream, EchoFilter, FinalText, agentEvents, stallWatch,
     appendVpsChat, streamVpsChat, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError, vpsNativeInput: null,
     openAIResponseSummary, responseFailureDiagnostic, responseFailureFields,
     brainFor, gptRoute, hostedLiveModel, OPENAI_ORG_PROVIDER, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
@@ -3286,8 +3287,12 @@ test('Mac speech drives the action and listening state without echoing a draft o
 test('a live Mac call accepts two distinct takes without preparing a model or duplicating a final', async () => {
   const { f, reads, partial, finish } = preparingVoice();
   const calls = [], warm = [];
+  f.st.freefall = { start: noop, recognize: async () => null };
+  f.st.createTools = () => ({ tools: f.st.tools, hands: f.st.hands, nextTurn: noop });
   f.st.config.allowActions = true;
   let sequence = 0, attempts = 0;
+  f.st.agentSettings.refreshForTurn = async () => { attempts++; return false; };
+  f.st.checkLocalHistory = async () => { attempts++; throw new Error('offline'); };
   Object.assign(f.st, {
     HANDS_OK: true, onboarding: false, langInfo: { online: false }, pending: new Map(),
     autoListenOn: () => true, phraseOn: () => true, bargeOn: () => true, voiceHelperUp: true,
@@ -3310,17 +3315,20 @@ test('a live Mac call accepts two distinct takes without preparing a model or du
     f.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via, take });
     partial(take, words);
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(calls.length, sequence);
+    assert.equal(calls.length, sequence + 1, 'dispatched while still speaking');
     reads.at(-1)?.resolve('Synthetic active app');
     finish(take, words);
     await f.st.running;
     assert.equal(attempts, 0);
+    assert.equal(f.ui.at(-1)?.type, 'done');
     assert.equal(f.ui.at(-1)?.listen?.turn, sequence);
+    f.st.speech.playbackId = 'previously-finished';
   }
-  assert.deepEqual(warm, [['/usr/bin/open', ['-g', '-a', 'Safari']]]);
+  assert.deepEqual(warm, []);
   assert.deepEqual(calls, ['https://www.youtube.com/', 'Finder']);
   assert.deepEqual(f.runs, []);
-  assert.deepEqual(f.logs.filter(e => e.kind === 'request_done').map(e => [e.calls, e.tools]), [[0,1],[0,1]]);
+  assert.deepEqual(f.logs.filter(e => e.kind === 'request_done').map(e => [e.calls, e.tools]), [[0,0],[0,0]]);
+  assert.equal(f.logs.filter(e => e.kind === 'voice_live_action' && e.early).length, 2);
 });
 
 test('a correction while the selected provider is preparing cancels the old instruction before it can act', async () => {
@@ -3352,5 +3360,46 @@ test('a correction while the selected provider is preparing cancels the old inst
   assert.equal(f.runs.length, 0);
   assert.equal(f.ui.at(-1).type,'done');
   assert.equal(f.ui.at(-1).listen.continuous,true);
-  assert.deepEqual(f.sent.filter(e => e.type === 'voice_turn').map(e => e.on), [true,false,true,false]);
+  assert.deepEqual(f.sent.filter(e => e.type === 'voice_turn').map(e => e.on), [true,true]);
+});
+
+test('a new voice action during provider preparation executes before its final and supersedes the pending request', async () => {
+  const { f, partial, finish } = preparingVoice();
+  const waiting = Promise.withResolvers(), ready = Promise.withResolvers(), actions = [];
+  Object.assign(f.st, {
+    HANDS_OK: true, onboarding: false, langInfo: { online: false }, pending: new Map(),
+    autoListenOn: () => true, phraseOn: () => true, bargeOn: () => true, localChatTurn: null,
+    readyAgent: () => { waiting.resolve(); return ready.promise; },
+    noteTool: noop, anim: noop, panel: noop, redactArgs: (_name, args) => args,
+    activity: { asked: noop, stopped: () => [], start: noop, end: noop },
+  });
+  f.st.tools.push(f.viewGate.wrap({ name: 'open', execute: async ({ target }) => {
+    actions.push(target);
+    return 'Opened ' + target + '.';
+  }}));
+  f.st.freefall = { start: noop, recognize: async () => null };
+  f.st.createTools = () => ({ tools: f.st.tools, hands: f.st.hands, nextTurn: noop });
+  f.st.config.allowActions = true;
+  Object.assign(f.st, {
+    voiceHelperUp: true, saidPending: false, HOME: os.homedir(), hydraRevoked: false,
+    notePairing: () => 'fixture', hands: async () => ({ ok: true, app: 'Safari' }),
+  });
+  const first = f.enqueue('Check my calendar for next Monday', { byVoice: true });
+  await waiting.promise;
+  assert.deepEqual(f.sent.filter(e => e.type === 'voice_turn').map(e => e.on), [true]);
+  const take = 'correction';
+  f.onVoice({ type: 'voice_take_started', take });
+  f.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'conversation', take });
+  partial(take, 'Open Finder');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(actions, ['Finder'], 'while the old request is waiting and the user is still speaking');
+  finish(take, 'Open Finder');
+  ready.resolve('Late reply');
+  await first;
+  await f.st.running;
+  assert.deepEqual(actions, ['Finder']);
+  assert.equal(f.runs.length, 0);
+  assert.equal(f.ui.at(-1).type,'done');
+  assert.equal(f.ui.at(-1).listen.continuous,true);
+  assert.deepEqual(f.sent.filter(e => e.type === 'voice_turn').map(e => e.on), [true,true]);
 });
