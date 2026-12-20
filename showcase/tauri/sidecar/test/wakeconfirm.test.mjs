@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { keepListening } from '../speech.mjs';
 import * as powerModule from '../power.mjs';
 import { addOnTo, askForTake, bindAskForTake, createEarlyFront, createVoiceApprovalScope, createVoiceFloor, voiceInstruction, isStandaloneApprovalAnswer } from '../voiceturn.mjs';
 import { createChatVoice } from '../chatvoice.mjs';
@@ -80,6 +81,9 @@ const sleepWordSource = sidekick.match(/^const sleepWordNow = [^\n]+/m)[0];
 const voiceConfigSource = sidekick.match(/^let voiceConfigSent = [^\n]*\n[\s\S]*?^const voiceConfig = \(\) => \{[\s\S]*?^\};/m)[0];
 const wakeSource = readFileSync(new URL('../voiceturn.mjs', import.meta.url), 'utf8').match(/^export (function wakeActions\(why\) \{[\s\S]*?^\})/m)[1];
 const wakeRoutes = sidekick.match(/^  else if \(m\.type === 'agent_power'\)[\s\S]*?^  else if \(m\.type === 'orb_listen'\) \{[\s\S]*?^  \}/m)[0];
+const autoRoute = sidekick.match(/^  else if \(m\.type === 'auto_listen'\) \{[\s\S]*?^  \}/m)[0];
+const scheduleFollowUp = sidekick.match(/^    const follow = !stalled[\s\S]*?^    autoTurn = [^\n]*/m)[0];
+const localChatSource = sidekick.match(/^function onLocalChat\(m\) \{[\s\S]*?^\}/m)[0];
 const panelWake = sidekick.match(/^  else if \(id === 'power:wake'\) [^\n]*/m)[0];
 const cancelRoute = sidekick.match(/^  else if \(m\.type === 'listen_cancel'\)[\s\S]*?\} \/\/ Esc while the mic is on/m)[0];
 
@@ -102,8 +106,9 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     voicePairing: null, voiceResetPending: null, voiceTakeEpoch: 0, notePairing: () => null, pairingLife: new AbortController(),
     pendingLocalStop: null, pending: new Map(), yesNoOpen: new Map(), approvalOpen: 0, askTake: null, takeVia: null, cutTake: false, snap: null,
     clapCalibrating: false, trayClapMeter: false, desktopClapMeter: false, bargeUnavailable: false,
-    autoTurn: null, voiceOnOverlay: false, stopRevision: 0, voiceMuted: false,
-    localChatTurn: null, modelWait: null, controller: null, foldWait: null, barAsk: null, ink: { stop: noop },
+    autoTurn: null, autoListenOn: () => !!config.autoListen, snoozeListenOn: () => !!config.snoozeListen,
+    listenSecs: () => 8, hydraRevoked: false, onboarding: false, intro: null, langInfo: null, voiceOnOverlay: false, stopRevision: 0, voiceMuted: false,
+    localChatTurn: null, localChatTimer: null, modelWait: null, controller: null, foldWait: null, barAsk: null, ink: { stop: noop },
     cancelLocalTurns: noop, endIntro: noop, configToSave: () => config, writeJson: async () => {}, CONFIG_PATH: '',
     panelNote: noop, randomUUID: () => 'reset-old-process', volumeNow: () => 100, via: 'menu',
     resumedAt: -Infinity, talkHowLong: () => 'Try again', VOICE_ON: () => false,
@@ -126,10 +131,10 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     speech: { playbackId: null, stopScope: null, stop(scope) { this.stopScope = scope; this.playbackId = null; speechActions.push('stop'); } }, warmUp: noop, hush: (on) => hushed.push(on), whereNow: noop, micPick: noop, askArm: noop,
     problem: () => ({ text: 'Recognition failed' }),
   };
-  const routeSource = `function route(m) { if (false) {}\n${wakeRoutes}\n${cancelRoute}\n}`;
+  const routeSource = `function route(m) { if (false) {}\n${autoRoute}\n${wakeRoutes}\n${cancelRoute}\n}`;
   const menuSource = `function menuAction(id) { if (false) {}\n${panelWake}\n${stopMenu}\n}`;
-  const { power, onVoice, route, menuAction, voiceConfig, setDeafened, setMuted } = runInNewContext(
-    `${wakeSource}\n${voiceInputSource}\n${powerSource}\n${sleepWordSource}\n${voiceConfigSource}\n${voiceSource}\n${realSpoken ? spokenSource + addOnSource : ""}\n${routeSource}\n${menuSource}\n({ power, onVoice, route, menuAction, voiceConfig,
+  const { power, onVoice, onLocalChat, route, menuAction, voiceConfig, setDeafened, setMuted } = runInNewContext(
+    `${wakeSource}\n${voiceInputSource}\n${powerSource}\n${sleepWordSource}\n${voiceConfigSource}\n${voiceSource}\n${realSpoken ? spokenSource + addOnSource : ""}\n${localChatSource}\n${routeSource}\n${menuSource}\n({ power, onVoice, onLocalChat, route, menuAction, voiceConfig,
       setDeafened: typeof setVoiceDeafened === 'function' ? setVoiceDeafened : null,
       setMuted: typeof setVoiceMuted === 'function' ? setVoiceMuted : null });`, state);
   const voiceState = (state, mode = 'handsfree') => onVoice({
@@ -150,8 +155,129 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
   power.sleep();
   sent.length = 0;
   speechActions.length = 0;
-  return { clock, power, route, menuAction, voiceConfig, setDeafened, setMuted, onVoice, voiceState, silentCancel, finishEmpty, finishWords, said, logged, sent, spoken, state, hushed, refreshed, speechActions, additions, requests };
+  return { clock, power, onLocalChat, route, menuAction, voiceConfig, setDeafened, setMuted, onVoice, voiceState, silentCancel, finishEmpty, finishWords, said, logged, sent, spoken, state, hushed, refreshed, speechActions, additions, requests };
 }
+
+function conversation() {
+  const r = sidecar({ realSpoken: true, mac: true });
+  r.state.config.autoListen = true;
+  r.state.phraseOn = () => true;
+  r.route({ type: 'agent_power', on: true, from: 'phrase' });
+  r.voiceState('listening', 'wake');
+  r.finishWords('Open the calendar');
+  const reply = (turn, lastReply = 'Done.', byVoice = true) => runInNewContext(
+    '(() => {' + scheduleFollowUp + '; return listen; })()',
+    Object.assign(r.state, { turn, lastReply, byVoice, keepListening, voice: null, controller: new AbortController(),
+      stalled: false, interruptedAfter: '', voiceInterrupted: () => false, listenAfter: false, answered: true,
+      how: 'end', followEpoch: r.state.voiceTakeEpoch }));
+  return { ...r, reply };
+}
+
+test('an attached Mac waits for playback then takes the next command without a wake word, even after a tool-only turn', () => {
+  const r = conversation();
+  const host = readFileSync(new URL('../../../roamies/host.js', import.meta.url), 'utf8');
+  const voiceOut = readFileSync(new URL('../../../roamies/voice-out.js', import.meta.url), 'utf8');
+  const intervals = new Set(), Roamie = { orbAttached: true };
+  const ctx = { Roamie, window: { Roamie }, getAgent: () => ({ typing: () => false, working: () => {} }),
+    ask: null, Date: { now: r.clock.now }, send: r.route, setInterval: (f) => intervals.add(f) && f,
+    clearInterval: (f) => intervals.delete(f), responding: false, toolsRan: false, agentish: false, research: false,
+    waveTurn: false, endTalk() {}, notchOn: () => false };
+  runInNewContext(voiceOut, ctx);
+  Roamie.voiceOut.setNative(true);
+  const done = runInNewContext(host.slice(host.indexOf('  let autoListen ='), host.indexOf('  async function playTools')) +
+    host.match(/^  function agentEvent\(e\) \{[\s\S]*?^  \}/m)[0] + '\nagentEvent', ctx);
+  for (const turn of [1, 2]) {
+    const listen = r.reply(turn, turn === 1 ? 'Done.' : '');
+    assert.equal(listen?.turn, turn);
+    const speech = 'speech-' + turn;
+    done({ type: 'done', listen: { ...listen, speech }, speech });
+    const tick = () => { r.clock.advance(500); for (const f of intervals) f(); };
+    tick(); tick();
+    const listens = () => r.sent.filter((m) => m.type === 'listen');
+    assert.equal(listens().length, turn - 1);
+    Roamie.voiceOut.handle({ id: speech, end: true });
+    tick(); tick();
+    r.route({ type: 'auto_listen', turn });
+    assert.deepEqual(listens().at(-1), { type: 'listen', wait: 8, via: 'conversation' });
+    assert.equal(listens().length, turn);
+    const take = 'next-' + turn;
+    r.onVoice({ type: 'voice_take_started', take });
+    r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'conversation', take });
+    r.clock.advance(40_000);
+    r.onVoice({ type: 'voice', text: 'Next ' + turn, take });
+    r.onVoice({ type: 'voice_state', state: 'idle', take });
+  }
+  assert.deepEqual(r.requests, ['Open the calendar', 'Next 1', 'Next 2']);
+  assert.equal(r.reply(3, 'Typed', false), null);
+});
+
+test('typed chat takes the microphone back from an open follow-up without sending its late words', () => {
+  const r = conversation();
+  r.reply(1);
+  r.route({ type: 'auto_listen', turn: 1 });
+  r.onVoice({ type: 'voice_take_started', take: 'old' });
+  r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'conversation', take: 'old' });
+  r.onLocalChat({ active: true, id: 1 });
+  assert.deepEqual(r.sent.at(-1), { type: 'chat_listen_cancel', take: 'old' });
+  r.onVoice({ type: 'voice', text: 'Late words', take: 'old' });
+  assert.deepEqual(r.requests, ['Open the calendar']);
+});
+
+test('online speech or wake switched off keeps the original bounded auto-listen', () => {
+  for (const reason of ['online', 'wake']) {
+    const r = conversation();
+    if (reason === 'online') r.state.langInfo = { online: true };
+    else r.state.phraseOn = () => false;
+    r.reply(1);
+    r.route({ type: 'auto_listen', turn: 1 });
+    assert.deepEqual(r.sent.at(-1), { type: 'listen', wait: 8 });
+  }
+});
+
+test('an approval arriving before capture cancels an ordinary conversation take', () => {
+  const r = conversation();
+  r.reply(1);
+  r.route({ type: 'auto_listen', turn: 1 });
+  r.onVoice({ type: 'voice_take_started', take: 'bound', nativeApproval: 'other' });
+  r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'conversation', take: 'bound' });
+  assert.deepEqual(r.sent.at(-1), { type: 'chat_listen_cancel', take: 'bound' });
+  r.onVoice({ type: 'voice', take: 'bound', text: 'Yes' });
+  assert.deepEqual(r.requests, ['Open the calendar']);
+});
+
+test('silence in a conversation cannot extend five-minute sleep or revive a cancelled take', () => {
+  const r = conversation();
+  r.reply(1);
+  r.route({ type: 'auto_listen', turn: 1 });
+  r.onVoice({ type: 'voice_take_started', take: 'silent' });
+  r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'conversation', take: 'silent' });
+  r.clock.advance(powerModule.SLEEP_AFTER_MS - 1);
+  assert.equal(r.power.asleep, false);
+  r.clock.advance(1);
+  assert.equal(r.power.asleep, true);
+  assert.ok(r.sent.some((m) => m.type === 'listen_cancel'));
+  r.onVoice({ type: 'voice', text: 'Late words', take: 'silent' });
+  assert.deepEqual(r.requests, ['Open the calendar']);
+});
+
+test('a delayed playback completion cannot reopen the mic after control changes or an approval', () => {
+  for (const change of ['sleep', 'stop', 'deafen', 'cancel', 'mic', 'revoke', 'restart', 'approval', 'off', 'null']) {
+    const r = conversation();
+    r.reply(1);
+    if (change === 'sleep') { r.power.sleep(); r.power.talked(); }
+    if (change === 'stop') r.menuAction('stop');
+    if (change === 'deafen') r.setDeafened(true);
+    if (change === 'cancel') r.route({ type: 'listen_cancel' });
+    if (change === 'mic') r.onVoice({ type: 'voice_error', code: 'recognition' });
+    if (change === 'revoke') r.state.hydraRevoked = true;
+    if (change === 'restart') r.onVoice({ type: 'voice_ready' });
+    if (change === 'approval') r.state.approvalOpen = 1;
+    if (change === 'off') { r.state.config.autoListen = false; r.state.config.snoozeListen = true; }
+    if (change === 'null') r.state.autoTurn = null;
+    r.route({ type: 'auto_listen', turn: change === 'null' ? null : 1 });
+    assert.equal(r.sent.filter((m) => m.type === 'listen').length, 0, change);
+  }
+});
 
 test('voice configuration follows the account sleep word and keeps the Mac fallback', () => {
   const { voiceConfig, state, sent } = sidecar();
@@ -428,12 +554,14 @@ test('unbound No does not create a new request after the old native turn ended',
   assert.equal(r.power.asleep, false);
 });
 
-test('without an interruption or approval, native follow-up listening still accepts a conversational yes', () => {
+for (const via of ['listen', 'conversation']) test('without an interruption or approval, ' + via + ' still accepts a conversational yes', () => {
   const r = sidecar({ realSpoken: true, mac: true });
   r.power.wake('phrase');
   r.power.talked();
+  r.state.config.autoListen = true;
+  r.state.phraseOn = () => true;
   r.onVoice({ type: 'voice_take_started', take: 'follow-up' });
-  r.onVoice({ type: 'voice_state', state: 'listening', via: 'listen', take: 'follow-up' });
+  r.onVoice({ type: 'voice_state', state: 'listening', via, take: 'follow-up' });
   r.onVoice({ type: 'voice', text: 'Yes.', take: 'follow-up' });
   assert.deepEqual(r.requests, ['Yes.']);
 });
@@ -986,5 +1114,26 @@ test('only an active native Mac command may prepare foreground context from part
     r.onVoice({ type: 'voice_state', ...take, state: 'listening', mode: 'hold', ask: mode === 'ask' });
     r.onVoice({ type: 'voice_partial', ...take, text: 'Move this' });
     assert.equal(reads, mode === 'command' ? 1 : 0, mode);
+  }
+});
+
+test('a new spoken direction supersedes the active Mac action without requiring a special phrase', () => {
+  for (const via of ['wake', 'barge', 'conversation']) {
+    const r = sidecar({ busy: true, realSpoken: true, mac: true });
+    r.power.wake('phrase');
+    r.power.talked();
+    r.state.config.autoListen = true;
+    r.state.phraseOn = () => true;
+    const owner = new AbortController();
+    r.state.pendingLocalStop = { active: owner, turns: new Set([owner]) };
+    r.state.controller = new AbortController();
+    r.state.foldWait = null;
+    r.onVoice({ type: 'voice_take_started', take: 'follow-up' });
+    r.onVoice({ type: 'voice_state', state: 'listening', via, take: 'follow-up' });
+    r.onVoice({ type: 'voice', text: 'Open Documents', take: 'follow-up' });
+    assert.equal(owner.signal.aborted, true, via);
+    assert.equal(r.state.controller.signal.aborted, true);
+    assert.deepEqual(r.additions, []);
+    assert.deepEqual(r.requests, ['Open Documents']);
   }
 });

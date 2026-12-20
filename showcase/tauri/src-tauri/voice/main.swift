@@ -1310,6 +1310,7 @@ final class Voice {
             return now - (releasedAt ?? now) >= Self.releaseDebounce
         }()
 
+        if inConversation && (!conversationAllowed || !hub.running) { cancel() }
         syncMic(now)
         listenOverSpeech()
 
@@ -1355,7 +1356,10 @@ final class Voice {
             let quiet = now - max(heardAt, voiceAt)
             // Steady sound in the room (a fan, music) keeps the level up, so words that stopped coming end it too.
             if !best.isEmpty && (quiet > Self.pauseEnds || now - heardAt > Self.wordsEnd) { end(quiet > Self.pauseEnds ? "pause" : "no new words"); finish() }
-            else if best.isEmpty && now - listenAt > nothingWait { end("nothing heard"); cancel() }
+            else if best.isEmpty && now - listenAt > nothingWait {
+                if inConversation { refreshConversation(now) }
+                else { end("nothing heard"); cancel() }
+            }
             else if now - listenAt > Self.maxSession { end("max length"); finish() }
         case .finishing:
             break
@@ -1391,13 +1395,15 @@ final class Voice {
         claps.reset()
         if phase == .wake { recycleWake(uptime(), preroll: false) }
         if phase == .barge { endBarge("mic changed") }
+        if inConversation { cancel() }
     }
 
     private func end(_ why: String) { log("session end: \(why) after \(String(format: "%.1f", uptime() - listenAt))s, mic boost \(String(format: "%.1f", autoGain.gain))x") }
 
     // ---------- session ----------
 
-    private func arm(_ now: Double) {
+    private func arm(_ now: Double, via: String = "keys") {
+        takeVia = via
         claps.reset()
         phase = .armed
         beginTake()
@@ -1432,9 +1438,15 @@ final class Voice {
     /// The take a wake opens (via 'wake'): if it hears nothing, Hydra just stays awake, with no "I didn't hear anything".
     private var quietEmpty = false
     private var takeVia = ""
+    private var inConversation: Bool {
+        currentTake != nil && takeVia == "conversation"
+    }
+    private var conversationAllowed: Bool {
+        wakeOn && !asleep && !speaking && approvalScopes.native == nil && approvalScopes.chat == nil && authorized()
+    }
     private var playbackSensitiveTake: Bool {
         (phase == .handsFree || phase == .holding || phase == .finishing) &&
-            (takeVia == "clap" || takeVia == "barge_name" || takeVia == "barge_clap")
+            (takeVia == "clap" || takeVia == "barge_name" || takeVia == "barge_clap" || inConversation)
     }
     /// The take open now is one an ask opened (listen via 'ask'): only that one is closed by the ask's cancel (only
     /// "ask"). Any other take (the owner's keys, a clap, the phrase) clears it, as does the owner taking this one over.
@@ -1490,7 +1502,7 @@ final class Voice {
                 self.startAudio()
             }
         }
-        quietEmpty = via == "wake" || via == "barge_name" || via == "barge_clap" || via == "chat_speech"
+        quietEmpty = via == "wake" || via == "barge_name" || via == "barge_clap" || via == "chat_speech" || via == "conversation"
         takeVia = via
         // The listen chime (cue.swift) only for the owner's own triggers; never the pending loop while he talks.
         Cue.pending(false)
@@ -1592,6 +1604,7 @@ final class Voice {
     /// Start listening hands-free without a key press (after an area snap). Ends on a pause or a tap.
     /// via: what opened it (the cue plays for an orb tap, not for auto-listen or the take after a wake).
     func listenNow(wait: Double? = nil, via: String = "listen", ask: Bool = false, capture: String? = nil) {
+        if via == "conversation" && !conversationAllowed { return }
         if let capture {
             if phase == .wake { stopWake() }
             guard !asleep, authorized(), [.idle, .barge].contains(phase) else {
@@ -1610,7 +1623,8 @@ final class Voice {
         if phase == .barge { endBarge("a take opened") }
         if phase == .handsFree || phase == .holding || phase == .armed || phase == .finishing { return }
         guard phase == .idle else { return }
-        arm(uptime())
+        arm(uptime(), via: via)
+        guard phase == .armed else { return }
         askTake = ask
         nothingWait = min(15, max(3, wait ?? 8))
         phase = .handsFree
@@ -1807,6 +1821,17 @@ final class Voice {
 
     // ---------- audio + recognition ----------
 
+    // Rotate the recognizer without changing the take, its approval scope, or the sidecar's idle deadline.
+    private func refreshConversation(_ now: Double) {
+        guard conversationAllowed, hub.running, let next = makeRecognizer() else { cancel(); return }
+        let previous = rec
+        rec = next
+        feed.set(next, preroll: true)
+        previous?.cancel()
+        listenAt = now
+        nothingWait = Self.wakeRecycle
+    }
+
     private func makeRecognizer() -> Recognizer? {
         var mine: Recognizer?
         let cb = RecognizerCallbacks(
@@ -1821,7 +1846,7 @@ final class Voice {
                 // Uncancelled playback retires this recogniser and schedules fresh input after the output drains.
                 guard self.rec === mine else { return }
                 if self.phase == .finishing { self.finalize() }
-                else if self.phase == .handsFree, self.takeVia == "phrase" || self.takeVia == "barge_name" || self.takeVia == "barge_clap" {
+                else if self.phase == .handsFree, self.takeVia == "phrase" || self.takeVia == "barge_name" || self.takeVia == "barge_clap" || self.inConversation {
                     // Legacy speech can finish on the wake words alone. Listen for the command on the same take,
                     // without replaying those words or restarting the take's timeout.
                     if !self.best.isEmpty { self.finish(recognizerDone: true); return }
@@ -1844,7 +1869,7 @@ final class Voice {
             let shown = engine.locale?.identifier ?? (engine.analyzer ? "auto" : legacySpeechLocale()?.identifier ?? "auto")
             log("speech: \(engine.analyzer ? "analyzer" : "sfspeech") \(shown)")
         }
-        if #available(macOS 26, *), engine.analyzer { mine = AnalyzerRecognizer(cb, locale: engine.locale) } else { mine = LegacyRecognizer(cb, onDeviceOnly: phase == .wake || phase == .barge, locale: engine.locale) }
+        if #available(macOS 26, *), engine.analyzer { mine = AnalyzerRecognizer(cb, locale: engine.locale) } else { mine = LegacyRecognizer(cb, onDeviceOnly: phase == .wake || phase == .barge || inConversation, locale: engine.locale) }
         return mine
     }
 
@@ -1937,6 +1962,10 @@ final class Voice {
         // Wake listening never bothers the user: start fresh, or rest a while after a real failure.
         if phase == .wake {
             if benign { recycleWake(uptime()) } else { wakeLog("recognition: \(msg)"); stopWake(); wakeRetryAt = uptime() + 30 }
+            return
+        }
+        if inConversation && phase == .handsFree && benign && best.isEmpty {
+            refreshConversation(uptime())
             return
         }
         log("recognition: \(msg)")
@@ -2397,7 +2426,7 @@ Thread.detachNewThread {
             let take = msg["take"] as? String, capture = msg["capture"] as? String
             DispatchQueue.main.async { voice.cancelChat(take: take, capture: capture) }
         case "listen":
-            let wait = msg["wait"] as? Double, via = (msg["via"] as? String).flatMap { ["orb", "wake"].contains($0) ? $0 : nil } ?? "listen"
+            let wait = msg["wait"] as? Double, via = (msg["via"] as? String).flatMap { ["orb", "wake", "conversation"].contains($0) ? $0 : nil } ?? "listen"
             let after = msg["afterVoice"] as? Bool == true, ask = msg["via"] as? String == "ask"
             if msg["via"] as? String == "chat_speech" {
                 guard let capture = msg["capture"] as? String, UUID(uuidString: capture) != nil else { continue }

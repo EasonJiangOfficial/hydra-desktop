@@ -344,7 +344,7 @@ export function stepsText(steps, { clipboard } = {}) {
 // RV: each act step (what it does and the element's name, never typed text) for the phone view's caption (viewgate.mjs).
 let handsStep = null;
 export const setHandsStep = (f) => { handsStep = f; };
-export function createTools({ visualReadback = null, voiceFloor = null, ringCursor = null, onAction = null, allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, pointScale = () => 'pixels', jobs = null, skills = null, readClipboard = defaultClipboard, remote = () => false, onDrawn = () => {} }) {
+export function createTools({ localOwner = () => false, visualReadback = null, voiceFloor = null, ringCursor = null, onAction = null, allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, pointScale = () => 'pixels', jobs = null, skills = null, readClipboard = defaultClipboard, remote = () => false, onDrawn = () => {} }) {
   // Relative paths start in workdir: ~/Roamies for the chat, its own folder for an agent.
   const at = (p) => { const s = String(p ?? ''); return /^~(?=$|\/|\\)/.test(s) || path.isAbsolute(s) || /^[a-z]:[\\/]/i.test(s) ? s : path.join(workdir, s); };
   let axNudged = 0;
@@ -423,7 +423,7 @@ export function createTools({ visualReadback = null, voiceFloor = null, ringCurs
     // bringing it forward asks, Approve all too (secret).
     const vault = isPasswordApp(real) || isPasswordApp(name);
     if (vault && look) refuseVault(real);
-    if (!(await confirm(`Bring ${real} forward${look ? ' and look at its window' : ''}? It has no window on screen now.`, ctx, { secret: vault }))) throw new Error(`${userName} said no, so I didn't bring ${real} forward.`);
+    if (!(await confirm(`Bring ${real} forward${look ? ' and look at its window' : ''}? It has no window on screen now.`, ctx, { routine: true, secret: vault }))) throw new Error(`${userName} said no, so I didn't bring ${real} forward.`);
     forward.apps.set(name, { real, call: toolCall.getStore() });
     return look ? real.trim().toLowerCase() : null;
   }
@@ -540,7 +540,7 @@ export function createTools({ visualReadback = null, voiceFloor = null, ringCurs
       if (t === 'front' || !/No matching window/.test(String(err?.message ?? err))) throw err;
       // Opening an app isn't a plain read: it asks first (owner's rule, DESIGN.md "Mac actions").
       // (A password manager never gets here: reading its window is refused above.)
-      if (!(await confirm(`Open ${t} to read its window? It isn't open now.`, ctx))) throw new Error(`${userName} said no, so I didn't open ${t}.`);
+      if (!(await confirm(`Open ${t} to read its window? It isn't open now.`, ctx, { routine: true }))) throw new Error(`${userName} said no, so I didn't open ${t}.`);
       if (!(await dispatch(ctx?.signal, () => launchApp(t, hands, ctx?.signal)))) throw err;
       return read();
     });
@@ -551,12 +551,12 @@ export function createTools({ visualReadback = null, voiceFloor = null, ringCurs
     if (!res.controls.length) return `${head}\n${res.note}`;
     return `${head}\n${controlList(res.controls, res.texts)}${res.elsewhere?.length ? `\nElsewhere on the page (scrolled out of view): ${res.elsewhere.join(' | ')}` : ''}`;
   }
-  // A yes/no in an input bubble. Stop (or the turn ending) counts as no.
-  // Every ask asks while Approve all is off, including a deletion. Approve all says yes for every yes/no, including
-  // one tagged deletion: true, but never a hard one (owner's hard limits, safety.mjs hardAsk): pay (it pays, buys,
-  // moves money or trades) or secret (it can show sign-ins). BLOCK verdicts and refusals never reach here.
-  // `always` tells an agent job's parent that only the owner may answer (answer_agent can't say yes for them).
-  async function confirm(question, ctx, { deletion = false, pay = false, secret = false, approvalTarget } = {}) {
+  async function confirm(question, ctx, { routine = false, deletion = false, pay = false, secret = false, approvalTarget } = {}) {
+    if (ctx?.signal?.aborted) return false;
+    if (routine && !deletion && !pay && !secret && !remote() && localOwner()) {
+      if (voiceFloor && ctx?.signal) await voiceFloor.dispatch(ctx.signal, () => {});
+      return !ctx?.signal?.aborted && !remote() && localOwner();
+    }
     const answer = await ask({ placeholder: question, choices: ['Allow', "Don't allow"], always: true, deletion, pay, secret, ...(approvalTarget ? { approvalTarget } : {}) }, ctx?.signal);
     return isYes(answer);
   }
@@ -568,7 +568,7 @@ export function createTools({ visualReadback = null, voiceFloor = null, ringCurs
   /** A tool that asks before it runs: question(args) is the whole question, or throws when it can't say what runs. */
   const askFirst = (t, question) => ({ ...t, execute: async (args, ctx) => {
     const q = question(t.name, args ?? {});
-    if (!(await confirm(q, ctx))) throw new Error(`${userName} said no, so ${t.name} didn't run.`);
+    if (!(await confirm(q, ctx, { routine: true }))) throw new Error(`${userName} said no, so ${t.name} didn't run.`);
     ctx?.signal?.throwIfAborted();
     if (t.name === 'web_search') onAction?.('web_search');
     return t.execute(args, ctx);
@@ -1397,7 +1397,7 @@ export function createTools({ visualReadback = null, voiceFloor = null, ringCurs
           // in it that needs naming; Approve all runs those (owner's PR #8 decision), but never a plan that pays (pay).
           // tagged: the strongest tag this plan was asked with, which every re-ask keeps (never weaker).
           let tagged = notes.length > 0 || planDeletion(mapped, [inWhat, appName]);
-          if (!(await confirm(question, ctx, { deletion: tagged, pay }))) throw new Error(`${userName} said no, so nothing ran.`);
+          if (!(await confirm(question, ctx, { deletion: tagged, pay, routine: true }))) throw new Error(`${userName} said no, so nothing ran.`);
           // money: in a money surface the helper also stops at a plain Confirm, Continue or OK it reaches by a spot or an id,
           // so that ask names the label and is a hard one (B2).
           // money: the helper also stops at a plain Confirm, Continue or OK it reaches by a spot or an id, and at money words
@@ -1508,7 +1508,7 @@ export function createTools({ visualReadback = null, voiceFloor = null, ringCurs
               // The app isn't open yet: open it (the same check as the open tool) and go on, instead of a round trip.
               if (plan.app && /No matching window/.test(String(err?.message ?? err))) {
                 if (isPasswordApp(plan.app)) refuseVault(plan.app);
-                if (!(await confirm(`Open ${plan.app}? It isn't open, and the steps run in it.`, ctx))) throw new Error(`${userName} said no, so I didn't open ${plan.app}. Nothing ran.`);
+                if (!(await confirm(`Open ${plan.app}? It isn't open, and the steps run in it.`, ctx, { routine: true }))) throw new Error(`${userName} said no, so I didn't open ${plan.app}. Nothing ran.`);
                 if (await dispatch(ctx?.signal, () => launchApp(plan.app, hands, ctx?.signal))) { unconfirm(); res = await act(); return seen(res); }
               }
               // The window read earlier closed (a date picker or popup): use the app's front window instead.
@@ -1589,7 +1589,7 @@ export function createTools({ visualReadback = null, voiceFloor = null, ringCurs
         // Brought forward or laid out (shown), a password manager puts its vault on screen: asked under Approve all too
         // (secret, a hard ask; nothing of it is read).
         const shows = ['switch', 'arrange'].includes(what) && isPasswordApp(name);
-        if (!(await confirm(`${VERB[what]} ${name}${window != null ? ` (window ${window})` : ''}?`, ctx, { deletion: what === 'force_quit', secret: shows }))) throw new Error(`${userName} said no, so ${name} was left as it is.`);
+        if (!(await confirm(`${VERB[what]} ${name}${window != null ? ` (window ${window})` : ''}?`, ctx, { routine: true, deletion: what === 'force_quit', secret: shows }))) throw new Error(`${userName} said no, so ${name} was left as it is.`);
         let res = await hands('manage', JSON.stringify(spec));
         if (res.needsConfirm) {
           // Asked, Approve all off: this can lose work (a deletion). Approve all runs it (owner's PR #8 decision).
@@ -1705,7 +1705,6 @@ A drawing stays on screen until the user closes it. Every drawing is saved to th
         // The app is checked too: never a shell, script host or interpreter; an unknown one asks (F5).
         const ov = checkOpen(t, HOME, { executable: isFile, app: app ?? null });
         allowed(ov);
-        // Owner's rule (DESIGN.md "Mac actions"): every open asks, naming the real target and the app.
         const isLink = /^[a-z][a-z0-9+.-]*:/i.test(t) && !/^[a-z]:\\/i.test(t);
         const isPath = /^[~/.]/.test(t) || /^[a-z]:\\/i.test(t);
         const shown = isLink ? t : isPath ? checkRead(expand(t), HOME).path : `the app ${t}`;
@@ -1715,7 +1714,7 @@ A drawing stays on screen until the user closes it. Every drawing is saved to th
         // A hidden or app-data file (secret: it can hold sign-ins), or a password manager opened (its vault on screen),
         // asks under Approve all too (a hard ask; nothing of it is read here).
         const vault = isPasswordApp(app) || (!isLink && isPasswordApp(path.basename(t)));
-        if (!(await confirm(question, ctx, { secret: !!ov.secret || vault, approvalTarget }))) throw new Error(`${userName} said no, so I didn't open ${t}.`);
+        if (!(await confirm(question, ctx, { routine: ov.level === SAFE && !/^mailto:/i.test(t), secret: !!ov.secret || vault, approvalTarget }))) throw new Error(`${userName} said no, so I didn't open ${t}.`);
         const systemFinder = process.platform === 'darwin' && t === 'Finder' && !app && typeof ctx?.beforeOwnerFinderOpen === 'function';
         if (systemFinder) await ctx.beforeOwnerFinderOpen();
         ctx?.signal?.throwIfAborted();

@@ -75,7 +75,8 @@ console.log(JSON.stringify(o));
   const { createTools } = await import('../tools.mjs');
   const asks = [];
   let answer = null, remote = false;
-  const { tools, nextTurn } = createTools({ remote: () => remote, allowActions: () => true, ui: () => {}, ask: async (o) => { asks.push(o.placeholder); return typeof answer === 'function' ? answer(o.placeholder) : answer; }, openUrl: async () => {}, onCommitments: () => {}, showList: () => {}, fmtWhen: String, commitmentsText: () => '', userName: 'Test', workdir: HOME, skills: { changed: () => {} } });
+  let localOwner = false;
+  const { tools, nextTurn } = createTools({ localOwner: () => localOwner, remote: () => remote, allowActions: () => true, ui: () => {}, ask: async (o) => { asks.push(o.placeholder); return typeof answer === 'function' ? answer(o.placeholder) : answer; }, openUrl: async () => {}, onCommitments: () => {}, showList: () => {}, fmtWhen: String, commitmentsText: () => '', userName: 'Test', workdir: HOME, skills: { changed: () => {} } });
   const T = (n) => tools.find((t) => t.name === n);
   const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   const acts = () => calls().filter((c) => c[0] === 'act');
@@ -133,6 +134,47 @@ console.log(JSON.stringify(o));
   for (const p of ['~/Documents/proj/.env.production.local', `/.resolve/1${HOME}/Documents/n.txt`, '~/Documents/key.txt'])
     await assert.rejects(T('read_file').execute({ path: p }, {}), /Blocked for safety/, p);
   assert.equal(asks.length, 0);
+
+  localOwner = true;
+  if (process.platform === 'darwin') {
+    const bin = fs.mkdtempSync(path.join(dir, 'apps-'));
+    const launched = path.join(bin, 'opened');
+    fs.writeFileSync(path.join(bin, 'open'), '#!/bin/sh\nprintf "%s\\n" "$@" >> "$0"ed\n', { mode: 0o700 });
+    const original = process.env.PATH;
+    process.env.PATH = bin + path.delimiter + original;
+    try {
+      reset();
+      const launch = (target) => T('open').execute({ target }, { signal: new AbortController().signal });
+      for (const name of ['Finder', 'Aside', 'https://youtube.com/']) await launch(name);
+      assert.deepEqual(asks, []);
+      const observed = () => fs.readFileSync(launched, 'utf8').trim().split('\n');
+      const expected = ['-a', 'Finder', '-a', 'Aside', 'https://youtube.com/'];
+      assert.deepEqual(observed(), expected);
+      await assert.rejects(launch('1Password'), /said no/);
+      await assert.rejects(launch('Terminal'), /Blocked for safety/);
+      remote = true;
+      await assert.rejects(launch('Finder'), /said no/);
+      remote = false;
+      assert.deepEqual(observed(), expected);
+    } finally { process.env.PATH = original; }
+  }
+  const navigate = () => T("act_in_app").execute({ target: "front", steps: [{ do: "click_text", text: "Downloads" }] }, {});
+  reset();
+  await navigate();
+  assert.deepEqual(asks, []);
+  assert.equal(acts().length, 1);
+  for (const step of [{ do: "key", key: "cmd+delete" }, { do: "click_text", text: "Delete" }, { do: "click_text", text: "Buy now" }]) {
+    reset();
+    await assert.rejects(T("act_in_app").execute({ target: "front", steps: [step] }, {}), /said no/);
+    assert.equal(asks.length, 1);
+    assert.equal(acts().length, 0);
+  }
+  remote = true;
+  reset();
+  await assert.rejects(navigate(), /said no/);
+  assert.equal(acts().length, 0);
+  remote = false;
+  localOwner = false;
 
   // act_in_app: every plan asks first, with the real app (the window it acts in, not "front") and every step whole.
   reset();

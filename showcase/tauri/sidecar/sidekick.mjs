@@ -178,6 +178,10 @@ let replySeq = 0, replyNow = null, replyAt = 0, replyTimer = null;
 function replyPush(final) {
   if (!replyNow) return;
   clearTimeout(replyTimer); replyTimer = null; replyAt = Date.now();
+  if (!final && replyNow.approvalId) {
+    pushWeb({ reply: { id: replyNow.id, text: `Waiting for approval. Open Hydra in the ${TRAY}.`, final } });
+    return;
+  }
   pushWeb({ reply: { id: replyNow.id, text: stripEmotes(replyNow.text), final } });
 }
 function trackReply(msg) {
@@ -425,7 +429,10 @@ const WAKE_DOUBLE_TAP_MS = 1000;
 const WAKE_OPENING_MS = 1500;
 const TAKE_HOLD_MS = 3 * 60_000;
 let voiceBusySince = null, voiceHoldTimer = null;
-function clearWakeTake() { wakeTake = pendingWake = null; }
+function clearWakeTake() {
+  wakeTake = pendingWake = autoTurn = null;
+  if (voicePairing?.via === 'conversation') voicePairing.finalized = true;
+}
 function prepareOrbTap(from) {
   if (power.asleep) return true;
   const why = from === 'orb' ? 'orb' : 'web';
@@ -460,7 +467,7 @@ const power = createPower({
     pendingWake = asleep || why === 'talk' ? null : { why, wokeAt: Date.now(), sentAt: null };
     logLine('power', { asleep, why });
     // The cancelled take's idle can arrive after the next wake.
-    if (asleep) { asksAsleep(); speech.stop(); send({ type: 'listen_cancel' }); chatVoice?.reset(); emptyTake = false; interruptQuietly('sleep'); }
+    if (asleep) { clearWakeTake(); asksAsleep(); speech.stop(); send({ type: 'listen_cancel' }); chatVoice?.reset(); emptyTake = false; interruptQuietly('sleep'); }
     voiceConfig();
     ui({ kind: 'power', asleep, sound: asleep && why === 'sleep_word' });
     menu();
@@ -488,6 +495,7 @@ function onLocalChat(m) {
   if (!Number.isInteger(m.id) || m.id < 1 || m.id > 999_999_999 || typeof m.active !== 'boolean') return;
   if (m.active) {
     if (m.id === localChatTurn?.id) return;
+    endConversation();
     clearTimeout(localChatTimer);
     localChatTurn = { id: m.id, active: true };
     chatVoice?.begin(m.id);
@@ -1161,6 +1169,12 @@ function permitVisualReadback(signal) {
 }
 
 const { tools: macTools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn } = createTools({
+  localOwner: () => {
+    const request = localRequestPair.getStore();
+    return MAC && !relayAsk.getStore() && request?.submitted === true && !request.guide &&
+      request.turnId === localMcpTurn?.receipt?.turnId && !request.pairingSignal.aborted &&
+      request.pairBinding === notePairing() && !controller?.signal.aborted && busy;
+  },
   voiceFloor: MAC ? voiceFloor : null,
   visualReadback: MAC ? permitVisualReadback : null,
   ringCursor: MAC ? (event) => send({ type: 'ring_cursor', ...event }) : null,
@@ -1355,7 +1369,7 @@ const livePrompt = (context = '') => {
   const open = commitmentsText(), done = doneTodayText(), working = agents.liveText(), scheduled = jobsText(fmtWhen), learned = skillIndex(), linked = mcp.liveText();
   const turn = `Live state (current as of this moment):
 ${frontNow ? `${frontNow}\n` : ''}${hydraPage.context()}${lookLine(session?.looks, config.look ?? 'hydra', nameOfLook, userName)}${inkLine()}${focusLine()}${crewLine()}${linked ? `- Connections (connection_tools shows a server's tools, use_connection calls one):\n${linked}\n` : ''}- Editing files, running commands and controlling other apps: ${config.allowActions ? 'ALLOWED' : `switched OFF (tell the user to turn on "Allow File Edits & Commands" on the General page in ${PANEL} if they want it)`}.
-${VOICE_OK ? `- Voice: ${!config.voice ? 'off' : voiceReady() ? `on; ${HOTKEYS_OK ? `${userName} holds ${talkWords()} to talk` : `${userName} presses the key they bound to ${BIND.talk} to start talking and again to send (a pause sends too)`}${config.autoListen ? `. Auto-listen is on: after you finish a question or a statement, the mic stays open for ${listenSecs()} seconds so they can answer or add a thought without the wake phrase. If they talk over you, that keeps the take` : ''}${!WAKE_OK ? '. There is no wake word on this computer: to talk they use the talk keys' : ''}${phraseOn() ? `. Wake word is on: ${userName} can also say "${wakePhraseNow()}" to start talking hands-free, and what they say right after it is the request (a request that still starts with "${wakePhraseNow()}" is them waking you, not calling you by another name: never correct it)${config.wakeName ? ` (they chose "${config.wakeName}" as the wake word; your own name is unchanged)` : ''}` : ''}` : `on, but the speech model isn't downloaded yet (${voiceModel.status === 'downloading' ? 'downloading now' : `the Listening page in ${PANEL}`})`}.` : ''}
+${VOICE_OK ? `- Voice: ${!config.voice ? 'off' : voiceReady() ? `on; ${HOTKEYS_OK ? `${userName} holds ${talkWords()} to talk` : `${userName} presses the key they bound to ${BIND.talk} to start talking and again to send (a pause sends too)`}${config.autoListen ? `. Auto-listen is on: after you finish a question or a statement, the mic stays open ${MAC && phraseOn() && !langInfo?.online ? 'until idle sleep' : 'for ' + listenSecs() + ' seconds'} so they can answer or add a thought without the wake phrase. If they talk over you, that keeps the take` : ''}${!WAKE_OK ? '. There is no wake word on this computer: to talk they use the talk keys' : ''}${phraseOn() ? `. Wake word is on: ${userName} can also say "${wakePhraseNow()}" to start talking hands-free, and what they say right after it is the request (a request that still starts with "${wakePhraseNow()}" is them waking you, not calling you by another name: never correct it)${config.wakeName ? ` (they chose "${config.wakeName}" as the wake word; your own name is unchanged)` : ''}` : ''}` : `on, but the speech model isn't downloaded yet (${voiceModel.status === 'downloading' ? 'downloading now' : `the Listening page in ${PANEL}`})`}.` : ''}
 - Shortcuts: ${HOTKEYS_OK ? `${keys().write ? `type a question to you: a quick tap of ${writeWords()} (press both and let go), which opens a text field beside the cursor (Enter sends, Shift+Enter adds a line, Esc or another tap closes it)` : `the tap that opens a text field to type a question is turned off (the Ask button in ${PANEL} still opens it; the Shortcuts page there turns the tap back on)`}; show or hide you ${keyWords(keys().summon)}` : `on this Wayland desktop no app can have global shortcuts, so ${userName} binds keys to these commands in their desktop's keyboard settings: ${BIND.summon} (show or hide you), ${BIND.ask} (ask you), ${BIND.list} (the list), ${BIND.talk} (talk) and ${BIND.panel} (the panel)`}${SNAP_OK ? `; ask about an area ${keyWords(keys().snap)}` : ''}${CIRCLE_OK ? "; while holding the talk keys, moving the cursor round something circles it (no clicking; it snaps shut with a click when the circle closes, and loose lines don't count) and you'll see what they circled" : ''}${HOTKEYS_OK ? `; show the list ${keyWords(keys().list)}` : ''}.${HANDS_OK ? '' : ' Asking about an area, reading app windows, finding things on screen by their words and working other apps need the Hydra app, which isn\'t running here; draw there with x, y from a screenshot.'}`;
   const memory = `${open ? `Open commitments:\n${open}` : 'No open commitments.'}${done ? `\nDone today (ticked off on the list or by you; still shown struck through until midnight):\n${done}` : ''}
 ${facts.length ? `What you know about ${userName}${total > facts.length ? ` (${facts.length} most relevant of ${total})` : ''}:\n${facts.map((f) => `- ${f.id}: ${f.text}`).join('\n')}` : `You don't know anything lasting about ${userName} yet.`}${working ? `\n${working}` : ''}${scheduled ? `\nScheduled jobs (update_job changes them):\n${scheduled}` : ''}${learned ? `\nSkills you've learned (use_skill reads the steps):\n${learned}` : ''}`;
@@ -2130,6 +2144,7 @@ async function runVpsNativeTurn(text, { byVoice, listenAfter, pairBinding, signa
   rvTurn?.done(); rvTurn = gate;
   controller = new AbortController();
   const active = AbortSignal.any([signal, gate.signal, controller.signal]);
+  const followEpoch = voiceTakeEpoch;
   busy = true; quiet = false; autoTurn = null;
   lastReply = ''; lastFailed = false; lastRequest = rateTarget(lastRequest, { req: null, rated: false, theirs: true });
   contextChanged(); saidPending = true; clearTimeout(saidCap); stir(); holdWake(true);
@@ -2181,9 +2196,9 @@ async function runVpsNativeTurn(text, { byVoice, listenAfter, pairBinding, signa
     });
     active.throwIfAborted();
     spoken?.flush(); voice?.end();
-    const follow = byVoice && autoListenOn() && keepListening({ reply: lastReply, interrupt: false });
+    const follow = byVoice && followEpoch === voiceTakeEpoch && autoListenOn();
     const listen = follow || (listenAfter && snoozeListenOn()) ? { turn, speech: voice?.id ?? null } : null;
-    autoTurn = listen?.turn ?? null;
+    autoTurn = listen ? { turn, follow } : null;
     ui({ kind: 'agent', e: { type: 'done', speech: voice?.id ?? null, ...(listen && { listen }) } });
   } catch (error) {
     lastFailed = true;
@@ -2318,6 +2333,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     return true;
   };
   if (pairingChanged()) return;
+  if (!byVoice) endConversation();
   requestPair = drawPair;
   turnIntent = String(text ?? '');
   // What they said, word for word, for the handoffs below (a heavy model, a background agent). System lines aren't theirs.
@@ -2399,6 +2415,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     if (retrying) toThread(turnWords, notReady, drawPair, history, request?.turnId);
     return say(notReady, 'concerned');
   }
+  const followEpoch = voiceTakeEpoch;
   busy = true; quiet = false; autoTurn = null; rvTurn?.done(); rvTurn = viewGate.turn(); // RV
   contextChanged();
   saidPending = !retrying?.quietVoice; clearTimeout(saidCap); stir();
@@ -2720,10 +2737,11 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     // Asked by voice and answered with a question or a statement: the overlay opens the mic once the reply has been typed and said.
     // An interrupt keeps the take too. "After every reply" is not required.
     // A reminder nudge, with "Listen after reminders" on: the same hands-free listen, for "snooze 10 minutes".
-    const follow = !stalled && !controller.signal.aborted && autoListenOn() && keepListening({ reply: byVoice || interruptedAfter ? lastReply : '', interrupt: !!interruptedAfter });
+    const follow = !stalled && !controller.signal.aborted && followEpoch === voiceTakeEpoch && autoListenOn() &&
+      ((byVoice && answered) || keepListening({ reply: byVoice || interruptedAfter ? lastReply : '', interrupt: !!interruptedAfter }));
     const listen = !voiceInterrupted() && (follow || (listenAfter && snoozeListenOn() && !stalled && !controller.signal.aborted))
       ? { turn, speech: voice?.id ?? null } : null;
-    autoTurn = listen ? turn : null;
+    autoTurn = listen ? { turn, follow } : null;
     rated = !stalled && !controller.signal.aborted && !!turnWords && learn.ok + learn.bad > 0;
     const rate = rated && learningOn();
     if (ending.line && cutOff) { endLine = ending.line; logLine('turn_note', { turn, how }); }
@@ -2850,13 +2868,12 @@ function ask(opts, signal) {
   // Only while that turn runs: anything it started that asks later (it shouldn't) gets the local bubble.
   const relayed = relayAsk.getStore();
   if (relayed?.live) return relayed.ask(opts, signal);
-  // Approve all (agent_settings.approve_all): every yes/no is a yes at once, including a deletion. A typed prompt
-  // still asks, and so does a hard ask (pay or secret: the owner's hard limits; approveAllSays checks them first).
+  // Foreground deletion prompts require a fresh answer even with Approve all enabled.
   // A relay turn's asks stay server approvals (above): the server applies it there, keeping the approval row.
   // A turn already stopped (Stop, the tool's timeout, Claude Code's cancel): no, before Approve all could say yes.
   if (signal?.aborted) return Promise.resolve(null);
   let decision;
-  if (!opts.guideEpoch && autoYes(opts)) {
+  if (!opts.guideEpoch && !opts.deletion && autoYes(opts)) {
     logLine('ask_auto', { question: String(opts.placeholder ?? '').slice(0, 120) });
     decision = Promise.resolve('yes');
   } else {
@@ -2939,7 +2956,8 @@ function showAsk(opts, signal) {
   // The setup guide has no buttons: its answer box takes a typed y.
   if (onboarding && opts.choices && !opts.guideEpoch) opts = { ...opts, placeholder: `${opts.placeholder} Type y to allow.` };
   const { approvalTarget, ...display } = opts;
-  to({ kind: 'ask', id, ...display });
+  const message = { kind: 'ask', id, ...display };
+  to(message);
   // In a voice turn the question is said in Hydra's voice; a yes/no gives up after a minute (C3: never a silent wait).
   const voice = opts.choices && !onboarding && busy && turnVoice && !voiceMuted ? turnVoice : null;
   return new Promise((resolve) => {
@@ -2947,10 +2965,19 @@ function showAsk(opts, signal) {
     const a = trackAsk({ id, route, question: opts.prompt || opts.placeholder, approvalTarget, choices: !!opts.choices, voice, log: logLine, deadlineMs: onboarding && !opts.guideEpoch ? 0 : ASK_DEADLINE_MS,
       close: () => to({ kind: 'cancel_ask', id }),
       // Answered any way, ended or cancelled: the take opened for it closes (one that heard the answer has already ended).
-      resolve: (v, by) => { if (by === 'voice' && askTake?.id === id) askTake = null; askTakeEnd(id); pending.delete(id); yesNoOpen.delete(id); syncVoiceApproval(); pendingNow(); power.busy(); resolve(v); } });
+      resolve: (v, by) => {
+        if (by === 'voice' && askTake?.id === id) askTake = null;
+        askTakeEnd(id); pending.delete(id); yesNoOpen.delete(id); syncVoiceApproval(); pendingNow();
+        if (replyNow?.approvalId === id) { delete replyNow.approvalId; replyPush(false); }
+        power.busy(); resolve(v);
+      } });
     pending.set(id, (text) => a.answer(text));
     // Said aloud: a short take opens once its question has played (askPlayed), so a bare "yes" is heard.
-    if (opts.choices) { yesNoOpen.set(id, { a, to, voice }); syncVoiceApproval(); pendingNow(); }
+    if (opts.choices) {
+      const panelMessage = to === panelAsk ? message : null;
+      yesNoOpen.set(id, { a, to, voice, panelMessage }); syncVoiceApproval(); pendingNow();
+      if (panelMessage && replyNow) { replyNow.approvalId = id; replyPush(false); }
+    }
     // Another route finished first (e.g. the OAuth callback server): close the input bubble.
     signal?.addEventListener('abort', () => { to({ kind: 'cancel_ask', id }); a.cancel(); }, { once: true });
   });
@@ -3698,14 +3725,12 @@ function voiceTakeChanged(wasBusy, state) {
   voiceFloor.speaking(voiceBusy);
   if (wasBusy === voiceBusy && state !== 'listening') return;
   clearTimeout(voiceHoldTimer);
-  if (voiceBusy) {
-    voiceBusySince = Date.now();
-    // Start the idle countdown even if a stuck helper never sends idle.
+  voiceBusySince = voiceBusy ? Date.now() : null;
+  voiceHoldTimer = null;
+  // Waiting quietly for a follow-up counts toward idle sleep. Other takes hold sleep until idle or the cap.
+  if (voiceBusy && voicePairing?.via !== 'conversation') {
     voiceHoldTimer = setTimeout(() => { voiceHoldTimer = null; power.busy(); }, TAKE_HOLD_MS);
     voiceHoldTimer.unref?.();
-  } else {
-    voiceBusySince = null;
-    voiceHoldTimer = null;
   }
   power.busy(); // The previous idle deadline can coincide with the new take's hold cap.
 }
@@ -3744,6 +3769,13 @@ function discardVoiceArea(area) {
   const parent = path.dirname(path.resolve(file)), tmp = path.resolve(os.tmpdir());
   const privateWorker = /^sidekick-voice-[A-Za-z0-9]{16}$/.test(path.basename(parent)) && path.dirname(parent) === tmp;
   if (parent === tmp || privateWorker) fs.unlink(file).catch(() => {});
+}
+
+function endConversation() {
+  autoTurn = null;
+  if (voicePairing?.via !== 'conversation' || voicePairing.finalized) return;
+  voicePairing.finalized = true;
+  send({ type: 'chat_listen_cancel', take: voicePairing.takeID });
 }
 
 function retireVoiceTake() {
@@ -3815,11 +3847,17 @@ function onVoice(m) {
     if (m.type === 'voice') discardVoiceArea(m.area);
     return;
   }
-  if (playbackInterrupt && (typeof m.playback !== 'string' || m.playback !== speech.playbackId)) {
-    if (take.playbackDeclined !== true) send({ type: 'chat_listen_cancel', take: takeID });
-    take.playbackDeclined = true;
+  if (listening && m.via === 'conversation' && take && (!takeID || !autoListenOn() || !phraseOn() || power.asleep ||
+      hydraRevoked || onboarding || localChatTurn?.active || pending.size || yesNoOpen.size || approvalOpen ||
+      take.hadApproval || take.nativeApproval || m.chatApproval || take.pairingSignal.aborted || take.voiceEpoch !== voiceTakeEpoch)) {
+    send({ type: 'chat_listen_cancel', take: takeID });
+    take.captureDeclined = true;
   }
-  if (take?.playbackDeclined) {
+  if (playbackInterrupt && (typeof m.playback !== 'string' || m.playback !== speech.playbackId)) {
+    if (take.captureDeclined !== true) send({ type: 'chat_listen_cancel', take: takeID });
+    take.captureDeclined = true;
+  }
+  if (take?.captureDeclined) {
     if (m.type === 'voice') discardVoiceArea(m.area);
     if (takeID !== take.takeID || m.type !== 'voice_state' || m.state !== 'idle') return;
     // A replacement can inherit a generic barge hold. Let only its own idle run the normal cleanup.
@@ -3851,6 +3889,10 @@ function onVoice(m) {
     const final = m.type === 'voice';
     const display = { kind: 'voice', type: final ? 'final' : 'partial', text: m.text ?? null, ...(final && m.area ? { area: m.area } : {}) };
     if (final) take.finalized = true;
+    if (take.via === 'conversation' && !final && m.text?.trim() && !take.heardWords) {
+      take.heardWords = true;
+      power.busy();
+    }
     if (take.onboarding) {
       ob(display);
       if (final) discardVoiceArea(m.area);
@@ -3901,7 +3943,7 @@ function onVoice(m) {
       }
       ignoreWakeNothingHeard = wakeTake !== null;
     } else if (m.state === 'idle' && !emptyTake) wakeTake = null;
-  } else if (m.type === 'voice_ready') resetLostTake();
+  } else if (m.type === 'voice_ready') { voiceTakeEpoch++; resetLostTake(); }
   // A take the helper says isn't the ask's (the owner's own, begun as the ask's was sent, so the helper never opened that
   // one): it isn't closed when the ask ends.
   if (m.type === 'voice_state' && m.state === 'listening' && askTake && m.ask !== true) askTake = null;
@@ -3989,7 +4031,7 @@ function onVoice(m) {
     if (m.code === 'nothing_heard' && snap) { snap.waitingVoice = false; return; }
     // Some helpers report the empty take after idle, where the sidecar already decides wake and tap feedback.
     if (m.code === 'nothing_heard' && ignoreWakeNothingHeard) return;
-    if (m.code !== 'nothing_heard') clearWakeTake();
+    if (m.code !== 'nothing_heard') { voiceTakeEpoch++; clearWakeTake(); }
     if (m.code === 'model_missing') startVoiceDownload();
     else if (m.code === 'permission' && !MAC) {
       say('Windows is blocking the microphone. In the Privacy settings I just opened, turn on microphone access and "Let desktop apps access your microphone".', 'concerned');
@@ -4050,6 +4092,7 @@ function shellAnswer(m) {
 // from it interrupts a reply that's still running, as talking over it does.
 let barAsk = null;
 async function typeToAsk({ interrupt = false, value = '' } = {}) {
+  endConversation();
   const pairBinding = notePairing(), pairingSignal = pairingLife.signal;
   warmUp();
   if (VOICE_ON()) speech.prewarm(); // the reply may be spoken: its socket opens while they type
@@ -4302,13 +4345,13 @@ async function onMenu(id, via, localTurnId) {
   else if (id === 'intro') send({ type: 'onboarding', mode: 'chat' });
   else if (id === 'snap') areaSnap();
   else if (id === 'list') showList({ seconds: 20 });
-  else if (id.startsWith('mic:') && VOICE_OK) { config.mic = id.slice(4, 304); saveConfig(); micPick(); menu(); }
+  else if (id.startsWith('mic:') && VOICE_OK) { endConversation(); config.mic = id.slice(4, 304); saveConfig(); micPick(); menu(); }
   // 'mutetalk' ("Mute Mac while talking") is gone: Hydra never mutes the Mac (nosystemmute.mjs). An old panel's click does nothing.
-  else if (id === 'autolisten') { config.autoListen = !config.autoListen; saveConfig(); menu(); }
+  else if (id === 'autolisten') { config.autoListen = !config.autoListen; if (!config.autoListen) endConversation(); saveConfig(); menu(); }
   else if (id === 'listenevery') { config.listenEvery = !config.listenEvery; saveConfig(); agentStale = true; menu(); }
   else if (id.startsWith('listensecs:') && LISTEN_SECS.includes(Number(id.slice(11)))) { config.listenSecs = Number(id.slice(11)); saveConfig(); menu(); }
   else if (id === 'snoozelisten') { config.snoozeListen = !config.snoozeListen; saveConfig(); menu(); }
-  else if (id === 'wakeword' && WAKE_OK) { config.wakeWord = !phraseOn(); saveConfig(); agentStale = true; voiceConfig(); menu(); }
+  else if (id === 'wakeword' && WAKE_OK) { config.wakeWord = !phraseOn(); if (!config.wakeWord) endConversation(); saveConfig(); agentStale = true; voiceConfig(); menu(); }
   else if (id === 'claptalk' && MAC) { config.clapTalk = !clapTalkOn(); saveConfig(); voiceConfig(); menu(); }
   else if (id === 'barge' && MAC) { config.barge = !bargeOn(); saveConfig(); voiceConfig(); menu(); }
   else if (id.startsWith('wakephrase:') && WAKE_OK) {
@@ -4427,7 +4470,8 @@ async function onSpoken(text, area, { pairBinding = notePairing(), pairingSignal
   // A standalone approval answer from a stale or unbound native take must not become a model instruction.
   const binding = MAC ? voiceApproval.read(nativeApproval) : approval;
   const asked = askForTake(yesNoOpen, { text, takeAt: MAC ? Number.MAX_SAFE_INTEGER : capturedAt, binding });
-  const instruction = MAC ? voiceInstruction(text, !!asked) : 'add';
+  const interrupting = !!owner && !owner.signal.aborted && owner === pendingLocalStop?.active;
+  const instruction = MAC ? voiceInstruction(text, !!asked, interrupting) : 'add';
   if (instruction === 'stop') {
     discardVoiceArea(area);
     return onMenu('stop', 'voice');
@@ -4672,8 +4716,8 @@ async function onGuide(m) {
   else if (m.type === 'set_actions') { config.allowActions = !!m.on; agents.setAllow(config.allowActions); saveConfig(); menu(); obState(); }
   else if (m.type === 'set_login') setLogin(!!m.on);
   else if (m.type === 'ob_lite') { config.lite = !!m.on; saveConfig(); agentStale = true; menu(); obState(); }
-  else if (m.type === 'ob_autolisten') { config.autoListen = !!m.on; saveConfig(); menu(); obState(); }
-  else if (m.type === 'ob_wake' && WAKE_OK) { config.wakeWord = !!m.on; saveConfig(); agentStale = true; voiceConfig(); menu(); obState(); }
+  else if (m.type === 'ob_autolisten') { config.autoListen = !!m.on; if (!config.autoListen) endConversation(); saveConfig(); menu(); obState(); }
+  else if (m.type === 'ob_wake' && WAKE_OK) { config.wakeWord = !!m.on; if (!config.wakeWord) endConversation(); saveConfig(); agentStale = true; voiceConfig(); menu(); obState(); }
   else if (m.type === 'ob_voice_model') getVoiceModel();
   else if (m.type === 'ob_look') setLook(m.look);
   else if (m.type === 'ob_size' && SIZES.some(([s]) => s === m.size)) { config.size = m.size; saveConfig(); ui({ kind: 'size', size: config.size }); menu(); }
@@ -4692,6 +4736,7 @@ async function onGuide(m) {
 
 // ---------- Hydra: pairing, the relay brain, connectors ----------
 function revokePairing() {
+  autoTurn = null;
   notificationPull?.stop();
   if (MAC) send({ type: 'notify_clear' });
   chatVoice?.reset();
@@ -5201,7 +5246,15 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     m = { ...m.action, via: 'desktop-settings', from: 'desktop_settings' };
   }
   if (m.type === 'menu') onMenu(m.id, m.via, m.localTurnId).catch((e) => console.error('menu', e));
-  else if (m.type === 'panel_open') { panelOpen = true; panelAt = Date.now(); logLine('panel_open', {}); refreshPanelSettings(); }
+  else if (m.type === 'panel_open') {
+    panelOpen = true; panelAt = Date.now(); logLine('panel_open', {});
+    if (m.ready) {
+      for (const { panelMessage } of yesNoOpen.values()) {
+        if (panelMessage) panelAsk({ ...panelMessage, replay: true });
+      }
+    }
+    refreshPanelSettings();
+  }
   else if (m.type === 'diagnostics') { shellInfo?.(m); shellInfo = null; }
   else if (m.type === 'panel_closed') { panelOpen = false; setPanelClapMeter(false, false); logLine('panel_closed', { why: String(m.why ?? ''), ms: Date.now() - panelAt }); }
   else if (m.type === 'desktop_settings_open') { desktopSettingsOpen = true; panel(); refreshPanelSettings(); }
@@ -5257,11 +5310,14 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   // The take after a wake (an older overlay still asks for it): listen, silently, unless something runs.
   else if (m.type === 'auto_listen' && m.turn === 'wake') { if (voiceInputEnabled() && !power.asleep && !busy) send({ type: 'listen', via: 'wake', wait: 8 }); }
   else if (m.type === 'auto_listen') {
-    // Still the latest reply, nothing running since, and still switched on: listen once, hands-free.
-    if (m.turn !== autoTurn || busy || !(autoListenOn() || snoozeListenOn())) return;
+    if (!autoTurn || m.turn !== autoTurn.turn) return;
+    const { follow } = autoTurn;
     autoTurn = null;
+    if (power.asleep || busy || voiceBusy || voiceResetPending || hydraRevoked || onboarding || localChatTurn?.active ||
+        pending.size || yesNoOpen.size || approvalOpen || askTake || !(follow ? autoListenOn() : snoozeListenOn())) return;
+    const continuous = follow && MAC && voiceHelperUp && phraseOn() && !langInfo?.online;
     logLine('auto_listen', { turn: m.turn });
-    send({ type: 'listen', wait: autoListenOn() ? listenSecs() : 8 });
+    send({ type: 'listen', wait: follow ? listenSecs() : 8, ...(continuous && { via: 'conversation' }) });
   }
   else if (m.type === 'feedback') { if (m.good === true) onFeedback('good', '', 'button'); else wrongButton().catch((e) => console.error('feedback', e)); }
   else if (m.type === 'agent_power') {
