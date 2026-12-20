@@ -3403,3 +3403,39 @@ test('a new voice action during provider preparation executes before its final a
   assert.equal(f.ui.at(-1).listen.continuous,true);
   assert.deepEqual(f.sent.filter(e => e.type === 'voice_turn').map(e => e.on), [true,true]);
 });
+
+test('ordinary speech over a reply never dispatches the echo, but verified owner words rejoin the live call', async () => {
+  const {f,partial,finish} = preparingVoice();
+  const calls = [];
+  f.st.config.allowActions = true;
+  Object.assign(f.st,{
+    freefall:{start:noop,recognize:async()=>null},
+    createTools:()=>({tools:f.st.tools,hands:f.st.hands,nextTurn:noop}),
+    HANDS_OK:true, onboarding:false, langInfo:{online:false}, pending:new Map(),
+    autoListenOn:()=>true, phraseOn:()=>true, bargeOn:()=>true, voiceHelperUp:true,
+    localChatTurn:null, queued:0, HOME:os.homedir(), hydraRevoked:false,
+    notePairing:()=>'fixture', hands:async()=>({ok:true,app:'Safari'}),
+    nextTurn:()=>1, VOICE_ON:()=>true, voiceMuted:true,
+    overReply:voiceTurn.overReply, afterHeld:voiceTurn.afterHeld,
+    noteInterrupted:()=>f.st.heardTrack.interrupted(),
+  });
+  f.st.voiceFloor.active=true;
+  f.st.speech.prewarm=noop;
+  f.st.tools.push({name:'open',execute:async({target})=>{calls.push(target);return 'Opened '+target+'.';}});
+  for (const [take,words] of [['echo','Open Safari'],['owner','Open Finder']]) {
+    f.st.heardTrack.start(take);
+    f.st.heardTrack.line('Open Safari');
+    f.st.takeVia={via:'barge',at:Date.now()};
+    f.st.saidPending=true;
+    f.onVoice({type:'voice_take_started',take});
+    f.onVoice({type:'voice_state',state:'listening',mode:'handsfree',via:'barge',take});
+    partial(take,words);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(calls,[]);
+    finish(take,words);
+    await f.st.running;
+  }
+  assert.deepEqual(calls,['Finder']);
+  assert.deepEqual(f.runs,[]);
+  assert.ok(f.ui.at(-1)?.listen?.continuous);
+});

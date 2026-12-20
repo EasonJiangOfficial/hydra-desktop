@@ -155,6 +155,26 @@ func legacyLocale(for id: String) -> Locale? {
     return supported.first(where: { speechKey($0.identifier).split(separator: "_").first.map(String.init) == lang })
 }
 
+enum SpeechStreamLoss: Error {
+    case closed
+    case failed(Error)
+}
+
+struct SpeechStreamBoundary {
+    enum Source { case input, results }
+    private let channel = AsyncStream<Source>.makeStream(bufferingPolicy: .bufferingOldest(1))
+
+    func close(_ source: Source) {
+        channel.continuation.yield(source)
+        channel.continuation.finish()
+    }
+
+    func firstClosed() async -> Source? {
+        var iterator = channel.stream.makeAsyncIterator()
+        return await iterator.next()
+    }
+}
+
 // macOS 26+: SpeechAnalyzer + SpeechTranscriber. Model assets are shared system-wide and
 // downloaded on first use; the locale and audio format are resolved once and reused.
 @available(macOS 26, *)
@@ -187,6 +207,7 @@ final class AnalyzerRecognizer: Recognizer {
         return t
     }
 
+    private let boundary = SpeechStreamBoundary()
     private let raw: AsyncStream<AVAudioPCMBuffer>.Continuation
     private var work: Task<Void, Never>?
     private var finalized = "", volatile = ""
@@ -195,7 +216,7 @@ final class AnalyzerRecognizer: Recognizer {
         let (stream, cont) = AsyncStream<AVAudioPCMBuffer>.makeStream()
         raw = cont
         let wanted = locale
-        work = Task { [weak self] in
+        work = Task { [weak self, boundary] in
             var analyzer: SpeechAnalyzer?, reader: Task<Void, Error>?
             do {
                 let (locale, format) = try await Self.prepare(locale: wanted).value
@@ -225,6 +246,7 @@ final class AnalyzerRecognizer: Recognizer {
                 }
                 try await a.start(inputSequence: inputs)
                 reader = Task {
+                    defer { boundary.close(.results) }
                     for try await r in tr.results {
                         let text = String(r.text.characters)
                         guard let self else { return }
@@ -236,27 +258,21 @@ final class AnalyzerRecognizer: Recognizer {
                         DispatchQueue.main.async { deliver(shown); if !alts.isEmpty { cb.onAlternatives?(alts) } }
                     }
                 }
-                // Hold until the user stops talking (end()), then flush what's left.
-                await self?.waitForEnd()
-                // Cancelled (Esc, or the wake recogniser's refresh): stop now, so this analyzer is let go at once and
-                // can't hold up the next one.
-                if Task.isCancelled { reader?.cancel(); await a.cancelAndFinishNow(); return }
+                // A dropped result stream can leave the mic feeding a recognizer that will never produce words.
+                let first = await boundary.firstClosed()
+                try Task.checkCancellation()
+                if first == .results {
+                    do { try await reader?.value } catch { throw SpeechStreamLoss.failed(error) }
+                    throw SpeechStreamLoss.closed
+                }
                 try await a.finalizeAndFinishThroughEndOfInput()
                 try await reader?.value
                 DispatchQueue.main.async { cb.onDone() }
-            } catch is CancellationError {
-                reader?.cancel(); await analyzer?.cancelAndFinishNow()
             } catch {
-                reader?.cancel(); await analyzer?.cancelAndFinishNow()
-                DispatchQueue.main.async { cb.onError(error) }
+                reader?.cancel()
+                if !Task.isCancelled { DispatchQueue.main.async { cb.onError(error) } }
+                await analyzer?.cancelAndFinishNow()
             }
-        }
-    }
-
-    private var ended = false, endWaiters: [CheckedContinuation<Void, Never>] = []
-    private func waitForEnd() async {
-        await withCheckedContinuation { c in
-            DispatchQueue.main.async { if self.ended { c.resume() } else { self.endWaiters.append(c) } }
         }
     }
 
@@ -280,13 +296,12 @@ final class AnalyzerRecognizer: Recognizer {
 
     func append(_ buffer: AVAudioPCMBuffer) { raw.yield(buffer) }
     func end() {
+        boundary.close(.input)
         raw.finish()
-        DispatchQueue.main.async { self.ended = true; self.endWaiters.forEach { $0.resume() }; self.endWaiters = [] }
     }
     func cancel() {
-        raw.finish()
         work?.cancel()
-        DispatchQueue.main.async { self.ended = true; self.endWaiters.forEach { $0.resume() }; self.endWaiters = [] }
+        end()
     }
 }
 
@@ -587,6 +602,9 @@ enum WakeWord {
         return String(text[words[n].range.lowerBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    static func wordsChanged(from previous: String, to next: String) -> Bool {
+        !tokens(previous).elementsEqual(tokens(next)) { $0.word == $1.word }
+    }
     static func conversationText(_ text: String) -> String {
         tokens(text).isEmpty ? "" : text
     }
@@ -1479,10 +1497,12 @@ final class Voice {
     private var quietEmpty = false
     private var takeVia = ""
     private var continuedTake: String?
+    private var recoveredStream = false
     private var voiceTurn = false
     func setVoiceTurn(_ on: Bool) {
         guard voiceTurn != on else { return }
         voiceTurn = on
+        recoveredStream = false
         if !on { feed.discardPreroll() }
         if phase == .wake { stopWake() }
         updateInputBands()
@@ -2007,6 +2027,7 @@ final class Voice {
     }
 
     private func onText(_ raw: String) {
+        if !raw.isEmpty { recoveredStream = false }
         if phase == .wake {
             guard listeningBetweenTakes, conversationAllowed, hub.running, !SleepWord.heard(in: raw, strict: wakeHold),
                   !WakeWord.conversationText(raw).isEmpty else {
@@ -2032,12 +2053,27 @@ final class Voice {
         // Speech already running while the chime plays does not confirm the take. Words after the chime do.
         if Self.chimeCovers(quietEmpty: quietEmpty && takeVia != "barge_name", via: takeVia, now: uptime(), cueUntil: Cue.until) { return }
         guard text != best else { return }
+        if !inConversation || WakeWord.wordsChanged(from: best, to: text) { heardAt = uptime() }
         best = text
-        heardAt = uptime()
         if phase != .armed && phase != .idle { emit(["type": "partial", "text": text, "take": currentTake ?? ""]) }
     }
 
     private func onError(_ error: Error) {
+        if error is SpeechStreamLoss, !recoveredStream, hub.running, conversationAllowed {
+            if phase == .wake && listeningBetweenTakes {
+                recoveredStream = true
+                log("speech results ended between turns, resuming capture")
+                recycleWake(uptime())
+                return
+            }
+            if phase == .handsFree && inConversation {
+                if !best.isEmpty { finish(recognizerDone: true); return }
+                recoveredStream = true
+                log("speech results ended while listening, resuming capture")
+                refreshConversation(uptime())
+                return
+            }
+        }
         let msg = error.localizedDescription
         // Ending a request early reports "no speech"/cancel errors; only real failures reach the user.
         let ns = error as NSError
@@ -2157,7 +2193,26 @@ if args.contains("--test-pairing-feed") {
     gap.set(next, preroll: true)
     ok = ok && next.frames == 16
     print(ok ? "new voice worker has no old preroll" : "voice worker preroll reset failed")
-    exit(ok ? 0 : 1)
+    guard ok, !WakeWord.wordsChanged(from: "Open Finder", to: "Open Finder."),
+          !WakeWord.wordsChanged(from: "你好", to: "你好！"),
+          WakeWord.wordsChanged(from: "Open Finder", to: "Open Safari."),
+          WakeWord.wordsChanged(from: "Open Finder", to: "Open Finder and Safari") else { exit(1) }
+    Task.detached {
+        for first in [SpeechStreamBoundary.Source.results, .input] {
+            let boundary = SpeechStreamBoundary()
+            let waiting = Task { await boundary.firstClosed() }
+            boundary.close(first)
+            boundary.close(first == .input ? .results : .input)
+            guard await waiting.value == first else { exit(1) }
+        }
+        let stopped = SpeechStreamBoundary()
+        let waiting = Task { await stopped.firstClosed() }
+        waiting.cancel()
+        guard await waiting.value == nil else { exit(1) }
+        print("speech stream stops at first closure or cancellation")
+        exit(0)
+    }
+    dispatchMain()
 }
 // --bench-claps [set dir]: the double-clap detector's rates on made-up recordings (benchclaps.swift).
 if let i = args.firstIndex(of: "--bench-claps") {

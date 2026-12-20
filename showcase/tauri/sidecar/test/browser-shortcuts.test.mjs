@@ -58,6 +58,9 @@ function setup(words, changes = {}, { owner = true, remote = false, switched = f
 test('voice closes just the requested active site in either browser without a launch or an approval', async () => {
   for (const [words, app, url] of [
     ['Close YouTube.', 'Aside', standard.url],
+    ['Close out of YouTube', 'Aside', standard.url],
+    ['Hey Hydra, could you just close out of the YouTube tab for me, please?', 'Aside', standard.url],
+    ['Close the current You Tube tab', 'Safari', standard.url],
     ['Please close the Wikipedia tab', 'Safari', 'https://www.wikipedia.org/'],
     ['Close this tab', 'Safari', 'https://example.org/'],
     ['Close the Aside tab', 'Aside', 'https://example.org/'],
@@ -78,7 +81,8 @@ test('voice closes just the requested active site in either browser without a la
 
 test('model shortcuts require a matching local request and are consumed only once', async () => {
   for (const [words, key, target] of [
-    ['Close YouTube', 'W+Command', 'Aside'], ['Open a new tab', 'cmd+t', 'browser'],
+    ['Close out of YouTube', 'W+Command', 'Aside'], ['Close YouTube', 'cmd+w', 'Aside'],
+    ['Go to the next browser tab', 'ctrl+tab', 'front'], ['Open new tab', 'cmd+t','front'], ['Open a new tab', 'cmd+t', 'browser'],
     ['Next tab', 'ctrl+tab', 'front'], ['Previous tab', 'ctrl+shift+tab', 'window:48'],
     ['Go back', 'cmd+[', 'front'], ['Go forward', 'cmd+]', 'front'],
     ['Zoom in', 'cmd+=', 'front'], ['Select the address bar', 'cmd+l', 'front'],
@@ -97,7 +101,7 @@ test('an impostor title, unrelated site, unverified window or native app cannot 
     {url:'https://youtube.com.evil.org/'}, {url:'https://evil.org/youtube.com',title:'YouTube'},
     {url:'https://youtube.com@evil.org/'}, {url:''}, {app:'Finder'}, {app:'Safari Notes'}, {id:0},
   ]) {
-    const f = setup('Close YouTube', changes);
+    const f = setup('Close out of YouTube', changes);
     assert.match(await f.speak(await f.action()), /active tab|in front/i);
     assert.deepEqual(f.plans(), []);
     await assert.rejects(f.run('cmd+w'));
@@ -128,7 +132,7 @@ test('the current-tab command never extends to window shortcuts, extra steps, ot
 
 test('changed or cancelled tab requests never run against a fresh target', async () => {
   for (const mode of ['changed', 'during dispatch', 'cancelled']) {
-    const f = setup('Close this tab', {}, {switched:mode === 'during dispatch'});
+    const f = setup('Close out of YouTube', {}, {switched:mode === 'during dispatch'});
     const a = await f.action();
     const ctl = new AbortController();
     if (mode === 'changed') { f.state.browserGuard = 'tab-B'; f.set(); }
@@ -207,5 +211,23 @@ test('revoking owner status during cursor preparation stops dispatch', async () 
   const f = setup('Close this tab', {}, {revokeAtDispatch:true});
   await assert.rejects(f.run('cmd+w'));
   assert.deepEqual(f.plans(), []);
+  assert.deepEqual(f.asks, []);
+});
+
+test('a spoken close reaches the guarded native path once across a partial and final', async () => {
+  const { createLiveActions } = await import('../freefall.mjs');
+  const f = setup('Close out of YouTube');
+  const live = createLiveActions({
+    recognize: async () => null, current: () => true, signal: new AbortController().signal,
+    home: dir, hands: f.hands,
+    execute: (action, words, signal) => f.execute(action.args, {signal, browserGuard:action.browserGuard}),
+  });
+  await live.feed('Close out of');
+  assert.deepEqual(f.plans(), []);
+  await live.feed('Close out of YouTube');
+  assert.equal(f.plans().length, 1);
+  const result = await live.finish('Close out of the YouTube tab.');
+  assert.equal(result?.failed, false);
+  assert.equal(f.plans().length, 1);
   assert.deepEqual(f.asks, []);
 });

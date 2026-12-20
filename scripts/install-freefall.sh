@@ -17,5 +17,8 @@ fi
 uv pip check --python "$dest/bin/python"
 "$dest/bin/python" -I -B -c 'from freefall.audio.utterance import clean_transcript
 from freefall.instant import match
+from freefall.brain import Brain, BrainConfig
+from freefall.decide.local import LocalDecider
+from freefall.safety.gate import SafetyGate
 assert match(clean_transcript("next tab")).keys == ("control", "tab")'
 "$dest/bin/freefall" --version

@@ -89,6 +89,7 @@ import { createMcp, createMcpTools } from './mcp.mjs';
 // device key and the log are read when used.
 import { createViewGate, guardPhoneMacTool, nativeToolNeedsMac } from './viewgate.mjs';
 import { createRemoteView } from './remoteview.mjs';
+import { createFreefallPlanner } from './freefall-plan.mjs';
 import { createLiveActions, freefallWorker } from './freefall.mjs';
 import { launchTargets, resolveLaunch, launchEvents, prepareLaunch, voiceAction, actionEvents } from './voice-launch.mjs';
 import { openOwnerFinder } from './owner-finder.mjs';
@@ -2380,6 +2381,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   };
   const liveResult = byVoice && MAC && own && drawPair && request?.frontSoon?.live
     ? await request.frontSoon.live : null;
+  if (liveResult?.cancelled || request?.frontSoon?.liveSignal?.aborted) return;
   if (liveResult?.reply) {
     const receiptSignal = AbortSignal.any([prepSignal, request.frontSoon.liveSignal]);
     if (receiptSignal.aborted) return;
@@ -3909,17 +3911,18 @@ function setVoiceDeafened(on) {
 
 function startLiveActions(take) {
   const life = new AbortController();
-  voiceFloor.takeLife = life;
+  const { provider, model } = config;
   const replacing = () => take.owner && pendingLocalStop?.active === take.owner && pendingLocalStop.byVoice &&
     queued === 1 && (take.replaced || !take.owner.signal.aborted);
   const signal = AbortSignal.any([life.signal, take.pairingSignal, localTurnLife.signal, viewGate.foregroundSignal()]);
-  const current = () => !signal.aborted && voiceFloor.active && !!take.pairBinding && take.pairBinding === notePairing() &&
+  const current = () => !signal.aborted && voiceFloor.active && config.provider === provider && config.model === model && !!take.pairBinding && take.pairBinding === notePairing() &&
     (take.committing || take === voicePairing && !take.finalized) && take.voiceEpoch === voiceTakeEpoch &&
     !power.asleep && ((!busy && (!queued || take.committing && queued === 1)) || replacing()) && config.allowActions && !config.lite &&
     !hydraRevoked && !intro && !onboarding && !pending.size && !yesNoOpen.size && !approvalOpen &&
     !viewGate.owner() && !localChatTurn?.active && !hostedLiveModel(agentSettings.current) &&
     !agentSettings.routingUnknown && !heardTrack.playing && !cutTake && !relayAsk.getStore();
   if (!current()) return;
+  voiceFloor.takeLife = life;
   const command = new AsyncLocalStorage();
   const local = createTools({
     localOwner: current, localCommand: () => command.getStore(), allowActions: current,
@@ -3929,11 +3932,18 @@ function startLiveActions(take) {
   local.nextTurn();
   const show = showTool({ onUi: action => current() && pushWindowUi(action) });
   freefall.start();
+  const plan = typeof freefall.decide === 'function' && createFreefallPlanner({
+    worker: freefall, home: HOME, route: sideRoute, local,
+    allowImages: () => current() && !voiceBusy && getModel(model)?.supportsImages === true,
+    progress: line => { if (current() && !voiceBusy && !voiceMuted) sayAside(line); },
+    log: (phase, early) => logLine('voice_freefall', { phase, early }),
+  });
   return createLiveActions({
+    plan,
     home: HOME, signal, current, recognize: freefall.recognize,
     hands: (kind, arg, bound, words) => command.run(words, () => local.hands(kind, arg, bound)),
     execute: ({ name, args, browserGuard }, words, signal) => command.run(words, async () => {
-      if (!current()) return;
+      if (signal.aborted || !current()) return;
       if (replacing() && !take.replaced) {
         if (voiceInstruction(words, false, true) !== 'redirect') return;
         take.replaced = true;
@@ -4067,6 +4077,8 @@ function onVoice(m) {
     if (!final) {
       if (MAC && takeID !== null && take.voiceEpoch === voiceTakeEpoch) {
         take.earlyFront?.feed(m.text);
+        if (!take.live && take.continuous && !take.chatSpeech && !take.hadApproval && !take.nativeApproval &&
+            !take.onboarding && !take.captureDeclined && HANDS_OK) take.live = startLiveActions(take);
         take.live?.feed(m.text);
       }
       return;
@@ -4127,6 +4139,8 @@ function onVoice(m) {
       pendingVoice = null;
       noteInterrupted();
       speech.stop({ playback: m.playback, take: takeID });
+      if (voiceFloor.active && !take.hadApproval && !take.nativeApproval && !take.onboarding && !m.ask &&
+          !m.chatApproval && !m.capture && autoListenOn() && phraseOn() && !langInfo?.online) take.continuous = true;
       saidPending = false;
       clearTimeout(saidCap);
       stir();
@@ -4160,6 +4174,13 @@ function onVoice(m) {
     if (held === 'echo') { logLine('echo_words', { chars: m.text.trim().length }); return; }
     // Key release to the words arriving (mic tail and the recogniser finishing), to see what that step costs.
     if (typeof m.ms === 'number') logLine('voice_final', { ms: m.ms, via: String(m.via ?? ''), chars: m.text.trim().length });
+    if (take.via === 'barge' && voiceFloor.active && MAC && HANDS_OK && takeID && !m.area?.file &&
+        !take.hadApproval && !take.nativeApproval && !take.chatSpeech && !take.onboarding &&
+        !m.ask && !m.chatApproval && !m.capture && autoListenOn() && phraseOn() && !langInfo?.online) {
+      if (held === 'stop') noteInterrupted();
+      take.committing = true;
+      take.live ??= startLiveActions(take);
+    }
     onSpoken(m.text.trim(), m.area, take);
   }
   else if (m.type === 'voice_state' && m.state === 'idle') { voicePairing = null; addOnTake = false; hush(false); askTake = null; for (const [id, w] of yesNoOpen) if (w.a.voiced && !w.took) askArm(id, w); if (emptyTake) { emptyTake = false; emptyTakeEnded(); } if (snap?.waitingVoice) snap.waitingVoice = false; if (cutTake) resumeCut(); } // the take ended (its words came first)
