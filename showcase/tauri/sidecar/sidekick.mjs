@@ -536,7 +536,6 @@ let voiceProblemAt = 0;
 // Hydra's data (hydralink.mjs): the URL and device key; its tools join the agent's once both are set.
 // The device key only ever goes to Hydra's own origin, whatever an older config.hydraUrl says.
 const hydraLink = createHydraLink({ getUrl: () => HYDRA_ORIGIN, getKey: () => secrets.get(HYDRA_KEY_SECRET) });
-hydraLink.load().catch(() => {});
 // The Mac is the brain (W3 contract): paired with Hydra (bridge pair()), this Mac serves turns from the website, the
 // phone and routines (relay.mjs) with the owner's Claude login, and reads and writes Hydra's data through its MCP
 // tools (hydramcp.mjs). The device key lives in the Keychain and in this variable only; it is never logged.
@@ -4676,6 +4675,7 @@ function storePairing(key) {
 }
 
 async function restorePairing() {
+  if (hydraKeyRead) return;
   const key = (await secrets.get(HYDRA_KEY_SECRET)) || null;
   if (hydraKeyRead) return;
   hydraKey = key;

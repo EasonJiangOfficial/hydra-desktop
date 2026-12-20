@@ -3079,6 +3079,9 @@ case "manage":
     manage(spec)
 
 case "secret-get":
+    if args.dropFirst(2).first == "--no-ui" {
+        guard SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { fail("noninteractive keychain unavailable") }
+    }
     var q = secretQuery(secretName(1))
     q[kSecReturnData as String] = true
     q[kSecMatchLimit as String] = kSecMatchLimitOne

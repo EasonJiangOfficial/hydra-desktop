@@ -116,3 +116,16 @@ assert.equal((await runInput('/no/such/binary', [])).code, -1);
   assert.equal(later.length, 0, 'stops once it works');
 }
 console.log('secrets tests: passed');
+
+{
+  const calls = [];
+  const store = createSecrets({ platform: 'darwin', hands: '/test/hands', exec: async (_, args) => {
+    calls.push(args);
+    return { stdout: JSON.stringify({ ok: false, error: 'keychain read failed (-25308)' }) };
+  } });
+  const read = () => store.get('hydra-device-key');
+  await Promise.all([assert.rejects(read(), /keychain/), assert.rejects(read(), /keychain/)]);
+  assert.equal(calls.length, 1, 'concurrent setup and startup use one read');
+  await assert.rejects(read(), /keychain/);
+  assert.deepEqual(calls, [['secret-get', 'hydra-device-key'], ['secret-get', 'hydra-device-key', '--no-ui']]);
+}

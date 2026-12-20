@@ -43,21 +43,36 @@ export function createSecrets({ platform = process.platform, hands = '', dataDir
   const check = (name) => { if (!NAME.test(name)) throw new Error('bad secret name'); };
 
   if (platform === 'darwin' && hands) {
+    const reads = new Map();
+    const attempted = new Set();
+    async function read(name) {
+      const args = ['secret-get', name];
+      if (attempted.has(name)) args.push('--no-ui');
+      attempted.add(name);
+      const r = lastJson((await exec(hands, args)).stdout);
+      if (!r.ok) throw new Error(r.error || 'keychain unavailable');
+      return r.found ? r.value : null;
+    }
     return {
       kind: 'keychain',
       async get(name) {
         check(name);
-        const r = lastJson((await exec(hands, ['secret-get', name])).stdout);
-        if (!r.ok) throw new Error(r.error || 'keychain unavailable');
-        return r.found ? r.value : null;
+        if (reads.has(name)) return reads.get(name);
+        const pending = read(name).finally(() => {
+          if (reads.get(name) === pending) reads.delete(name);
+        });
+        reads.set(name, pending);
+        return pending;
       },
       async set(name, value) {
         check(name);
+        reads.delete(name);
         const r = lastJson((await exec(hands, ['secret-set', name], value)).stdout);
         if (!r.ok) throw new Error(r.error || 'keychain unavailable');
       },
       async delete(name) {
         check(name);
+        reads.delete(name);
         const r = lastJson((await exec(hands, ['secret-delete', name])).stdout);
         if (!r.ok) throw new Error(r.error || 'keychain unavailable');
       },
