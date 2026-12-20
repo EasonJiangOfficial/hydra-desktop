@@ -72,7 +72,10 @@ test('the approved remote Finder uses the system launcher and keeps ordinary app
   const body = source.slice(start + 'execute: '.length, end + '\n      }'.length);
   const questions = [], launches = [], events = [];
   let approved = false;
-  const execute = vm.runInNewContext(`(${body})`, {
+  const actions = [];
+  const dispatch = source.slice(source.indexOf('  function dispatch('), source.indexOf('  async function hands('));
+  const execute = vm.runInNewContext(`${dispatch}\n(${body})`, {
+    URL, voiceFloor: null, onAction: (name) => actions.push(name),
     process: { platform: 'darwin' }, path, HOME: '/tmp/finder-fixture',
     userName: 'Fixture owner', lastShot: null, checkOpen, isPasswordApp, ASK,
     allowed: (verdict) => assert.equal(verdict.level, SAFE),
@@ -85,6 +88,7 @@ test('the approved remote Finder uses the system launcher and keeps ordinary app
   };
   await assert.rejects(openOwnerFinder({ ownerFinderSession: session }, context), /said no/);
   assert.deepEqual(launches, []);
+  assert.deepEqual(actions, []);
   assert.deepEqual(events.map((event) => event.status), ['start']);
   approved = true;
   await openOwnerFinder({ ownerFinderSession: session }, context);
@@ -95,4 +99,8 @@ test('the approved remote Finder uses the system launcher and keeps ordinary app
   ]);
   await execute({ target: 'Notes' }, {});
   assert.deepEqual(launches.at(-1), { cmd: 'open', args: ['-a', 'Notes'] });
+  assert.deepEqual(actions, ['open', 'open']);
+  await assert.rejects(execute({ target: 'Notes' }, { signal: AbortSignal.abort() }), { name: 'AbortError' });
+  assert.equal(launches.length, 2);
+  assert.equal(actions.length, 2);
 });
