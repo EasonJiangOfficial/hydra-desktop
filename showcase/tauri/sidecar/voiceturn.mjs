@@ -33,7 +33,7 @@ export function createEarlyFront({ read, prepare, signals, now = Date.now, setTi
       try { return await read(signal); }
       catch { return ''; }
     })();
-    task = { at: now(), p, signal, controller, prepared: text && prepare?.(text) };
+    task = { at: now(), p, signal, controller, prepared: text && prepare?.(text, signal) };
   }
   return {
     feed(text) {

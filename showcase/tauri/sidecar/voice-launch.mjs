@@ -1,18 +1,66 @@
 import { randomUUID } from 'node:crypto';
+import { SAFE, checkOpen } from './safety.mjs';
 import { inBrowser } from './hardlimits-core.mjs';
 
-const applications = ['Finder', 'Safari', 'Google Chrome', 'Firefox', 'Aside', 'Notes', 'Calendar', 'Reminders', 'Music', 'Calculator', 'Mail', 'Maps', 'Photos', 'Messages', 'FaceTime', 'Preview', 'browser'];
+const applications = ['Finder', 'Safari', 'Google Chrome', 'Firefox', 'Aside', 'Notes', 'Calendar', 'Reminders', 'Music', 'Calculator', 'Mail', 'Maps', 'Photos', 'Messages', 'FaceTime', 'Preview', 'Slack', 'Spotify', 'Discord', 'Zoom', 'Visual Studio Code', 'Notion', 'System Settings', 'TextEdit', 'App Store', 'Activity Monitor', 'Clock', 'Weather', 'Podcasts', 'Freeform', 'Keynote', 'Numbers', 'Pages', 'Microsoft Word', 'Microsoft Excel', 'Microsoft Edge', 'Brave Browser', 'Arc', 'browser'];
 const names = new Map(applications.map(name => [name.toLowerCase(), name]));
 names.set('chrome', 'Google Chrome');
 names.set('web browser', 'browser');
 
+const sites = new Map([
+  ['YouTube', 'www.youtube.com'], ['Wikipedia', 'www.wikipedia.org'], ['Google', 'www.google.com'],
+  ['GitHub', 'github.com'], ['Instagram', 'www.instagram.com'], ['TikTok', 'www.tiktok.com'],
+  ['Reddit', 'www.reddit.com'], ['Netflix', 'www.netflix.com'], ['Gmail', 'mail.google.com'],
+  ['ChatGPT', 'chatgpt.com'], ['LinkedIn', 'www.linkedin.com'], ['Facebook', 'www.facebook.com'],
+]);
+const siteNames = new Map();
+for (const [label, host] of sites) {
+  const url = 'https://' + host + '/';
+  siteNames.set(url, label);
+  for (const alias of [label.toLowerCase(), host, host.replace(/^www\./, '')]) names.set(alias, url);
+}
+names.set('you tube', names.get('youtube'));
+
+function commandWords(text) {
+  if (typeof text !== 'string' || /[\r\n\u2028\u2029]/.test(text)) return null;
+  return text.trim().toLowerCase().replace(/ +/g, ' ')
+    .replace(/^(?:hey )?hydra[,.:]? /, '').replace(/[.?!]$/, '')
+    .replace(/,? (?:for me|please)$/, '').replace(/^(?:(?:can|could|would) you )?(?:please )?/, '');
+}
+
 export function launchTargets(text) {
-  if (typeof text !== 'string' || /[\r\n]/.test(text)) return null;
-  const command = text.trim().toLowerCase().match(/^(?:(?:can|could|would) you )?(?:please )?(?:open|launch) (.+?)[.?!]?$/);
-  if (!command) return null;
-  const parts = command[1].split(/ and (?:then )?(?:(?:open|launch) )?/);
-  const targets = parts.map(part => names.get(part.replace(/^(?:my|the) /, '')));
-  return targets.length <= 2 && targets.every(Boolean) && new Set(targets).size === targets.length ? targets : null;
+  const words = commandWords(text);
+  if (!words) return null;
+  const parts = words.split(/ and (?:then )?/);
+  if (parts.length > 2) return null;
+  const targets = parts.map((part, index) => {
+    const command = part.match(/^(?:(open(?: up)?|launch|navigate to|go to|take me to|pull up|visit) )?(?:my |the )?(.+)$/);
+    if (!command || (!command[1] && !index)) return null;
+    const value = command[2].replace(/ in (?:my |the )?browser$/, '');
+    const target = names.get(value);
+    if (siteNames.has(target)) return target;
+    if (value !== command[2] || (command[1] && !['open', 'open up', 'launch', 'pull up'].includes(command[1]))) return null;
+    return target;
+  });
+  if (!targets.every(Boolean) || new Set(targets).size !== targets.length) return null;
+  if (targets[0] === 'browser' && siteNames.has(targets[1])) return targets.slice(1);
+  return targets;
+}
+
+export function prepareLaunch({ hands, current, warm, home }) {
+  let started = false;
+  return async (words, signal) => {
+    const targets = launchTargets(words);
+    if (!targets) return null;
+    if (!started && targets.some(t => siteNames.has(t)) && !signal.aborted && current()) {
+      const [browser] = await resolveLaunch(['browser'], hands) ?? [];
+      if (browser && !started && !signal.aborted && current() && checkOpen(browser, home).level === SAFE) {
+        started = true;
+        warm(browser, signal);
+      }
+    }
+    return resolveLaunch(targets, hands);
+  };
 }
 
 export async function resolveLaunch(targets, hands) {
@@ -20,6 +68,79 @@ export async function resolveLaunch(targets, hands) {
   const browser = await hands('default-browser').catch(() => null);
   if (!browser?.ok || typeof browser.app !== 'string' || !inBrowser(browser.app)) return null;
   return [...new Set(targets.map(name => name === 'browser' ? browser.app : name))];
+}
+
+const pages = new Map([
+  ['Home', '/'], ['Planning', '/planning'], ['Money', '/money'], ['Transactions', '/money/transactions'],
+  ['Budgets', '/money/budgets'], ['Accounts', '/money/accounts'], ['Taxes', '/money/taxes'],
+  ['Content', '/content'], ['UGC', '/content'], ['Personal brand', '/content/brand'],
+  ['Settings', '/settings'], ['Routines', '/routines'], ['Entertainment', '/entertainment'],
+  ['Fitness', '/fitness'], ['Activity', '/activity'], ['Development', '/development/agents'],
+].map(([label, href]) => [label.toLowerCase(), { label, href }]));
+
+const browserKeys = new Map([
+  ['open a new tab', 'cmd+t'], ['new tab', 'cmd+t'], ['open a new browser tab', 'cmd+t'],
+  ['next tab', 'ctrl+tab'], ['previous tab', 'ctrl+shift+tab'], ['switch to the next tab', 'ctrl+tab'],
+  ['switch to the previous tab', 'ctrl+shift+tab'], ['focus the address bar', 'cmd+l'],
+  ['select the address bar', 'cmd+l'], ['zoom in', 'cmd+='], ['zoom out', 'cmd+-'],
+]);
+
+export async function voiceAction(text, hands, paired) {
+  const words = commandWords(text);
+  if (!words) return null;
+  const page = words.match(/^(?:open|show me|show|go to|navigate to|take me to|switch to) (?:the |my )?(?:hydra )?(.+?)(?: page)?(?: in hydra)?$/);
+  const dest = page && pages.get(page[1]);
+  if (dest && paired) return { name: 'hydra_show', args: { kind: 'navigate', href: dest.href }, reply: 'Opening ' + dest.label + '.' };
+  const manage = words.match(/^(switch to|hide|minimize|maximize|center|move) (?:my |the )?(.+?)(?: window)?(?: (?:to the |to )?(left|right|top|bottom))?$/);
+  if (manage) {
+    const [, verb, target, side] = manage;
+    if ((verb === 'move') !== !!side) return null;
+    const app = names.get(target);
+    const front = ['window', 'this', 'current', 'front'].includes(target) && /\bwindow\b/.test(words);
+    if (front ? verb === 'switch to' : !app || siteNames.has(app)) return null;
+    const action = { 'switch to': 'switch', hide: 'hide', minimize: 'minimize' }[verb] ?? 'arrange';
+    const layout = side ?? (verb === 'maximize' ? 'full' : 'center');
+    const args = { do: action, ...(action === 'arrange' && { layout }) };
+    if (front) {
+      const win = await hands('locate', 'front').catch(() => null);
+      if (!Number.isSafeInteger(win?.window?.id) || win.window.id <= 0) return null;
+      args.window = win.window.id;
+    } else {
+      const resolved = await resolveLaunch([app], hands);
+      if (!resolved) return null;
+      args.app = resolved[0];
+    }
+    return { name: 'manage_app', args, reply: 'Done.' };
+  }
+  const scroll = words.match(/^scroll (up|down|left|right|to the top|to the bottom)$/);
+  const key = browserKeys.get(words);
+  if (!key && !scroll) return null;
+  const win = (await hands('locate', 'front').catch(() => null))?.window;
+  if (!Number.isSafeInteger(win?.id) || win.id <= 0 || !win.app || (key && !inBrowser(win.app))) return null;
+  const dir = scroll?.[1];
+  const step = key ? { do: 'key', key } : { do: 'scroll', direction: dir === 'to the top' ? 'up' : dir === 'to the bottom' ? 'down' : dir, to_end: dir.startsWith('to ') };
+  return { name: 'act_in_app', args: { target: 'window:' + win.id, steps: [step] }, reply: 'Done.' };
+}
+
+export async function* actionEvents(action, execute, signal) {
+  const { name, args, reply } = action;
+  const toolCallId = randomUUID();
+  signal.throwIfAborted();
+  yield { type: 'tool_call_start', toolCallId, name, args };
+  signal.throwIfAborted();
+  const start = Date.now();
+  let ok = false;
+  try {
+    const result = await execute(args, { signal });
+    ok = name === 'hydra_show' ? result === 'Shown.' : name === 'manage_app' ? /^Done: .+/.test(result) :
+      name === 'act_in_app' && /^In .+: .+/.test(result);
+  } catch {
+    signal.throwIfAborted();
+  }
+  signal.throwIfAborted();
+  const line = ok ? reply : 'I couldn’t confirm that action. Check the window and try again.';
+  yield { type: 'tool_call_end', toolCallId, name, isError: !ok, result: line, durationMs: Date.now() - start };
+  yield { type: 'text_delta', text: line };
 }
 
 export async function* launchEvents(targets, open, signal) {
@@ -38,13 +159,14 @@ export async function* launchEvents(targets, open, signal) {
       signal.throwIfAborted();
     }
     signal.throwIfAborted();
-    const line = ok ? `Opened ${target}.` : `I couldn’t confirm that ${target} opened.`;
+    const label = siteNames.get(target) ?? target;
+    const line = ok ? `Opened ${label}.` : `I couldn’t confirm that ${label} opened.`;
     yield { type: 'tool_call_end', toolCallId, name: 'open', isError: !ok, result: line, durationMs: Date.now() - start };
     if (!ok) {
       yield { type: 'text_delta', text: opened.length ? `Opened ${opened[0]}. ${line}` : line };
       return;
     }
-    opened.push(target);
+    opened.push(label);
   }
   yield { type: 'text_delta', text: `Opened ${opened.join(' and ')}.` };
 }

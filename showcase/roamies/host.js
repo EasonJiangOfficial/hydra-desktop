@@ -258,10 +258,10 @@
     me.t = setInterval(() => {
       if (autoListen !== me) return;
       if (Date.now() - t0 > 90_000 || ask) return dropAutoListen();
-      const done = !getAgent()?.typing() && (Roamie.voiceOut ? Roamie.voiceOut.finished(l.speech) : true);
+      const done = (l.continuous || !getAgent()?.typing()) && (Roamie.voiceOut ? Roamie.voiceOut.finished(l.speech) : true);
       if (!done) { me.quietAt = 0; return; }
       me.quietAt ||= Date.now();
-      if (Date.now() - me.quietAt < 400) return;
+      if (!l.continuous && Date.now() - me.quietAt < 400) return;
       dropAutoListen();
       send({ type: 'auto_listen', turn: l.turn });
     }, 100);

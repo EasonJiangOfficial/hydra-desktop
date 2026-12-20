@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { launchTargets, launchEvents, resolveLaunch } from '../voice-launch.mjs';
+import { launchTargets, launchEvents, resolveLaunch, prepareLaunch, voiceAction, actionEvents } from '../voice-launch.mjs';
 
 test('only complete launch requests take the direct route', () => {
   assert.deepEqual(launchTargets('Please open my Finder and my browser.'), ['Finder', 'browser']);
@@ -8,7 +8,7 @@ test('only complete launch requests take the direct route', () => {
   assert.deepEqual(launchTargets('Open the browser and then open Finder'), ['browser', 'Finder']);
   for (const text of ['Open Finder and delete it', 'Open', 'Open Finder or Safari', 'Do not open Finder',
     'Open Finder instead of Safari', 'Open Finder\nopen Safari', 'Open Terminal', 'Open Finder.app', 'Open Finder, no, Safari',
-    'Open secrets in Finder', 'Open Finder and Finder', 'Open my browser and go to YouTube']) {
+    'Open secrets in Finder', 'Open Finder and Finder', 'Open my browser and go to YouTube or Maps']) {
     assert.equal(launchTargets(text), null, text);
   }
 });
@@ -68,4 +68,72 @@ test('partial words only prepare a lookup and revised words cannot launch the ol
   last.feed('Open browser');
   last.cancel();
   assert.equal(last.take('Open browser'), null);
+});
+
+test('spoken destinations use fixed homepages and one confirmed launch', async () => {
+  const youtube = 'https://www.youtube.com/';
+  for (const words of ['Navigate to YouTube.', 'Open my browser and go to YouTube', 'Hey Hydra, can you please open YouTube for me?',
+    'Go to you tube', 'Take me to youtube.com', 'Hydra open up YouTube', 'Pull up YouTube, please.', 'Go to www.youtube.com', 'Open YouTube in my browser']) {
+    assert.deepEqual(launchTargets(words), [youtube], words);
+  }
+  assert.deepEqual(launchTargets('Open Finder and navigate to YouTube'), ['Finder', youtube]);
+  assert.deepEqual(launchTargets('Go to Wikipedia'), ['https://www.wikipedia.org/']);
+  assert.deepEqual(launchTargets('Hydra, open my Finder and browser please.'), ['Finder','browser']);
+  for (const words of ['YouTube', 'Go to YouTube and', 'Open YouTube and post', 'Go to youtube.com.evil.org',
+    'Open youtube.com/redirect', 'Please do not open YouTube', 'Go to YouTube instead of Google', 'Go to YouTube\n',
+    'Go to Terminal', 'go to my browser and buy', 'Open youtube.com@evil.org', 'Go to YouTube Music', 'open my browser and go to unknown']) {
+    assert.equal(launchTargets(words), null, words);
+  }
+  for (const ok of [true, false]) {
+    const events = [];
+    for await (const e of launchEvents([youtube], async ({ target }) => ok ? 'Opened ' + target + '.' : 'Denied', new AbortController().signal)) events.push(e);
+    assert.equal(events.at(-1).text, ok ? 'Opened YouTube.' : 'I couldn’t confirm that YouTube opened.');
+  }
+});
+
+test('one local browser can warm up during an active take, never a URL or a late lookup', async () => {
+  for (const reason of ['live','taken over','stopped','unknown']) {
+    const calls = [], result = Promise.withResolvers(), ctl = new AbortController();
+    let current = true;
+    const prepare = prepareLaunch({ hands: () => result.promise, current: () => current, home: '/fixture', warm: name => calls.push(name) });
+    const both = [prepare('Go to YouTube', ctl.signal), prepare('Open Google', ctl.signal)];
+    current = reason !== 'taken over';
+    if (reason === 'stopped') ctl.abort();
+    result.resolve({ ok: true, app: reason === 'unknown' ? '/tmp/Browser' : 'Safari' });
+    await Promise.all(both);
+    assert.deepEqual(calls, reason === 'live' ? ['Safari'] : []);
+  }
+});
+
+test('Mac, browser and Hydra commands select one scoped tool and only speak its receipt', async () => {
+  const hands = async () => ({ window: { id: 48, app: 'Safari' } });
+  for (const [words, expected, args, result] of [
+    ['Open Money', 'hydra_show', {kind:'navigate', href:'/money'}, 'Shown.'],
+    ['Show me my transactions in Hydra', 'hydra_show', {kind:'navigate', href:'/money/transactions'}, 'Shown.'],
+    ['Switch to Finder', 'manage_app', {do:'switch', app:'Finder'}, 'Done: Finder.'],
+    ['Move Safari to the left', 'manage_app', {do:'arrange', layout:'left', app:'Safari'}, 'Done: moved.'],
+    ['Minimize this window', 'manage_app', {do:'minimize', window:48}, 'Done: minimized.'],
+    ['Next tab', 'act_in_app', {target:'window:48', steps:[{do:'key',key:'ctrl+tab'}]}, 'In Safari: key.'],
+    ['Scroll down', 'act_in_app', {target:'window:48',steps:[{do:'scroll',direction:'down',to_end:false}]}, 'In Safari: scroll.'],
+  ]) {
+    const action = await voiceAction(words, hands, true);
+    assert.equal(action?.name, expected, words);
+    assert.deepEqual(action.args, args);
+    for (const ok of [true,false]) {
+      const events = [];
+      for await (const e of actionEvents(action, async () => ok ? result : 'No.', new AbortController().signal)) events.push(e);
+      assert.equal(events[1].isError,!ok);
+      assert.equal(events.at(-1).text === action.reply,ok);
+    }
+    const ctl = new AbortController();
+    const stream = actionEvents(action, async () => assert.fail('aborted'), ctl.signal);
+    await stream.next();
+    ctl.abort();
+    await assert.rejects(stream.next(), { name: 'AbortError' });
+  }
+  for (const words of ['Click delete', 'quit Finder', 'hide all windows', 'do not scroll down','new tab and type','open settings and log out','go to Money']) {
+    assert.equal(await voiceAction(words,hands,false),null);
+  }
+  assert.equal(await voiceAction('New tab', async () => ({ window: { id: 48, app: 'Terminal' } }), true),null);
+  assert.equal(await voiceAction('Scroll up', async () => null,true),null);
 });

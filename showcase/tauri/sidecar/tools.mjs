@@ -1550,7 +1550,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
                 if (await dispatch(ctx?.signal, () => launchApp(plan.app, hands, ctx?.signal))) { unconfirm(); res = await act(); return seen(res); }
               }
               // The window read earlier closed (a date picker or popup): use the app's front window instead.
-              if (!plan.window || !/No matching window/.test(String(err?.message ?? err))) throw err;
+              if (asked.startsWith('window:') || !plan.window || !/No matching window/.test(String(err?.message ?? err))) throw err;
               delete plan.window;
               if (asked !== 'front' && lastRead?.app) plan.app = lastRead.app;
               unconfirm();

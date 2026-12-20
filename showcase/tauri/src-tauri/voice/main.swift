@@ -852,7 +852,7 @@ final class Voice {
         guard out.accepts(id) else { return }
         // A producer can send first PCM before Sidekick receives the take's listening state.
         if playbackSensitiveTake {
-            if takeVia == "clap" { out.pause(true) }
+            if takeVia == "clap" || interruptingTurn { out.pause(true) }
             else { cancel() }
         }
         if phase == .barge, bargeReply?.id != id || bargeReply?.route == .overlay { endBarge("new playback") }
@@ -1457,8 +1457,12 @@ final class Voice {
     private var inConversation: Bool {
         currentTake != nil && (takeVia == "conversation" || continuedTake == currentTake)
     }
+    private var interruptingTurn: Bool {
+        inConversation && takeVia == "conversation" && !best.isEmpty
+    }
     private var conversationAllowed: Bool {
-        wakeOn && !asleep && !speaking && approvalScopes.native == nil && approvalScopes.chat == nil && authorized()
+        let quiet = !shellSpeaking && (!out.busy || (interruptingTurn && out.paused))
+        return wakeOn && !asleep && quiet && approvalScopes.native == nil && approvalScopes.chat == nil && authorized()
     }
     private var playbackSensitiveTake: Bool {
         (phase == .handsFree || phase == .holding || phase == .finishing) &&
@@ -1709,7 +1713,8 @@ final class Voice {
     // Never asks for permission: wake listening starts only once talking has been allowed.
     private func wakeAllowed(_ now: Double) -> Bool {
         // Asleep too: the phrase wakes it (W5 contract 4). Held only while Hydra's own voice plays.
-        wakeOn && !speaking && !dryRun && now >= wakeCooldownUntil && now >= wakeRetryAt && authorized(wake: true)
+        let listeningForCorrection = voiceTurn && bargeWanted && !asleep
+        return wakeOn && !speaking && !dryRun && (listeningForCorrection || now >= wakeCooldownUntil) && now >= wakeRetryAt && authorized(wake: true)
     }
 
     private func startWake(_ now: Double) {
@@ -1952,7 +1957,7 @@ final class Voice {
 
     private func onText(_ raw: String) {
         if phase == .wake {
-            guard voiceTurn, bargeOn, conversationAllowed, hub.running, !WakeWord.conversationText(raw).isEmpty else {
+            guard voiceTurn, bargeWanted, conversationAllowed, hub.running, !WakeWord.conversationText(raw).isEmpty else {
                 return heardWhileWaiting(raw)
             }
             phase = .handsFree
