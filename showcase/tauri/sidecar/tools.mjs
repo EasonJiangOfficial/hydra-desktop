@@ -8,7 +8,7 @@ import path from 'node:path';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
-import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead, movesCaret, checkFetch, checkMcpServer, checkOpen, checkRead, checkTyped, checkWrite, isPasteKey, isRiskyClick, keyChar, riskyKey, isPasswordApp, isYes, planDeletion, NO_CREDENTIALS, credentialField, codeField, hasCardNumber, isPayClick, riskyWords, parseKey } from './safety.mjs';
+import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead, movesCaret, checkFetch, checkMcpServer, checkOpen, checkRead, checkTyped, checkWrite, isPasteKey, isRiskyClick, keyChar, riskyKey, isPasswordApp, isYes, emptyDraftPlan, planDeletion, NO_CREDENTIALS, credentialField, codeField, hasCardNumber, isPayClick, riskyWords, parseKey } from './safety.mjs';
 import { KEY_NAME, SEARCH_FIELD, SECRET_NAME_END, piecesCredential, TERMINALS, checkoutText, confirmWord, inBrowser, membershipPage, payStepPage, moneySurface, ordinaryPage, storePage, passwordLike, passwordPrompt, revealLabel, signinPage, strongSecret, toCheckout, typedCredential } from './hardlimits-core.mjs';
 import { CARDS, DrawArgs, drawModelSchema, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, pickTextMatch, quizNote, readSecs, resolveTargets } from './draw.mjs';
 import { plain } from './intro.mjs';
@@ -581,6 +581,8 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
     const told = (m) => (acting ? actWords(m, (() => { try { return JSON.parse(args[1]).planApp; } catch { return ''; } })()) : m);
     let res;
     try { res = JSON.parse(r.stdout.trim().split('\n').pop() || '{}'); } catch { throw new Error(told(`hands helper failed: ${r.stderr.trim().slice(0, 200) || 'no output'}`)); }
+    if (acting && res.ok === false && res.draftNeedsApproval === true && Array.isArray(res.done) &&
+        res.done.length === 0 && JSON.parse(args[1]).emptyDraft === true) return res;
     if (res.ok === false && !res.cancelled && !res.needsConfirm) {
       // Only the helper's own words for it (main.swift), never a step's error that quotes the word from a window (R11g-4).
       if (!(readback && args[0] === 'capture') && process.platform === 'darwin' && /^Hydra needs Accessibility permission/.test(res.error ?? '')) {
@@ -1234,7 +1236,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
       },
       {
         name: 'act_in_app',
-        description: "Do things in another app: click, fill forms, pick from dropdowns and date pickers, scroll, press keys. Steps run in order: put a whole task in one call. {do:'click_text', text}: a link, button or tab by its visible words (no read_window needed). {do:'fill', field, text}: one text field by its label, placeholder or id; replaces its text and checks it took (never click a label and type). {do:'choose', field, option}: an option in a dropdown, menu, type-to-search box or picker, however long the list (never scroll a list yourself). {do:'hover', text, near} (or id, or x, y): rests the pointer to show hidden controls (a ⋯ menu), then click_text what appears, in the same call. {do:'scroll', direction, amount, text or id}: only for content that loads as you scroll; to_end: true keeps going until a feed stops loading (things already on the page need no scrolling: click_text, fill and draw find them). {do:'click', id}; {do:'key', key} ('return', 'tab', 'escape'); {do:'type', text} only with the cursor already in a field; {do:'click_at', x, y} screenshot pixels, last resort; {do:'wait', seconds}. near: words from one item (its author, a post's first words) when many controls look alike (a Reply under every post). Dates: fill them as the page writes them (10/30/2026); if a calendar opens, choose the month and year, then click_text the day. Web addresses: use open, not the address bar; to search a site, open its search URL (youtube.com/results?search_query=…) unless asked to use its box (then fill it and press return). The result shows the window after the steps, with fresh ids and values: check it there, not with read_window. Every item on a long page: to_end if it loads more, one read_window, then one call doing every item with near; never survey a page by scrolling and screenshots. Never pay, send or delete unless asked for exactly that; pointing at a button isn't a request to click it. Every call asks the user first, showing them every step in full, so put the whole task in one call and call it straight away instead of asking." +
+        description: "Do things in another app: click, fill forms, pick from dropdowns and date pickers, scroll, press keys. Steps run in order: put a whole task in one call. {do:'click_text', text}: a link, button or tab by its visible words (no read_window needed). {do:'fill', field, text}: one text field by its label, placeholder or id; replaces its text and checks it took (never click a label and type). {do:'choose', field, option}: an option in a dropdown, menu, type-to-search box or picker, however long the list (never scroll a list yourself). {do:'hover', text, near} (or id, or x, y): rests the pointer to show hidden controls (a ⋯ menu), then click_text what appears, in the same call. {do:'scroll', direction, amount, text or id}: only for content that loads as you scroll; to_end: true keeps going until a feed stops loading (things already on the page need no scrolling: click_text, fill and draw find them). {do:'click', id}; {do:'key', key} ('return', 'tab', 'escape'); {do:'type', text} only with the cursor already in a field; {do:'click_at', x, y} screenshot pixels, last resort; {do:'wait', seconds}. near: words from one item (its author, a post's first words) when many controls look alike (a Reply under every post). Dates: fill them as the page writes them (10/30/2026); if a calendar opens, choose the month and year, then click_text the day. Web addresses: use open, not the address bar; to search a site, open its search URL (youtube.com/results?search_query=…) unless asked to use its box (then fill it and press return). The result shows the window after the steps, with fresh ids and values: check it there, not with read_window. Every item on a long page: to_end if it loads more, one read_window, then one call doing every item with near; never survey a page by scrolling and screenshots. Never pay, send or delete unless asked for exactly that; pointing at a button isn't a request to click it. For a draft, use one fill step by the exact field label or id. Keep submitting separate and only submit when asked. The Mac checks for existing text and requests confirmation when required." +
           (canRequestImage ? " Set verifyImage:true only when the visual result matters (e.g. a canvas). A checked image of the same window may accompany the receipt. Never repeat an action for a missing image." : ""),
         parameters: z.object({
           ...(canRequestImage ? { verifyImage: z.boolean().optional() } : {}),
@@ -1503,7 +1505,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
             checkUrl(win0.url).level === SAFE && checkOpen(win0.url, HOME).level === SAFE;
           let tagged = notes.length > 0 || planDeletion(mapped, [inWhat, appName]);
           if (shortcut) tagged = !routineKey || notes.length > 0 || [inWhat, appName].some(isPasswordApp);
-          if (!(await confirm(question, ctx, { deletion: tagged, pay, routine: true }))) throw new Error(`${userName} said no, so nothing ran.`);
+
           // money: in a money surface the helper also stops at a plain Confirm, Continue or OK it reaches by a spot or an id,
           // so that ask names the label and is a hard one (B2).
           // money: the helper also stops at a plain Confirm, Continue or OK it reaches by a spot or an id, and at money words
@@ -1511,6 +1513,26 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
           // money: only a plan in a money surface, next to an amount, heading to checkout or paying: elsewhere a Return on
           // OK, Go or Continue is no stop (round 3 L: every plan said money, so Finder's Go asked twice).
           const plan = { steps: mapped, wholeOk: ['plan'], planApp: where ?? appName, money: !!(mctx.surface || mctx.amount || mctx.membership || mctx.store || pay || mapped.some((s) => toCheckout(labelOf(s)))), ...(shortcut ? { window: win0.id, browserGuard: located.browserGuard } : t === 'front' ? {} : t.startsWith('window:') ? { window: +t.slice(7) } : { app: t }) };
+          let attempts = 0;
+          const draftActive = () => started === turn && localOwner() && !remote() && allowActions() && !ctx?.signal?.aborted;
+          const draft = tagged && !notes.length && !pay && !plan.money && !signin && !secretForm && !keyNamed &&
+            !v0?.secret && (v0?.level === SAFE || v0?.app) && !win0.document && !TERMINALS.test(where) &&
+            win0.id === (ui?.window?.id ?? lastRead?.win) && draftActive() &&
+            emptyDraftPlan(steps, page, win0);
+          if (draft) {
+            let result;
+            try { result = await helper(['act', JSON.stringify(draft)], '', draftActive); }
+            finally { if (lastShot) lastShot.used = true; }
+            if (!draftActive()) throw new Error('The draft request ended.');
+            if (result.ok === true && !result.cancelled && !result.needsConfirm && result.done?.length === 1 &&
+                result.window?.id === draft.window && result.window.app === draft.planApp) return seen(result);
+            if (result.draftNeedsApproval !== true || result.ok !== false || !Array.isArray(result.done) || result.done.length || result.cancelled || result.needsConfirm) {
+              throw new Error('Could not verify the draft. Check the field before trying again.');
+            }
+            plan.window = draft.window;
+            delete plan.app;
+          }
+          if (!(await confirm(question, ctx, { deletion: tagged, pay, routine: true }))) throw new Error(`${userName} said no, so nothing ran.`);
           // The helper stops before a risky step it only sees there (a click at a spot on a Delete button, Return on a
           // dialog whose default button sends or deletes): ask, then go on from that step. A no stops the plan.
           // A relay turn, before the window is said yes to (R11c review, F4): the helper's words quote the window (what a
@@ -1521,10 +1543,9 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
           const ran = [];
           const told = (before) => (remote() ? plain(ran) : before.join(', '));
           const unq = (t) => actWords(t, inWhat);
-          let attempts = 0;
           const currentBrowser = shortcut ? () => started === turn && localOwner() && !remote() && allowActions() &&
             !ctx?.signal?.aborted && localCommand() === ownerWords : null;
-          const actOnce = () => helper(['act', JSON.stringify(plan)], ++attempts === 1 ? marker : '', currentBrowser);
+          const actOnce = () => helper(['act', JSON.stringify(plan)], ++attempts === 1 ? marker : '', draft ? draftActive : currentBrowser);
           const act = async () => {
             let r = await actOnce(), before = [];
             ran.length = 0;
@@ -1614,7 +1635,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
           try {
             try { res = await act(); }
             catch (err) {
-              if (shortcut) throw err;
+              if (shortcut || draft) throw err;
               // The app isn't open yet: open it (the same check as the open tool) and go on, instead of a round trip.
               if (plan.app && /No matching window/.test(String(err?.message ?? err))) {
                 if (isPasswordApp(plan.app)) refuseVault(plan.app);

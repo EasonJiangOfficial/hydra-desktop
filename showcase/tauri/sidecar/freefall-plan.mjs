@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { checkOpen, checkUrl, isPasswordApp, hasCardNumber, isRiskyClick, SAFE } from './safety.mjs';
-import { voiceAction, browserCommand, matchesBrowserShortcut } from './voice-launch.mjs';
+import { voiceAction, browserCommand, commandWords, matchesBrowserShortcut } from './voice-launch.mjs';
 import { voiceInstruction, isStandaloneApprovalAnswer } from './voiceturn.mjs';
 import { confirmed } from './freefall.mjs';
 import { createFrameStream } from './freefall-frames.mjs';
@@ -12,8 +12,25 @@ import { streamFreefall } from './freefall-transport.mjs';
 
 const adapter = fileURLToPath(new URL('./freefall-brain.py', import.meta.url));
 const failed = { failed: true, reply: 'I couldn’t verify the last step. Please check the window.' };
-const external = /\b(?:click|press|scroll|select|switch|launch|navigate|open|close|highlight|drag|focus|tab|browser|window|app|screen|button|menu|cursor|type into|fill in|go to|bring up|pull up)\b/i;
 const negated = /\b(?:never|don['’]?t|do not|should I|how (?:do|can|would) I|what (?:would|happens)|if I)\b/i;
+const direct = /^(?:click|press|scroll|select|switch|launch|navigate|open|close|highlight|drag|focus|type into|fill in|go to|bring up|pull up) /;
+const question = /^(?:(?:show|teach) (?:me )?)?(?:who|what|when|where|why|which|how|can|could|would|will|should|is|are|was|were|has|have|had|do|does|did)\b/;
+const conversation = /^(?:yes|no|not|thanks|love|like|i|we|you|they|it|explain|tell|describe|help|answer|write|summarize|recommend|suggest|see|know|think|understand|ask me)\b/;
+const delegated = /^ask .+? (?:for|about|to) .+/;
+const targeted = /^[\p{L}-]+ (?:me )?(?:this|that|these|those|my|our|the|selected|current|active) .+/u;
+const action = /^(?:find|search|sort|filter|move|copy|paste|rename|edit|get) /;
+
+function computerRequest(text, addressed) {
+  const words = commandWords(text);
+  if (!words || negated.test(words) || question.test(words) || conversation.test(words) || /\bhow to\b/.test(words)) return null;
+  if (direct.test(words)) return 'direct';
+  if (delegated.test(words)) return 'task';
+  if (targeted.test(words)) return action.test(words) ? 'task' : 'final';
+  if (/^(?:take care of|look up|look for|take me to) .+/.test(words)) return 'final';
+  if (addressed && /^(?:find|search|show|type|play|move|start) .+/.test(words)) return 'final';
+  return null;
+}
+
 function canStart({verb,args},frame,text) {
   if (verb === 'scroll' || verb === 'el_focus') return true;
   if (verb === 'open') {
@@ -65,13 +82,12 @@ async function actionFor({verb,args}, frame, text, home) {
 export function createFreefallPlanner({worker,route,local,home,allowImages,progress,log,launch=spawn,
   stream=streamFreefall,observe=createFrameStream}) {
   return async function plan({text,signal,current,committed,final,previous,execute}) {
-    if (negated.test(text) || hasCardNumber(text) ||
-        voiceInstruction(text) === 'stop' || isStandaloneApprovalAnswer(text)) return null;
+    if (hasCardNumber(text) || voiceInstruction(text) === 'stop' || isStandaloneApprovalAnswer(text)) return null;
     const decision = await worker.decide(text,signal);
     if (!decision || decision.stop || decision.risky || !current()) return null;
-    const contextual = external.test(text);
-    if (!contextual && (!decision.addressed || /^(?:can you|could you|please|help me) (?:explain|tell|describe|help|answer|write|summarize)\b/i.test(text))) return null;
-    if (!decision.addressed && !committed() && !await final) return null;
+    const requestKind = computerRequest(text, decision.addressed);
+    if (!requestKind) return null;
+    if (requestKind === 'final' && !committed() && (!await final || !current())) return null;
     const model = await route();
     if (!current() || (!model.cc && !model.chatgptPlan)) return null;
     const active = new AbortController();
@@ -124,12 +140,9 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
         const request = JSON.parse(line);
         if (request.type === 'frame') {
           if (generation) break;
-          let sample = null;
-          if (contextual || issued) {
-            const visual = committed() && allowImages() && (!frame?.elementIds.length || /\b(?:image|pixel|picture|screen|canvas|icon)\b/i.test(text));
-            sample = await frames.observe({settle:issued,visual});
-            if (visual && !sample && valid()) sample = await frames.observe({settle:issued});
-          }
+          const visual = committed() && allowImages() && (!frame?.elementIds.length || /\b(?:image|pixel|picture|screen|canvas|icon)\b/i.test(text));
+          let sample = await frames.observe({settle:issued,visual});
+          if (visual && !sample && valid()) sample = await frames.observe({settle:issued});
           if (!sample && frame?.target) break;
           if (sample?.changed) frame = sample;
           else if (!sample) frame ??= {stamp:randomUUID(),text:'No external window available. Only open is possible. Use open "Hydra Page" for a Hydra page.',app:'Hydra',images:[],elementIds:[],controls:[]};
@@ -144,7 +157,8 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
         } else if (request.type === 'action') {
           finish();
           if (!frame || frame.stamp !== request.stamp || ++count > 12) break;
-          if (!committed() && !canStart(request,frame,text) && !await final) break;
+          const early = requestKind === 'direct' && decision.addressed && canStart(request,frame,text);
+          if (!committed() && !early && !await final) break;
           if (request.verb === 'wait') {
             const ms = request.args.ms;
             if (!Number.isFinite(ms) || ms < 0 || ms > 2000) break;

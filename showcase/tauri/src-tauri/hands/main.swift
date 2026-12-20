@@ -453,12 +453,17 @@ let ROLE_NAME: [String: String] = ["AXButton": "button", "AXTextField": "text fi
 
 /// The app's accessibility window that is the same window as `w` (by position and size), so apps with
 /// several windows are read from the one that was asked for, not whichever has focus.
-func axWindow(_ app: AXUIElement, _ w: Win?) -> AXUIElement? {
+func axWindow(_ app: AXUIElement, _ w: Win?, strict: Bool = false) -> AXUIElement? {
     let all = attr(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
     if let w {
         let want = CGRect(x: w.x, y: w.y, width: w.w, height: w.h)
         let same = all.filter { frame($0).map { abs($0.minX - want.minX) <= 2 && abs($0.minY - want.minY) <= 2 && abs($0.width - want.width) <= 2 && abs($0.height - want.height) <= 2 } ?? false }
         // Windows stacked at the same size (Safari's often are): the title tells them apart.
+        if strict {
+            if same.count == 1 { return same[0] }
+            let titled = same.filter { !w.title.isEmpty && str($0, kAXTitleAttribute) == w.title }
+            return titled.count == 1 ? titled[0] : nil
+        }
         if let m = same.first(where: { str($0, kAXTitleAttribute) == w.title }) ?? same.first { return m }
     }
     if let f = attr(app, kAXFocusedWindowAttribute) { return (f as! AXUIElement) }
@@ -985,6 +990,106 @@ func isEditable(_ e: AXUIElement?) -> Bool {
 /// window as focused: there, right after a click at a spot, the typing goes into what was clicked.
 func mayType(editable: Bool, focusRole: String?, clickedSpot: Bool) -> Bool {
     editable || (clickedSpot && (focusRole == nil || ["AXWindow", "AXApplication"].contains(focusRole!)))
+}
+
+struct EmptyDraft {
+    let id: Int
+    let label: String
+    let stamp: String
+
+    init?(_ plan: [String: Any], window: Int, app: String) {
+        guard Set(plan.keys) == ["emptyDraft", "draftGuard", "window", "planApp", "steps"],
+              let flag = plan["emptyDraft"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue,
+              let target = plan["window"] as? NSNumber, CFGetTypeID(target) != CFBooleanGetTypeID(), target as? Int == window,
+              plan["planApp"] as? String == app, let stamp = plan["draftGuard"] as? String, !stamp.isEmpty,
+              let steps = plan["steps"] as? [[String: Any]], steps.count == 1, let step = steps.first,
+              Set(step.keys) == ["do", "id", "label", "text"], step["do"] as? String == "fill",
+              let n = step["id"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), let id = n as? Int, id > 0,
+              let label = step["label"] as? String, !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let text = step["text"] as? String,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !hasLineBreak(text), !text.unicodeScalars.contains(where: {
+                  $0.properties.generalCategory == .control || (0xF700...0xF8FF).contains($0.value)
+              })
+        else { return nil }
+        self.id = id
+        self.label = label
+        self.stamp = stamp
+    }
+
+    static func guardFor(_ item: [String: Any], window: [String: Any], pid: pid_t) -> String? {
+        guard let app = window["app"] as? String, !TERMINAL_APPS.contains(app.lowercased()), window["document"] == nil,
+              !BROWSERS.contains(app) || browserStamp(window, pid: pid) != nil,
+              let role = item["role"] as? String, ["text field", "text area"].contains(role), item["offscreen"] == nil,
+              let id = item["id"] as? Int, let bounds = item["bounds"] as? [Int],
+              let label = item["label"] as? String else { return nil }
+        return windowFingerprint(["window": window, "pid": pid, "id": id, "bounds": bounds,
+                                  "role": role, "label": label])
+    }
+
+    func matches(_ item: [String: Any], window: [String: Any], pid: pid_t) -> Bool {
+        item["id"] as? Int == id && item["label"] as? String == label &&
+            Self.guardFor(item, window: window, pid: pid) == stamp
+    }
+}
+
+func insertDraft(_ draft: EmptyDraft, _ app: AXUIElement, _ w: Win, _ field: AXUIElement, _ text: String) {
+    func needsApproval() -> Never { out(["ok": false, "draftNeedsApproval": true, "done": [String]()]) }
+    let uncertain = "I couldn't verify the draft. Check the message box before trying again."
+    let web = inWebPage(field)
+    func hasFocus() -> Bool { focusedEl(app).map { CFEqual($0, field) } == true }
+    if web, !hasFocus() {
+        guard attr(field, kAXValueAttribute) as? String == "" else { needsApproval() }
+        guard AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else { needsApproval() }
+    }
+    let controls = walk(app, w)
+    guard draft.id <= controls.count, CFEqual(controls[draft.id - 1].0, field),
+          let current = resolveWin("window:\(w.id)"), current.pid == w.pid,
+          draft.matches(controls[draft.id - 1].1, window: winShows(current), pid: current.pid),
+          let window = axWindow(app, current, strict: true), let parent = attr(field, kAXWindowAttribute), CFEqual(parent, window),
+          let focused = attr(app, kAXFocusedWindowAttribute), CFEqual(focused, window),
+          attr(window, kAXModalAttribute) as? Bool != true,
+          ["AXTextField", "AXTextArea"].contains(axRole(field)),
+          !credentialEl(field, label: draft.label), !vaultTitle(current.title) else {
+        fail("The draft target changed. Nothing was typed.")
+    }
+    var settable: DarwinBoolean = false
+    func atCaret(_ prefix: String) -> Bool {
+        var range = CFRange()
+        guard let selection = attr(field, kAXSelectedTextRangeAttribute), CFGetTypeID(selection) == AXValueGetTypeID(),
+              AXValueGetValue(selection as! AXValue, .cfRange, &range), range.location == prefix.utf16.count, range.length == 0
+        else { return false }
+        return draftValueMatches(attr(field, kAXValueAttribute) as? String, prefix)
+    }
+    guard attr(field, kAXEnabledAttribute) as? Bool != false, attr(field, "AXReadOnly") as? Bool != true else { needsApproval() }
+    if web {
+        var prefix = ""
+        for chunk in draftChunks(text) {
+            guard let current = resolveWin("window:\(w.id)"), current.pid == w.pid,
+                  draft.matches(controls[draft.id - 1].1, window: winShows(current), pid: current.pid),
+                  let active = attr(app, kAXFocusedWindowAttribute), CFEqual(active, window),
+                  !credentialEl(field, label: draft.label), hasFocus() else { fail("The draft target changed.") }
+            guard atCaret(prefix) else {
+                if prefix.isEmpty { needsApproval() }
+                fail(uncertain)
+            }
+            sendUnicode(Array(chunk.utf16)) { $0.postToPid(w.pid) }
+            prefix += chunk
+            let deadline = Date().addingTimeInterval(0.12)
+            while Date() < deadline, !draftValueMatches(attr(field, kAXValueAttribute) as? String, prefix) {
+                Thread.sleep(forTimeInterval: 0.012)
+            }
+        }
+        guard draftValueMatches(attr(field, kAXValueAttribute) as? String, text) else { fail(uncertain) }
+        return
+    }
+    guard AXUIElementIsAttributeSettable(field, kAXSelectedTextAttribute as CFString, &settable) == .success,
+          settable.boolValue, atCaret("") else { needsApproval() }
+    // Insert at the empty selection. A failed write or readback may already have changed the field.
+    guard AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success,
+          attr(field, kAXValueAttribute) as? String == text else {
+        fail(uncertain)
+    }
 }
 
 /// Puts the cursor in a field, replaces its text and reads back what it shows. Never types unless the field
@@ -1676,14 +1781,33 @@ func pressMenuShortcut(_ app: AXUIElement, _ combo: String, press: Bool = true) 
     }
     return greyed ? .greyedOut : .notFound
 }
+// Chromium exposes the trailing space of a contenteditable as a nonbreaking space.
+func draftValueMatches(_ value: String?, _ prefix: String) -> Bool {
+    guard let value else { return false }
+    if value == prefix { return true }
+    return !prefix.isEmpty && value.replacingOccurrences(of: "\u{a0}", with: " ") == prefix
+}
+
+func draftChunks(_ text: String) -> [String] {
+    var chunks: [String] = [], chunk = ""
+    for scalar in text.unicodeScalars {
+        if chunk.utf16.count + scalar.utf16.count > 16 { chunks.append(chunk); chunk = "" }
+        chunk.unicodeScalars.append(scalar)
+    }
+    if !chunk.isEmpty { chunks.append(chunk) }
+    return chunks
+}
+func sendUnicode(_ chunk: [UInt16], post: (CGEvent) -> Void) {
+    var u = chunk
+    let d = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true)!, up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false)!
+    d.keyboardSetUnicodeString(stringLength: u.count, unicodeString: &u)
+    up.keyboardSetUnicodeString(stringLength: u.count, unicodeString: &u)
+    d.flags = []; up.flags = []
+    post(d); post(up)
+}
 func typeText(_ s: String) {
     for chunk in Array(s.utf16).chunked(16) {
-        var u = chunk
-        let d = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true)!, up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false)!
-        d.keyboardSetUnicodeString(stringLength: u.count, unicodeString: &u)
-        up.keyboardSetUnicodeString(stringLength: u.count, unicodeString: &u)
-        d.flags = []; up.flags = []
-        send(d); send(up)
+        sendUnicode(chunk, post: send)
         Thread.sleep(forTimeInterval: 0.012)
     }
 }
@@ -2183,6 +2307,34 @@ case "--self-test":
     let fixture: [String: Any] = ["id": 7, "pid": 42, "app": "TextEdit", "bounds": [0, 0, 800, 600]]
     let proof = windowFingerprint(fixture)
     check("same window matches", proof != nil && proof == windowFingerprint(fixture))
+    let draftItem: [String: Any] = ["id": 2, "label": "Message", "role": "text area", "bounds": [5, 5, 80, 40]]
+    let draftStep: [String: Any] = ["do": "fill", "id": 2, "label": "Message", "text": "Draft 🌍"]
+    let draftPlan: [String: Any] = ["window": 7, "planApp": "TextEdit", "steps": [draftStep], "emptyDraft": true,
+                                   "draftGuard": EmptyDraft.guardFor(draftItem, window: fixture, pid: 42) ?? ""]
+    func parseDraft(_ changes: [String: Any] = [:]) -> EmptyDraft? {
+        EmptyDraft(draftPlan.merging(changes) { $1 }, window: 7, app: "TextEdit")
+    }
+    check("one bound draft", parseDraft()?.matches(draftItem, window: fixture, pid: 42) == true)
+    check("only a known empty draft", draftValueMatches("", "") && !draftValueMatches(nil, "") &&
+          !draftValueMatches(" ", "") && !draftValueMatches("\u{a0}", "") && !draftValueMatches("text", ""))
+    let unicodeDraft = "123456789012345🌍 你好"
+    check("never split a surrogate pair", draftChunks(unicodeDraft) == ["123456789012345", "🌍 你好"])
+    check("contenteditable trailing space", draftValueMatches("Hello\u{a0}", "Hello ") && !draftValueMatches("Hello!", "Hello "))
+    check("reject restarted draft app", parseDraft()?.matches(draftItem, window: fixture, pid: 43) == false)
+    check("reject changed conversation", parseDraft()?.matches(draftItem, window: fixture.merging(["title": "Other"]) { $1 }, pid: 42) == false)
+    for (key, value) in ["id": 1, "role": "text field", "label": "Other", "bounds": [6, 5, 80, 40], "offscreen": true] as [String: Any] {
+        check("reject changed draft field " + key, parseDraft()?.matches(draftItem.merging([key: value]) { $1 }, window: fixture, pid: 42) == false)
+    }
+    for (key, value) in ["emptyDraft": 1, "draftGuard": "", "planApp": "Other", "window": 8, "wholeOk": ["plan"],
+                         "steps": [draftStep, ["do": "key", "key": "return"]]] as [String: Any] {
+        check("reject malformed draft " + key, parseDraft([key: value]) == nil)
+    }
+    for (key, value) in ["id": true, "label": "", "do": "type", "near": "Other"] as [String: Any] {
+        check("reject malformed draft step " + key, parseDraft(["steps": [draftStep.merging([key: value]) { $1 }]]) == nil)
+    }
+    for (i, bad) in ["", "  ", "a\t", "a\n", "a\r", "a\u{03}", "a\u{85}", "a\u{2028}", "a\u{2029}", "a\u{7F}", "a\u{F700}"].enumerated() {
+        check("reject draft control or blank \(i)", parseDraft(["steps": [draftStep.merging(["text": bad]) { $1 }]]) == nil)
+    }
     for (key, value) in ["id": 8, "pid": 43, "app": "Preview", "bounds": [0, 0, 801, 600]] as [String: Any] {
         var changed = fixture
         changed[key] = value
@@ -2670,9 +2822,15 @@ case "ui":
     let observing = args.count == 3 && args[1] == "front" && args[2] == "observe"
     if observing { requireForeground(w) }
     let uiApp = axApp(w)
-    let items = walk(uiApp, w).map { $0.1 }
+    let uiControls = walk(uiApp, w)
+    let uiWindow = winShows(w)
+    let items = uiControls.map { _, item in
+        var control = item
+        control["draftGuard"] = EmptyDraft.guardFor(item, window: uiWindow, pid: w.pid)
+        return control
+    }
     // ui <target> controls: just the controls (to re-find ids before acting), without the page's text.
-    if args.count >= 3, args[2] == "controls" { out(["ok": true, "window": winShows(w), "controls": items]) }
+    if args.count >= 3, args[2] == "controls" { out(["ok": true, "window": uiWindow, "controls": items]) }
     let scan = scanText(uiApp, w)
     if observing { requireForeground(w) }
     out(["ok": true, "window": winShows(w), "controls": items, "texts": pageText(uiApp, w, cap: 5000, scan: scan), "elsewhere": offscreenText(uiApp, w, cap: 4000, scan: scan), "note": items.isEmpty ? "This app shares no controls. Use a screenshot plus click at coordinates instead." : ""])
@@ -2750,10 +2908,9 @@ case "act":
     if let name = handsOff(w.pid) {
         fail("Blocked for safety: I can point at things in \(name), but I never type or click in it. Show the user where to click instead.")
     }
-    // Owner's rule (DESIGN.md "Mac actions"): nothing is clicked, typed or pressed, and the app isn't even brought
-    // forward, until the user said yes to the whole plan (every step shown in full) in this very app. The sidecar asks;
-    // this is the backstop for any caller that didn't, or for a plan that would now land in another app.
-    if !planApproved(plan, app: w.app) {
+    let draft = EmptyDraft(plan, window: w.id, app: w.app)
+    if draft == nil, plan["emptyDraft"] != nil || plan["draftGuard"] != nil { fail("Invalid draft plan.") }
+    if draft == nil, !planApproved(plan, app: w.app) {
         out(["ok": false, "needsConfirm": true, "step": 0, "whole": "plan", "app": w.app, "label": "plan", "why": planText(w.app, steps), "done": [String]()])
     }
     // Bring the target app forward so keystrokes land there, not in Roamies (in background mode it stays behind).
@@ -2766,11 +2923,11 @@ case "act":
     bgWin = w; bgApp = app; bgPid = w.pid
     // Keys and clicks go to whichever app is in front, so the target must really be there first.
     // activate() alone is only a request since macOS 14 and is often ignored for a background helper.
-    if browserGuard == nil, !bringToFront(w, app) {
+    if draft == nil, browserGuard == nil, !bringToFront(w, app) {
         out(["ok": false, "error": "Couldn't bring \(w.app) to the front, so nothing was typed or clicked. Ask the user to click its window once, then try again.", "done": []])
     }
     // With several windows of one app, keystrokes go to its main window: make that the one we read.
-    if browserGuard == nil, let axw = axWindow(app, w), (attr(axw, kAXMainAttribute) as? Bool) != true {
+    if draft == nil, browserGuard == nil, let axw = axWindow(app, w), (attr(axw, kAXMainAttribute) as? Bool) != true {
         if !BG { AXUIElementPerformAction(axw, kAXRaiseAction as CFString) }
         AXUIElementSetAttributeValue(axw, kAXMainAttribute as CFString, kCFBooleanTrue)
         Thread.sleep(forTimeInterval: 0.15)
@@ -2853,6 +3010,7 @@ case "act":
         // Earlier steps may have moved the plan's window, or closed it and opened another (cmd+n over an Open panel).
         // Text was looked for inside the old window's rectangle, so a dialog's sentence won over its Delete button.
         if what != "wait", let cur = currentWindow(windows(), pinned: w) {
+            if draft != nil, cur.id != original.id || cur.pid != original.pid { fail("The draft window changed.") }
             let moved = cur.id != w.id
             w = cur; bgWin = cur
             if moved { switched = true; controls = walk(app, w) }
@@ -3013,6 +3171,11 @@ case "act":
         case "fill":
             // A form field by its label, placeholder or id: put the cursor in it, replace its text, check it took.
             let text = s["text"] as? String ?? ""
+            if let draft {
+                guard let (_, item) = el(s), draft.matches(item, window: winShows(w), pid: w.pid) else {
+                    fail("The draft field changed. Nothing was typed.")
+                }
+            }
             var s = s
             if s["id"] == nil, let n = Int((s["field"] as? String ?? "").trimmingCharacters(in: .whitespaces)) { s["id"] = n }
             let name = (s["field"] as? String) ?? ""
@@ -3040,6 +3203,12 @@ case "act":
                 out(["ok": false, "needsConfirm": true, "step": i, "label": both, "why": "A line break acts as Return. " + needs.map(\.why).joined(separator: " "), "done": done])
             }
             let targetBox = emitStep(i, "fill", e, label: label, text: text)
+            if let draft {
+                insertDraft(draft, app, w, e, text)
+                emitTarget(i, targetBox)
+                done.append("typed draft")
+                break
+            }
             let isDate = ["AXDateField", "AXTimeField", "AXDateTimeArea"].contains(axRole(e))
             func took(_ r: (ok: Bool, shows: String)) -> Bool {
                 guard r.ok else { return false }
