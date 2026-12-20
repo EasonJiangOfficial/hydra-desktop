@@ -2066,8 +2066,9 @@ test('successful pairing replacement closes the old view and relay before starti
   assert.equal(f.sent.filter((message) => message.type === 'listen_cancel').length, 1);
 });
 
-test('transcription from a previous pairing cannot reach the model or an ask', async () => {
+for (const mac of [true, false]) test(`transcription from a previous pairing cannot reach the model or an ask (Mac: ${mac})`, async () => {
   const f = fixture({ script: async function* () { yield* reply('Unexpected answer.'); } });
+  f.st.MAC = mac;
   let pair = 'first-pairing';
   f.st.notePairing = () => pair;
   f.st.power = { asleep: false, talked: () => {}, busy: () => {} };
@@ -2081,7 +2082,7 @@ test('transcription from a previous pairing cannot reach the model or an ask', a
   const published = [];
   const dropped = [], oldArea = path.join(os.tmpdir(), 'sidekick-marked-100.png');
   f.st.fs = { unlink: async (file) => dropped.push(file) };
-  f.st.pushWeb = (m) => published.push(m.heard.text);
+  f.st.pushWeb = (m) => published.push(m.heard?.text ?? null);
   f.onVoice({ type: 'voice_take_started', take: 'one' });
   f.onVoice({ type: 'voice_state', state: 'listening', mode: 'hold', take: 'one' });
   pair = 'second-pairing';
@@ -2098,11 +2099,14 @@ test('transcription from a previous pairing cannot reach the model or an ask', a
   f.onVoice({ type: 'voice', take: 'two', text: 'Second-pairing words' });
   await f.st.running;
   assert.equal(f.runs.length, 1);
-  assert.deepEqual(published, ['Second-pairing words']);
+  assert.ok(f.runs[0].text.includes('Second-pairing words'));
+  assert.ok(!f.runs[0].text.includes('First-pairing'));
+  assert.deepEqual(published, mac ? [null] : ['Second-pairing words']);
 });
 
-test('guide and legacy voice publish only after a fresh take in the current pairing', async () => {
+for (const mac of [true, false]) test(`guide and legacy voice publish only after a fresh take in the current pairing (Mac: ${mac})`, async () => {
   const f = fixture({ script: async function* () { yield* reply('Answer.'); } });
+  f.st.MAC = mac;
   let pair = 'fixture-first';
   f.st.notePairing = () => pair;
   f.st.power = { asleep: false, talked: () => {}, busy: () => {} };
@@ -2139,7 +2143,7 @@ test('guide and legacy voice publish only after a fresh take in the current pair
   f.onVoice({ type: 'voice_partial', text: 'Fresh draft' });
   f.onVoice({ type: 'voice', text: 'Fresh final' });
   await f.st.running;
-  assert.deepEqual(overlay, ['Fresh draft', 'Fresh final']);
+  assert.deepEqual(overlay, mac ? [] : ['Fresh draft', 'Fresh final']);
   assert.deepEqual(web, overlay);
   assert.equal(f.runs.length, 1);
 });
@@ -3259,4 +3263,22 @@ test('a failed spoken model turn makes another hands-free turn possible without 
   assert.equal(f.ui.at(-1).type, 'error');
   assert.equal(f.ui.at(-1).listen?.turn, 1);
   assert.deepEqual(f.sent.filter(e => e.type === 'voice_turn').map(e => e.on), [true, false]);
+});
+
+test('Mac speech drives the action and listening state without echoing a draft or final in the overlay or window', async () => {
+  const { f, reads, start, partial, finish } = preparingVoice();
+  const window = [];
+  f.st.pushWeb = packet => { if ('heard' in packet) window.push(packet.heard); };
+  start('one');
+  partial('one', 'Open the calendar');
+  reads[0].resolve('Synthetic active app');
+  finish('one', 'Open the calendar');
+  await f.st.running;
+  const overlay = f.sent.filter(e => e.type === 'ui' && e.msg.kind === 'voice').map(e => e.msg);
+  assert.deepEqual(window, [null, null]);
+  assert.deepEqual(overlay.filter(e => e.type === 'state').map(e => e.state), ['listening', 'processing', 'idle']);
+  assert.deepEqual(overlay.filter(e => e.type !== 'state').map(e => [e.type, e.text]), [['partial', ''], ['final', '']]);
+  assert.equal(f.runs.length, 1);
+  assert.ok(f.runs[0].text.includes('Open the calendar'));
+  assert.equal(textOf(f.ui), 'Ready.');
 });

@@ -3944,8 +3944,8 @@ function onVoice(m) {
       if (final) discardVoiceArea(m.area);
       return;
     }
+    ui(MAC ? { ...display, text: '' } : display);
     if (take.chatSpeech) {
-      ui(display);
       if (final) {
         if (m.text?.trim()) chatVoice?.heard(takeID, m.text.trim());
         emptyTake = false;
@@ -3953,8 +3953,7 @@ function onVoice(m) {
       }
       return;
     }
-    ui(display);
-    pushWeb({ heard: { text: m.text ?? null, final }, reply: null });
+    pushWeb({ heard: MAC ? null : { text: m.text ?? null, final }, reply: null });
     if (!final) {
       if (MAC && takeID !== null && take.voiceEpoch === voiceTakeEpoch) take.earlyFront?.feed(m.text);
       return;
