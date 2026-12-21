@@ -90,7 +90,7 @@ import { createMcp, createMcpTools } from './mcp.mjs';
 import { createViewGate, guardPhoneMacTool, nativeToolNeedsMac } from './viewgate.mjs';
 import { createRemoteView } from './remoteview.mjs';
 import { callContext } from './call-context.mjs';
-import { createFreefallPlanner } from './freefall-plan.mjs';
+import { createFreefallPlanner, startCallCapture } from './freefall-plan.mjs';
 import { createLiveActions, freefallWorker } from './freefall.mjs';
 
 import { openOwnerFinder } from './owner-finder.mjs';
@@ -437,10 +437,29 @@ const WAKE_DOUBLE_TAP_MS = 1000;
 const WAKE_OPENING_MS = 1500;
 const TAKE_HOLD_MS = 3 * 60_000;
 let voiceBusySince = null, voiceHoldTimer = null;
+let callCapture, warmWindow;
+function startVoiceCapture() {
+  const pair = notePairing();
+  if (!pair || !HANDS_OK || pairingLife.signal.aborted || !config.allowActions || config.lite) return;
+  callCapture = new AbortController();
+  const signal = AbortSignal.any([callCapture.signal,pairingLife.signal]);
+  const current = () => !signal.aborted && voiceFloor.active && !power.asleep && !hydraRevoked &&
+    config.allowActions && !config.lite && !intro && !onboarding && !viewGate.owner() && !localChatTurn?.active &&
+    !pending.size && !yesNoOpen.size && !approvalOpen && !relayAsk.getStore() && notePairing() === pair;
+  const local = createTools({localOwner:current,allowActions:current,remote:()=>!!relayAsk.getStore(),
+    userName,ui,ask:async()=>null,openUrl:()=>{}});
+  warmWindow = startCallCapture({worker:freefall,local,current,signal});
+}
 function liveCall(on) {
   if (!MAC || !!voiceFloor.active === on) return;
   voiceFloor.active = on;
-  if (!on) { voiceFloor.takeLife?.abort(); dialogue.clear(); }
+  if (on) startVoiceCapture();
+  else {
+    callCapture?.abort();
+    callCapture = warmWindow = null;
+    voiceFloor.takeLife?.abort();
+    dialogue.clear();
+  }
   send({ type: 'voice_turn', on });
   ui({ kind: 'voice', type: 'session', on });
   power.busy();
@@ -3971,7 +3990,7 @@ function startLiveActions(take) {
     }, {once:true});
   }
   const plan = typeof freefall.decide === 'function' && createFreefallPlanner({
-    worker: freefall, home: HOME, route: sideRoute, local, onScreen,
+    worker: freefall, home: HOME, route: sideRoute, local, onScreen, warm:warmWindow,
     dialogue: take.dialogue,
     allowImages: () => current() && !voiceBusy && getModel(model)?.supportsImages === true,
     progress: narrate,

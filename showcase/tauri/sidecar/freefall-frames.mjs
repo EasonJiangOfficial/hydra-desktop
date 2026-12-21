@@ -8,9 +8,9 @@ const same = (a, b) => !!a && !!b && a.proof === b.proof && a.pid === b.pid &&
   a.browserGuard === b.browserGuard && identity(a.window) === identity(b.window);
 
 // Match Freefall's CaptureOptions ceiling. A slow read skips ticks rather than building a queue.
-const frameInterval = 1000 / 4;
+export const frameInterval = 1000 / 4;
 
-export function createFrameStream({ hands, tools, current, signal: owner, home = homedir(), allowImages = () => false }) {
+export function createFrameStream({ hands, tools, current, signal: owner, home = homedir(), allowImages = () => false, background = false, warm }) {
   const read = tools.find(t => t.name === 'read_window');
   const capture = tools.find(t => t.name === 'take_screenshot');
   const lifetime = new AbortController();
@@ -36,7 +36,7 @@ export function createFrameStream({ hands, tools, current, signal: owner, home =
     let visible, pointer;
     const w = binding.window;
     const raw = await read.execute({ target: 'front' }, {
-      signal, frameRefresh, pointed,
+      signal, frameRefresh: frameRefresh || background, pointed,
       onReadWindow(actual, controls, hit) {
         if (identity(actual) !== identity(w) || controls.some(c => credentialField(c))) return;
         visible = controls.filter(c => !c.offscreen && Number.isSafeInteger(c.id) && c.id >= 0)
@@ -55,12 +55,14 @@ export function createFrameStream({ hands, tools, current, signal: owner, home =
     const text = raw;
     const target = 'window:' + w.id;
     const images = [];
-    let width, height;
+    let width, height, source;
+    const key = createHash('sha256').update(JSON.stringify([binding.proof,binding.browserGuard,text,visible])).digest('hex');
     if (visual) {
       const shot = await capture.execute({ target }, {
-        signal, frameRefresh,
-        frameObservation: { window: { ...w, pid: binding.pid }, proof: binding.proof, active: () => authorized(true) },
-        onReadImage(actual, size) {
+        signal, frameRefresh: frameRefresh || background,
+        frameObservation: { background, cached: !delivered && !frameRefresh ? warm?.(key)?.source : undefined, window: { ...w, pid: binding.pid }, proof: binding.proof, active: () => authorized(true) },
+        onReadImage(actual, size, original) {
+          source = original;
           if (identity(actual) === identity(w) && size?.length === 2 && size.every(n => Number.isInteger(n) && n > 0 && n <= 1568)) {
             [width, height] = size;
           }
@@ -72,7 +74,7 @@ export function createFrameStream({ hands, tools, current, signal: owner, home =
     }
     if (!same(binding, await foreground()) || !authorized(visual)) return null;
     const digest = createHash('sha256').update(JSON.stringify([text, visible, width, height])).update(images[0]?.data ?? '').digest('hex');
-    return { digest, ...(pointer && {pointer}), text, images, width, height, elementIds, controls: visible, app: w.app, target, at: Date.now(), browserGuard: binding.browserGuard };
+    return { digest, ...(background && {key,source}), ...(pointer && {pointer}), text, images, width, height, elementIds, controls: visible, app: w.app, target, at: Date.now(), browserGuard: binding.browserGuard };
   }
 
   async function update(visual, settle, frameRefresh, pointed = false) {
@@ -151,7 +153,7 @@ export function createFrameStream({ hands, tools, current, signal: owner, home =
       const changed = stamp !== delivered;
       delivered = stamp;
       latest.buffered = false;
-      return { ...frame, stamp, changed, ...(!changed && { text: '', images: [] }) };
+      return { ...frame, stamp, changed, ...(!background && !changed && { text: '', images: [] }) };
     } catch {
       latest = null;
       return null;
