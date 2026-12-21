@@ -175,6 +175,30 @@ struct SpeechStreamBoundary {
     }
 }
 
+struct SpeechInput {
+    private var converter: AVAudioConverter?
+
+    mutating func convert(_ buf: AVAudioPCMBuffer, to format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        if buf.format == format { return buf }
+        if converter?.inputFormat != buf.format || converter?.outputFormat != format {
+            converter = AVAudioConverter(from: buf.format, to: format)
+            // Voice processing can expose nine discrete channels. The mic meter reads channel zero.
+            // A default Core Audio downmix of this layout produces valid-length silent buffers.
+            if buf.format.channelCount > 1 && format.channelCount == 1 { converter?.channelMap = [0] }
+        }
+        guard let c = converter else { return nil }
+        let cap = AVAudioFrameCount(Double(buf.frameLength) * format.sampleRate / buf.format.sampleRate) + 32
+        guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: cap) else { return nil }
+        var fed = false
+        var err: NSError?
+        c.convert(to: out, error: &err) { _, status in
+            if fed { status.pointee = .noDataNow; return nil }
+            fed = true; status.pointee = .haveData; return buf
+        }
+        return err == nil && out.frameLength > 0 ? out : nil
+    }
+}
+
 // macOS 26+: SpeechAnalyzer + SpeechTranscriber. Model assets are shared system-wide and
 // downloaded on first use; the locale and audio format are resolved once and reused.
 @available(macOS 26, *)
@@ -230,13 +254,12 @@ final class AnalyzerRecognizer: Recognizer {
                 let context = AnalysisContext()
                 context.contextualStrings[.general] = WakeWord.hints
                 try? await a.setContext(context)
-                var converter: AVAudioConverter?
                 let inputs = AsyncStream<AnalyzerInput> { out in
                     Task {
+                        var input = SpeechInput()
                         for await buf in stream {
-                            if let format, buf.format != format {
-                                if converter == nil || converter?.inputFormat != buf.format { converter = AVAudioConverter(from: buf.format, to: format) }
-                                if let c = converter, let conv = Self.convert(buf, with: c, to: format) { out.yield(AnalyzerInput(buffer: conv)) }
+                            if let format {
+                                if let audio = input.convert(buf, to: format) { out.yield(AnalyzerInput(buffer: audio)) }
                             } else {
                                 out.yield(AnalyzerInput(buffer: buf))
                             }
@@ -280,18 +303,6 @@ final class AnalyzerRecognizer: Recognizer {
         if a.isEmpty { return b }
         if b.isEmpty { return a }
         return a.hasSuffix(" ") || b.hasPrefix(" ") ? a + b : a + " " + b
-    }
-
-    private static func convert(_ buf: AVAudioPCMBuffer, with c: AVAudioConverter, to format: AVAudioFormat) -> AVAudioPCMBuffer? {
-        let cap = AVAudioFrameCount(Double(buf.frameLength) * format.sampleRate / buf.format.sampleRate) + 32
-        guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: cap) else { return nil }
-        var fed = false
-        var err: NSError?
-        c.convert(to: out, error: &err) { _, status in
-            if fed { status.pointee = .noDataNow; return nil }
-            fed = true; status.pointee = .haveData; return buf
-        }
-        return err == nil && out.frameLength > 0 ? out : nil
     }
 
     func append(_ buffer: AVAudioPCMBuffer) { raw.yield(buffer) }
@@ -625,7 +636,12 @@ enum WakeWord {
     /// looks like a try, why it missed (for the log).
     static func scan(_ text: String) -> (rest: String?, distance: Int?, miss: String?) {
         let words = tokens(text), ws = words.map(\.word)
-        func gap(_ i: Int) -> Substring { text[(i == 0 ? text.startIndex : words[i - 1].range.upperBound) ..< words[i].range.lowerBound] }
+        func gap(_ i: Int) -> Substring {
+            let end = words[i].range.lowerBound
+            // Multiple spoken digits can share one source range.
+            let start = i == 0 ? text.startIndex : min(words[i - 1].range.upperBound, end)
+            return text[start ..< end]
+        }
         // Up to two stray words may come first ("um", "okay", a cough heard as "the"); live text rarely has a full stop.
         func atStart(_ i: Int) -> Bool { i <= 2 || gap(i).contains(where: { ".?!".contains($0) }) }
         // The name alone: the very first word, after a sentence end, or after stray words only ("Um, Hydra").
@@ -643,7 +659,7 @@ enum WakeWord {
         for i in ws.indices {
             closest = names.map { Spoken.edits(ws[i], $0) }.min().map { min(closest ?? $0, $0) } ?? closest
             // A greeting, then the name (or the name split in two: "Hi dra"), with only spaces or a comma between.
-            if greetings.contains(ws[i]), i + 1 < ws.count, text[words[i].range.upperBound ..< words[i + 1].range.lowerBound].allSatisfy({ $0 == " " || $0 == "," }) {
+            if greetings.contains(ws[i]), i + 1 < ws.count, gap(i + 1).allSatisfy({ $0 == " " || $0 == "," }) {
                 var hit: Int?
                 if isGreeted(ws[i + 1], after: ws[i]) { hit = i + 1 } else if i + 2 < ws.count, isGreeted(ws[i + 1] + ws[i + 2], after: ws[i]) { hit = i + 2 }
                 if let j = hit {
@@ -655,7 +671,7 @@ enum WakeWord {
             // ("Hydro, open Mail"; not "hydro power is cheap").
             if isNameAlone(ws[i]) || i + 1 < ws.count && isNameAlone(ws[i] + ws[i + 1]) && !isName(ws[i + 1]) {
                 let j = isNameAlone(ws[i]) ? i : i + 1
-                let stands = off(j == i ? ws[i] : ws[i] + ws[j]) == 0 || j + 1 == words.count || !text[words[j].range.upperBound ..< words[j + 1].range.lowerBound].allSatisfy { $0 == " " }
+                let stands = off(j == i ? ws[i] : ws[i] + ws[j]) == 0 || j + 1 == words.count || !gap(j + 1).allSatisfy { $0 == " " }
                 if stands {
                     if nameStarts(i) { return (rest(after: j), Spoken.edits(ws[i], names[0]), nil) }
                     late = true
@@ -2414,6 +2430,8 @@ if args.contains("--test-wake") {
     check("hey jarvis open mail", "open mail")
     check("Hey Jervis, open Notes", "open Notes") // a greeting and a name keep the tuned rule
     phrased(true, "Okay Computer")
+    check("It is 2026. Okay Computer, open Mail", "open Mail")
+    check("Today is December 20, 2026", nil)
     check("Okay computer, open Mail", "open Mail")
     check("okay computer", "")
     check("Um okay computr play music", "play music")
