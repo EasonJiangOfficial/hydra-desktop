@@ -62,7 +62,7 @@ import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
 import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain, stripNote, tourBeats, goalFrom, showcaseBeats } from './intro.mjs';
 import { createNoteSync } from './notesync.mjs';
-import { ASK_DEADLINE_MS, addOnTo, afterHeld, askForTake, bindAskForTake, createEarlyFront, createSpokenTrack, createVoiceApprovalScope, createVoiceFloor, voiceInstruction, endNote, isStandaloneApprovalAnswer, noteToolFailure, overReply, ownTurn, pcmSecs, pendingWanted, phaseOf, retryGate, retryText, runStart, startProgress, startupCue, tagRun, trackAsk, unansweredNote, wakeActions, whileBusy } from './voiceturn.mjs';
+import { ASK_DEADLINE_MS, actionLine, addOnTo, afterHeld, askForTake, bindAskForTake, createEarlyFront, createSpokenTrack, createVoiceApprovalScope, createVoiceFloor, voiceInstruction, endNote, isStandaloneApprovalAnswer, noteToolFailure, overReply, ownTurn, pcmSecs, pendingWanted, phaseOf, retryGate, retryText, runStart, startProgress, startupCue, tagRun, trackAsk, unansweredNote, wakeActions, whileBusy } from './voiceturn.mjs';
 import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, keepListening, listenWait } from './speech.mjs';
 import { FILLERS, createSpeaker, voiceProblemText, voiceWhy } from './speaker.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
@@ -90,7 +90,7 @@ import { createMcp, createMcpTools } from './mcp.mjs';
 import { createViewGate, guardPhoneMacTool, nativeToolNeedsMac } from './viewgate.mjs';
 import { createRemoteView } from './remoteview.mjs';
 import { callContext } from './call-context.mjs';
-import { createFreefallPlanner } from './freefall-plan.mjs';
+import { createFreefallPlanner, startCallCapture } from './freefall-plan.mjs';
 import { createLiveActions, freefallWorker } from './freefall.mjs';
 
 import { openOwnerFinder } from './owner-finder.mjs';
@@ -437,10 +437,29 @@ const WAKE_DOUBLE_TAP_MS = 1000;
 const WAKE_OPENING_MS = 1500;
 const TAKE_HOLD_MS = 3 * 60_000;
 let voiceBusySince = null, voiceHoldTimer = null;
+let callCapture, warmWindow;
+function startVoiceCapture() {
+  const pair = notePairing();
+  if (!pair || !HANDS_OK || pairingLife.signal.aborted || !config.allowActions || config.lite) return;
+  callCapture = new AbortController();
+  const signal = AbortSignal.any([callCapture.signal,pairingLife.signal]);
+  const current = () => !signal.aborted && voiceFloor.active && !power.asleep && !hydraRevoked &&
+    config.allowActions && !config.lite && !intro && !onboarding && !viewGate.owner() && !localChatTurn?.active &&
+    !pending.size && !yesNoOpen.size && !approvalOpen && !relayAsk.getStore() && notePairing() === pair;
+  const local = createTools({localOwner:current,allowActions:current,remote:()=>!!relayAsk.getStore(),
+    userName,ui,ask:async()=>null,openUrl:()=>{}});
+  warmWindow = startCallCapture({worker:freefall,local,current,signal});
+}
 function liveCall(on) {
   if (!MAC || !!voiceFloor.active === on) return;
   voiceFloor.active = on;
-  if (!on) { voiceFloor.takeLife?.abort(); dialogue.clear(); }
+  if (on) startVoiceCapture();
+  else {
+    callCapture?.abort();
+    callCapture = warmWindow = null;
+    voiceFloor.takeLife?.abort();
+    dialogue.clear();
+  }
   send({ type: 'voice_turn', on });
   ui({ kind: 'voice', type: 'session', on });
   power.busy();
@@ -3952,33 +3971,40 @@ function startLiveActions(take) {
   const show = showTool({ onUi: action => current() && pushWindowUi(action) });
   freefall.start();
   take.dialogue = dialogue.bind(take.pairBinding, take.pairingSignal, provider, model);
+  function narrate(line, kind = 'progress') {
+    if (!line || !current() || voiceBusy || voiceMuted || !VOICE_ON()) return;
+    if (take.narration) {
+      if (kind !== 'action' && speech.playbackId === take.narration.id && take.lastProgress !== line) {
+        take.lastProgress = line;
+        take.narration.progress(line);
+      }
+      return;
+    }
+    const voice = startSpeech();
+    if (!voice) return;
+    take.narration = voice;
+    take.lastProgress = line;
+    voice.progress(line, kind);
+    signal.addEventListener('abort', () => {
+      if (take.narration === voice && speech.playbackId === voice.id) speech.stop();
+    }, {once:true});
+  }
   const plan = typeof freefall.decide === 'function' && createFreefallPlanner({
-    worker: freefall, home: HOME, route: sideRoute, local, onScreen,
+    worker: freefall, home: HOME, route: sideRoute, local, onScreen, warm:warmWindow,
     dialogue: take.dialogue,
     allowImages: () => current() && !voiceBusy && getModel(model)?.supportsImages === true,
-    progress: line => {
-      if (!current() || voiceBusy || voiceMuted || !VOICE_ON()) return;
-      if (take.narration) {
-        if (speech.playbackId === take.narration.id && take.lastProgress !== line) {
-          take.lastProgress = line;
-          take.narration.progress(line);
-        }
-        return;
-      }
-      const voice = startSpeech();
-      if (!voice) return;
-      take.narration = voice;
-      take.lastProgress = line;
-      voice.progress(line);
-      signal.addEventListener('abort', () => {
-        if (take.narration === voice && speech.playbackId === voice.id) speech.stop();
-      }, {once:true});
-    },
+    progress: narrate,
     timing: (questions, ms, received) => logLine('voice_decision', { questions, ms, received }),
     log: (phase, early) => logLine('voice_freefall', { phase, early }),
   });
   const live = createLiveActions({
     plan, dialogue: take.dialogue,
+    onPending: (name, stillPending) => {
+      const line = actionLine(name, true);
+      void voiceFloor.dispatch(signal, () => stillPending() && narrate(line, 'action')).catch(error => {
+        if (!signal.aborted) logLine('voice_progress_failed', { name, error: error.name });
+      });
+    },
     home: HOME, signal, current, recognize: freefall.recognize,
     hands: (kind, arg, bound, words) => command.run(words, () => {
       if (kind === 'select-tab' || kind === 'replace-site') onScreen();

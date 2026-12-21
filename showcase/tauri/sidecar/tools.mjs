@@ -771,9 +771,9 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
     // Windows: a whole screen the helper can't take falls back to PowerShell's (null). Only a failed capture does:
     // a no or a block below never falls through to a picture taken without them (R11c-3).
     if (verify && (!verify.active() || spec !== `window:${verify.window.id}`)) return null;
-    const res = await helper(['capture', file, spec, '1568', ...(verify?.foreground ? ['observe'] : [])], verify?.proof).catch((e) => { if (process.platform === 'win32' && t === 'screen') return null; throw e; });
+    const res = verify?.cached ?? await helper([verify?.memory ? 'voice-frame' : 'capture', file, spec, '1568', ...(verify?.foreground ? ['observe'] : [])], verify?.proof).catch((e) => { if (process.platform === 'win32' && t === 'screen') return null; throw e; });
     if (!res) return null;
-    if (verify && (!verify.active() || res.ok !== true || res.cancelled || res.file !== file || res.readback !== verify.proof ||
+    if (verify && (!verify.active() || res.ok !== true || res.cancelled || (verify.memory ? !res.jpeg : res.file !== file) || res.readback !== verify.proof ||
         res.shown || res.area || res.what || !sameFrame(verify.window, res.window) ||
         !Array.isArray(res.pixels) || res.pixels.length !== 2 || !res.pixels.every(v => Number.isInteger(v) && v > 0 && v <= 1568) ||
         !shotFits(res.window.bounds, ...res.pixels))) return null;
@@ -783,8 +783,8 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
     try {
       if (Array.isArray(res.shown) && res.shown.length >= 60) throw new Error(TOO_MANY_WINDOWS);
       const shown = res.window ? [res.window] : Array.isArray(res.shown) ? res.shown : ((await screenWins()) ?? [null]);
-      await windowShows(shown, ctx, { looked, whole: remote() && t === 'screen' ? WHOLE_SCREEN : null });
-    } catch (e) { await fs.unlink(file).catch(() => {}); throw e; }
+      await windowShows(shown, ctx, { looked, appRead: !!verify?.background, whole: remote() && t === 'screen' ? WHOLE_SCREEN : null });
+    } catch (e) { if (!verify?.memory) await fs.unlink(file).catch(() => {}); throw e; }
     const size = Array.isArray(res.pixels) && res.pixels.length === 2 ? res.pixels : await fitImage(file);
     const bounds = res.window?.bounds ?? res.bounds;
     // area: what the picture covers when it's more than the window (its child windows too); bounds still tell
@@ -795,29 +795,29 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
     const scale = pointScale();
     const mapping = !size || !bounds ? null : shotFits(area, ...size) ? { ...shotMap(area, ...size, scale), bounds, win: res.window?.id ?? null, turn } : { unmapped: true, turn };
     const what = res.window ? `the ${res.window.app} window${res.window.title ? ` "${res.window.title}"` : ''}` : 'the whole screen';
-    if (verify) Object.assign(verify, { mapping, pixels: size });
+    if (verify) Object.assign(verify, { mapping, pixels: size, source: res });
     else lastShot = mapping;
     const dims = mapping?.unmapped ? ` (it doesn't line up with the window on screen, so don't point or click by its pixels; use visible words)` : size ? shotUnits(...size, scale) : '';
-    return { content: [{ type: 'text', text: `Screenshot of ${what}${dims}.` }, await imageBlock(file, 'image/jpeg')] };
+    return { content: [{ type: 'text', text: `Screenshot of ${what}${dims}.` }, verify?.memory ? {type:'image', mediaType:'image/jpeg', data:res.jpeg} : await imageBlock(file, 'image/jpeg')] };
   }
   // target: "screen", "front" (the window you're working in), an app name ("browser", "Safari", "Figma"),
   // or "window:<id>" from list_windows. Apps that are open but hidden or minimised are brought forward after a yes.
   async function screenshot({ target = 'screen' } = {}, ctx) {
     if (ctx?.frameObservation) {
-      const { active, window, proof } = ctx.frameObservation;
+      const { active, window, proof, background, cached } = ctx.frameObservation;
       const started = turn;
-      const verify = { window, proof, foreground: true,
+      const verify = { window, proof, foreground: true, memory: !!(background || cached), background, cached,
         active: () => turn === started && !remote() && localOwner() && allowActions() && !ctx.signal.aborted && active() };
       if (!proof || !verify.active() || target !== 'window:' + window.id) return null;
-      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hydra-frame-'));
+      const dir = verify.memory ? null : await fs.mkdtemp(path.join(os.tmpdir(), 'hydra-frame-'));
       try {
-        const shot = await handsShot(path.join(dir, 'window.jpg'), target, ctx, verify);
+        const shot = await handsShot(dir ? path.join(dir, 'window.jpg') : '-', target, ctx, verify);
         if (!shot || !verify.active() || !verify.mapping?.size) return null;
         lastShot = verify.mapping;
-        ctx.onReadImage(window, verify.pixels);
+        ctx.onReadImage(window, verify.pixels, background ? verify.source : undefined);
         return shot;
       } finally {
-        await fs.rm(dir, { recursive: true, force: true });
+        if (dir) await fs.rm(dir, { recursive: true, force: true });
       }
     }
     const file = path.join(os.tmpdir(), `sidekick-${Date.now()}.jpg`);

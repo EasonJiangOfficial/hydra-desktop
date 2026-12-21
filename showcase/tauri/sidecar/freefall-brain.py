@@ -337,7 +337,49 @@ async def operate(wire, clock, frames):
             await asyncio.gather(intent, return_exceptions=True)
 
 
+def continuous_capture():
+    import io
+    import time
+    from PIL import Image
+    from freefall.capture.capturer import Capturer
+    from freefall.capture.gate import ChangeGate
+
+    class Window:
+        name = "Hydra ScreenCaptureKit"
+
+        def grab(self, display, max_edge):
+            with Image.open(io.BytesIO(self.jpeg)) as image:
+                if max(image.size) > max_edge:
+                    raise ValueError("Oversized frame")
+                return image.convert("RGB")
+
+    window = Window()
+    capture = Capturer(window, None, SessionClock(), ring=FrameRing(size=2))
+    previous = None
+    while True:
+        start = time.monotonic()
+        send("sample")
+        line = sys.stdin.readline()
+        if not line:
+            return
+        data = json.loads(line)
+        if not data or previous != data["key"]:
+            capture.gate = ChangeGate()
+            capture.ring = FrameRing(size=2)
+            previous = None
+        if data:
+            window.jpeg = base64.b64decode(data["jpeg"], validate=True)
+            frame = capture.capture_once()
+            window.jpeg = None
+            previous = data["key"]
+            send("observed", kept=frame is not None)
+        time.sleep(max(0, 1 / capture.fps - (time.monotonic() - start)))
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--capture"]:
+        continuous_capture()
+        sys.exit(0)
     try:
         reply = asyncio.run(run())
     except Exception:

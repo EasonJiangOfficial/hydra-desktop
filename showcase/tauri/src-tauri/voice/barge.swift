@@ -82,6 +82,10 @@ struct BargeGate {
         var separate: Bool { self != .duplex }
 
         func allowsGeneric(_ on: Bool) -> Bool { self == .duplex && on }
+
+        func retainsRecognizer(call: Bool, interrupt: Bool, echoCancelled: Bool, echoRisk: Bool, hasWords: Bool) -> Bool {
+            call && allowsGeneric(interrupt) && echoCancelled && !echoRisk && !hasWords
+        }
     }
     static let window = 3.0, named = 0.35
     static let fillers: Set<String> = ["um", "uh", "uhh", "umm", "hmm", "hm", "mm", "mmm", "mhm", "ah", "oh", "er", "erm", "huh", "eh"]
@@ -228,6 +232,12 @@ enum TriggerTest {
     static func run() -> Int32 {
         var bad = 0
         func check(_ name: String, _ ok: Bool) { print("\(ok ? "ok" : "FAIL") \(name)"); if !ok { bad += 1 } }
+        for route in [BargeGate.Route.duplex, .overlay, .outputOnly] {
+            let keep = route.retainsRecognizer
+            check("only a duplex call keeps pending words as playback drains", keep(true,true,true,false,false) == (route == .duplex))
+            check("no handoff outside the call or after interruption was disabled", !keep(false,true,true,false,false) && !keep(true,false,true,false,false))
+            check("no echo, rejected words or device change crosses a handoff", !keep(true,true,false,false,false) && !keep(true,true,true,true,false) && !keep(true,true,true,false,true))
+        }
         var input = CallInput()
         check("first sample ignores movement before the call", !input.changed(90))
         check("only new input pauses work", input.changed(91) && !input.changed(91))

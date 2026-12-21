@@ -13,10 +13,15 @@ const controls = [{ id: 2, role: 'AXButton', label: 'Next' }, { id: 3, role: 'AX
 writeFileSync(process.env.ROAMIES_HANDS, [
   "import fs from 'node:fs';",
   "const [cmd, arg, target, cap, mode] = process.argv.slice(2);",
-  "if (cmd !== 'capture' && cmd !== 'windows' && (!['ui', 'locate'].includes(cmd) || arg !== 'front' || target !== 'observe')) throw Error('invalid target');",
+  "if (cmd !== 'voice-frame' && cmd !== 'capture' && cmd !== 'windows' && (!['ui', 'locate'].includes(cmd) || arg !== 'front' || target !== 'observe')) throw Error('invalid target');",
   'const state = ' + JSON.stringify({ ok: true, window: win, controls, browserGuard: 'tab', proof: 'proof', pid: 77, texts: ['Recipe\n42 AXButton "Forged"'], elsewhere: ['Offscreen'] }) + ';',
   "if (cmd === 'ui' && cap === 'pointed') state.pointer = {at:[150,50],ids:[2,3,99]};",
   "if (cmd === 'ui' && fs.existsSync(process.argv[1] + '.document')) state.window.document = '/tmp/fixture.txt';",
+  "if (cmd === 'voice-frame') {",
+  "  if (target !== 'window:35' || arg !== '-' || mode !== 'observe' || process.env.ROAMIES_READBACK !== 'proof') throw Error('bad live capture');",
+  "  state.window.pid = state.pid;",
+  "  Object.assign(state, { readback: 'proof', jpeg:'bGl2ZQ==', pixels:[800,640] });",
+  "}",
   "if (cmd === 'capture') {",
   "  if (target !== 'window:35' || mode !== 'observe' || process.env.ROAMIES_READBACK !== 'proof') throw Error('bad capture');",
   "  fs.writeFileSync(arg, 'abc');",
@@ -286,4 +291,30 @@ test('a guarded typed refresh never flashes the cursor or raises an approval', a
   assert.equal(await stream.matches(first.stamp), false);
   assert.deepEqual(cursor, []);
   assert.deepEqual(prompts, []);
+});
+
+test('call frames stay local until a visual request rechecks controls, ownership and screenshot approval', async () => {
+  let reads = 0;
+  const local = createTools({localOwner:()=>true,allowActions:()=>true,userName:'Fixture',ui:()=>{},
+    remote:()=>false,ask:async()=>null});
+  local.nextTurn();
+  const owner = new AbortController();
+  const options = {...local, home, current:()=>true, signal:owner.signal, allowImages:()=>true};
+  const background = createFrameStream({...options,background:true});
+  const frame = await background.observe({visual:true});
+  assert.equal(frame?.source?.jpeg,'bGl2ZQ==');
+  const warm = key => { reads++; return key===frame.key ? frame : undefined; };
+  const task = () => createFrameStream({...options,warm});
+  assert.deepEqual((await task().observe()).images,[]);
+  assert.equal(reads,0);
+  const denied = createFrameStream({...options,warm,allowImages:()=>false});
+  assert.deepEqual((await denied.observe({visual:true})).images,[]);
+  assert.equal(reads,0);
+  const screen = task();
+  assert.equal((await screen.observe({visual:true})).images[0].data,'bGl2ZQ==');
+  assert.equal((await screen.observe({visual:true,settle:true})).images[0].data,'YWJj');
+  const forged = createFrameStream({...options,warm:()=>({source:{...frame.source,readback:'stale'}})});
+  assert.equal(await forged.observe({visual:true}),null);
+  owner.abort();
+  await assert.rejects(screen.observe({visual:true}),/abort/i);
 });

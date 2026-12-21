@@ -93,9 +93,11 @@ const shortcuts = new Map([
   ['cmd+r', 'reload the page'], ['cmd+=', 'zoom in'], ['cmd+-', 'zoom out'],
 ]);
 
-function instruction(input) {
+function instruction(input, app) {
   if (typeof input !== 'string' || input.length > 512 || /[\x00-\x1f\u2028\u2029]/.test(input)) return '';
   const text = input.trim().replace(/[.!?]+$/, '').replace(/ +/g, ' ');
+  if (app && !inBrowser(app) && !isPasswordApp(app) && /^[\p{L}\p{N}][\p{L}\p{N} +&.-]*$/u.test(app) &&
+      text.toLowerCase() === 'close' + app.toLowerCase()) return 'close ' + app;
   const revised = text.match(/^(?:actually|instead|no|i meant|scratch that)[, ]+((?:open|launch|show|switch to|go to|navigate to|focus|select|click|scroll|bring up) .+)$/i);
   if (revised) return revised[1].replace(/ instead$/i,'');
   const correction = text.match(/^(?:open|go to|navigate to|show|switch to) .+?[, ]+(?:actually|no|i meant|instead)[, ]+(.+)$/i);
@@ -132,10 +134,16 @@ export function confirmed(action, result) {
   return action.name === 'act_in_app' && /^In .+: .+/.test(result);
 }
 
-export function createLiveActions({ recognize, current, signal, home, hands, execute, plan, dialogue, findApp = installedApp }) {
+export function createLiveActions({ recognize, current, signal, home, hands, execute, plan, dialogue, onPending, findApp = installedApp }) {
   let latest = '', revision = 0, pending = Promise.resolve(), closed = false;
   const receipts = [];
-  let task, blocked, dispatching;
+  let task, blocked, dispatching, inFlight;
+  function announce() {
+    if (!inFlight || inFlight.input !== latest || signal.aborted || !current()) return;
+    const receipt = inFlight;
+    const {name,args} = receipt.action;
+    onPending?.(name === 'manage_app' && args.do === 'close' ? 'close' : name, () => inFlight === receipt && receipt.input === latest);
+  }
   async function executePlan(action, words, bound) {
     if (bound.aborted || !current()) return;
     const key = JSON.stringify([action.name, action.args]);
@@ -238,7 +246,12 @@ export function createLiveActions({ recognize, current, signal, home, hands, exe
       receipt.ok = (await hands('replace-site', JSON.stringify({ window, app, previous, next: target, browserGuard: front.browserGuard }), signal, words))?.ok === true;
     } else {
       receipts.push(receipt);
-      const result = await execute(action, words, signal);
+      const work = execute(action, words, signal);
+      inFlight = receipt;
+      if (closed) announce();
+      let result;
+      try { result = await work; }
+      finally { inFlight = null; }
       receipt.result = result;
       receipt.ok = confirmed(action, result);
       if (receipt.ok && action.args.steps?.[0]?.key === 'cmd+w' && result.endsWith(': closed tab.')) {
@@ -255,7 +268,7 @@ export function createLiveActions({ recognize, current, signal, home, hands, exe
     }
   }
   function feed(text) {
-    const input = instruction(text);
+    const input = instruction(text, dialogue?.app?.());
     if (closed || latest === input || signal.aborted) return pending;
     task?.controller.abort();
     task = null;
@@ -268,9 +281,10 @@ export function createLiveActions({ recognize, current, signal, home, hands, exe
     return pending;
   }
   async function finish(text) {
-    const input = instruction(text);
+    const input = instruction(text, dialogue?.app?.());
     const done = feed(text);
     closed = true;
+    announce();
     task?.final.resolve(true);
     await done;
     if (task) {

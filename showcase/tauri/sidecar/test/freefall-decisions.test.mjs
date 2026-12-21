@@ -122,3 +122,21 @@ test('Freefall grounds a reference against the pointed window controls on a seco
   assert.equal(result.failed,false);
   assert.deepEqual(f.actions,[['a','window:42']]);
 });
+
+test('a pending direct action announces itself alongside execution, even when started from a partial',async()=>{
+  for(const partial of [false,true]){
+    const ctl=new AbortController(), began=Promise.withResolvers(), done=Promise.withResolvers(), events=[];
+    const live=createLiveActions({
+      home:'/fixture',current:()=>true,signal:ctl.signal,recognize:async()=>null,
+      hands:async()=>null,execute:async()=>{events.push('dispatch');began.resolve();await done.promise;return 'Opened Finder.';},
+      onPending:name=>events.push(name),
+    });
+    if(partial){void live.feed('Open Finder');await began.promise;assert.deepEqual(events,['dispatch']);}
+    const result=live.finish('Open Finder.');
+    await began.promise;
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(events,['dispatch','open']);
+    done.resolve();
+    assert.equal((await result).reply,'Opened Finder.');
+  }
+});

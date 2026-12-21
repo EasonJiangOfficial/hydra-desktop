@@ -8,7 +8,7 @@ import { checkOpen, checkUrl, isPasswordApp, hasCardNumber, isRiskyClick, SAFE }
 import { voiceAction, browserCommand, commandWords, matchesBrowserShortcut } from './voice-launch.mjs';
 import { voiceInstruction, isStandaloneApprovalAnswer } from './voiceturn.mjs';
 import { confirmed } from './freefall.mjs';
-import { createFrameStream } from './freefall-frames.mjs';
+import { createFrameStream, frameInterval } from './freefall-frames.mjs';
 import { liveReply } from './live-reply.mjs';
 import { streamFreefall } from './freefall-transport.mjs';
 
@@ -81,7 +81,58 @@ async function actionFor({verb,args}, frame, text, home) {
   return { name:'act_in_app', args:{target:frame.target,steps:[step]}, ...(shortcut && {browserGuard:frame.browserGuard}) };
 }
 
-export function createFreefallPlanner({worker,route,local,home,allowImages,progress,onScreen,timing,log,launch=spawn,
+export function startCallCapture({worker, local, current, signal, observe=createFrameStream, now=Date.now}) {
+  if (signal.aborted || !current()) return;
+  const child = spawn(worker.python, ['-I','-B','-u',adapter,'--capture'], {
+    cwd:'/', env:{PATH:'/usr/bin:/bin',HOME:homedir()}, stdio:['pipe','pipe','ignore'],
+  });
+  const lines = createInterface({input:child.stdout});
+  const life = new AbortController();
+  const active = () => !life.signal.aborted && !signal.aborted && current();
+  const frames = observe({...local, current:active, signal:life.signal, background:true, allowImages:active});
+  let candidate, latest;
+  function stop() {
+    if (life.signal.aborted) return;
+    signal.removeEventListener('abort', stop);
+    latest = candidate = null;
+    life.abort();
+    lines.close();
+    child.kill();
+  }
+  signal.addEventListener('abort',stop,{once:true});
+  child.once('error',stop);
+  child.stdin.on('error',stop);
+  child.once('exit',stop);
+  async function pump() {
+    for await (const line of lines) {
+      const event = JSON.parse(line);
+      if (event.type === 'observed' && candidate) {
+        if (active()) latest = event.kept || !latest ? candidate : {...latest, at:candidate.at};
+        candidate = null;
+        continue;
+      }
+      if (event.type !== 'sample' || candidate) break;
+      const frame = active() && await frames.observe({visual:true});
+      if (life.signal.aborted) break;
+      if (!frame || !active()) {
+        latest = null;
+        child.stdin.write('null\n');
+        continue;
+      }
+      if (frame.key !== latest?.key) latest = null;
+      const jpeg = frame.images[0]?.data;
+      candidate = jpeg ? frame : null;
+      child.stdin.write(JSON.stringify(jpeg ? {key:frame.key,jpeg} : null)+'\n');
+    }
+  }
+  void pump().then(stop,stop);
+  return key => {
+    if (!active()) latest = null;
+    if (latest && latest.key === key && now() >= latest.at && now() - latest.at <= frameInterval) return latest;
+  };
+}
+
+export function createFreefallPlanner({worker,route,local,home,allowImages,progress,onScreen,timing,log,warm,launch=spawn,
   stream=streamFreefall,observe=createFrameStream,dialogue}) {
   let anticipated = false;
   return async function plan({text,signal,current,committed,final,previous,execute,within}) {
@@ -118,7 +169,7 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
     const active = new AbortController();
     const life = AbortSignal.any([signal, active.signal, AbortSignal.timeout(45000)]);
     const valid = () => !life.aborted && current();
-    const frames = observe({hands:local.hands, tools:local.tools, home, current:valid, signal:life,
+    const frames = observe({hands:local.hands, tools:local.tools, home, current:valid, signal:life, warm,
       allowImages:() => committed() && allowImages()});
     const child = launch(worker.python, ['-I','-B','-u',adapter], {
       cwd:'/', env:{ PATH:'/usr/bin:/bin', HOME:homedir() }, stdio:['pipe','pipe','ignore'],

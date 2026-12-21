@@ -139,6 +139,11 @@ export function createSpokenTrack({ now = Date.now, cps = CHARS_PER_SEC } = {}) 
   };
 }
 
+export function actionLine(name, fallback = false) {
+  const inApp = typeof name === 'string' && name.startsWith('hydra_');
+  return ACTION_LINES.get(name) ?? (inApp ? ACTION_LINES.get('hydra') : fallback ? ACTION_LINES.get('other') : null);
+}
+
 const ACTION_LINES = new Map([
   ['web_search', 'I’m searching the web.'],
   ['read_window', 'I’m checking the window.'],
@@ -149,6 +154,7 @@ const ACTION_LINES = new Map([
   ['scroll', 'I’m scrolling.'],
   ['click', 'I’m clicking it.'],
   ['manage_app', 'I’m checking the app.'],
+  ['close', 'I’m closing the window.'],
   ['list_windows', 'I’m checking the open windows.'],
   ['take_screenshot', 'I’m checking the screen.'],
   ['see_photo', 'I’m looking at the image.'],
@@ -207,8 +213,7 @@ export function startProgress({ voice, live, muted = () => false, waiting = () =
   arm(quietFrom + ms);
   return {
     action(name, fallback = false) {
-      const inApp = typeof name === 'string' && name.startsWith('hydra_');
-      const line = ACTION_LINES.get(name) ?? (inApp ? ACTION_LINES.get('hydra') : fallback ? ACTION_LINES.get('other') : null);
+      const line = actionLine(name, fallback);
       if (!line || stopped || paused || !live() || muted() || waiting() || pendingAudio || quietFrom > now() || line === lastAction) return false;
       if (!voice.progress?.(line, 'action')) return false;
       pendingAudio = true;

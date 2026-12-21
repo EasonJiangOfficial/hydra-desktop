@@ -3008,6 +3008,10 @@ case "locate":
     }
     out(result)
 
+case "voice-frame":
+    if #available(macOS 14.0, *), args.count == 5 { callFrame(args[2]) }
+    fail("Live window capture unavailable.")
+
 case "capture":
     // capture <out> <target> [max]: with max, the image is shrunk here to at most max px on its long side
     // (in-process, no extra sips runs) and its final pixel size is returned as "pixels".
