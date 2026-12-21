@@ -84,7 +84,7 @@ function openRequest({ provider, model, cc, cwd, chatgptPlan, system }, content,
     if (provider !== 'anthropic' || !cc.executable || chatgptPlan) throw unavailable();
     const claude = new ClaudeCodeAgent({
       model, system, cwd, signal, query, executable: cc.executable, env: claudeAiEnv(cc.env ?? process.env),
-      maxTurns: 1, tools: [], persistSession: false, connectors: false,
+      maxTurns: 1, acceptFinalText: true, tools: [], persistSession: false, connectors: false,
     });
     return claude.prompt(content);
   }
@@ -124,6 +124,9 @@ export async function* streamFreefall(route, { query } = {}) {
         if (typeof event.text !== 'string') throw unavailable();
         received ||= !!event.text.trim();
         yield event.text;
+      } else if (event.type === 'final_text' && route.cc && !received) {
+        yield event.text;
+        return;
       } else if (event.type === 'done' || event.type === 'turn_end') {
         if (event.stopReason !== 'end_turn' || !received) throw unavailable();
         return;

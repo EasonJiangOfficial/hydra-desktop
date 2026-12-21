@@ -280,3 +280,26 @@ test('the exhausted ChatGPT plan falls back once through the actual Claude trans
   assert.deepEqual(await liveReply({model,stream,text:'Hello'}), {kind:'reply',reply:'Ready.'});
   assert.equal(calls,1);
 });
+
+test('a complete Claude reply without deltas is spoken only after a matching successful result', async () => {
+  const text = 'reply I am doing well.';
+  async function reply({ stop = 'end_turn', result = text, error = false, finish = true, mixed = false, partial = false } = {}) {
+    const query = () => ({
+      close() {}, async interrupt() {},
+      async *[Symbol.asyncIterator]() {
+        if (partial) yield { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'reply ' } } };
+        const content = [{ type: 'text', text }];
+        if (mixed) content.push({ type: 'tool_use', id: 'a', name: 'act', input: {} });
+        yield { type: 'assistant', message: { id: 'msg_fixture', role: 'assistant', content, stop_reason: stop } };
+        if (finish) yield { type: 'result', subtype: 'success', is_error: error, result };
+      },
+    });
+    const stream = subscriptionStream({ alternate: async () => claudePlan, request: r => streamFreefall(r, { query }) });
+    const model = { ...route, credsFor: async () => ({ ...plan, usageExhaustedUntil: Date.now() + 10000 }) };
+    return liveReply({ model, stream, text: 'Hello' });
+  }
+  assert.deepEqual(await reply(), { kind: 'reply', reply: 'I am doing well.' });
+  for (const input of [{ stop: 'max_tokens' }, { result: 'reply Different' }, { error: true }, { finish: false }, { mixed: true }, { partial: true }]) {
+    assert.deepEqual(await reply(input), { kind: 'unavailable' });
+  }
+});
