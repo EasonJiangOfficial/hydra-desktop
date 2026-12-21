@@ -87,14 +87,14 @@ export const forgetLocal = (id) => clearRuntimeModels(onServer(id));
  * → { ok, reason, models, text, all }: `models` can also see images, `text` counts those that can't (subagents only),
  * `all` counts every chat model.
  */
-export async function connectLocal(auth, server, { save = false, apiKey, windows, probe = probeEndpoint } = {}) {
+export async function connectLocal(auth, server, { save = false, apiKey, windows, requiredModel, probe = probeEndpoint } = {}) {
   const key = apiKey || await storedKey(auth, server.id);
   const p = await probe(key ? { ...server, apiKey: key } : server, { timeoutMs: 1500 });
   if (!p.reachable) return { ok: false, reason: p.reason ?? 'not running', models: [], all: 0 };
   const usable = toolModels([p], windows), models = usable.filter((m) => m.supportsImages);
   clearRuntimeModels(onServer(server.id));
   registerRuntimeModels(usable);
-  if (save) await auth.setLocalEndpoint(server.id, server.baseUrl, key);
+  if (save && (!requiredModel || models.some(m => m.id === requiredModel))) await auth.setLocalEndpoint(server.id, server.baseUrl, key);
   return { ok: true, models, text: usable.length - models.length, all: p.models.length };
 }
 

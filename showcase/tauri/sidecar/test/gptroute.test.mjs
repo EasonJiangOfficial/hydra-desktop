@@ -37,7 +37,7 @@ import { oneYesNoAtATime } from '../tools.mjs';
 import { createHydraPage, createWindowUi } from '../webpage.mjs';
 import { matchesLocalHistory, replaceLocalHistory } from '../local-history.mjs';
 import { appendVpsChat, streamVpsChat } from '../vps-chat.mjs';
-import { VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from '../vps-model.mjs';
+import { MAC_QWEN_MODEL, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from '../vps-model.mjs';
 
 assert.ok(fs.realpathSync(os.homedir()).startsWith(fs.realpathSync(os.tmpdir()) + path.sep), 'run with a temp HOME');
 const model = 'gpt-6.2-sol';
@@ -150,7 +150,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
   let speechId = 0;
   const st = {
     ...voiceTurn, AsyncLocalStorage, createLiveActions, launchTargets, launchEvents, resolveLaunch, prepareLaunch, voiceAction, actionEvents, SpeechText, CueFilter, ReplyStream, EchoFilter, FinalText, agentEvents, stallWatch,
-    appendVpsChat, streamVpsChat, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError, vpsNativeInput: null,
+    appendVpsChat, streamVpsChat, MAC_QWEN_MODEL, local: {}, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError, vpsNativeInput: null,
     openAIResponseSummary, responseFailureDiagnostic, responseFailureFields,
     brainFor, gptRoute, hostedLiveModel, OPENAI_ORG_PROVIDER, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
     relayMoviePlayback, relayLayoutUi, relayMcpHooks, createWindowSequence, isHydraArtifactTool, pushWindowUi: noop,
@@ -3454,4 +3454,66 @@ test('ordinary speech over a reply never dispatches the echo, but verified owner
   assert.deepEqual(calls,['Finder']);
   assert.deepEqual(f.runs,[]);
   assert.ok(f.ui.at(-1)?.listen?.continuous);
+});
+
+test('Qwen on this Mac connects from the picker, pins Ask and voice, then restores the same VPS selection', async () => {
+  const name = 'local/ollama/huihui_ai/qwen3.5-abliterated:4B';
+  const settings = { model: VPS_QWEN_MODEL, routineModel: 'claude-sonnet-5-5', effortLive: 'low' };
+  const response = () => Response.json({ ok: true, settings, vpsQwenAvailable: true }, { headers: { 'x-hydra-settings-only': '1' } });
+  const writes = [];
+  const { f } = await linkedVoiceFixture({ settings: response, saveSettings: (patch) => { writes.push(patch); return response(); } });
+  let connected = false;
+  const pins = [];
+  Object.assign(f.st, {
+    MAC: true, MAC_QWEN_MODEL: name, connectMacQwen: async () => { connected = true; return true; },
+    canRun: (provider, id) => connected && provider === 'local' && id === name,
+    getModel: id => id === name && connected ? { id: name, name: 'Qwen' } : getModel(id),
+    routeForTurn: (_, options) => { pins.push(options.pinDefault); return null; },
+    servers: () => [], serverFor: noop, isSmallModel: () => false, measureLocal: async () => {},
+    menu: noop, local: { status: new Map() }, levelsOf: () => [], panelNote: noop,
+  });
+  await f.onMenu('model:local:' + name, 'desktop-settings');
+  assert.equal(connected, true);
+  assert.equal(f.st.config.model, name);
+  assert.equal(f.menuModel().model, name);
+  await f.enqueue('Hello');
+  await f.enqueue('How are you?', { byVoice: true });
+  assert.deepEqual(f.runs.map(({ provider, model }) => [provider, model]), [['local', name], ['local', name]]);
+  assert.deepEqual(pins, [true, true]);
+  assert.deepEqual(writes, []);
+  connected = false;
+  assert.equal(f.ensureModel(), true);
+  assert.equal(f.st.config.model, name);
+  await f.onMenu('model:vps:' + VPS_QWEN_MODEL, 'desktop-settings');
+  assert.equal(f.menuModel().model, VPS_QWEN_MODEL);
+  assert.equal(f.st.config.modelMode, 'shared');
+  assert.deepEqual(writes, [{ model: VPS_QWEN_MODEL }]);
+});
+
+test('an unavailable or late Ollama connection cannot change the last confirmed model', async () => {
+  const { f } = await linkedVoiceFixture({ settings: () => ({ model, effortLive: 'low' }) });
+  const pick = 'model:local:' + MAC_QWEN_MODEL;
+  Object.assign(f.st, { MAC: true, menu: noop, connectMacQwen: async () => false });
+  await f.onMenu(pick, 'desktop-settings');
+  assert.equal(f.menuModel().model, model);
+  assert.match(f.sent.at(-1).msg.text, /Open Ollama/);
+  const pending = Promise.withResolvers();
+  f.st.connectMacQwen = () => pending.promise;
+  const stale = f.onMenu(pick, 'desktop-settings');
+  await f.onMenu('model:gemini:gemini-3.8-flash');
+  pending.resolve(true);
+  await stale;
+  assert.equal(f.menuModel().model, 'gemini-3.8-flash');
+});
+
+test('a local Qwen override of an API selection stays local until the account changes', async () => {
+  const settings = { model, effortLive: 'low', openAIOrg: { model, name: 'GPT', efforts: ['low'] } };
+  const { f } = await linkedVoiceFixture({
+    config: { provider: 'local', model: MAC_QWEN_MODEL, modelMode: 'native', lastSharedModel: model },
+    settings: () => settings,
+  });
+  assert.equal(f.menuModel().model, MAC_QWEN_MODEL);
+  settings.model = 'claude-sonnet-5-5';
+  await f.st.agentSettings.refresh({ fresh: true });
+  assert.equal(f.menuModel().model, settings.model);
 });

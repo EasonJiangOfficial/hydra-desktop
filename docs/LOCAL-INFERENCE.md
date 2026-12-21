@@ -52,7 +52,9 @@ The API trusts clients that reach it. Keep both ends of the forwarding loopback-
 
 Deploy the Web relay schema and its queue migration before enabling the updated Hydra worker. Set `HYDRA_VPS_QWEN=1` in the existing `hydra-brain.service` environment on the VPS and restart that service through its normal deployment path. The worker advertises Qwen only after it finds the pinned model in Ollama. A paired worker can run Qwen while Claude is signed out. Ordinary Claude turns continue to use Claude-capable workers.
 
-The upgraded Mac, phone, and Web model pickers use the same account selection. Qwen accepts typed text and voice transcripts through the paired relay. Open a text-only conversation for Qwen and choose a different model for attachments or tool actions. Switching the local inference service off removes Qwen from the available choices. An existing Qwen selection stays visible as offline.
+On Mac, open **Settings → This Mac → Model → Default model**. Choose **Qwen3.5 4B · This Mac** to run Desktop Ask and native voice transcripts with the matching Ollama model on this Mac. This connects the built-in loopback Ollama endpoint. If the model is missing, Hydra keeps the previous selection. A saved Mac selection stays local when Ollama goes offline. Reopen Ollama to resume. Web chat (including the embedded page), phone and routines keep their account settings. A later change of the account model replaces the native override.
+
+Choose **Qwen3.5 4B · VPS** to switch back to the shared account model. Qwen accepts typed text and voice transcripts through the paired relay. Open a text-only conversation for Qwen and choose a different model for attachments or tool actions. Switching the local inference service off removes Qwen from the available choices. An existing Qwen selection stays visible as offline.
 
 ## Roll back
 

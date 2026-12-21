@@ -528,11 +528,14 @@
   // Settings, one page per concern.
   // The runnable models, one optgroup per signed-in provider, values 'provider:modelId'; `current` is the selected one ('' for none).
   // text: also the models that can't see images, in their own group per provider (subagents only).
-  const modelOptgroups = (current, text = false) => state.providers.filter((p) => p.on).flatMap((p) => [
-    el('optgroup', { label: p.label }, p.models.map((m) => el('option', { value: `${p.id}:${m.id}`, textContent: m.name, selected: `${p.id}:${m.id}` === current }))),
-    text && p.textModels?.length ? el('optgroup', { label: `${p.label}, text only` },
-      p.textModels.map((m) => el('option', { value: `${p.id}:${m.id}`, textContent: m.name, selected: `${p.id}:${m.id}` === current }))) : null,
-  ].filter(Boolean));
+  const modelOptgroups = (current, text = false, except) => state.providers.filter((p) => p.on).flatMap((p) => {
+    const models = p.models.filter(m => m.id !== except);
+    return [
+      models.length ? el('optgroup', { label: p.label }, models.map((m) => el('option', { value: `${p.id}:${m.id}`, textContent: m.name, selected: `${p.id}:${m.id}` === current }))) : null,
+      text && p.textModels?.length ? el('optgroup', { label: `${p.label}, text only` },
+        p.textModels.map((m) => el('option', { value: `${p.id}:${m.id}`, textContent: m.name, selected: `${p.id}:${m.id}` === current }))) : null,
+    ].filter(Boolean);
+  });
   // The model a 'provider:modelId' names (undefined when it isn't listed), and its display name (the raw id when it isn't).
   const findModel = (v) => {
     const i = v.indexOf(':');
@@ -583,14 +586,16 @@
     const vps = state.vpsModel;
     const vpsValue = vps ? `${vps.provider}:${vps.id}` : '';
     const selectedVps = !!vps && model === vpsValue;
-    const select = on.length || vps ? el('span', { className: 'px field select' },
+    const mac = state.macQwen;
+    const select = on.length || vps || mac ? el('span', { className: 'px field select' },
       el('select', { 'aria-label': 'Model', 'data-k': 'model', on: { change: (e) => act(`model:${e.target.value}`) } },
-        selectedVps || (model && findModel(model)) ? null
+        selectedVps || mac?.selected || (model && findModel(model)) ? null
           : model ? el('option', { value: model, textContent: state.model.name, disabled: true, selected: true })
           : el('option', { value: '', textContent: 'Pick a model', disabled: true, selected: true }),
-        modelOptgroups(model),
-        vps ? el('optgroup', { label: vps.label },
-          el('option', { value: vpsValue, textContent: vps.available ? vps.name : `${vps.name} (offline)`, disabled: !vps.available, selected: selectedVps })) : null)) : null;
+        modelOptgroups(model, false, mac?.id),
+        mac || vps ? el('optgroup', { label: mac?.name ?? vps.label },
+          mac ? el('option', { value: 'local:' + mac.id, textContent: mac.name + ' · This Mac', selected: mac.selected }) : null,
+          vps ? el('option', { value: vpsValue, textContent: vps.name + ' · VPS' + (vps.available ? '' : ' (offline)'), disabled: !vps.available, selected: selectedVps }) : null) : null)) : null;
     // The accounts, then each local server (Ollama, LM Studio, the ones added) and the Add a server row.
     const servers = state.localServers ?? [];
     if (ui.addSent != null && servers.length > ui.addSent) { ui.addSent = null; ui.add = { label: '', url: '', key: '', images: false }; if (ui.key === ADD) ui.key = null; }
@@ -611,12 +616,15 @@
     // middle three need a signed-in account; with none, the page opens on Accounts.
     const hybrid = hybridGroup(), crew = subagentGroup(), backups = fallbackGroup();
     const tabs = [['default', 'Default'], hybrid ? ['hybrid', 'Hybrid'] : null, crew ? ['crew', 'Subagents'] : null, backups ? ['backups', 'Backups'] : null, ['accounts', 'Accounts']].filter(Boolean);
-    const t = pageTab('model', tabs, on.length || vps ? 'default' : 'accounts');
+    const t = pageTab('model', tabs, on.length || vps || mac ? 'default' : 'accounts');
     const head = el('div', { className: 'mhead' }, tabRow('Model', 'model-panel', tabs, t, (id) => { ui.tabs.model = id; }));
     if (t === 'accounts') return [head, tabPanel('model-panel', t, el('div', { className: 'group paged' }, box)), foot(null, nav)];
-    return [head, tabPanel('model-panel', t, ...(t === 'hybrid' ? [hybrid] : t === 'crew' ? [crew] : t === 'backups' ? [backups] : [group(null, 'Which AI answers you.', null,
+    return [head, tabPanel('model-panel', t, ...(t === 'hybrid' ? [hybrid] : t === 'crew' ? [crew] : t === 'backups' ? [backups] : [group('Default model', null, null,
       select ?? el('p', { className: 'empty', textContent: 'Sign in on the Accounts tab first.' }),
-      selectedVps ? null : effortRow('default', model, true),
+      mac?.selected || selectedVps ? el('p', { className: 'why wrap effort-hint', textContent: selectedVps
+        ? 'Your account uses the VPS for text and voice transcripts.'
+        : mac.connected ? 'Ask and voice use Ollama on this Mac. Web and phone keep your account model.'
+          : 'Open Ollama on this Mac, then ask again.' }) : effortRow('default', model, true),
       toggle('Lite mode', 'For small or local models. Fewer features.', state.lite, () => act('lite'), 'lite'))]))];
   }
   // Hybrid models: a fast default for chatting, and the jobs that switch to a model picked here, then back. Shown once

@@ -316,6 +316,7 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
     get known() { return known; },
     get modelServed() { return modelServed; },
     get routingUnknown() { return routingUnknown; },
+    get saving() { return !!saving; },
     get settingsOnly() { return settingsOnly; },
     get vpsQwenAvailable() { return vpsQwenAvailable; },
     /** The voice fields the server sent in its last answer (an older server may send none). */

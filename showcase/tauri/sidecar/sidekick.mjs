@@ -19,7 +19,7 @@ import { fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, rou
 import { hostedLiveModel, SETTINGS_DEFAULTS, OPENAI_ORG_PROVIDER, avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
 import { matchesLocalHistory, replaceLocalHistory } from './local-history.mjs';
 import { appendVpsChat, streamVpsChat } from './vps-chat.mjs';
-import { VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from './vps-model.mjs';
+import { MAC_QWEN_MODEL, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from './vps-model.mjs';
 import { BLOCK, SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, approveAllSays, credentialArgs, deletesCall, isYes, moneyCall, redactArgs } from './safety.mjs';
 import { credentialTurn } from './hardlimits-core.mjs';
 import { agentsRoot, createAgents, holdAfterLaunch, newsDesk, wantsAgent } from './agents.mjs';
@@ -923,6 +923,14 @@ async function measureLocal(id, current = () => true) {
 const HOW_TO_GET = { ollama: ' Open it (get it at ollama.com), then try again.', lmstudio: ' Open it (get it at lmstudio.ai), turn on its server (Developer → Start Server), then try again.' };
 const connectedNote = (s, r) => (r.models.length ? `${s.label} is connected: ${r.models.length} model${r.models.length === 1 ? '' : 's'} that can see your screen.`
   : `${s.label} is connected, but I can't talk through any of its models yet. ${noModelsNote(s, r.all)}${r.text ? ` ${r.text === 1 ? 'Its model' : `Its ${r.text} models`} can still be subagents (Model → Subagents).` : ''}`);
+async function connectMacQwen() {
+  const result = await connectLocal(auth, OLLAMA, { windows: local.windows, save: true, requiredModel: MAC_QWEN_MODEL });
+  local.status.set(OLLAMA.id, result);
+  if (!result.models.some(m => m.id === MAC_QWEN_MODEL)) return false;
+  await refreshAuth();
+  return canRun('local', MAC_QWEN_MODEL);
+}
+
 async function connectServer(id) {
   const s = servers().find((x) => x.id === id);
   if (!s) return;
@@ -955,7 +963,7 @@ async function removeServer(id) {
   forgetLocal(id); local.status.delete(id);
   if (s.custom) { config.localServers = config.localServers.filter((x) => x?.id !== id); saveConfig(); }
   await refreshAuth();
-  if (config.provider === 'local' && serverFor([s], config.model)) { config.provider = null; config.model = null; ensureModel(); saveConfig(); }
+  if (config.provider === 'local' && config.model !== MAC_QWEN_MODEL && serverFor([s], config.model)) { config.provider = null; config.model = null; ensureModel(); saveConfig(); }
   agent = null; menu();
   panelNote(`${s.label} is ${s.custom ? 'removed' : 'disconnected'}.`);
 }
@@ -983,6 +991,7 @@ function ensureModel() {
   // Signed in with Claude: Hydra's model decides (agent_settings.model), not a pick made here. A heavy job's own
   // model (routed) keeps its turn.
   migrateNativeDefault();
+  if (config.modelMode === 'native' && config.provider === 'local' && config.model === MAC_QWEN_MODEL) return true;
   if (config.modelMode && !routed && getModel(config.model)) return true;
   const pick = config.modelMode ? null : hydraModelPick({ provider: config.provider, model: config.model, want: agentSettings.current.model, routed, canRun, chatgpt: !!oauthOn.get('openai') });
   if (pick) {
@@ -1004,6 +1013,8 @@ function ensureModel() {
 function accountModel() {
   if (!agentSettings.modelServed || hydraRevoked) return null;
   const state = agentSettings.current;
+  const chosen = defaultPick ?? config;
+  if (!preferAccountModel && config.modelMode === 'native' && chosen.model === MAC_QWEN_MODEL && config.lastSharedModel === state.model) return null;
   const firstVpsModel = state.model === VPS_QWEN_MODEL && !config.lastSharedModel;
   const selected = sharedVoiceModel({ ...config, ...defaultPick, ...(preferAccountModel || firstVpsModel ? { modelMode: 'shared' } : {}) }, state);
   return selected;
@@ -1718,6 +1729,7 @@ function enqueue(text, { interrupt = false, frontSoon = null, image = null, note
       }
       if (--queued === 0) {
         if (pendingNativeModel) settleNativeModel();
+        else if (preferAccountModel && config.modelMode === 'native' && config.model === MAC_QWEN_MODEL) syncSharedModel();
         power.busy(); // idle sleep counts from the end of the queued work, including a failed preparation
         if (!hostedLiveModel(agentSettings.current)) maybeCompact();
       }
@@ -2528,7 +2540,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   }
   if (!settingsUnavailable && !prepSignal.aborted) nextMessageLearn(turnWords);
   const sharedTurn = own && config.modelMode === 'shared';
-  const handoff = settingsUnavailable || prepSignal.aborted ? null : routeForTurn(turnWords, { pinDefault: sharedTurn, system: !own });
+  const handoff = settingsUnavailable || prepSignal.aborted ? null : routeForTurn(turnWords, { pinDefault: sharedTurn || (own && (defaultPick ?? config).model === MAC_QWEN_MODEL), system: !own });
   if (retrying) retryInfo = null;
   const voicePrimary = config.voiceSubscriptionFallback && MAC && byVoice && sharedTurn && drawPair && !routed &&
     !settingsUnavailable && !prepSignal.aborted && ['openai','anthropic'].includes(config.provider) ? config.provider : null;
@@ -3672,9 +3684,10 @@ function menu() {
   const selected = menuModel();
   if (contextModel !== selected.model) { contextModel = selected.model; contextChanged(); }
   const isVps = selected.model === VPS_QWEN_MODEL;
-  const current = isVps ? { name: VPS_QWEN_NAME } : selected.provider === OPENAI_ORG_PROVIDER ? selected : getModel(selected.model);
+  const isMacQwen = selected.provider === 'local' && selected.model === MAC_QWEN_MODEL;
+  const current = isVps || isMacQwen ? { name: VPS_QWEN_NAME } : selected.provider === OPENAI_ORG_PROVIDER ? selected : getModel(selected.model);
   const phone = phoneConsent.state();
-  const status = busy ? `${lookName()} is working…` : loggingIn ? `Signing in to ${PROVIDER_LABELS[loggingIn]}…` : current ? `${current.name} · ${isVps && !agentSettings.vpsQwenAvailable ? 'Offline' : PROVIDER_LABELS[selected.provider] ?? selected.provider}` : 'Not signed in';
+  const status = busy ? `${lookName()} is working…` : loggingIn ? `Signing in to ${PROVIDER_LABELS[loggingIn]}…` : current ? `${current.name} · ${isVps && !agentSettings.vpsQwenAvailable ? 'Offline' : isMacQwen ? 'This Mac' : PROVIDER_LABELS[selected.provider] ?? selected.provider}` : 'Not signed in';
   const items = [
     { id: 'status', label: status, enabled: false },
     { sep: true },
@@ -3763,8 +3776,11 @@ function refreshPanelSettings() {
 function panelState(settingsOnly = false) {
   const selected = menuModel();
   const isVps = selected.model === VPS_QWEN_MODEL;
-  const vpsAvailable = !!notePairing() && agentSettings.vpsQwenAvailable;
-  const current = isVps ? { name: VPS_QWEN_NAME } : selected.provider === OPENAI_ORG_PROVIDER ? selected : getModel(selected.model);
+  const paired = !!notePairing();
+  const vpsAvailable = paired && agentSettings.vpsQwenAvailable;
+  const macAvailable = MAC && canRun('local', MAC_QWEN_MODEL);
+  const isMacQwen = selected.provider === 'local' && selected.model === MAC_QWEN_MODEL;
+  const current = isVps || isMacQwen ? { name: VPS_QWEN_NAME } : selected.provider === OPENAI_ORG_PROVIDER ? selected : getModel(selected.model);
   const efforts = Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? '']));
   if (selected.effort) efforts.default = selected.effort;
   const doing = activity.doing();
@@ -3772,7 +3788,7 @@ function panelState(settingsOnly = false) {
     version: VERSION, whatsNewFrom: config.whatsNewFrom ?? null, os: MAC ? 'mac' : process.platform === 'win32' ? 'win' : LINUX ? 'linux' : 'other', snap: SNAP_OK,
     // Wayland: shortcuts are commands bound in the desktop's settings (bind), and there's no Cursor size.
     wayland: WAYLAND, bind: HOTKEYS_OK ? null : BIND,
-    status: busy ? { state: 'busy', text: doing ?? 'Thinking' } : loggingIn ? { state: 'busy', text: loginStatus || `Signing in to ${PROVIDER_LABELS[loggingIn]}` } : isVps && !vpsAvailable ? { state: 'off', text: 'Offline' } : current ? { state: 'ready', text: 'Ready' } : { state: 'off', text: 'Not signed in' },
+    status: busy ? { state: 'busy', text: doing ?? 'Thinking' } : loggingIn ? { state: 'busy', text: loginStatus || `Signing in to ${PROVIDER_LABELS[loggingIn]}` } : (isVps && !vpsAvailable || isMacQwen && !macAvailable) ? { state: 'off', text: 'Offline' } : current ? { state: 'ready', text: 'Ready' } : { state: 'off', text: 'Not signed in' },
     busy, canNew: !busy && (isVps || selected.provider === OPENAI_ORG_PROVIDER ? !!localSync.threadId : !!session?.messages.length),
     // The type-to-ask shortcut, for the Ask button's tooltip (none on Wayland).
     askKeys: HOTKEYS_OK ? writeSymbols() || null : null,
@@ -3785,7 +3801,8 @@ function panelState(settingsOnly = false) {
     writeKeys: HOTKEYS_OK ? { value: keys().write ? sortMods(keys().write).join('+') : 'off',
       pairs: writeChords(process.platform).filter((c) => !samePair(c, keys().talk)).map((c) => [sortMods(c).join('+'), pairWords(c)]) } : null,
     model: current ? { provider: selected.provider, id: selected.model, name: current.name, providerLabel: PROVIDER_LABELS[selected.provider] ?? selected.provider, ...(!isVps && selected.effort && { sharedEfforts: selected.efforts ?? sharedEfforts(selected.model) }) } : null,
-    ...(vpsAvailable || isVps ? { vpsModel: { provider: VPS_QWEN_PROVIDER, id: VPS_QWEN_MODEL, name: VPS_QWEN_NAME, label: PROVIDER_LABELS[VPS_QWEN_PROVIDER], available: vpsAvailable } } : {}),
+    ...(MAC ? { macQwen: { id: MAC_QWEN_MODEL, name: VPS_QWEN_NAME, selected: isMacQwen, connected: macAvailable } } : {}),
+    ...(vpsAvailable || isVps || MAC && paired ? { vpsModel: { provider: VPS_QWEN_PROVIDER, id: VPS_QWEN_MODEL, name: VPS_QWEN_NAME, label: PROVIDER_LABELS[VPS_QWEN_PROVIDER], available: vpsAvailable } } : {}),
     providers: MENU_PROVIDERS.map((p) => {
       const meta = AUTH_PROVIDERS.find((x) => x.value === p);
       const on = !!signedIn.get(p);
@@ -4540,6 +4557,19 @@ async function onMenu(id, via, localTurnId) {
     const [, p, ...rest] = id.split(':');
     const model = rest.join(':');
     if (model === VPS_QWEN_MODEL && !agentSettings.vpsQwenAvailable) return;
+    if (MAC) local.qwenChoice = null;
+    if (MAC && p === 'local' && model === MAC_QWEN_MODEL) {
+      if (hydraKey && (!agentSettings.modelServed || agentSettings.saving)) return settingProblem('Wait for Hydra to check the current model, then try again.');
+      const choice = { pair: notePairing() };
+      local.qwenChoice = choice;
+      const ready = await connectMacQwen().catch(() => false);
+      if (local.qwenChoice !== choice || choice.pair !== notePairing()) return;
+      local.qwenChoice = null;
+      if (!ready) {
+        menu();
+        return settingProblem('Open Ollama on this Mac with Qwen3.5 4B installed, then try again. Your model did not change.');
+      }
+    }
     if (hydraKey && !hydraRevoked && sharedModelProvider(model) === p) {
       pendingNativeModel = null;
       await saveSharedPreference({ model }, { forModel: agentSettings.modelServed ? agentSettings.current.model : undefined });
@@ -5202,7 +5232,10 @@ async function saveSharedPreference(fields, options) {
   const pair = notePairing();
   const result = await agentSettings.patch(fields, options);
   if (pair !== notePairing()) return;
-  if (result.ok && fields.model) preferAccountModel = true;
+  if (result.ok && fields.model) {
+    preferAccountModel = true;
+    if (!queued && !busy && config.modelMode === 'native' && config.model === MAC_QWEN_MODEL) syncSharedModel();
+  }
   if (!result.ok) {
     panelNote(result.message || 'Could not reach Hydra. Try again.', true);
     void agentSettings.refresh({ fresh: true, timeout: 3_000 });
