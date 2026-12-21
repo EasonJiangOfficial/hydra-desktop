@@ -250,6 +250,30 @@ final class MicHub {
 
 // ---------- --test-mic: the consumer rules, with no mic ----------
 enum MicTest {
+    static func speechRoute(_ check: (String, Bool) -> Void) {
+        var input = SpeechInput()
+        let mono = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
+        let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | 9)!
+        let duplex = AVAudioFormat(standardFormatWithSampleRate: 48000, channelLayout: layout)
+        let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: false)!
+        for (format, source) in [(mono, 0), (duplex, 0), (duplex, 0), (mono, 0), (duplex, 1)] {
+            let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800)!
+            b.frameLength = b.frameCapacity
+            for ch in 0..<Int(format.channelCount) {
+                for i in 0..<Int(b.frameLength) { b.floatChannelData![ch][i] = ch == source ? Float(sin(Double(i) * 0.1)) * 0.4 : 0 }
+            }
+            let out = input.convert(b, to: target)
+            let peak = out.flatMap { audio in
+                audio.int16ChannelData.map { UnsafeBufferPointer(start: $0[0], count: Int(audio.frameLength)).max() ?? 0 }
+            }
+            if source == 0 {
+                check("speech reaches the recognizer on a \(format.channelCount)-channel input", (peak ?? 0) > 12000)
+            } else {
+                check("non-microphone channels stay out of recognition", peak == 0)
+            }
+        }
+    }
+
     static func echoSetup(_ check: (String, Bool) -> Void) {
         // The device supports output, but the fresh duplex node reports 0 Hz/0 channels after input selection.
         // This mimics the installed failure without querying or enabling any real input or output device.
@@ -275,6 +299,7 @@ enum MicTest {
     static func run() -> Int32 {
         var bad = 0
         func check(_ name: String, _ ok: Bool) { print("\(ok ? "ok" : "FAIL") \(name)"); if !ok { bad += 1 } }
+        speechRoute(check)
         echoSetup(check)
         let hub = MicHub()
         hub.fileMode = true

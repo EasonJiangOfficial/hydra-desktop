@@ -141,6 +141,15 @@ test('the reply deadline aborts an unresponsive stream without stopping the call
   assert.equal(call.signal.aborted, false);
 });
 
+test('a conversational answer about wellbeing is not a promise to act', async () => {
+  for (const reply of ['I am doing well.', 'I’m doing pretty good, thanks!', 'I’m doing great. How are you?']) {
+    assert.deepEqual(await ask({ text: 'Hello, how are you doing?', stream: output('reply ' + reply) }), { kind: 'reply', reply });
+  }
+  for (const reply of ['I’m doing that now.', 'I will do it.', 'I’m doing well. I’m opening Finder.', 'I’m downloading it.']) {
+    assert.deepEqual(await ask({ stream: output('reply ' + reply) }), unavailable);
+  }
+});
+
 test('general how-to answers can mention actions, but cannot report success or work in progress', async () => {
   for (const reply of ['Press Command O to open a saved file.', 'Which window should I open?', 'The Romans built roads.']) {
     assert.deepEqual(await ask({ stream: output('reply ' + reply) }), { kind: 'reply', reply });
