@@ -48,4 +48,15 @@ for (const guard of [{ voiceOk: false }, { voice: false }, { ready: false }, { d
 // The shell lets it through (hydra.rs tests the filter itself) and the page starts at 'off'.
 assert.match(rust, /msg\.get\("wake"\)\.and_then\(Value::as_str\)\.filter\(\|w\| \["phrase", "off"\]\.contains\(w\)\)/);
 assert.match(rust, /let snap = \{ state: 'Asleep', wake: 'off',/);
+
+const overlay = { Roamie: { orbAttached: true }, hearing2: false, responding: false, micLevel: 0, wakePhrase: false, liveCall: false };
+const snapshot = () => vm.runInNewContext(body + '\norbNow()', overlay);
+assert.equal(snapshot().state, 'Asleep', 'a newly attached display must not announce a take before synchronization');
+const ready = side.slice(side.indexOf("else if (m.type === 'ui_ready')"), side.indexOf("else if (m.type?.startsWith('ob_')"));
+const syncPower = ready.match(/ui\(\{ kind: 'power', [^\n]+/u)?.[0];
+assert.ok(syncPower && ready.indexOf(syncPower) < ready.indexOf("ui({ kind: 'orb_mode'"));
+for (const asleep of [true, false, true]) {
+  vm.runInNewContext(syncPower, { power: { asleep }, ui: (m) => { overlay.Roamie.asleep = m.asleep; } });
+  assert.equal(snapshot().state, asleep ? 'Asleep' : 'Listening');
+}
 console.log('wake phrase tests: passed');

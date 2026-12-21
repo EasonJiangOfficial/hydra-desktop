@@ -501,11 +501,13 @@
   // nothing said is answered until "Hey Hydra"); 'off' in a real take, thinking, speaking, asleep or with the phrase off.
   function orbNow() {
     const speaking = !!Roamie.voiceOut?.playing(), out = speaking ? Roamie.voiceOut.level() : 0;
-    const state = Roamie.asleep ? 'Asleep' : speaking ? 'Speaking' : hearing2 ? 'Listening' : responding ? 'Thinking' : 'Listening';
-    const wake = !Roamie.asleep && wakePhrase && !liveCall && !speaking && !hearing2 && !responding ? 'phrase' : 'off';
-    return { state, wake, micLevel: (hearing2 || liveCall) && !speaking && !Roamie.asleep ? micLevel : 0, outputLevel: out, detached: !Roamie.orbAttached };
+    if (Roamie.asleep !== false) return { state: 'Asleep', wake: 'off', micLevel: 0, outputLevel: 0, detached: !Roamie.orbAttached };
+    const state = speaking ? 'Speaking' : hearing2 ? 'Listening' : responding ? 'Thinking' : 'Listening';
+    const wake = wakePhrase && !liveCall && !speaking && !hearing2 && !responding ? 'phrase' : 'off';
+    return { state, wake, micLevel: (hearing2 || liveCall) && !speaking ? micLevel : 0, outputLevel: out, detached: !Roamie.orbAttached };
   }
   function pushOrb(force = false, drainedPlayback = null) {
+    if (Roamie.asleep === undefined) return;
     const o = orbNow(), key = `${o.state}|${o.wake}|${o.micLevel.toFixed(2)}|${o.outputLevel.toFixed(2)}|${o.detached}`, now = performance.now();
     const playback = Roamie.voiceOut?.interruptionAudio?.() ?? null;
     if (!playback && !force && key === orbSent && now - orbAt < 2000) return;
@@ -627,6 +629,12 @@
     if (m.kind === 'voice_native') { Roamie.voiceOut?.setNative?.(m.on); return; }
     if (m.kind === 'volume') { Roamie.voiceOut?.setVolume(m.speechV ?? m.v); if (Roamie.sfx) Roamie.sfx.volume = m.v; return; }
     if (m.kind === 'local_turn_stop') { localTurnId = Number.isSafeInteger(m.id) && m.id > 0 ? m.id : null; syncEscWatch(); return; }
+    // Its chimes play once: only in the overlay that holds Hydra (every overlay gets these messages).
+    if (m.kind === 'power') { Roamie.asleep = !!m.asleep; if (m.asleep && m.sound && getAgent()) Roamie.sfx?.play('sleep');
+      if (m.asleep) Roamie.hydra?.sleep();
+      pushOrb(true);
+      return;
+    }
     if (held) {
       // This Escape belongs to the request that was current before the move finished.
       held.q.push(m.kind === 'esc' && m.localTurnId === undefined ? { ...m, localTurnId } : m);
@@ -648,12 +656,6 @@
       return;
     }
     if (m.kind === 'wake_phrase') { wakePhrase = !!m.on; pushOrb(true); return; }
-    // Its chimes play once: only in the overlay that holds Hydra (every overlay gets these messages).
-    if (m.kind === 'power') { Roamie.asleep = !!m.asleep; if (m.asleep && m.sound && getAgent()) Roamie.sfx?.play('sleep');
-      if (m.asleep) Roamie.hydra?.sleep();
-      pushOrb(true);
-      return;
-    }
     // Woken by a double clap or the key phrase (E4): the orb's 900 ms wake burst (hydra.js). The wake chime plays in the
     // voice helper (cue.swift), so it is never muted.
     if (m.kind === 'woke') { Roamie.wokeAt = performance.now(); return; }

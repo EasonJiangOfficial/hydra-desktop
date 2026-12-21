@@ -504,10 +504,10 @@ const power = createPower({
     wakeTake = null;
     pendingWake = asleep || why === 'talk' ? null : { why, wokeAt: Date.now(), sentAt: null };
     logLine('power', { asleep, why });
+    ui({ kind: 'power', asleep, sound: asleep && why === 'sleep_word' });
     // The cancelled take's idle can arrive after the next wake.
     if (asleep) { clearWakeTake(); asksAsleep(); speech.stop(); send({ type: 'listen_cancel' }); chatVoice?.reset(); emptyTake = false; interruptQuietly('sleep'); }
     voiceConfig();
-    ui({ kind: 'power', asleep, sound: asleep && why === 'sleep_word' });
     menu();
     // Every wake listens at once (E4, wakeActions): the wake chime and a take, no greeting. Woken by the key phrase, the
     // phrase's own take is already listening (the owner is mid-sentence). A clap or the phrase: the orb's wake burst.
@@ -4452,7 +4452,7 @@ async function onMenu(id, via, localTurnId) {
     const resetTake = voiceInputEnabled() && (!power.asleep || voiceBusy || !!voicePairing);
     if (busy || modelWait) logLine('stopped', { by: via === 'esc' ? 'esc' : 'stop' });
     cancelLocalTurns('stop');
-    if (!power.sleep('stop')) { asksAsleep(); speech.stop(); }
+    if (!power.sleep('stop')) { ui({ kind: 'power', asleep: true }); asksAsleep(); speech.stop(); }
     if (localChatTurn?.active) onLocalChat({ id: localChatTurn.id, active: false });
     viewGate.stop({ quiet: true });
     endIntro(); controller?.abort(); foldWait?.abort();
@@ -5620,6 +5620,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   } else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
   else if (m.type === 'answer') { pending.get(m.id)?.(m.text ?? null); pending.delete(m.id); }
   else if (m.type === 'ui_ready') {
+    ui({ kind: 'power', asleep: power.asleep });
     ui({ kind: 'hands_reset' }); // nothing is acting in an app when the overlay or this sidecar (re)starts
     ui({ kind: 'local_turn_stop', id: pendingLocalStop?.id ?? null });
     // A fresh overlay (rebuilt for a screen change) has no drawings: none is described as up, no note waits for its pictures.
