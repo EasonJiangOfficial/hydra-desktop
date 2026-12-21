@@ -68,6 +68,8 @@ function fakeClock() {
   const newPairingPrompt = Promise.withResolvers();
   const retiredPairingPrompt = Promise.withResolvers();
   const state = {
+    config: { voiceSubscriptionFallback: true }, routed: null,
+    routeBack: () => { state.routed = null; },
     busy: true, running: Promise.resolve(), queued: 0, requestPair: 'pair-a', pairingLife: life,
     console, ownTurn, AbortController, AbortSignal, randomUUID, createWindowSequence, localTurnLife: new AbortController(), localStopSequence: 0, pendingLocalStop: null, pendingNativeModel: null,
     localChatTurn: null, pending: new Map(),
@@ -113,11 +115,13 @@ function fakeClock() {
   assert.equal(idleRestarts, 1, 'the last action restarts the five-minute idle clock');
   assert.deepEqual(stopIds, [1, null], 'normal completion clears the Stop indicator');
 
+  state.routed = { slot: 'voiceSubscription' };
   const stopped = enqueue('canceled before starting', { pairingSignal: new AbortController().signal });
   assert.deepEqual(stopIds, [1, null, 2], 'a new submission has its own Stop indicator');
   cancelLocalTurns('stop');
   assert.deepEqual(stopIds, [1, null, 2, null], 'Stop clears the indicator immediately');
   await stopped;
+  assert.equal(state.routed, null, 'Stop restores the primary subscription before the next turn');
   assert.deepEqual(stopIds, [1, null, 2, null], 'cancel cleanup leaves the Stop indicator clear');
   assert.equal(working(), false, 'a canceled submission does not hold idle sleep after draining');
   assert.equal(idleRestarts, 2, 'draining the canceled submission restarts idle timing');

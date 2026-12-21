@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { streamFreefall } from '../freefall-transport.mjs';
+import { liveReply } from '../live-reply.mjs';
+import { streamFreefall, subscriptionStream } from '../freefall-transport.mjs';
 
 const image = { type: 'image', mediaType: 'image/jpeg', data: 'YWJj' };
 const plan = { accessToken: 'fixture-token', accountId: 'fixture-account', baseUrl: 'https://api.openai.com/v1' };
@@ -185,5 +186,120 @@ test('a provider refusal, failed stream or tool request fails closed and never r
   for (let i = 1; i <= 3; i++) {
     await assert.rejects(read(route), /^Error: Freefall request unavailable$/);
     assert.equal(fetch.mock.callCount(), i);
+  }
+});
+
+
+const claudePlan = { provider: 'anthropic', model: 'claude-opus-5-5', cc: { executable: '/fixture/claude' } };
+const limit = new Error("You've hit your weekly limit");
+test('a limited Claude voice gets a ChatGPT answer and stays on that plan until recovery', async () => {
+  let now = 1;
+  const calls = [];
+  const stream = subscriptionStream({
+    now: () => now, alternate: async () => route,
+    async *request(r) {
+      calls.push(r.provider);
+      if (r.cc) throw limit;
+      assert.equal(r.chatgptPlan, true);
+      assert.equal(r.cc, undefined);
+      yield 'reply Four.\n';
+    },
+  });
+  for (const t of [1, 2, 86400002]) {
+    now = t;
+    const answer = await liveReply({ model:claudePlan, text:'What is two plus two?', stream });
+    assert.deepEqual(answer,{kind:'reply',reply:'Four.'});
+  }
+  assert.deepEqual(calls,['anthropic','openai','openai','anthropic','openai']);
+});
+
+test('ChatGPT quota failure uses only Claude login and preserves fast decisions and frames', async () => {
+  const calls = [];
+  const stream = subscriptionStream({
+    alternate:async () => claudePlan,
+    async *request(r) {
+      calls.push(r.provider);
+      if (r.chatgptPlan) throw Object.assign(new Error('blocked'),{code:'mac_chatgpt_limit'});
+      assert.equal(r.model,'claude-haiku-5-5');
+      assert.equal(r.credsFor,undefined);
+      assert.equal(r.credentials,undefined);
+      assert.deepEqual(r.images,[image]);
+      yield 'decision';
+    },
+  });
+  assert.deepEqual(await Array.fromAsync(stream({...route,model:'gpt-6-luna',images:[image]})),['decision']);
+  assert.deepEqual(calls,['openai','anthropic']);
+});
+
+test('never replay a started stream, stopped turn, invalid response, unsigned or paid route', async () => {
+  for (const mode of ['partial','abort','invalid','unsigned','paid','both']) {
+    const controller = new AbortController();
+    let calls = 0;
+    const stream = subscriptionStream({
+      alternate:async () => mode==='unsigned'?null:claudePlan,
+      async *request() {
+        calls++;
+        if (mode==='partial') yield 'click 1 2\n';
+        if (mode==='abort') controller.abort();
+        if (mode==='invalid') throw new Error('bad response');
+        throw limit;
+      },
+    });
+    await assert.rejects(Array.fromAsync(stream({...route,chatgptPlan:mode!=='paid',signal:controller.signal})));
+    assert.equal(calls,mode==='both'?2:1);
+  }
+});
+
+test('a real Claude Code limit event falls through the transport to a plan response', async t => {
+  const http = responsesFixture(t);
+  const query = () => ({
+    close() {}, async interrupt() {},
+    async *[Symbol.asyncIterator]() {
+      yield { type:'result', subtype:'success', is_error:true, result:"You've hit your weekly limit", session_id:'fixture' };
+    },
+  });
+  const stream = subscriptionStream({ alternate:async () => route, request:r => streamFreefall(r,{query}) });
+  const out = stream({...claudePlan,system:route.system,text:route.text});
+  assert.equal((await out.next()).value,'show');
+  await out.return();
+  assert.equal(http.calls.length,1);
+});
+
+test('the exhausted ChatGPT plan falls back once through the actual Claude transport', async () => {
+  let calls = 0;
+  const query = () => ({
+    close() {}, async interrupt() {},
+    async *[Symbol.asyncIterator]() {
+      calls++;
+      yield { type:'stream_event',event:{type:'content_block_delta',delta:{type:'text_delta',text:'reply Ready.\n'}} };
+      yield { type:'result',subtype:'success', is_error:false, result:'reply Ready.' };
+    },
+  });
+  const stream = subscriptionStream({ alternate:async () => claudePlan, request:r => streamFreefall(r,{query}) });
+  const model = {...route,credsFor:async () => ({...plan,usageExhaustedUntil:Date.now()+10000})};
+  assert.deepEqual(await liveReply({model,stream,text:'Hello'}), {kind:'reply',reply:'Ready.'});
+  assert.equal(calls,1);
+});
+
+test('a complete Claude reply without deltas is spoken only after a matching successful result', async () => {
+  const text = 'reply I am doing well.';
+  async function reply({ stop = 'end_turn', result = text, error = false, finish = true, mixed = false, partial = false } = {}) {
+    const query = () => ({
+      close() {}, async interrupt() {},
+      async *[Symbol.asyncIterator]() {
+        if (partial) yield { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'reply ' } } };
+        const content = [{ type: 'text', text }];
+        if (mixed) content.push({ type: 'tool_use', id: 'a', name: 'act', input: {} });
+        yield { type: 'assistant', message: { id: 'msg_fixture', role: 'assistant', content, stop_reason: stop } };
+        if (finish) yield { type: 'result', subtype: 'success', is_error: error, result };
+      },
+    });
+    const stream = subscriptionStream({ alternate: async () => claudePlan, request: r => streamFreefall(r, { query }) });
+    const model = { ...route, credsFor: async () => ({ ...plan, usageExhaustedUntil: Date.now() + 10000 }) };
+    return liveReply({ model, stream, text: 'Hello' });
+  }
+  assert.deepEqual(await reply(), { kind: 'reply', reply: 'I am doing well.' });
+  for (const input of [{ stop: 'max_tokens' }, { result: 'reply Different' }, { error: true }, { finish: false }, { mixed: true }, { partial: true }]) {
+    assert.deepEqual(await reply(input), { kind: 'unavailable' });
   }
 });

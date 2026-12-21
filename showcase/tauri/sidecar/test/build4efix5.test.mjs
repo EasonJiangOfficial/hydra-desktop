@@ -260,7 +260,7 @@ const run = async (steps, { owner = () => null, on = true } = {}) => {
     const pickModel = 'Pick another model on the Model page.';
     const history = { threadId: 'prior-thread', historyRevision: 3 };
     const request = { turnId: 'retry-turn' };
-    const st = { waitForModel: async (signal, current) => {
+    const st = { voicePrimary: null, waitForModel: async (signal, current) => {
       modelChecks.push([signal, current()]);
       return { message: pickModel };
     }, immediate: false, modelWait: null, turnSignal, prepSignal, settingsUnavailable,

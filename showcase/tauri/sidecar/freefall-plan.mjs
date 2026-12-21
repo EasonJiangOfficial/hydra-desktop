@@ -159,6 +159,7 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
         log?.('tools',false);
         return null;
       }
+      if (response.kind === 'subscriptions_unavailable') return {failed:true,reply:'Neither ChatGPT nor Claude is available right now. Check sign-in and usage limits in Settings.'};
       if (response.kind !== 'screen') return {failed:true,reply:'I couldn’t get an answer. Please try again.'};
       if (negated.test(words) || /^(?:how|why|what if|explain|tell me how)\b/.test(words)) {
         return {reply:'Do you want an explanation or should I use the screen?',failed:false};

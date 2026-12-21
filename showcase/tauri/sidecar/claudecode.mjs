@@ -582,6 +582,7 @@ async function* claudeCodeLoop(messages, o) {
   // fold is the step of the round's last such hand-back. A round of results Claude Code made itself (a connector's)
   // proves nothing: an addition still on its way then waits for its own turn.
   let roundAt = 0, lastStop = null;
+  let finalText = null, sawDelta = false;
   const folds = [], handed = new Map();
   link.onReply = (id) => { handed.set(id, ++step); };
   const tookOf = (m) => (Array.isArray(m?.user_message_uuids) ? m.user_message_uuids : typeof m?.user_message_uuid === 'string' ? [m.user_message_uuid] : null);
@@ -647,6 +648,12 @@ async function* claudeCodeLoop(messages, o) {
           else if (message.type === 'user' && Array.isArray(message.message?.content)) {
             for (const b of message.message.content) if (b?.type === 'tool_result' && handed.has(b.tool_use_id)) roundAt = Math.max(roundAt, handed.get(b.tool_use_id));
           }
+          if (message.type === 'stream_event' && message.event?.type === 'content_block_delta') sawDelta = true;
+          if (o.acceptFinalText && message.type === 'assistant' && !streamed) {
+            const parts = message.message?.content;
+            finalText = step === 1 && finalAt === step && parts?.length === 1 && parts[0]?.type === 'text'
+              ? parts[0].text : null;
+          }
           const s = tookOf(message);
           if (s) turnTook = [...new Set([...(turnTook ?? []), ...s])];
         }
@@ -661,6 +668,9 @@ async function* claudeCodeLoop(messages, o) {
         throw new Error(detail || `Claude Code stopped: ${message.subtype}`);
       }
       if (message.is_error) throw new Error(message.result || mapper.syntheticError || 'Claude Code request failed.');
+      if (!streamed && !sawDelta && !mapper.turn && !mapper.syntheticError && typeof finalText === 'string' && finalText.trim() && finalText === message.result) {
+        yield { type: 'final_text', text: finalText };
+      }
       // Claude Code names the user messages a turn took (R11c-B1): one it didn't take is still queued, and its own turn
       // follows, even when it came before this turn's answer started (sent while the last request was out). An older
       // Claude Code doesn't say: an addition after the last answer started waits for its own answer, as before.

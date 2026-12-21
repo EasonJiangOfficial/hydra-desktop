@@ -16,7 +16,7 @@ import { HYDRA_ORIGIN, createHydraTools, createWindowSequence, hydraApi, isHydra
 import { MOVIE_PROMPT, createMoviePlayerBridge, isHydraPlayerUrl, relayMoviePlayback } from './movieplayback.mjs';
 import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, nativePhoneMacChoice, pinnedRelayModel, relaySession, requestContext, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
 import { fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, routineModelPick, routineSettingsUnavailable, routineUnavailable, runRoutineModel } from './routine-model.mjs';
-import { hostedLiveModel, OPENAI_ORG_PROVIDER, avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
+import { hostedLiveModel, SETTINGS_DEFAULTS, OPENAI_ORG_PROVIDER, avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
 import { matchesLocalHistory, replaceLocalHistory } from './local-history.mjs';
 import { appendVpsChat, streamVpsChat } from './vps-chat.mjs';
 import { VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from './vps-model.mjs';
@@ -90,6 +90,7 @@ import { createMcp, createMcpTools } from './mcp.mjs';
 import { createViewGate, guardPhoneMacTool, nativeToolNeedsMac } from './viewgate.mjs';
 import { createRemoteView } from './remoteview.mjs';
 import { callContext } from './call-context.mjs';
+import { subscriptionStream, subscriptionLimit } from './freefall-transport.mjs';
 import { createFreefallPlanner, startCallCapture } from './freefall-plan.mjs';
 import { createLiveActions, freefallWorker } from './freefall.mjs';
 
@@ -290,6 +291,7 @@ const DEFAULTS = {
   subagents: false, // the master switch for subagents: specialists the chat hands background work to (subagents.mjs)
   delegate: 'ask', // 'ask': hand work to subagents only when they ask for an agent or background work; 'auto': also by itself
   crew: {}, // the model picked for each specialist ('provider:model'); one with none follows hybrid models if they are on
+  voiceSubscriptionFallback: false,
   backups: false, // the master switch for backup models when one is at its limit or unavailable
   fallbacks: ['', ''], // backup models, in order, for when the default hits its usage limit (limits.mjs)
   efforts: {}, // how hard each model slot thinks: default, each heavy job, backup1, backup2 ('' = automatic, 'off', or a level)
@@ -1065,6 +1067,33 @@ function settleNativeModel({ announce = false } = {}) {
 const STICKY_MS = 3 * 60_000;
 let stickyUntil = 0, stickyPick = null, restoreTimer = null;
 const limits = createLimits();
+const voiceLimits = createLimits();
+function voiceBackup(provider) {
+  if (!config.voiceSubscriptionFallback || config.modelMode !== 'shared') return null;
+  const next = provider === 'openai' ? 'anthropic' : provider === 'anthropic' ? 'openai' : null;
+  if (!next || !oauthOn.get(next) || voiceLimits.isLimited(next)) return null;
+  const model = next === 'openai' ? 'gpt-6.2-sol' : SETTINGS_DEFAULTS.model;
+  if (voiceLimits.isLimited(next + ':' + model)) return null;
+  return pickOf(next, model, 'voiceSubscription');
+}
+
+async function voiceRoute() {
+  const primary = await sideRoute();
+  if (primary.cc || primary.chatgptPlan || primary.provider !== 'anthropic') return primary;
+  const backup = voiceBackup('anthropic');
+  return backup ? { ...backup, chatgptPlan:true, credsFor:chatgptCredentials } : primary;
+}
+
+const voiceStream = subscriptionStream({
+  limits:voiceLimits,
+  async alternate(provider) {
+    const next = voiceBackup(provider);
+    if (!next) return null;
+    if (next.provider === 'openai') return { ...next, chatgptPlan:true, credsFor:chatgptCredentials };
+    return { ...next, cc:await claudeCodeRoute('anthropic'), cwd:WORKDIR };
+  },
+  log:(phase, data) => logLine('voice_subscription', {phase, ...data}),
+});
 let turnNamed = null; // the model they named this turn: a background agent started this turn follows it
 let retryInfo = null; // a request being retried on the next model after a limit: { sent, from, untilText, count }
 let retryNext = null;
@@ -1618,7 +1647,7 @@ function makeAgent(cc, plan, freefallOnly = false) {
   if (cc) {
     const sid = session?.id;
     agent = new ClaudeCodeAgent({
-      ...common, executable: cc.executable, env: cc.env, cwd: WORKDIR, keepWarm: true, connectors: !freefallOnly,
+      ...common, executable: cc.executable, env: freefallOnly ? claudeAiEnv(cc.env ?? process.env) : cc.env, cwd: WORKDIR, keepWarm: true, connectors: !freefallOnly,
       gate: MAC ? (name, input, signal) => voiceFloor.connector(connectorGate, name, input,
         signal ? AbortSignal.any([controller.signal, signal]) : controller.signal) : connectorGate,
       resume: !freefallOnly && ccResume?.session === sid ? ccResume.state : null,
@@ -1680,6 +1709,7 @@ function enqueue(text, { interrupt = false, frontSoon = null, image = null, note
     return prompt(text, image, note, byVoice, news, listenAfter, pairBinding, pairingSignal, turnSignal);
   })).catch((e) => console.error('prompt', e))
     .finally(() => {
+      if (config.voiceSubscriptionFallback && routed?.slot === 'voiceSubscription') routeBack();
       if (listeningForChanges && !voiceFloor.active) send({ type: 'voice_turn', on: false });
       stop?.turns.delete(revision);
       if (stop && stop.turns.size === 0 && pendingLocalStop === stop) {
@@ -2297,9 +2327,15 @@ async function readyAgent(current) {
   await refreshAuth({ cached: true });
   if (!current()) return null;
   if (!ensureModel()) { openPanel('model'); return 'Sign in to an AI provider first: I opened the Model page for you. Then ask me again!'; }
-  const plan = sharedChatGPT(config.provider) ? await chatgptCredentials().catch((error) => error) : undefined;
+  const subscriptionOnly = routed?.slot === 'voiceSubscription' || (config.voiceSubscriptionFallback &&
+    config.modelMode === 'shared' && !routed && localRequestPair.getStore()?.byVoice);
+  const plan = (sharedChatGPT(config.provider) || subscriptionOnly && config.provider === 'openai') ? await chatgptCredentials().catch((error) => error) : undefined;
   if (!current()) return null;
-  if (plan instanceof Error) return plan.message;
+  if (plan instanceof Error) {
+    if (subscriptionOnly) throw plan;
+    return plan.message;
+  }
+  if (subscriptionOnly && config.provider === 'anthropic' && !oauthOn.get('anthropic')) throw Object.assign(new Error('Claude is signed out.'), {code:'mac_signed_out'});
   if (config.modelMode && !routed && !plan && !runnableSpec(config.provider, config.model)) return `${PROVIDER_LABELS[config.provider]} is not connected in Hydra Desktop. Connect it on this Mac to use the selected model.`;
   if (config.provider === 'local') {
     if (!getModel(config.model)) await syncLocal();
@@ -2324,6 +2360,7 @@ async function readyAgent(current) {
   agentStale = false;
   const cc = await claudeCodeRoute();
   if (!current()) return null;
+  if (subscriptionOnly && config.provider === 'anthropic' && !cc) throw Object.assign(new Error('Claude is signed out.'), {code:'mac_signed_out'});
   const freefallOnly = MAC && localRequestPair.getStore()?.byVoice === true;
   if (agent && !!agent.freefallOnly !== freefallOnly) agent = null;
   if (agent && agentRoute !== (cc ? 'claude-code' : 'api')) agent = null; // signed in or out of Claude meanwhile
@@ -2471,6 +2508,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     if (!prepSignal.aborted && fresh) syncSharedModel();
     else settingsUnavailable = config.modelMode !== 'native' || hostedLiveModel(agentSettings.current) || agentSettings.routingUnknown;
   }
+  if (retrying?.voiceRevision !== undefined && (retrying.voiceRevision !== voiceTakeEpoch || retrying.primaryModel !== accountModel()?.model)) { retryInfo = null; return; }
   if (retrying) { retryInfo = retrying; agent = null; }
   const route = own && !retrying && !settingsUnavailable && !prepSignal.aborted ? accountModel() : null;
   if (route && (route.model === VPS_QWEN_MODEL || route.provider === OPENAI_ORG_PROVIDER)) {
@@ -2492,6 +2530,19 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   const sharedTurn = own && config.modelMode === 'shared';
   const handoff = settingsUnavailable || prepSignal.aborted ? null : routeForTurn(turnWords, { pinDefault: sharedTurn, system: !own });
   if (retrying) retryInfo = null;
+  const voicePrimary = config.voiceSubscriptionFallback && MAC && byVoice && sharedTurn && drawPair && !routed &&
+    !settingsUnavailable && !prepSignal.aborted && ['openai','anthropic'].includes(config.provider) ? config.provider : null;
+  function switchVoice(error) {
+    if (!voicePrimary || routed || prepSignal.aborted || voiceTakeEpoch !== listenEpoch) return false;
+    const limit = subscriptionLimit(error);
+    if (limit) voiceLimits.mark(limit.kind === 'missing' ? voicePrimary + ':' + config.model : voicePrimary, limit.until, limit.kind);
+    if (!limit && !voiceLimits.isLimited(voicePrimary) && !voiceLimits.isLimited(voicePrimary + ':' + config.model)) return false;
+    const pick = voiceBackup(voicePrimary);
+    if (!pick) return false;
+    routeTo(pick);
+    logLine('voice_subscription', {phase:'agent_fallback',provider:pick.provider,model:pick.model});
+    return true;
+  }
   // Before busy: the fold under way lands now, and the agent is built from the folded history. The wait is part of the
   // request: Stop or the sleep word end it (foldWait), and the pending sound plays meanwhile.
   const fold = prepSignal.aborted || settingsUnavailable ? null : foldFirst();
@@ -2514,7 +2565,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   const current = () => !prepSignal.aborted && pairingCurrent() && (!guide || guide === intro);
   let ready;
   try {
+    if (voicePrimary) switchVoice();
+    if (retrying?.voiceRevision !== undefined && routed?.slot !== 'voiceSubscription') return unavailable('Neither ChatGPT nor Claude is available right now.');
     ready = settingsUnavailable ? { message: 'Hydra could not check your selected model. Try again when this Mac can reach Hydra.' } : await waitForModel(prepSignal, current);
+    if (ready?.error && current() && switchVoice(ready.error)) ready = await waitForModel(prepSignal, current);
   }
   finally { if (modelWait === prep) modelWait = null; }
   if (pairingChanged() || (guide && guide !== intro)) return;
@@ -2570,6 +2624,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   let retryEnd = null, completedArtifactTurnId, providerStopReason, replySaveStarted = false;
   let writing = null; // the beat timer while a tool call is being written
   const doneWriting = () => { clearTimeout(writing); writing = null; };
+  let voiceOutputStarted = false;
   let runFrom = -1, runTag = null; // where this request's own messages start in the agent's history; its first one's tag
   let lastSeen = 0; // the newest call's whole prompt (cache log): tools, system prompt and chat
   let usageReport = null;
@@ -2708,6 +2763,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     runTag = tagRun(agent.getMessages()[runFrom]);
     const events = agentEvents(run);
     for await (const e of events) {
+      if (['text_delta','tool_call_start','server_tool_call','tool_result','turn_end'].includes(e.type)) voiceOutputStarted = true;
       if (e.type === 'retry') {
         logLine('model_retry', { turn, reason: e.reason, attempt: e.attempt, max: e.maxAttempts, delayMs: e.delayMs, ...responseFailureFields(e.responseFailure) });
         if (ctl.signal.aborted) continue;
@@ -2876,6 +2932,15 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     // A usage limit: note when it resets, and carry the request on with the next model that's free. The next model
     // opens its reply by saying so (the handoff note), so they're told in its own voice.
     const responsesFailure = err?.openAIResponsesFailure;
+    const voiceRetry = voicePrimary && !routed && !retryCount && !voiceOutputStarted && runFrom >= 0 &&
+      !historyFailed && !localMcpTurn?.artifactStarted && !responsesFailure?.noReplay && !responsesFailure?.reason &&
+      !controller.signal.aborted && !stalled && !prepSignal.aborted && listenEpoch === voiceTakeEpoch &&
+      voiceBackup(voicePrimary) && subscriptionLimit(err);
+    if (voiceRetry) {
+      voiceLimits.mark(voiceRetry.kind === 'missing' ? voicePrimary + ':' + config.model : voicePrimary, voiceRetry.until, voiceRetry.kind);
+      retryNext = { text, image, note, byVoice, listenAfter, news, info: { text, from:modelName(config.model), kind:voiceRetry.kind,
+        count:1, voiceRevision:listenEpoch, primaryModel:config.model, quietVoice:voiceInterrupted(), untilText:untilWords(voiceRetry.until), turnId:localMcpTurn?.receipt.turnId, windowSequence:localMcpTurn?.windowSequence } };
+    }
     const lim = historyFailed || sharedTurn || localMcpTurn?.artifactStarted || responsesFailure?.noReplay || responsesFailure?.reason || controller.signal.aborted || stalled || config.provider === 'local' || !(config.hybrid || config.backups)
       ? null : limitFrom(openAIResponseSummary(err) ?? err);
     if (lim) {
@@ -3941,6 +4006,9 @@ function setVoiceDeafened(on) {
 }
 
 function startLiveActions(take) {
+  if (!busy && !queued && !agentSettings.routingUnknown && !hydraRevoked) syncSharedModel();
+  const selected = accountModel();
+  if (selected && (selected.provider !== config.provider || selected.model !== config.model)) return;
   const takeover = new AbortController();
   let controlling = false;
   const onScreen = () => { controlling = true; };
@@ -3949,7 +4017,7 @@ function startLiveActions(take) {
   const replacing = () => take.owner && pendingLocalStop?.active === take.owner && pendingLocalStop.byVoice &&
     queued === 1 && (take.replaced || !take.owner.signal.aborted);
   const signal = AbortSignal.any([takeover.signal, life.signal, take.pairingSignal, localTurnLife.signal, viewGate.foregroundSignal()]);
-  const current = () => !signal.aborted && voiceFloor.active && config.provider === provider && config.model === model && !!take.pairBinding && take.pairBinding === notePairing() &&
+  const current = () => !signal.aborted && voiceFloor.active && config.provider === provider && config.model === model && accountModel()?.model === selected?.model && !!take.pairBinding && take.pairBinding === notePairing() &&
     (take.committing || take === voicePairing && !take.finalized) && take.voiceEpoch === voiceTakeEpoch &&
     !power.asleep && ((!busy && (!queued || take.committing && queued === 1)) || replacing()) && config.allowActions && !config.lite &&
     !hydraRevoked && !intro && !onboarding && !pending.size && !yesNoOpen.size && !approvalOpen &&
@@ -3990,12 +4058,13 @@ function startLiveActions(take) {
     }, {once:true});
   }
   const plan = typeof freefall.decide === 'function' && createFreefallPlanner({
-    worker: freefall, home: HOME, route: sideRoute, local, onScreen, warm:warmWindow,
+    worker: freefall, home: HOME, route: voiceRoute,
+    stream:config.voiceSubscriptionFallback && config.modelMode === 'shared' ? voiceStream : undefined, local, onScreen, warm:warmWindow,
     dialogue: take.dialogue,
     allowImages: () => current() && !voiceBusy && getModel(model)?.supportsImages === true,
     progress: narrate,
     timing: (questions, ms, received) => logLine('voice_decision', { questions, ms, received }),
-    log: (phase, early) => logLine('voice_freefall', { phase, early }),
+    log: (phase, early) => logLine('voice_freefall', { phase, early, provider, model }),
   });
   const live = createLiveActions({
     plan, dialogue: take.dialogue,
