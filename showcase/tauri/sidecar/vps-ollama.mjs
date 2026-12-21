@@ -1,10 +1,9 @@
 import { z } from 'zod';
 import { readFile } from 'node:fs/promises';
 import { MEAL_NOT_SAVED, MEAL_UNAVAILABLE, qwenPersonalAction, REMINDER_UNAVAILABLE } from './meal-request.mjs';
-import { VPS_QWEN_EFFORT, VPS_QWEN_MODEL, streamLines, vpsQwenError } from './vps-model.mjs';
+import { QWEN_TAG as TAG, VPS_QWEN_EFFORT, VPS_QWEN_MODEL, streamLines, vpsQwenError } from './vps-model.mjs';
 
 const OLLAMA = 'http://127.0.0.1:11434';
-const TAG = 'huihui_ai/qwen3.5-abliterated:4B';
 const HEALTH_TIMEOUT_MS = 1_500;
 const HEALTH_CACHE_MS = 5_000;
 const TURN_LIMIT_MS = 260_000;

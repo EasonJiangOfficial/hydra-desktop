@@ -49,6 +49,8 @@ const auth = { setLocalEndpoint: async (id, baseUrl) => saved.push([id, baseUrl]
 const down = await connectLocal(auth, OLLAMA, { save: true, probe: async (e) => ({ endpoint: e, reachable: false, reason: 'Not running', models: [] }) });
 assert.equal(down.ok, false);
 assert.deepEqual(saved, [], "nothing saved when Ollama isn't running");
+await connectLocal(auth, OLLAMA, { save: true, requiredModel: 'local/ollama/missing', probe: async () => probe });
+assert.deepEqual(saved, [], 'a different model is not enough to connect the server');
 const up = await connectLocal(auth, OLLAMA, { save: true, windows: measured, probe: async () => probe });
 assert.equal(up.ok, true);
 assert.equal(up.all, 4);

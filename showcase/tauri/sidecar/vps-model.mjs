@@ -1,4 +1,6 @@
-// Product ID mirrored from Hydra web's models.ts. The Ollama tag stays in the Linux worker.
+// Product ID mirrored from Hydra web's models.ts. Both hosts use the same Ollama tag.
+export const QWEN_TAG = 'huihui_ai/qwen3.5-abliterated:4B';
+export const MAC_QWEN_MODEL = 'local/ollama/' + QWEN_TAG;
 export const VPS_QWEN_MODEL = 'qwen-3.5-4b-vps';
 export const VPS_QWEN_NAME = 'Qwen3.5 4B';
 export const VPS_QWEN_PROVIDER = 'vps';
