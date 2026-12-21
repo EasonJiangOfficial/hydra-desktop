@@ -2,8 +2,69 @@ import { stream } from '@kenkaiiii/gg-ai';
 import { agentEvents } from './agentstream.mjs';
 import { ClaudeCodeAgent, claudeAiEnv } from './claudecode.mjs';
 import { seesImages } from './providers.mjs';
+import { createLimits, limitFrom } from './limits.mjs';
 
-const unavailable = () => new Error('Freefall request unavailable');
+function unavailable(error) {
+  const failure = new Error('Freefall request unavailable');
+  const limit = subscriptionLimit(error);
+  if (limit) failure.subscriptionLimit = limit;
+  return failure;
+}
+
+export function subscriptionLimit(error, now = Date.now()) {
+  if (error?.subscriptionLimit) return error.subscriptionLimit;
+  if (error?.code === 'mac_chatgpt_limit') return { ...limitFrom('rate limit', now), ...(error.resetAt > now && { until: error.resetAt }) };
+  if (['mac_signed_out','mac_chatgpt_auth_unavailable'].includes(error?.code)) return limitFrom('signed out', now);
+  if (error?.name === 'AbortError' || error?.openAIResponsesFailure?.noReplay) return null;
+  return limitFrom(error, now);
+}
+
+function subscription(route) {
+  return route?.provider === 'openai' && route.chatgptPlan === true && !route.cc && typeof route.credsFor === 'function'
+    || route?.provider === 'anthropic' && !!route.cc?.executable && !route.chatgptPlan;
+}
+
+export function subscriptionStream({ alternate, now = Date.now, limits = createLimits({ now }), request = streamFreefall, log }) {
+  return async function* streamWithBackup(route) {
+    const { signal, provider, model, system, text, images } = route;
+    signal?.throwIfAborted();
+    if (!subscription(route)) return yield* request(route);
+    const fast = model === 'gpt-6-luna' || model === 'claude-haiku-5-5';
+    const blocked = r => limits.isLimited(r.provider) || limits.isLimited(r.provider + ':' + r.model);
+    async function* attempt(r) {
+      let started = false;
+      try {
+        for await (const chunk of request(r)) {
+          signal?.throwIfAborted();
+          started = true;
+          yield chunk;
+        }
+        return true;
+      } catch (error) {
+        signal?.throwIfAborted();
+        const limit = subscriptionLimit(error, now());
+        if (!limit) throw error;
+        limits.mark(limit.kind === 'missing' ? r.provider + ':' + r.model : r.provider, limit.until, limit.kind);
+        log?.('unavailable', { provider:r.provider, model:r.model, kind:limit.kind });
+        if (started) throw unavailable(error);
+        return false;
+      }
+    }
+    if (!blocked(route) && (yield* attempt(route))) return;
+    signal?.throwIfAborted();
+    const other = await alternate(provider);
+    signal?.throwIfAborted();
+    if (subscription(other) && other.provider !== provider) {
+      const next = { provider:other.provider, model:fast ? (other.cc ? 'claude-haiku-5-5' : 'gpt-6-luna') : other.model,
+        ...(other.cc ? { cc:other.cc, cwd:other.cwd } : { chatgptPlan:true, credsFor:other.credsFor }), system, text, images, signal };
+      if (!blocked(next)) {
+        log?.('fallback', { provider:next.provider, model:next.model });
+        if (yield* attempt(next)) return;
+      }
+    }
+    throw Object.assign(unavailable(), { code:'voice_subscriptions_unavailable' });
+  };
+}
 
 function promptContent({ provider, model, cc, text, images = [] }) {
   if (!Array.isArray(images) || !text?.trim()) throw unavailable();
@@ -27,7 +88,8 @@ function openRequest({ provider, model, cc, cwd, chatgptPlan, system }, content,
     });
     return claude.prompt(content);
   }
-  if (!credentials?.accessToken || credentials.usageExhaustedUntil > Date.now()) throw unavailable();
+  if (!credentials?.accessToken) throw unavailable();
+  if (credentials.usageExhaustedUntil > Date.now()) throw unavailable({ code:'mac_chatgpt_limit', resetAt:credentials.usageExhaustedUntil });
   if (chatgptPlan && (provider !== 'openai' || !credentials.accountId)) throw unavailable();
   return stream({
     provider, model, signal, apiKey: credentials.accessToken, accountId: credentials.accountId,
@@ -65,12 +127,14 @@ export async function* streamFreefall(route, { query } = {}) {
       } else if (event.type === 'done' || event.type === 'turn_end') {
         if (event.stopReason !== 'end_turn' || !received) throw unavailable();
         return;
-      } else if (event.type !== 'thinking_delta' && event.type !== 'checkpoint') throw unavailable();
+      } else if (event.type === 'retry') throw unavailable(event.reason);
+      else if (event.type === 'error') throw unavailable(event.error);
+      else if (event.type !== 'thinking_delta' && event.type !== 'checkpoint') throw unavailable();
     }
     throw unavailable();
-  } catch {
+  } catch (error) {
     signal.throwIfAborted();
-    throw unavailable();
+    throw unavailable(error);
   } finally {
     signal.removeEventListener('abort', onAbort);
     if (!signal.aborted) {

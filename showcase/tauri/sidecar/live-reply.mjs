@@ -61,7 +61,8 @@ export async function liveReply({ model, text, signal, context = '', stream }) {
     });
     const result = await Promise.race([firstLine(chunks, life), cancelled.promise]);
     return life.aborted ? unavailable : result;
-  } catch {
+  } catch (error) {
+    if (error?.code === 'voice_subscriptions_unavailable') return { kind:'subscriptions_unavailable' };
     return unavailable;
   } finally {
     life.removeEventListener('abort', onAbort);
