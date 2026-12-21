@@ -153,7 +153,7 @@ function piece(from, to, names, st) {
   // Wiring.
   assert.match(side.replace(/\s+/g, ' '), /resolve: \(v, by\) => \{ if \(by === 'voice' && askTake\?\.id === id\) askTake = null; askTakeEnd\(id\);/, 'answered any way closes it');
   const stop = side.match(/^  else if \(id === 'stop'\) \{[\s\S]*?^  \}/m)?.[0];
-  assert.match(stop ?? '', /if \(!power\.sleep\('stop'\)\) \{ asksAsleep\(\); speech\.stop\(\); \}/, 'Stop closes the ask even if it is already asleep');
+  assert.match(stop ?? '', /if \(!power\.sleep\('stop'\)\) \{ ui\(\{ kind: 'power', asleep: true \}\); asksAsleep\(\); speech\.stop\(\); \}/, 'Stop closes the ask even if it is already asleep');
   assert.match(side, /if \(asleep\) \{ clearWakeTake\(\); asksAsleep\(\); speech\.stop\(\);/, 'Stop leading to sleep closes it');
   assert.match(side, /if \(w\.voice && w\.voice === voice\) \{ w\.took = true; askTakeEnd\(id\); \}/, 'the turn ending closes it');
   assert.match(side, /else if \(m\.type === 'voice_played'\) \{ chatVoice\?\.played\(m\.mark\); askPlayed\(String\(m\.mark \?\? ''\)\);/, "fed by the player's reports");

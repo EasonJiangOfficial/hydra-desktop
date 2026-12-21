@@ -1175,3 +1175,24 @@ test('a hands-free session outlives silence and finished turns until explicit ca
   r.clock.advance(360_000);
   assert.equal(r.power.asleep, true);
 });
+
+test('Stop publishes sleep before the call drops, repeats it and rejects late follow-up', () => {
+  const r = conversation();
+  const changes = [];
+  r.state.ui = (m) => changes.push(m);
+  r.state.voiceFloor.active = true;
+  r.reply(1);
+  r.menuAction('stop');
+  assert.equal(changes[0]?.kind, 'power');
+  assert.equal(changes[0]?.asleep, true);
+  assert.equal(r.state.voiceFloor.active, false);
+  changes.length = 0;
+  r.menuAction('stop');
+  assert.ok(changes.some((m) => m.kind === 'power' && m.asleep));
+  r.route({ type: 'auto_listen', turn: 1 });
+  assert.equal(r.power.asleep, true);
+  assert.ok(!r.sent.some((m) => m.type === 'listen'));
+  r.onVoice({ type: 'voice_take_reset', reset: r.sent.findLast((m) => m.pairingReset).pairingReset });
+  r.route({ type: 'orb_listen', from: 'web' });
+  assert.equal(r.power.asleep, false);
+});
