@@ -16,7 +16,7 @@ import { HYDRA_ORIGIN, createHydraTools, createWindowSequence, hydraApi, isHydra
 import { MOVIE_PROMPT, createMoviePlayerBridge, isHydraPlayerUrl, relayMoviePlayback } from './movieplayback.mjs';
 import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, nativePhoneMacChoice, pinnedRelayModel, relaySession, requestContext, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
 import { fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, routineModelPick, routineSettingsUnavailable, routineUnavailable, runRoutineModel } from './routine-model.mjs';
-import { hostedLiveModel, OPENAI_ORG_PROVIDER, avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
+import { hostedLiveModel, SETTINGS_DEFAULTS, OPENAI_ORG_PROVIDER, avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
 import { matchesLocalHistory, replaceLocalHistory } from './local-history.mjs';
 import { appendVpsChat, streamVpsChat } from './vps-chat.mjs';
 import { VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from './vps-model.mjs';
@@ -1072,15 +1072,16 @@ function voiceBackup(provider) {
   if (!config.voiceSubscriptionFallback || config.modelMode !== 'shared') return null;
   const next = provider === 'openai' ? 'anthropic' : provider === 'anthropic' ? 'openai' : null;
   if (!next || !oauthOn.get(next) || voiceLimits.isLimited(next)) return null;
-  const model = next === 'openai' ? 'gpt-6.2-sol' : 'claude-opus-5-5';
+  const model = next === 'openai' ? 'gpt-6.2-sol' : SETTINGS_DEFAULTS.model;
   if (voiceLimits.isLimited(next + ':' + model)) return null;
   return pickOf(next, model, 'voiceSubscription');
 }
 
 async function voiceRoute() {
   const primary = await sideRoute();
-  if (primary.cc || primary.chatgptPlan || primary.provider !== 'anthropic' || !voiceBackup('anthropic')) return primary;
-  return { provider:'openai', model:'gpt-6.2-sol', chatgptPlan:true, credsFor:chatgptCredentials };
+  if (primary.cc || primary.chatgptPlan || primary.provider !== 'anthropic') return primary;
+  const backup = voiceBackup('anthropic');
+  return backup ? { ...backup, chatgptPlan:true, credsFor:chatgptCredentials } : primary;
 }
 
 const voiceStream = subscriptionStream({
