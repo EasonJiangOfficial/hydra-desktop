@@ -1729,7 +1729,7 @@ function enqueue(text, { interrupt = false, frontSoon = null, image = null, note
       }
       if (--queued === 0) {
         if (pendingNativeModel) settleNativeModel();
-        else if (preferAccountModel && config.modelMode === 'native' && config.model === MAC_QWEN_MODEL) syncSharedModel();
+        else if (config.modelMode === 'native' && config.model === MAC_QWEN_MODEL && preferAccountModel) syncSharedModel();
         power.busy(); // idle sleep counts from the end of the queued work, including a failed preparation
         if (!hostedLiveModel(agentSettings.current)) maybeCompact();
       }
