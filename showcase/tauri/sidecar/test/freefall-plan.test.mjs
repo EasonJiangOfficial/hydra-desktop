@@ -9,7 +9,7 @@ function decisions(text,observations) {
     {name:q.name,probability:q.name==='step_done' && ++observations.count===1?0:1})});
 }
 
-const installed = { skip: !process.env.FREEFALL_TEST_HOME, timeout: 7000 };
+const installed = { skip: !process.env.FREEFALL_TEST_HOME, timeout: 40_000 };
 function fixture(t,{match=true, command='press #2', effect, signedIn=true}={}) {
   const worker = freefallWorker(process.env.FREEFALL_TEST_HOME);
   const ctl = new AbortController();

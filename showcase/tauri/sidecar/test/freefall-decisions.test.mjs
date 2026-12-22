@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createLiveActions, freefallWorker } from '../freefall.mjs';
 import { createFreefallPlanner } from '../freefall-plan.mjs';
 
-const installed = {skip: !process.env.FREEFALL_TEST_HOME, timeout: 6000};
+const installed = {skip: !process.env.FREEFALL_TEST_HOME, timeout: 40_000};
 const snapshot = (stamp, label) => ({stamp,app:'Preview',changed:true,target:'window:42',
   text:label,images:[],elementIds:[2],controls:[{id:2,label,role:'AXLink'}]});
 

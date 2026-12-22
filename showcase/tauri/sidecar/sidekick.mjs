@@ -91,7 +91,7 @@ import { createViewGate, guardPhoneMacTool, nativeToolNeedsMac } from './viewgat
 import { createRemoteView } from './remoteview.mjs';
 import { callContext } from './call-context.mjs';
 import { subscriptionStream, subscriptionLimit } from './freefall-transport.mjs';
-import { createFreefallPlanner, startCallCapture, warmLive } from './freefall-plan.mjs';
+import { brainPool, createFreefallPlanner, startCallCapture, warmLive } from './freefall-plan.mjs';
 import { macTool } from './usemac.mjs';
 import { createLiveActions, freefallWorker } from './freefall.mjs';
 
@@ -256,7 +256,7 @@ const sayOut = say;
 
 const VERSION = process.env.ROAMIES_VERSION || '0.0.0';
 const HOME = os.homedir();
-const freefall = freefallWorker(HOME);
+const freefall = Object.assign(freefallWorker(HOME), { brains: brainPool() });
 // The chat works from ~/Roamies: files given without a full path land there (Data/ and
 // Skills/ inside it stay write-protected by safety.mjs). Made up front so Claude Code always has a folder to start in.
 const WORKDIR = ROAMIES_DIR;
@@ -460,6 +460,7 @@ function liveCall(on) {
   else {
     callCapture?.abort();
     callCapture = warmWindow = null;
+    freefall.brains?.drop();
     voiceFloor.takeLife?.abort();
     dialogue.clear();
   }
@@ -4080,6 +4081,7 @@ function startLiveActions(take) {
   local.nextTurn();
   const show = showTool({ onUi: action => current() && pushWindowUi(action) });
   freefall.start();
+  if (existsSync(freefall.python ?? '')) freefall.brains?.warm(freefall.python);
   voiceRoute().then(warmLive).catch(() => {});
   take.dialogue = dialogue.bind(take.pairBinding, take.pairingSignal, provider, model);
   function narrate(line, kind = 'progress') {

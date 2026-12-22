@@ -32,9 +32,13 @@ for line in sys.stdin:
     print(json.dumps(result), flush=True)
 `;
 
+const ANSWER_MS = 1000;
+const COLD_ANSWER_MS = 3000;
+const START_MS = 20_000;
+
 export function freefallWorker(home, launch = spawn) {
   const python = join(home, 'Library/Application Support/Hydra/Freefall/67d37571/bin/python');
-  let child, disabled = false;
+  let child, startedAt = 0, ready = false, disabled = false;
   const pending = new Set();
   function retire(proc) {
     if (!proc || proc !== child) return;
@@ -56,6 +60,8 @@ export function freefallWorker(home, launch = spawn) {
       });
     } catch { return; }
     const proc = child;
+    ready = false;
+    startedAt = Date.now();
     const failed = () => retire(proc);
     proc.once('error', failed);
     proc.once('exit', failed);
@@ -64,6 +70,7 @@ export function freefallWorker(home, launch = spawn) {
       if (proc !== child) return;
       const [resolve] = pending;
       if (!resolve) return failed();
+      ready = true;
       try { resolve(JSON.parse(line)); }
       catch { return failed(); }
       pending.delete(resolve);
@@ -73,7 +80,11 @@ export function freefallWorker(home, launch = spawn) {
     start();
     if (!child || signal.aborted) return null;
     const response = Promise.withResolvers();
-    const timeout = setTimeout(retire, 1000, child);
+    const proc = child;
+    const timeout = setTimeout(() => {
+      if (ready || Date.now() - startedAt > START_MS) retire(proc);
+      else response.resolve(null);
+    }, ready ? ANSWER_MS : COLD_ANSWER_MS);
     const abort = () => response.resolve(null);
     signal.addEventListener('abort', abort, { once: true });
     pending.add(response.resolve);

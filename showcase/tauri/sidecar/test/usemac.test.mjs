@@ -1,5 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { freefallWorker } from '../freefall.mjs';
 import { macTool } from '../usemac.mjs';
 import { createVoiceFloor } from '../voiceturn.mjs';
@@ -76,4 +81,27 @@ test('an app behind another window is brought forward before the first step insi
   assert.deepEqual(f.actions.map((a) => a.name), ['open', 'act_in_app']);
   assert.equal(f.actions[0].args.target, 'Discord');
   assert.equal(f.actions[1].args.target, 'window:Discord');
+});
+
+test('a decision helper that is slow to start still answers instead of being killed and started again', async (t) => {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'freefall-cold-'));
+  const python = path.join(home, 'Library/Application Support/Hydra/Freefall/67d37571/bin/python');
+  mkdirSync(path.dirname(python), { recursive: true });
+  writeFileSync(python, '');
+  let starts = 0, kills = 0;
+  const worker = freefallWorker(home, () => {
+    starts++;
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), kill: () => { kills++; } });
+    const warm = new Promise((r) => setTimeout(r, 1500));
+    child.stdin.on('data', async (d) => {
+      await warm;
+      for (const line of String(d).trim().split('\n')) child.stdout.write(JSON.stringify({ addressed: true, said: JSON.parse(line).decide }) + '\n');
+    });
+    return child;
+  });
+  t.after(() => { worker.close(); rmSync(home, { recursive: true, force: true }); });
+  const { signal } = new AbortController();
+  assert.deepEqual(await worker.decide('first', signal), { addressed: true, said: 'first' });
+  assert.deepEqual(await worker.decide('second', signal), { addressed: true, said: 'second' });
+  assert.deepEqual([starts, kills], [1, 0]);
 });

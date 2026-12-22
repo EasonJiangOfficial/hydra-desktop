@@ -3,6 +3,7 @@ import base64
 from contextlib import closing
 from dataclasses import replace
 import json
+import re
 import sys
 
 from freefall.act.ax import AXElement
@@ -13,7 +14,8 @@ from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
 from freefall.commands import MAX_ELEMENT_ID, element_describe
 from freefall.decide.base import MalformedDecision, addressed_to_agent, risk
-from freefall.decide.structured import StructuredDecider
+from freefall.decide.local import LocalDecider
+from freefall.decide.structured import StructuredDecider, _PROMPT
 from freefall.elements import ElementStore, ElementTable
 from freefall.safety.gate import SafetyGate
 from freefall.safety.killswitch import KillSwitch
@@ -86,8 +88,25 @@ class DecisionProvider:
                 send("cancel_decision", id=key)
 
 
+ROUTINE = ("open", "scroll", "wait", "el_focus")
+NAMED = re.compile(r'"[^"]*\w[^"]*"')
+COMMITS = re.compile(r"\b(?:confirm|submit|ok|okay|yes|agree|accept|allow|approve|continue|proceed|apply|finish|done|save|replace)\b", re.I)
+ROUTINE_TEXT = ("Proposed action: open ", "Proposed action: scroll ", "Proposed action: focus #")
+
+
 class Decisions(StructuredDecider):
+    local = LocalDecider()
+
     async def decide(self, questions, **kwargs):
+        if [q.name for q in questions] == ["risk"]:
+            text = kwargs.get("text", "")
+            if text.startswith(ROUTINE_TEXT):
+                return await self.local.decide(questions, text=text)
+            target = text.partition("Target element (untrusted app text): ")[2].partition("\n")[0]
+            if text.startswith("Proposed action: press #") and NAMED.search(target) and not COMMITS.search(target):
+                quick = await self.local.decide(questions, text=text)
+                if quick and quick[0].score is not None and quick[0].score < 1:
+                    return quick
         try:
             return await super().decide(questions, **kwargs)
         except ValueError as error:
@@ -247,15 +266,16 @@ class Planner:
 
 
 class Dispatcher:
-    def __init__(self, frames, planner, intent):
+    def __init__(self, frames, planner, intent, trusted=False):
         self.intent = intent
+        self.trusted = trusted
         self.frames = frames
         self.planner = planner
         self.held = HeldState()
         self.killswitch = KillSwitch()
 
     async def execute(self, cmd, frame):
-        if not await self.intent:
+        if not (self.trusted and cmd.verb in ROUTINE and not self.intent.done()) and not await self.intent:
             raise ValueError("unconfirmed instruction")
         if cmd.verb == "say":
             send("progress", text=cmd.args["text"])
@@ -304,6 +324,7 @@ async def run():
 
 
 async def operate(wire, clock, frames):
+    send("ready", system=_PROMPT)
     request = await wire.receive()
     task = required(request["task"])
     planner = Planner(wire)
@@ -313,7 +334,7 @@ async def operate(wire, clock, frames):
         brain = LiveBrain(
             provider=planner, decider=decider, clock=clock, tasks=tasks,
             cursor=frames.cursor, ax_chain=frames.ax_chain,
-            ring=frames, elements=frames.elements, executor=Dispatcher(frames, planner, intent),
+            ring=frames, elements=frames.elements, executor=Dispatcher(frames, planner, intent, request.get("trusted") is True),
             gate=SafetyGate(decider=decider, live=True, platform="macos"),
             config=BrainConfig(platform="macos", app_client=True, dry_run=False, draw=False,
                                max_turns=12, replan_check=True, verify_done=True),

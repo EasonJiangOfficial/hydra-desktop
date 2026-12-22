@@ -24,6 +24,7 @@ const action = /^(?:find|search|sort|filter|move|copy|paste|rename|edit|get) /;
 
 const SETTLE_MS = 180;
 const MAX_GUESSES = 3;
+const WINDOW_WAIT_MS = 2500;
 
 async function settled(final, signal, ms) {
   let timer;
@@ -34,6 +35,40 @@ async function settled(final, signal, ms) {
       new Promise(resolve => signal?.addEventListener('abort',() => resolve('ended'),{once:true})),
     ]);
   } finally { clearTimeout(timer); }
+}
+
+const brainArgs = ['-I','-B','-u',adapter];
+const brainOptions = () => ({ cwd:'/', env:{ PATH:'/usr/bin:/bin', HOME:homedir() }, stdio:['pipe','pipe','ignore'] });
+const IDLE_BRAIN_MS = 5 * 60_000;
+
+export function brainPool(launch = spawn, idleMs = IDLE_BRAIN_MS) {
+  let idle, timer, python;
+  function drop() {
+    clearTimeout(timer);
+    idle?.kill();
+    idle = null;
+  }
+  function warm(path) {
+    clearTimeout(timer);
+    timer = setTimeout(drop,idleMs);
+    timer.unref?.();
+    if (idle && python === path) return;
+    idle?.kill();
+    python = path;
+    const child = idle = launch(path,brainArgs,brainOptions());
+    const gone = () => { if (idle === child) idle = null; };
+    child.once('error',gone);
+    child.once('exit',gone);
+    child.stdin.on('error',gone);
+  }
+  function take(path) {
+    if (!idle || python !== path) return launch(path,brainArgs,brainOptions());
+    const child = idle;
+    idle = null;
+    warm(path);
+    return child;
+  }
+  return { warm, take, drop };
 }
 
 export function warmLive(model) {
@@ -155,8 +190,9 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
   let guesses = 0;
   return async function plan({text,signal,current,committed,final,previous,execute,within,screen=false}) {
     if (hasCardNumber(text) || voiceInstruction(text) === 'stop' || isStandaloneApprovalAnswer(text)) return null;
-    const decision = screen ? {addressed:true} : await worker.decide(text,signal);
-    if (!decision || decision.stop || decision.risky || !current()) return null;
+    const heard = await worker.decide(text,signal);
+    const decision = screen ? {addressed:true, risky:heard?.risky !== false} : heard;
+    if (!decision || decision.stop || decision.risky && !screen || !current()) return null;
     let requestKind = screen ? 'final' : computerRequest(text, decision.addressed);
     if (!requestKind && (!dialogue || previous.length)) return null;
     const words = commandWords(text);
@@ -192,9 +228,7 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
     const valid = () => !life.aborted && current();
     const frames = observe({hands:local.hands, tools:local.tools, home, current:valid, signal:life, warm,
       allowImages:() => committed() && allowImages()});
-    const child = launch(worker.python, ['-I','-B','-u',adapter], {
-      cwd:'/', env:{ PATH:'/usr/bin:/bin', HOME:homedir() }, stdio:['pipe','pipe','ignore'],
-    });
+    const child = worker.brains ? worker.brains.take(worker.python) : launch(worker.python,brainArgs,brainOptions());
     const lines = createInterface({input:child.stdout,crlfDelay:Infinity});
     const stop = () => { child.kill(); lines.close(); };
     child.once('error', () => active.abort());
@@ -262,11 +296,13 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
       const context = previous.length ? '\nAlready performed during this utterance. Do not repeat: ' +
         JSON.stringify(previous.map(({name,args})=>[name,args])) : '';
       const history = dialogue?.read(text);
-      send({task:text + context, history:history ? JSON.parse(history) : [], within});
+      send({trusted:decision.addressed === true && !decision.risky, task:text + context, history:history ? JSON.parse(history) : [], within});
       for await (const line of lines) {
         if (!valid()) break;
         const request = JSON.parse(line);
-        if (request.type === 'decision') {
+        if (request.type === 'ready') {
+          warmRequest({...model,model:fastModel(model),system:request.system});
+        } else if (request.type === 'decision') {
           if (request.stamp && request.stamp !== frame?.stamp) {
             send({decision:request.id,answer:''});
             continue;
@@ -288,6 +324,10 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
           const visual = committed() && allowImages() && (!frame?.elementIds.length || /\b(?:image|pixel|picture|screen|canvas|icon)\b/i.test(text));
           const pointed = !issued && /\b(this|that|these|those|here|there|it)\b/i.test(text);
           let sample = await frames.observe({settle:issued,visual,pointed});
+          for (const until = Date.now() + WINDOW_WAIT_MS; !sample && issued && valid() && Date.now() < until;) {
+            await new Promise(resolve => setTimeout(resolve,100));
+            sample = await frames.observe({settle:true,visual,pointed});
+          }
           if (visual && !sample && valid()) sample = await frames.observe({settle:issued,pointed});
           if (!sample && frame?.target) break;
           if (sample?.changed) frame = sample;
