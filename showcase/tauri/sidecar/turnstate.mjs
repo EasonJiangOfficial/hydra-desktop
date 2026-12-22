@@ -1,8 +1,8 @@
 export const VOICE_STATES = ['asleep', 'woke', 'idle', 'hearing', 'thinking', 'working', 'speaking', 'interrupted', 'asking', 'done', 'failed'];
 export const FLASH_MS = { woke: 600, interrupted: 400, done: 900, failed: 1600 };
-export const LIMITS_MS = { heldVoice: 4_000, take: 65_000, playback: 12_000, clockJump: 30_000, firstSound: 4_000 };
+export const LIMITS_MS = { heldVoice: 4_000, take: 65_000, playback: 12_000, clockJump: 30_000, firstSound: 45_000 };
 
-const START = { asleep: false, take: false, open: false, words: false, asking: false, turn: 'none', tool: false, voice: 'silent', helper: true };
+const START = { asleep: false, take: false, open: false, words: false, asking: false, turn: 'none', tool: false, voice: 'silent', due: false, helper: true };
 
 export function faceOf(s) {
   if (s.asleep) return 'asleep';
@@ -10,6 +10,7 @@ export function faceOf(s) {
   if (s.take) return 'hearing';
   if (s.voice === 'speaking') return 'speaking';
   if (s.turn === 'running') return s.tool ? 'working' : 'thinking';
+  if (s.due) return 'thinking';
   return 'idle';
 }
 
@@ -18,22 +19,23 @@ export function next(s, e) {
     case 'sleep': return { ...START, asleep: true, helper: s.helper };
     case 'wake': return s.asleep ? { ...s, asleep: false } : s;
     case 'helper_lost':
-    case 'helper_ready': return { ...s, helper: e.type === 'helper_ready', take: false, open: false, words: false, voice: s.voice === 'held' ? 'speaking' : s.voice };
+    case 'helper_ready': return { ...s, helper: e.type === 'helper_ready', due: s.due && e.type === 'helper_lost', take: false, open: false, words: false, voice: s.voice === 'held' ? 'speaking' : s.voice };
   }
   if (s.asleep) return s;
   switch (e.type) {
     case 'take': return s.helper ? { ...s, take: true, open: !!e.open, words: false, voice: s.voice === 'speaking' ? 'held' : s.voice } : s;
     case 'words': return s.take ? { ...s, words: true } : s;
     case 'take_end': return s.take ? { ...s, take: false, open: false, words: false, voice: s.voice === 'held' ? (e.words && s.turn === 'none' ? 'silent' : 'speaking') : s.voice } : s;
-    case 'turn': return { ...s, turn: 'running', tool: false };
+    case 'turn': return { ...s, turn: 'running', tool: false, due: false };
     case 'tool': return s.turn === 'running' ? { ...s, tool: true } : s;
     case 'tool_end': return s.tool ? { ...s, tool: false } : s;
     case 'ask': return { ...s, asking: true };
     case 'ask_end': return s.asking ? { ...s, asking: false } : s;
     case 'audio': return { ...s, voice: s.take ? 'held' : 'speaking' };
     case 'audio_end': return s.voice === 'silent' ? s : { ...s, voice: 'silent' };
-    case 'turn_end': return s.turn === 'none' ? s : { ...s, turn: 'none', tool: false, asking: false };
-    case 'stop': return { ...s, take: false, open: false, words: false, turn: 'none', tool: false, asking: false, voice: 'silent' };
+    case 'voice_end': return s.due ? { ...s, due: false } : s;
+    case 'turn_end': return s.turn === 'none' ? s : { ...s, turn: 'none', tool: false, asking: false, due: !!e.voiced };
+    case 'stop': return { ...s, take: false, open: false, words: false, turn: 'none', tool: false, asking: false, voice: 'silent', due: false };
     default: return s;
   }
 }
@@ -55,25 +57,19 @@ export function errorId(line) {
 }
 
 export function createTurnState({ publish, recover = () => {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
-  let s = START, seq = 0, sent = '', last = null, flash = null, result = null, flashTimer = null, soundTimer = null, spoke = false, failure = '', lastTick = now();
-  const since = { take: 0, voice: 0 };
+  let s = START, seq = 0, sent = '', last = null, flash = null, result = null, flashTimer = null, failure = '', lastTick = now();
+  const since = { take: 0, voice: 0, due: 0 };
   let audioUntil = 0;
 
   function show() {
     const face = faceOf(s);
     if (ENDINGS.has(flash) && face !== 'idle') setFlash(null);
-    if (result && !soundTimer && face === 'idle') { const name = result; result = null; setFlash(name); }
+    if (result && face === 'idle') { const name = result; result = null; setFlash(name); }
     const state = flash && (face === 'idle' || flash === 'woke' && face === 'hearing' || flash === 'interrupted' && face === 'hearing') ? flash : face;
     const hearing = state === 'asking' && s.take;
     if (state === sent && hearing === !!last.hearing) return;
     sent = state;
     publish(last = { state, seq: ++seq, at: now(), ...(hearing && { hearing }), ...(FLASH_MS[state] && { ms: FLASH_MS[state] }), ...(state === 'failed' && { error: failure }) });
-  }
-  /** The reason or the result is still to be said: its look waits for that sound to come and end, up to a limit. */
-  function waitForSound(on) {
-    clearTimer(soundTimer);
-    soundTimer = on ? setTimer(() => { soundTimer = null; show(); }, LIMITS_MS.firstSound) : null;
-    soundTimer?.unref?.();
   }
   function setFlash(name) {
     clearTimer(flashTimer);
@@ -90,21 +86,20 @@ export function createTurnState({ publish, recover = () => {}, now = Date.now, s
     if (s.voice === 'silent') audioUntil = 0;
     if (s.take && (!before.take || e.type === 'words')) since.take = now();
     if (s.voice !== before.voice || e.type === 'audio') since.voice = now();
+    if (s.due && (!before.due || e.type === 'audio')) since.due = now();
     const f = flashOf(before, e, s);
-    if (e.type === 'turn') spoke = false;
     if (f === 'failed') failure = errorId(e.line);
-    if (e.type === 'audio') { spoke = true; if (soundTimer) waitForSound(false); }
-    if (f && ENDINGS.has(f)) { result = f; waitForSound(!!e.voiced && s.voice === 'silent' && (f === 'failed' || !spoke)); }
+    if (f && ENDINGS.has(f)) result = f;
     else if (f) setFlash(f);
     else if (flash && (s.asleep || ['turn', 'audio', 'stop'].includes(e.type))) setFlash(null);
-    if (s.asleep || ['turn', 'stop'].includes(e.type) || e.type === 'take_end' && e.words) { result = null; waitForSound(false); }
+    if (s.asleep || ['turn', 'stop'].includes(e.type) || e.type === 'take_end' && e.words) result = null;
     show();
     return s;
   }
   function tick() {
     const t = now(), jumped = t - lastTick > LIMITS_MS.clockJump;
     lastTick = t;
-    if (jumped && !s.asleep && (s.take || s.voice !== 'silent' || s.turn === 'running')) {
+    if (jumped && !s.asleep && (s.take || s.voice !== 'silent' || s.turn === 'running' || s.due)) {
       recover('mac_slept', { ...s });
       return send('stop');
     }
@@ -112,6 +107,7 @@ export function createTurnState({ publish, recover = () => {}, now = Date.now, s
     if (s.take && !quietCall && t - Math.max(since.take, s.voice === 'held' ? since.voice : 0) > LIMITS_MS.take) { recover('take_lost', { ...s }); send({ type: 'take_end', words: false }); }
     if (s.voice === 'held' && !s.take && t - since.voice > LIMITS_MS.heldVoice) { recover('voice_held', { ...s }); send('audio'); }
     if (s.voice === 'speaking' && t - Math.max(since.voice, audioUntil) > LIMITS_MS.playback) { recover('playback_lost', { ...s }); send('audio_end'); }
+    if (s.due && t - Math.max(since.due, audioUntil) > LIMITS_MS.firstSound) { recover('voice_never_came', { ...s }); send('voice_end'); }
     return s;
   }
   return { send, tick, get last() { if (!last) show(); return last; }, get state() { return s; }, get shown() { return sent; } };

@@ -172,9 +172,11 @@ function recoverVoice(what, was) {
     if (working) { const line = 'Your Mac went to sleep while I was on that, so I stopped. Ask me again?'; sayAside(line); say(line, 'concerned'); }
   }
 }
+const stillToSay = (id) => !!id && !voiceMuted && speech.synthesizing && speech.playbackId === id;
 function voiceStateFromUi(msg) {
   if (msg.kind === 'power') return voiceState.send(msg.asleep ? 'sleep' : 'wake');
   if (msg.kind === 'speech' && !msg.guideEpoch) {
+    if (msg.stop || msg.end) voiceState.send('voice_end');
     if (msg.stop) voiceState.send('audio_end');
     else if (msg.pcm) voiceState.send({ type: 'audio', until: queuedSpeechUntil });
     return;
@@ -183,8 +185,8 @@ function voiceStateFromUi(msg) {
   const e = msg.e;
   if (e?.type === 'tool') { turnActed = true; voiceState.send('tool'); }
   else if (e?.type === 'tool_end') voiceState.send('tool_end');
-  else if (e?.type === 'done') voiceState.send({ type: 'turn_end', how: lastFailed ? 'failed' : 'done', acted: turnActed, voiced: !!e.speech, line: lastReply });
-  else if (e?.type === 'error') voiceState.send({ type: 'turn_end', how: 'failed', voiced: !!e.speech, line: e.message });
+  else if (e?.type === 'done') voiceState.send({ type: 'turn_end', how: lastFailed ? 'failed' : 'done', acted: turnActed, voiced: stillToSay(e.speech), line: lastReply });
+  else if (e?.type === 'error') voiceState.send({ type: 'turn_end', how: 'failed', voiced: stillToSay(e.speech), line: e.message });
 }
 let turnActed = false;
 function voiceTurnStarts() { turnActed = false; voiceState.send('turn'); }
@@ -4208,6 +4210,7 @@ function retireVoiceTake() {
 
 function setVoiceMuted(on) {
   voiceMuted = on;
+  if (on) voiceState.send('voice_end');
   ui({ kind: 'volume', v: volumeNow() / 100 });
   pushWeb({ muted: voiceMuted });
   menu();

@@ -1399,3 +1399,13 @@ test("the owner's words over a held reply keep it cut while a question is open, 
     assert.equal(Number.isFinite(r.state.resumedAt), !stopped, `${words}: the old sentence ${stopped ? 'stays cut' : 'goes on'}`);
   }
 });
+
+test('a new voice helper and mute end the wait for a voice that can no longer come', () => {
+  for (const [name, end] of [['crash', (r) => r.onVoice({ type: 'voice_ready' })], ['mute', (r) => r.setMuted(true)]]) {
+    const r = sidecar(), v = r.state.voiceState;
+    v.send('turn'); v.send({ type: 'turn_end', how: 'done', voiced: true });
+    assert.equal(v.shown, 'thinking', name);
+    end(r);
+    assert.equal(v.shown, 'idle', name);
+  }
+});

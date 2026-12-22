@@ -76,8 +76,9 @@ the row holds for both.
 - **From `desktopState` follow, with today's code unchanged:** Stop shows for `thinking` and `speaking`; approvals are fetched, a closed
   panel opens for a new one, and the home phrases hide for `thinking` and `speaking` (while Hydra speaks, its words stand there instead); retry and message deletion are off for `thinking` and
   `speaking`. So `asking` has Stop, fetches approvals, opens the panel, and allows neither retry nor deletion.
-- **Which one wins.** The Mac's state wins whenever it is not `idle` or `asleep`. While it is, a typed chat running in the page
-  (`turning`, or its reply being spoken by the page) wins and shows as it does today.
+- **Which one wins.** The Mac's state wins while it is `thinking`, `working`, `speaking` or `asking`. In every other state
+  (`asleep`, `woke`, `idle`, `hearing`, `interrupted`, `done`, `failed`) a typed chat running in the page (`turning`, or its reply
+  being spoken by the page) wins and shows as it does today, so its Stop stays while a call is open.
 - **Deafened** (`deafened: true`) keeps today's look and today's word: the plain waiting ring and "Deafened" where the page would say
   "Listening", no wake burst, no microphone level. Work, speech and questions show as usual.
 
@@ -138,7 +139,7 @@ Without `voice` both stay as today. A Mac issue or "Connecting…" is not a voic
 | `woke` | clap, phrase, tap or shortcut while asleep | after its time | 600 | wake chime, played by the Mac |
 | `idle` | awake with nothing running | anything below | | none |
 | `hearing` | the microphone take opens | the sentence ends | | none |
-| `thinking` | a request starts | first tool, first sound, end | | the Mac's soft pending sound |
+| `thinking` | a request starts | first tool, first sound, or the end; when the end comes before the voice, once it plays or is known not to come | | the Mac's soft pending sound |
 | `working` | a tool starts | the tool ends | | the spoken line that says what it is doing |
 | `speaking` | first sound plays | last sound has played | | Hydra's voice |
 | `interrupted` | the person talks over the voice | after its time, then `hearing` | 400 | the voice stops; no extra sound |
@@ -159,8 +160,9 @@ An answer that only talked ends in `idle`, not `done`.
 | An open call with nobody talking | no limit | stays `hearing`; the next words need no wake word |
 | The voice stays held after the person stopped talking | 4 s | the voice goes on |
 | The last sound never reports back | 12 s after it should have ended | `idle`, or what is still running |
+| A finished request's voice never comes and never reports back | 45 s after the request, or after its last sound | `thinking` ends |
 | The Mac slept during a turn | a clock jump over 30 s | the turn ends and says so |
-| The voice helper died | when the new one is ready | `hearing` ends; a held voice goes on |
+| The voice helper died | when the new one is ready | `hearing` ends, and so does waiting for a voice; a held voice goes on |
 | The app crashed or restarted itself during a request | told once, if under 10 minutes old | says the request was cut off; "I was restarted before I finished your last request." It repeats the request only when nothing in it could be part of a number, code or password; otherwise no word of it is saved on disk or said. Quitting Hydra on purpose says nothing |
 
 `docs/VoiceState.tla` is the checked model.

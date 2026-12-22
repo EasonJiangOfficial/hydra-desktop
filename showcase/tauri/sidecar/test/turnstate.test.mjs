@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { stripTypeScriptTypes } from 'node:module';
 import { createTurnState, errorId, faceOf, FLASH_MS, LIMITS_MS, next, VOICE_STATES } from '../turnstate.mjs';
+import { createSpeaker } from '../speaker.mjs';
 import { createOpenTurn, leftOverLine, leftOverMessages } from '../openturn.mjs';
 
 function rig() {
@@ -123,8 +124,8 @@ test('every lost ending recovers by itself', () => {
 
 test('every reachable state keeps the checked rules (the same rules as docs/VoiceState.tla)', () => {
   const events = ['sleep', 'wake', 'take', { type: 'take', open: true }, 'words', { type: 'take_end', words: true }, { type: 'take_end', words: false }, 'turn', 'tool', 'tool_end', 'ask', 'ask_end',
-    'audio', 'audio_end', { type: 'turn_end', how: 'done' }, 'stop', 'helper_lost', 'helper_ready'];
-  const first = { asleep: false, take: false, open: false, words: false, asking: false, turn: 'none', tool: false, voice: 'silent', helper: true };
+    'audio', 'audio_end', 'voice_end', { type: 'turn_end', how: 'done' }, { type: 'turn_end', how: 'done', voiced: true }, 'stop', 'helper_lost', 'helper_ready'];
+  const first = { asleep: false, take: false, open: false, words: false, asking: false, turn: 'none', tool: false, voice: 'silent', due: false, helper: true };
   const seen = new Map([[JSON.stringify(first), first]]), queue = [first];
   while (queue.length) {
     const s = queue.shift();
@@ -133,14 +134,16 @@ test('every reachable state keeps the checked rules (the same rules as docs/Voic
       assert.ok(VOICE_STATES.includes(faceOf(n)));
       assert.ok(!(n.take && n.voice === 'speaking'), `speaks over the person: ${key}`);
       assert.ok(n.take || n.voice !== 'held', `voice held with nobody talking: ${key}`);
-      assert.ok(!n.asleep || (!n.take && n.turn === 'none' && n.voice === 'silent' && !n.asking), `busy while asleep: ${key}`);
+      assert.ok(!n.asleep || (!n.take && n.turn === 'none' && n.voice === 'silent' && !n.asking && !n.due), `busy while asleep: ${key}`);
       assert.ok(n.take || !n.open, `an open call with no take: ${key}`);
       assert.ok(n.helper || !n.take, `a take with no microphone: ${key}`);
+      assert.ok(n.turn === 'none' || !n.due, `a voice left over from the turn before: ${key}`);
+      assert.ok(!n.due || !['idle', 'asleep'].includes(faceOf(n)), `Stop goes away before the voice comes: ${key}`);
       assert.ok(n.turn === 'running' || !n.tool, `a tool with no turn: ${key}`);
       if (!seen.has(key)) { seen.set(key, n); queue.push(n); }
     }
   }
-  assert.ok(seen.size > 40 && seen.size < 200, String(seen.size));
+  assert.ok(seen.size > 40 && seen.size < 300, String(seen.size));
 });
 
 test('the app passes exactly these states to the page', () => {
@@ -333,7 +336,7 @@ test('a failure carries an id made from its own line, and nothing else does', ()
   assert.notEqual(errorId('Hydra could not send the mail.'), errorId('Hydra could not send the mail'));
   assert.equal(errorId('foobar'), 'bf9cf968');
   const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
-  assert.match(side, /how: 'failed', voiced: !!e\.speech, line: e\.message \}/);
+  assert.match(side, /how: 'failed', voiced: stillToSay\(e\.speech\), line: e\.message \}/);
 });
 
 test('done and failed wait for the voice to finish, then show for their whole time', () => {
@@ -350,8 +353,8 @@ test('done and failed wait for the voice to finish, then show for their whole ti
   const after = rig();
   run(after.v, 'turn', { type: 'turn_end', how: 'failed', voiced: true });
   after.pass(100, 100);
-  assert.equal(after.v.shown, 'idle', 'the reason is still to be said');
-  after.v.send('audio');
+  assert.equal(after.v.shown, 'thinking', 'the reason is still to be said');
+  run(after.v, 'audio', 'voice_end');
   after.pass(3000, 100);
   after.v.send('audio_end');
   assert.equal(after.v.shown, 'failed');
@@ -361,6 +364,55 @@ test('done and failed wait for the voice to finish, then show for their whole ti
   const next = rig();
   run(next.v, 'turn', 'audio', { type: 'turn_end', how: 'done', acted: true }, 'take', { type: 'take_end', words: true }, 'turn', { type: 'turn_end', how: 'ended' });
   assert.equal(next.v.shown, 'idle', 'an old result never shows after the next request');
+});
+
+function spokenTurn() {
+  const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8'), sockets = [], r = rig();
+  const cut = (start, end) => { const at = side.indexOf(start); return at < 0 ? '' : side.slice(at, side.indexOf(end, at) + end.length); };
+  class Voice { constructor(o) { Object.assign(this, o); sockets.push(this); } open() { return this; } say() {} end() {} abort() {} rebind() { return false; } }
+  const speech = createSpeaker({ emit: (m) => app.voiceStateFromUi(m), FishVoiceImpl: Voice, account: async () => ({ ok: true, credit: 5 }), beatPhrases: [] });
+  const app = new Function('voiceState', 'speech', `let voiceMuted = false, turnActed = false, lastFailed = false, lastReply = '', queuedSpeechUntil = 0; const ui = () => {}, pushWeb = () => {}, menu = () => {}, volumeNow = () => 100;
+    ${cut('const stillToSay =', ';\n')}${cut('function voiceStateFromUi(msg) {', '\n}\n')}${cut('function setVoiceMuted(on) {', '\n}\n')} return { voiceStateFromUi, setVoiceMuted };`)(r.v, speech);
+  speech.setKey('made-up');
+  r.v.send('turn');
+  const voice = speech.start(), socket = sockets.at(-1);
+  const ends = (type = 'done') => app.voiceStateFromUi({ kind: 'agent', e: { type, speech: voice.id } });
+  return { ...r, app, speech, voice, socket, lastSocket: () => sockets.at(-1), ends, sound: () => socket.onAudio(new Int16Array(8), 44100) };
+}
+
+test('a first sound that comes after the turn has ended: thinking until it plays, never idle between', () => {
+  const r = spokenTurn();
+  r.voice.say('Your next meeting is at three.'); r.voice.end(); r.ends();
+  r.pass(20_000);
+  assert.equal(r.v.shown, 'thinking');
+  r.sound(); r.socket.onEnd();
+  assert.equal(r.v.shown, 'speaking');
+  r.v.send('audio_end');
+  assert.deepEqual(r.states(), ['thinking', 'speaking', 'idle']);
+});
+
+test('thinking never sticks after a turn: Stop, mute, a failed or silent voice, a new voice helper and a time-out each end it', async () => {
+  const wait = () => new Promise((done) => setImmediate(done));
+  for (const [name, end] of Object.entries({
+    stop: (r) => r.speech.stop(),
+    mute: (r) => r.app.setVoiceMuted(true),
+    'nothing to say': (r) => r.socket.onEnd(),
+    'the voice failed': async (r) => { for (let i = 0; i < 6 && r.speech.synthesizing; i++) { r.fail(); await wait(); await wait(); } },
+    'new helper': (r) => r.v.send('helper_ready'),
+    'time-out': (r) => r.pass(LIMITS_MS.firstSound + 2000),
+  })) {
+    const r = spokenTurn();
+    r.fail = () => r.lastSocket().onError(Object.assign(new Error('timed out'), { heard: false }));
+    r.voice.end(); r.ends();
+    assert.equal(r.v.shown, 'thinking', name);
+    await end(r);
+    assert.equal(r.v.shown, 'idle', name);
+  }
+  for (const before of [(r) => r.voice.abort(), (r) => r.app.setVoiceMuted(true), (r) => r.socket.onEnd()]) {
+    const r = spokenTurn();
+    before(r); r.ends();
+    assert.deepEqual(r.states(), ['thinking', 'idle'], 'no sound can come any more when the turn ends');
+  }
 });
 
 test('a request that may hold a code or a password is never saved or said after a restart', () => {
@@ -380,8 +432,9 @@ test('an ending shows once: over the voice it waits, and once shown nothing brin
     [['turn', { type: 'turn_end', how: 'failed' }, 'audio', 'audio_end'], 1],
     [['turn', { type: 'turn_end', how: 'done', acted: true }, 'ask', 'ask_end'], 1],
     [['turn', { type: 'turn_end', how: 'failed' }, 'take', 'helper_ready'], 1],
-    [['turn', { type: 'turn_end', how: 'failed', voiced: true }, 'audio', 'audio_end'], 1],
-    [['turn', 'audio', 'audio_end', { type: 'turn_end', how: 'done', acted: true, voiced: true }], 1],
+    [['turn', { type: 'turn_end', how: 'failed', voiced: true }, 'audio', 'voice_end', 'audio_end'], 1],
+    [['turn', 'audio', 'voice_end', 'audio_end', { type: 'turn_end', how: 'done', acted: true }], 1],
+    [['turn', 'audio', 'audio_end', { type: 'turn_end', how: 'done', acted: true, voiced: true }, 'audio', 'voice_end', 'audio_end'], 1],
   ]) {
     const r = rig();
     for (const event of events) { r.v.send(event); r.pass(200, 100); }
@@ -390,10 +443,15 @@ test('an ending shows once: over the voice it waits, and once shown nothing brin
   }
   const silent = rig();
   run(silent.v, 'turn', { type: 'turn_end', how: 'failed', voiced: true });
-  silent.pass(LIMITS_MS.firstSound - 100, 100);
-  assert.equal(silent.v.shown, 'idle');
+  silent.pass(LIMITS_MS.firstSound, 100);
+  assert.equal(silent.v.shown, 'thinking');
   silent.pass(200, 100);
+  assert.deepEqual(silent.recovered, ['voice_never_came']);
   assert.equal(silent.v.shown, 'failed', 'the sound never came');
+  const talked = rig();
+  run(talked.v, 'turn', { type: 'turn_end', how: 'done', voiced: true }, 'audio');
+  for (let i = 0; i < 12; i++) { talked.pass(5000); run(talked.v, 'take', { type: 'take_end', words: false }); }
+  assert.ok(talked.recovered.includes('voice_never_came'), 'talking over it again and again does not put the limit off');
 });
 
 test('a result still waiting for the voice is dropped by Stop, by the next request and by the next words', () => {
