@@ -40,6 +40,7 @@ import { createHydraPage, createWindowUi } from '../webpage.mjs';
 import { streamFreefall } from '../freefall-transport.mjs';
 import { macTool } from '../usemac.mjs';
 import { quickAnswer } from '../quick.mjs';
+import { KEPT_HERE, secretSaid } from '../leaves-mac.mjs';
 import { matchesLocalHistory, replaceLocalHistory } from '../local-history.mjs';
 import { appendVpsChat, streamVpsChat } from '../vps-chat.mjs';
 import { MAC_QWEN_MODEL, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from '../vps-model.mjs';
@@ -67,6 +68,7 @@ function sidekick(stubs) {
   stubs.streamFreefall ??= streamFreefall;
   stubs.macTool ??= macTool;
   stubs.quickAnswer ??= quickAnswer;
+  Object.assign(stubs, { secretSaid, KEPT_HERE });
   stubs.SpeechText ??= SpeechText;
   stubs.voiceRoute ??= async () => null;
   stubs.voiceFloor ??= voiceTurn.createVoiceFloor();
@@ -3630,4 +3632,75 @@ test('fourteen spoken turns in one call each get an answer or an action, whateve
     f.st.heardTrack.interrupted?.();
   }
   assert.match(agentAsked.at(-1), /4\./, 'the full agent knows what was said earlier in the call');
+});
+
+async function liveOpen({ voiceOn, answer = async (target) => `Opened ${target}.` }) {
+  const { f, partial, finish } = preparingVoice();
+  const opened = [], lines = [];
+  let sequence = 0;
+  Object.assign(f.st, {
+    HANDS_OK: true, onboarding: false, langInfo: { online: false }, pending: new Map(),
+    autoListenOn: () => true, phraseOn: () => true, bargeOn: () => true, voiceHelperUp: true,
+    localChatTurn: null, saidPending: false, HOME: os.homedir(), hydraRevoked: false, HOTKEYS_OK: true,
+    notePairing: () => 'fixture', hands: async () => ({ ok: true, app: 'Safari' }), nextTurn: () => ++sequence,
+    dialogue: callContext(), createFreefallPlanner, voiceRoute: async () => null,
+    freefall: { start: noop, recognize: async () => null, decide: async () => ({ addressed: true, risky: false, stop: false }) },
+    createTools: () => ({ tools: f.st.tools, hands: f.st.hands, nextTurn: noop }),
+    noteTool: noop, anim: noop, panel: noop, redactArgs: (_name, args) => args,
+    activity: { asked: noop, stopped: () => [], start: noop, end: noop },
+    actionLine: (name) => name === 'open' ? 'Opening that now.' : null, VOICE_ON: () => voiceOn, voiceMuted: false,
+  });
+  Object.assign(f.st.config, { allowActions: true, modelMode: 'shared' });
+  f.st.accountModel = () => ({ provider: f.st.config.provider, model: f.st.config.model });
+  f.st.speech.start = () => {
+    f.st.speech.playbackId = 'narration';
+    return { id: 'narration', say: (line) => lines.push(line), progress: (line) => !!lines.push(line), end: () => lines.push('end'), beat: noop };
+  };
+  f.st.speech.localOpts = () => ({});
+  f.st.speech.prewarm = noop;
+  Object.assign(f.st.heardTrack, { start: noop, line: noop });
+  f.st.tools.push(f.viewGate.wrap({ name: 'open', execute: async ({ target }) => {
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    opened.push(target);
+    return answer(target);
+  } }));
+  const before = f.ui.length, take = 'slow';
+  f.onVoice({ type: 'voice_take_started', take });
+  f.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'orb', take });
+  partial(take, 'Open Finder');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  finish(take, 'Open Finder.');
+  await f.st.running;
+  return { opened, lines, events: f.ui.slice(before) };
+}
+
+test('an action Hydra narrated still ends with its spoken result and one done event', async () => {
+  const on = await liveOpen({ voiceOn: true });
+  assert.equal(on.opened.length, 1);
+  assert.deepEqual(on.lines, ['Opening that now.', 'Opened Finder.', 'end']);
+  assert.deepEqual(on.events.map((e) => e.type), ['start', 'text', 'done']);
+  assert.equal(on.events.at(-1).speech, 'narration');
+
+  const failed = await liveOpen({ voiceOn: true, answer: async () => 'Finder did not open.' });
+  assert.equal(failed.lines[0], 'Opening that now.');
+  assert.match(failed.lines.slice(1).join(' '), /couldn’t verify.* end$/);
+  assert.equal(failed.events.at(-1).type, 'done');
+
+  const off = await liveOpen({ voiceOn: false });
+  assert.deepEqual(off.lines.filter((line) => line !== 'end'), []);
+  assert.deepEqual(off.events.map((e) => e.type), ['start', 'text', 'done']);
+});
+
+test('a card number or a key never reaches the full agent, by voice or typed', async () => {
+  const f = fixture({ script: async function* () { yield* reply('Ready.'); } });
+  const said = [];
+  f.st.say = (line) => said.push(line);
+  await f.enqueue('my card is four two four two four two four two four two four two four two four two', { byVoice: true });
+  await f.enqueue('Pay with 4242 4242 4242 4242');
+  await f.enqueue('Use the key sk-ant-REDACTED');
+  assert.deepEqual(f.runs, []);
+  assert.deepEqual(said, [KEPT_HERE, KEPT_HERE, KEPT_HERE]);
+  await f.enqueue('Summarise page 0123456789abcdef0123456789abcdef');
+  await f.enqueue('Call 555 123 4567', { byVoice: true });
+  assert.equal(f.runs.length, 2);
 });

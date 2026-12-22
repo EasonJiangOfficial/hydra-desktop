@@ -1,13 +1,14 @@
-import { credentialTurn, typedCredential } from './hardlimits-core.mjs';
+import { credentialTurn } from './hardlimits-core.mjs';
 import { homedir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { checkOpen, checkUrl, isPasswordApp, hasCardNumber, isRiskyClick, SAFE } from './safety.mjs';
+import { checkOpen, checkUrl, isPasswordApp, isRiskyClick, SAFE } from './safety.mjs';
 import { voiceAction, browserCommand, commandWords, matchesBrowserShortcut } from './voice-launch.mjs';
 import { voiceInstruction, isStandaloneApprovalAnswer } from './voiceturn.mjs';
 import { confirmed } from './freefall.mjs';
+import { maySaySecret, secretSaid } from './leaves-mac.mjs';
 import { createFrameStream, frameInterval } from './freefall-frames.mjs';
 import { liveReply, liveSystem } from './live-reply.mjs';
 import { fastModel, streamFreefall, warmRequest } from './freefall-transport.mjs';
@@ -190,7 +191,7 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
   stream=streamFreefall,observe=createFrameStream,dialogue,quick,settleMs=SETTLE_MS}) {
   let guesses = 0;
   return async function plan({text,signal,current,committed,final,previous=[],execute,within,screen=false}) {
-    if (hasCardNumber(text) || voiceInstruction(text) === 'stop' || isStandaloneApprovalAnswer(text)) return null;
+    if (secretSaid(text) || voiceInstruction(text) === 'stop' || isStandaloneApprovalAnswer(text)) return null;
     const known = !screen && !previous.length && quick?.(text);
     if (known) {
       if (!committed() && !await final || !current()) return null;
@@ -204,7 +205,9 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
     if (!requestKind && (!dialogue || previous.length)) return null;
     const words = commandWords(text);
     if (!words) return null;
-    const guess = !requestKind && !committed() && guesses < MAX_GUESSES && words.split(' ').length >= 3 &&
+    const whole = committed() || !maySaySecret(text);
+    if (!whole && (!await final || !current())) return null;
+    const guess = whole && !requestKind && !committed() && guesses < MAX_GUESSES && words.split(' ').length >= 3 &&
       await settled(final, signal, settleMs) === 'quiet' && current();
     if ((requestKind === 'final' || !requestKind && !guess) && !committed() && (!await final || !current())) return null;
     const model = await route();
@@ -372,7 +375,7 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
           void generate(request,generation);
         } else if (request.type === 'progress') {
           const line = request.text?.trim();
-          if (line && line.length <= 120 && !credentialTurn(line) && !typedCredential(line) && !hasCardNumber(line)) narration = line;
+          if (line && line.length <= 120 && !credentialTurn(line) && !secretSaid(line)) narration = line;
         } else if (request.type === 'action') {
           finish();
           if (!frame || frame.stamp !== request.stamp || ++count > 12) break;

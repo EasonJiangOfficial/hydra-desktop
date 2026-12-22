@@ -1,4 +1,5 @@
 import { credentialTurn, typedCredential } from './hardlimits-core.mjs';
+import { secretSaid } from './leaves-mac.mjs';
 
 const maxReply = 160;
 const unavailable = Object.freeze({ kind: 'unavailable' });
@@ -51,7 +52,7 @@ export async function liveReply({ model, text, signal, context = '', stream, onU
   if ((!plan && !claude && !mac && !realtime) || typeof name !== 'string' || !name.trim() || signal?.aborted ||
       typeof text !== 'string' || !text.trim() || text.length > 4096 || typeof context !== 'string') return unavailable;
   const prior = context.slice(-4096);
-  if (credentialTurn(text) || typedCredential(text) || typedCredential(prior)) return unavailable;
+  if (credentialTurn(text) || secretSaid(text) || typedCredential(prior)) return unavailable;
 
   const stop = new AbortController();
   const life = AbortSignal.any([stop.signal, AbortSignal.timeout(mac ? LOCAL_LINE_MS : FIRST_LINE_MS), ...(signal ? [signal] : [])]);

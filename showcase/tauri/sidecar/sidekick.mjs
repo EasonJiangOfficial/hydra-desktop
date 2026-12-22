@@ -101,6 +101,7 @@ import { createTurnTrace } from './turntrace.mjs';
 import { createTurnState } from './turnstate.mjs';
 import { createLocalWarm, ollamaTag } from './ollama-live.mjs';
 import { createOpenTurn, leftOverLine } from './openturn.mjs';
+import { KEPT_HERE, secretSaid } from './leaves-mac.mjs';
 import { createLiveActions, freefallWorker } from './freefall.mjs';
 
 import { openOwnerFinder } from './owner-finder.mjs';
@@ -2576,9 +2577,14 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         !phraseOn() || langInfo?.online || hydraRevoked || !pairingCurrent()) return say(message, 'concerned');
     const turn = nextTurn();
     autoTurn = { turn, follow: true };
-    const speech = sayAside(message) || null;
-    ui({ kind: 'agent', e: { type: 'error', message, speech, listen: { turn, speech, continuous: true } } });
+    const spokenId = sayAside(message) || null;
+    ui({ kind: 'agent', e: { type: 'error', message, speech: spokenId, listen: { turn, speech: spokenId, continuous: true } } });
   };
+  if (!news && secretSaid(text, { typed: !byVoice })) {
+    turnWords = turnIntent = '';
+    logLine('kept_here', { chars: text.length });
+    return unavailable(KEPT_HERE);
+  }
   const liveResult = byVoice && MAC && own && drawPair && request?.frontSoon?.live
     ? await request.frontSoon.live() : null;
   if (liveResult?.cancelled || request?.frontSoon?.liveSignal?.aborted) return;
@@ -2597,7 +2603,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     ui({ kind: 'agent', e: { type: 'start' } });
     ui({ kind: 'agent', e: { type: 'text', text: lastReply } });
     const voice = request.frontSoon.voice?.();
-    let speech = null;
+    let spokenId = null;
     if (voice) {
       if (!voiceBusy && !voiceMuted && VOICE_ON()) {
         heardTrack.start(voice.id);
@@ -2605,14 +2611,14 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         const lines = new SpeechText((line) => voice.say(line), speech.localOpts?.());
         lines.push(lastReply);
         lines.flush();
-        speech = voice.id;
+        spokenId = voice.id;
       }
       voice.end();
-    } else if (!voiceBusy && !voiceMuted) speech = sayAside(lastReply, true);
-    request.frontSoon.dialogue?.record(text, lastReply, speech, lastFailed ? null : liveResult.app);
+    } else if (!voiceBusy && !voiceMuted) spokenId = sayAside(lastReply, true);
+    request.frontSoon.dialogue?.record(text, lastReply, spokenId, lastFailed ? null : liveResult.app);
     const follow = autoListenOn() && phraseOn() && !langInfo?.online && !hydraRevoked;
     autoTurn = follow ? { turn, follow } : null;
-    ui({ kind: 'agent', e: { type: 'done', speech, ...(follow && { listen: { turn, speech, continuous: true } }) } });
+    ui({ kind: 'agent', e: { type: 'done', speech: spokenId, ...(follow && { listen: { turn, speech: spokenId, continuous: true } }) } });
     logLine('request_done', { turn, calls: 0, tools: 0, live: true, failed: lastFailed });
     return;
   }
@@ -5079,6 +5085,7 @@ function quickAside(text) {
 }
 function addOn(text, pairBinding, byVoice = false) {
   if (!turnWords || pairBinding !== notePairing() || pairBinding !== requestPair) return false;
+  if (secretSaid(text, { typed: !byVoice })) { logLine('kept_here', { chars: text.length, add: true }); say(KEPT_HERE, 'concerned'); return true; }
   if (byVoice && quickAside(text)) return true;
   const hosted = vpsNativeInput?.(text);
   if (hosted === 'refused') return true;

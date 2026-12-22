@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { quickAnswer } from '../quick.mjs';
+import { KEPT_HERE, secretSaid } from '../leaves-mac.mjs';
 import { ASK_DEADLINE_MS, FILLER_MS, PROGRESS_MS, addOnTo, askForTake, endNote, ownTurn, skippedLine, spokenAnswer, spokenQuestion, startProgress, trackAsk, whileBusy } from '../voiceturn.mjs';
 import { FILLERS, PROGRESS, createSpeaker } from '../speaker.mjs';
 import { spokenText, SystemVoice } from '../sysvoice.mjs';
@@ -83,7 +84,7 @@ function fakeClock() {
     agentSettings: { current: SETTINGS_DEFAULTS }, hostedLiveModel,
     accountModel: () => null, VPS_QWEN_MODEL, vpsNativeInput: null, addOnTo, agent: { addInput: (text) => { additions.push(text); return true; } },
     turnWords: 'first', turnIntent: 'first', logLine: () => {}, voiceState: { send() {} }, voiceTurnStarts() {}, openTurn: { begin() {}, end() {} }, turnProgress: null, maybeCompact: () => {},
-    yesNoOpen: new Map(), quickAnswer, batteryNow: () => null, heldCounts: { agents: () => 2 },
+    yesNoOpen: new Map(), quickAnswer, KEPT_HERE, secretSaid, batteryNow: () => null, heldCounts: { agents: () => 2 },
   };
   const { enqueue, cancelLocalTurns, working } = runInNewContext([
     ...['enqueue', 'quickAside', 'addOn', 'publishLocalStop', 'cancelLocalTurns'].map(fromSource),
@@ -97,6 +98,11 @@ function fakeClock() {
   await enqueue('how many agents are running', { interrupt: true });
   assert.equal(asides.length, 1, 'typed words are not answered aloud');
   assert.equal(additions.splice(0).length, 1);
+  const kept = [];
+  state.say = (line) => kept.push(line);
+  await enqueue('and use 4242 4242 4242 4242', { interrupt: true, byVoice: true });
+  await enqueue('and use 4242 4242 4242 4242', { interrupt: true });
+  assert.deepEqual([kept, additions, queuedPrompts], [[KEPT_HERE, KEPT_HERE], [], []], 'a card number never joins running work');
   state.turnProgress = null;
   await enqueue('same pairing', { interrupt: true });
   assert.equal(additions.length, 1);

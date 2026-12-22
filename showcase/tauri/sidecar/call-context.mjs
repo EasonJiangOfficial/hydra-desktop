@@ -1,7 +1,7 @@
-import { credentialTurn, typedCredential } from './hardlimits-core.mjs';
-import { hasCardNumber } from './safety.mjs';
+import { credentialTurn } from './hardlimits-core.mjs';
+import { secretSaid } from './leaves-mac.mjs';
 
-const safe = text => !!text && text.length <= 512 && !credentialTurn(text) && !typedCredential(text) && !hasCardNumber(text);
+export const safe = text => !!text && text.length <= 512 && !credentialTurn(text) && !secretSaid(text);
 export function callContext() {
   let owner, playback, pending, turns = [];
   const clear = () => {
