@@ -66,7 +66,7 @@ const agent = new ClaudeCodeAgent({
 
 const types = [];
 for await (const e of agentEvents(agent.prompt('what is in a.txt?'))) types.push(e.type);
-assert.deepEqual(types, ['text_delta', 'turn_end', 'tool_call_start', 'tool_call_end', 'checkpoint', 'text_delta', 'turn_end', 'agent_done'], 'SDK messages map to agent events');
+assert.deepEqual(types, ['message_start', 'text_delta', 'turn_end', 'tool_call_start', 'tool_call_end', 'checkpoint', 'message_start', 'text_delta', 'turn_end', 'agent_done'], 'SDK messages map to agent events');
 assert.deepEqual(ran, ['~/a.txt'], 'the bridged tool ran once');
 
 const o = calls.options;
@@ -416,7 +416,7 @@ if (process.env.HYDRA_RELAY_SCHEMA) {
   const { titles, answer } = JSON.parse(readFileSync(new URL('./refusal.fixture.json', 'file://' + process.env.HYDRA_RELAY_SCHEMA)));
   const sdk = fakeQuery(async function* (ctx) {
     await ctx.nextInput();
-    for (const [i, path] of [...titles, 'read'].entries()) {
+    for (const [i, path] of [...titles, titles.at(-1), 'read'].entries()) {
       await ctx.rpc('tools/call', { name: path === 'read' ? 'read_file' : 'create_task', arguments: { path }, _meta: { 'claudecode/toolUseId': 't' + i } });
     }
     yield ev({ type: 'message_start', message: { model: 'claude-opus-5-6' } });
@@ -424,10 +424,35 @@ if (process.env.HYDRA_RELAY_SCHEMA) {
     yield ev({ type: 'message_stop' });
     yield { type: 'result', subtype: 'success', is_error: true };
   });
-  const write = { ...readFile, name: 'create_task', execute: async ({ path }) => ({ content: 'ok', details: { writeSummary: 'Task: ' + path } }) };
+  const write = { ...readFile, name: 'create_task', execute: async ({ path }) => ({ content: 'ok', details: { writeSummary: 'Task: ' + path, actionId: 'action-' + titles.indexOf(path) } }) };
   const agent = new ClaudeCodeAgent({ model: 'claude-opus-5-6', system: 's', tools: [readFile, write], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
   const output = [];
   for await (const e of agentEvents(agent.prompt('hi'))) if (e.type === 'text_delta') output.push(e.text);
   assert.deepEqual(output, [answer]);
   assert.equal(agent.getMessages().at(-1).content[0].text, answer);
+}
+
+{
+  const sdk = fakeQuery(async function* (ctx) {
+    const first = await ctx.nextInput();
+    await ctx.rpc('tools/call', { name: 'create_task', arguments: { path: 'Film' }, _meta: { 'claudecode/toolUseId': 't1' } });
+    yield ev({ type: 'message_start', message: { model: 'claude-opus-5-6' } });
+    yield ev({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Added.' } });
+    yield ev({ type: 'message_delta', delta: { stop_reason: 'end_turn' } });
+    yield ev({ type: 'message_stop' });
+    yield { type: 'result', subtype: 'success', is_error: false, result: 'Added.', user_message_uuids: [first.uuid] };
+    const second = await ctx.nextInput();
+    yield ev({ type: 'message_start', message: { model: 'claude-opus-5-6' } });
+    yield ev({ type: 'message_delta', delta: { stop_reason: 'refusal' } });
+    yield ev({ type: 'message_stop' });
+    yield { type: 'result', subtype: 'success', is_error: true, user_message_uuids: [second.uuid] };
+  });
+  const write = { ...readFile, name: 'create_task', execute: async () => ({ content: 'ok', details: { writeSummary: 'Task: Film', actionId: 'a' } }) };
+  const agent = new ClaudeCodeAgent({ model: 'claude-opus-5-6', system: 's', tools: [write], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
+  const output = [];
+  for await (const e of agentEvents(agent.prompt('hi'))) {
+    if (e.type === 'tool_call_end') agent.addInput('and this');
+    if (e.type === 'text_delta') output.push(e.text);
+  }
+  assert.deepEqual(output, ['Added.', "I can't help with that one."]);
 }

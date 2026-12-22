@@ -5708,7 +5708,8 @@ async function relayTurn(turn, h) {
         modelRetries: routine ? undefined : { id: turn.id, provider: PROVIDER_LABELS[provider], log: logLine },
         onEvent: (e) => {
           if ((e.type === 'text_delta' && e.text) || ['tool_call_start', 'server_tool_call'].includes(e.type)) markWork();
-          if (e.type === 'withdraw_text') reply.tool();
+          if (e.type === 'message_start') reply.messageStart?.();
+          else if (e.type === 'withdraw_text') reply.tool();
           else if (e.type === 'text_delta') reply.push(e.text);
           else if (e.type === 'turn_end') reply.turnEnd(e.stopReason);
           else if (e.type === 'tool_call_start') {
@@ -5717,7 +5718,7 @@ async function relayTurn(turn, h) {
             emit({ type: 'tool', name: e.name, status: 'start', summary: words(e.name), ...callFields(e), ...(macLocal && { macLocal: true }) });
             reply.tool();
           }
-          else if (e.type === 'tool_call_end') { const n = names.get(e.toolInvocationId ?? e.toolCallId) ?? 'tool'; emit({ type: 'tool', name: n, status: e.isError ? 'error' : 'done', summary: e.isError ? resultText(e.result).slice(0, 160) : e.details?.writeSummary || words(n), ...callFields(e) }); }
+          else if (e.type === 'tool_call_end') { const n = names.get(e.toolInvocationId ?? e.toolCallId) ?? 'tool'; emit({ type: 'tool', name: n, status: e.isError ? 'error' : 'done', summary: e.isError ? resultText(e.result).slice(0, 160) : e.details?.writeSummary || words(n), ...(turn.surface === 'routine' && e.details?.actionId && { actionId: e.details.actionId }), ...callFields(e) }); }
         },
       });
     } catch (error) {

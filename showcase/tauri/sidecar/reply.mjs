@@ -142,25 +142,27 @@ export class StreamingReply {
   }
   reset() {
     this.length = 0;
-    this.toolStarted = this.waitingForTool = false;
+    this.messageStart();
     this.stream = new ReplyStream(event => {
       if (event.type !== 'text') return;
       this.length += event.text.length;
       this.emit({ type: 'text', delta: event.text });
     });
   }
-  push(text) { this.stream.push(text); }
+  messageStart() {
+    this.toolStarted = this.ended = false;
+  }
+  push(text) { this.ended = false; this.stream.push(text); }
   tool() {
-    this.toolStarted = !this.waitingForTool;
-    this.waitingForTool = false;
+    this.toolStarted = !this.ended;
     if (this.length) this.emit({ type: 'withdraw_text', length: this.length });
     this.length = 0;
     this.stream.withdraw();
   }
   turnEnd(reason) {
-    this.waitingForTool = reason === 'tool_use' && !this.toolStarted;
+    this.ended = reason === 'tool_use';
+    if (this.ended && !this.toolStarted) return;
     this.toolStarted = false;
-    if (this.waitingForTool) return;
     if (reason === 'refusal') {
       this.tool();
       this.toolStarted = false;

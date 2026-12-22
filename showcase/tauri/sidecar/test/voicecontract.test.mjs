@@ -486,8 +486,8 @@ for (const surface of ['phone', 'web', 'routine']) {
 for (const file of ['brain-server', 'sidekick']) {
   const source = fs.readFileSync(new URL('../' + file + '.mjs', import.meta.url), 'utf8');
   const start = source.lastIndexOf('const reply = ', source.indexOf('new StreamingReply(emit)'));
-  const dispatch = source.indexOf("if (e.type === 'withdraw_text') reply.tool()", start);
-  const end = source.indexOf("else if (e.type === 'tool_call_end')", dispatch);
+  const dispatch = source.indexOf("if (e.type === 'message_start')", start);
+  const end = source.indexOf('\n', source.indexOf("else if (e.type === 'tool_call_end')", dispatch));
   const replay = new Function('StreamingReply', 'FinalText', 'emit', 'turn', `
     const credentials = null, names = new Map(), words = String, callFields = () => ({}), localToolNames = new Set();
     ${source.slice(start, source.indexOf('\n', start))}
@@ -504,6 +504,21 @@ for (const file of ['brain-server', 'sidekick']) {
     send({ type: 'turn_end', stopReason: 'end_turn' });
     assert.deepEqual(events.map(e => e.type), surface === 'web' ? ['text', 'tool', 'withdraw_text', 'text'] : ['tool', 'text']);
     assert.equal(events.at(-1).delta, 'Answer');
+    send({ type: 'tool_call_start', name: 'hydra_create_task', toolCallId: 'task' });
+    send({ type: 'tool_call_end', toolCallId: 'task', details: { writeSummary: 'Task: Film', actionId: 'a' } });
+    assert.equal(events.at(-1).summary, 'Task: Film');
+    assert.equal(events.at(-1).actionId, surface === 'routine' ? 'a' : undefined);
+    if (surface === 'web') {
+      send({ type: 'turn_end', stopReason: 'tool_use' });
+      send({ type: 'tool_call_start', name: 'read_file' });
+      send({ type: 'message_start' });
+      send({ type: 'tool_call_start', name: 'read_file' });
+      send({ type: 'text_delta', text: 'After.' });
+      send({ type: 'turn_end', stopReason: 'tool_use' });
+      send({ type: 'message_start' });
+      send({ type: 'text_delta', text: 'Final.' });
+      assert.equal(events.at(-1).delta, ' Final.');
+    }
   }
 }
 
@@ -543,4 +558,33 @@ for (const suffix of ['', ' ']) {
     reply.tool();
   }
   assert.deepEqual(events.filter(e => e.type === 'withdraw_text').map(e => e.length), [3, 3]);
+}
+
+{
+  const { StreamingReply } = await import('../reply.mjs');
+  let saved = '';
+  const reply = new StreamingReply(e => { saved = e.type === 'text' ? saved + e.delta : saved.slice(0, -e.length); });
+  reply.push('Let me check both.');
+  reply.turnEnd('tool_use');
+  reply.tool();
+  reply.tool();
+  reply.push('Now let me open the calendar.');
+  reply.turnEnd('tool_use');
+  reply.tool();
+  reply.push('Answer from claude-opus-5-6.');
+  reply.turnEnd('end_turn');
+  assert.equal(saved, 'Answer from claude-opus-5-6.');
+  reply.messageStart();
+  reply.push('Checking.');
+  reply.turnEnd('tool_use');
+  reply.tool();
+  reply.messageStart();
+  reply.tool();
+  reply.push('Keep these words.');
+  reply.turnEnd('tool_use');
+  reply.tool();
+  reply.messageStart();
+  reply.push('Final.');
+  reply.turnEnd('end_turn');
+  assert.equal(saved, 'Answer from claude-opus-5-6. Keep these words. Final.');
 }
