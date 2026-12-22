@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { MAC_SCREEN_TOOLS, ADDED_PREFIX as INPUT_PREFIX } from './relayschema.mjs';
 import { spokenText } from './sysvoice.mjs';
 import { PROGRESS, pickFiller } from './speaker.mjs';
-import { riskyWords } from './safety.mjs';
+import { isRiskyClick, riskyWords } from './safety.mjs';
 import { AMOUNT } from './hardlimits-core.mjs';
 
 export const FILLER_MS = 1100;
@@ -347,45 +347,62 @@ const wordsOf = (t) => String(t ?? '').toLowerCase().replace(/[’]/g, "'").spli
 // Consent said with a negative word: "I don't mind" is a yes (a clear one: a thanks beside it never cancels it);
 // "never mind" alone says nothing either way.
 const CONSENT = [[/\b(?:don'?t|do not) mind\b/g, 'yes'], [/\bnever ?mind\b/g, '']];
-const LANGUAGE_YES = new Set(`sí|si|claro|claro que sí|por supuesto|vale|dale|adelante|hazlo|sí hazlo|oui|ouais|d'accord|bien sûr|vas y|allez y|fais le|oui vas y|ja|jawohl|klar|natürlich|in ordnung|mach das|ja mach das|sì|certo|va bene|procedi|fallo|sì fallo|sim|pode|pode sim|com certeza|faça isso
-はい|うん|ええ|いいよ|いいですよ|お願いします|やって|네|예|응|그래|좋아|좋아요|해줘|네해줘|是|是的|对|對|好|好的|可以|行|确认|確認|हाँ|हां|जी|जी हाँ|जी हां|ठीक है|कर दो|हाँ कर दो|نعم|أيوه|ايوه|أيوة|أجل|حسنا|حسنًا|تمام|موافق|כן|בטח|בסדר|אישור|תעשה את זה`.split(/[|\n]/));
-const LANGUAGE_NO = new Set(`no|non|nein|nö|não|nao|cancelar|annule|abbrechen|annulla|cancela|no lo hagas|ne le fais pas|mach das nicht|non farlo|não faça isso|いいえ|いや|だめ|ダメ|やめて|キャンセル|아니|아니요|아니오|안돼|안돼요|취소|不|不是|不要|不行|不用|不可以|取消|नहीं|जी नहीं|मत करो|रद्द करो|لا|كلا|إلغاء|לא|ביטול`.split('|'));
-const LANGUAGE_PLEASE = / (?:por favor|s'il te plaît|s'il vous plaît|bitte|per favore|merci|gracias|danke|grazie|obrigado|obrigada|कृपया|من فضلك|בבקשה)$/;
+const listed = (text) => text.split(/[|\n]/).map((phrase) => phrase.trim()).filter(Boolean);
+// The only answers that approve a delete, a send, a post or a payment. `unsure` words open or quit an app, and are asked again for those.
+const SAID_YES = {
+  strong: listed(`yes|yeah|yea|yep|yup|sure|absolutely|definitely
+    sí|si|claro|oui|ouais|ja|jawohl|klar|natürlich|sì|certo|sim|はい|네|예|응|是|是的|对|對|हाँ|हां|जी|जी हाँ|जी हां|نعم|أيوه|ايوه|أيوة|أجل|حاضر|כן|בטח
+    да|конечно|tak|oczywiście|jasne|evet|elbette|tabii|visst|javisst|zeker|jazeker`),
+  weak: listed(`ok|okay|alright
+    vale|d'accord|in ordnung|va bene|好|好的|可以|行|좋아|좋아요|그래|ठीक है|حسنا|حسنًا|تمام|موافق|בסדר|хорошо|ладно|dobrze|tamam|olur|okej|oké|baik|boleh`),
+  phrase: listed(`go ahead|please go ahead|go ahead and do it|do it|go for it|sounds good|of course|please do|i approve|approve|approved|confirm|confirmed|allow
+    hazlo|claro que sí|por supuesto|dale|adelante|bien sûr|vas y|allez y|mach das|procedi|pode sim|claro que sim|com certeza|faça isso|お願い|お願いします|はいお願いします|いいよ|いいですよ|やって
+    해줘|해주세요|네해줘|네해주세요|确认|確認|कर दो|אישור|תעשה את זה|да давай|zrób to|yap|gör det|doe maar|graag`),
+  whole: listed(`yes do it now|yes right now|yes that's right|yes correct|yes you can|yes i'm sure|of course yes|okay yes|yes okay|please yes|uh yes|oh yes`),
+  unsure: listed('ええ|うん|対|嗯|pode|fallo|ya|proszę bardzo|давай'),
+};
+const POLITE = listed(`please|thanks|thank you|ma'am|sir|por favor|gracias|s'il te plaît|s'il vous plaît|merci|bitte|danke|per favore|grazie|obrigado|obrigada|कृपया|من فضلك|בבקשה
+  пожалуйста|спасибо|proszę|dziękuję|lütfen|teşekkürler|tack|alsjeblieft|alstublieft|bedankt|dank je`);
+const REFUSALS = new Set(`no not don't dont nope nah never stop cancel skip wait hold later but instead unless except only just
+  non nein nicht nö não nao pero mais aber ma mas nur solo sólo seulement espera attends warte aspetta para stopp luego después später dopo depois plus sauf außer
+  नहीं मत लेकिन रुको बाद لا كلا لكن انتظر لاحقا فقط לא אבל חכה רק нет не но стой подожди потом только nie ale czekaj później tylko hayır ama dur bekle sonra sadece nej inte men vänta senare bara nee niet wacht alleen stoppen`.split(/\s+/));
+const REFUSED_JOINED = /不|别|別|但|等|只|先|いいえ|いや|だめ|ダメ|待|でも|けど|後|아니|안돼|잠깐|나중|근데|지만/u;
+const answerWords = (text) => String(text ?? '').normalize('NFKC').toLowerCase().replace(/[’‘]/g, "'").match(/[\p{L}\p{M}\p{N}']+/gu)?.join(' ') ?? '';
 const unspaced = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const together = (said) => unspaced.test(said) ? said.replace(/ /g, '') : said;
+const anyOf = (phrases) => `(?:${phrases.map(answerWords).sort((a, b) => b.length - a.length).join('|')})`;
+const [STRONG, WEAK, PHRASE, ANY_POLITE] = [SAID_YES.strong, SAID_YES.weak, SAID_YES.phrase, POLITE].map(anyOf);
+const PLAIN_YES = new RegExp(`^(?:${STRONG}(?: ${STRONG})*(?: ${ANY_POLITE})?|(?:${STRONG} )*${PHRASE}(?: ${ANY_POLITE})?|${WEAK}(?: ${PHRASE}(?: ${ANY_POLITE})?)?)$`, 'u');
+const YES_JOINED = new Set([...SAID_YES.strong, ...SAID_YES.weak, ...SAID_YES.phrase].filter((phrase) => unspaced.test(phrase)));
+const LANGUAGE_YES = new Set(Object.values(SAID_YES).flat().filter((phrase) => !/^(?:yes|yeah|yea|yep|yup|sure|absolutely|definitely|ok|okay|alright|please|go|do|sounds|of|i|approve|approved|confirm|confirmed|allow|uh|oh)(?: |$)/.test(phrase)));
+const LANGUAGE_NO = new Set(listed(`no|non|nein|nö|não|nao|cancelar|annule|abbrechen|annulla|cancela|no lo hagas|ne le fais pas|mach das nicht|non farlo|não faça isso|いいえ|いや|だめ|ダメ|やめて|キャンセル|아니|아니요|아니오|안돼|안돼요|취소|不|不是|不要|不行|不用|不可以|取消|नहीं|जी नहीं|मत करो|रद्द करो|لا|كلا|إلغاء|לא|ביטול
+  нет|не надо|отмена|nie|nie rób tego|anuluj|hayır|yapma|iptal|nej|gör det inte|avbryt|nee|niet doen|annuleren`));
 function otherLanguageAnswer(text) {
-  const words = String(text ?? '').normalize('NFKC').toLowerCase().replace(/’/g, "'").split(/[^\p{L}\p{M}\p{N}']+/u).filter(Boolean);
-  const said = words.join(unspaced.test(words.join('')) ? '' : ' ').replace(LANGUAGE_PLEASE, '');
+  const words = answerWords(text).split(' '), said = together(words.join(' ').replace(new RegExp(` ${ANY_POLITE}$`, 'u'), ''));
   const once = words.length > 1 && words.every((word) => word === words[0]) ? words[0] : said;
   return LANGUAGE_YES.has(once) ? 'yes' : LANGUAGE_NO.has(once) ? 'no' : null;
 }
 
-// Delete, send, post, pay: the whole answer must be yes phrases, then at most the question's own verb and target.
-const STRICT_YES = ['yes', 'yeah', 'yea', 'yep', 'yup', 'sure', 'ok', 'okay', 'alright', 'absolutely', 'definitely', 'confirm', 'confirmed', 'approve', 'approved', 'allow',
-  'go ahead', 'do it', 'of course', 'go for it', 'please do',
-  'sí', 'claro', 'claro que sí', 'por supuesto', 'vale', 'dale', 'adelante', 'hazlo', 'oui', 'ouais', "d'accord", 'bien sûr', 'vas y', 'allez y', 'ja', 'jawohl', 'klar', 'natürlich',
-  'in ordnung', 'mach das', 'sì', 'certo', 'va bene', 'procedi', 'sim', 'pode sim', 'com certeza', 'faça isso', 'हाँ', 'हां', 'जी हाँ', 'जी हां', 'ठीक है', 'कर दो',
-  'نعم', 'أيوه', 'ايوه', 'أيوة', 'أجل', 'حسنا', 'حسنًا', 'تمام', 'موافق', 'כן', 'בטח', 'בסדר', 'אישור', 'תעשה את זה'];
-const STRICT_YES_JOINED = ['はい', 'いいですよ', 'お願いします', 'やって', '네', '예', '그래', '좋아요', '좋아', '해줘', '是的', '是', '好的', '好', '可以', '行', '确认', '確認'];
-const POLITE = ['please', 'thanks', 'thank you', 'hydra', 'por favor', 'gracias', "s'il te plaît", "s'il vous plaît", 'merci', 'bitte', 'danke', 'per favore', 'grazie', 'obrigado', 'obrigada',
-  'कृपया', 'من فضلك', 'בבקשה'];
-const answerWords = (text) => String(text ?? '').normalize('NFKC').toLowerCase().replace(/[’‘]/g, "'").match(/[\p{L}\p{M}\p{N}']+/gu)?.join(' ') ?? '';
-const anyOf = (phrases) => `(?:${phrases.map(answerWords).filter(Boolean).sort((a, b) => b.length - a.length).map((phrase) => phrase.replace(/[^\p{L}\p{M}\p{N}' ]/gu, '')).join('|')})`;
-const ASKED_ACTION = /^(?:can i |ok to )?(open|search|fetch|bring|put|save|create|drop|change|forget|schedule|remove|replace|delete|install|quit|close|run|send|post|pay|buy|transfer|move|copy|write|restore|overwrite|connect|start|click|press|empty|reset|publish|share) (.+)$/;
-/** The question's own verbs, each with its whole target: "Send $50 to Ana?" is send, "50 to ana". */
-function askedActions(question) {
-  const lines = String(question).split('\n'), named = [...question.matchAll(/(?:click|press|choose) "([^"\n]+)"/gi)].map((m) => answerWords(m[1])).filter(Boolean);
-  const first = ASKED_ACTION.exec(answerWords(lines[0].split(/[?:]/)[0]));
-  return [...(first && !named.length ? [[first[1], first[2]]] : []), ...named.flatMap((label) => [[label, ''], ['click', label], [label.split(' ')[0], '']])];
+const OWN_VERB = /^(?:can i |ok to )?(delete|send|post|pay|buy|transfer|publish|empty)(?: |$)/;
+/** The verb of the one risky thing asked about, or null when there is more than one. */
+function ownVerb(question) {
+  const named = [...question.matchAll(/(?:click|press|choose) "([^"\n]+)"/gi)].map((match) => match[1]);
+  if (!named.length) {
+    const first = answerWords(question.split(/[?:\n]/)[0]);
+    return first.match(/\b(?:delete|send|post|pay|buy|transfer|publish|empty)\b/g)?.length === 1 ? OWN_VERB.exec(first)?.[1] : null;
+  }
+  const risky = named.filter(isRiskyClick), notes = question.split('\n\n').slice(1).join('\n').split('\n').filter(Boolean);
+  if (risky.length !== 1 || notes.some((note) => !note.includes(`"${risky[0]}"`) && !/^Pays /.test(note))) return null;
+  return OWN_VERB.exec(answerWords(risky[0]))?.[1];
 }
-function strictYes(text, question) {
+function plainYes(text, question) {
   if (/[?？؟]\s*$/.test(String(text ?? ''))) return false;
-  const said = answerWords(text), asked = answerWords(question), once = said.replace(/ /g, '');
-  if (new RegExp(`^${anyOf(STRICT_YES_JOINED)}+$`, 'u').test(once)) return true;
-  if (/\b(?:thanks|thank you)\b/.test(said) && new RegExp(`^(?:(?:ok|okay|alright|${POLITE.join('|')})(?: |$))+$`, 'u').test(said)) return false;
-  const yes = STRICT_YES.filter((phrase) => !(/^(?:confirm|approve|allow)/.test(phrase) && ` ${asked} `.includes(` ${phrase} `)));
-  const polite = `(?:${anyOf(POLITE)}(?: |$))*`;
-  const actions = askedActions(question).map(([verb, target]) => `${verb}(?: (?:it|them|that${target ? `|${target}` : ''}))?(?: |$)`);
-  return new RegExp(`^(?:${anyOf(yes)}(?: |$))+${polite}${actions.length ? `(?:${actions.join('|')})?` : ''}${polite}$`, 'u').test(said);
+  const said = answerWords(text).replace(/^(?:hey )?hydra | hydra$/g, ''), joined = together(said);
+  if (said.split(' ').some((word) => REFUSALS.has(word)) || unspaced.test(said) && REFUSED_JOINED.test(joined)) return false;
+  if (/\b(confirm|approv|allow)/.test(said) && answerWords(question).includes(/\b(confirm|approv|allow)/.exec(said)[1])) return false;
+  if (PLAIN_YES.test(said) || SAID_YES.whole.includes(said) || YES_JOINED.has(joined)) return true;
+  const verb = ownVerb(question);
+  return !!verb && new RegExp(`^(?:${STRONG} )*${verb} it$`, 'u').test(said);
 }
 const LIGHT_ASK = /^(?:can i )?(?:open|quit|close|hide|minimize|search|read|fetch|bring|start|use|list|connect|remember|create|save)\b[^\n]*$/i;
 const COSTS = new RegExp(`${AMOUNT}|unsaved|lose`, 'i');
@@ -394,7 +411,7 @@ const lightAsk = (question) => LIGHT_ASK.test(question.trim()) && !riskyWords(qu
 
 export function spokenAnswer(text, question = '') {
   const light = !question || lightAsk(question), other = otherLanguageAnswer(text);
-  if (!light && strictYes(text, question)) return 'yes';
+  if (!light && plainYes(text, question)) return 'yes';
   if (other && (light || other === 'no')) return other;
   let t = String(text ?? '').toLowerCase().replace(/[’]/g, "'");
   for (const [re, to] of CONSENT) t = t.replace(re, to);
@@ -415,11 +432,11 @@ export function spokenAnswer(text, question = '') {
   return yes && !no ? 'yes' : no && !yes ? 'no' : null;
 }
 
-const HEDGED_YES = /(?:^| )(?:yes|yeah|yea|yep|yup|sure|ok|okay|alright|absolutely|definitely|confirm|approve|allow|fine|good|right|go ahead|do it|of course|go for it)(?: |$)/;
+const HEDGED_YES = /(?:^| )(?:correct|yes|yeah|yea|yep|yup|sure|ok|okay|alright|absolutely|definitely|confirm|approve|allow|fine|good|right|go ahead|do it|of course|go for it)(?: |$)/;
 const hedgedElsewhere = (text) => {
-  const words = answerWords(text).split(' '), joined = words.join('');
-  if (unspaced.test(joined)) return joined.length <= 6 && [...LANGUAGE_YES, ...STRICT_YES_JOINED, '対'].some((phrase) => unspaced.test(phrase) && joined.startsWith(phrase));
-  return words.length <= 4 && (otherLanguageAnswer(text) === 'yes' || LANGUAGE_YES.has(words[0]));
+  const said = answerWords(text), joined = together(said);
+  if (unspaced.test(said)) return joined.length <= 6 && [...LANGUAGE_YES].some((phrase) => unspaced.test(phrase) && joined.startsWith(phrase));
+  return said.split(' ').length <= 4 && [...LANGUAGE_YES].some((phrase) => `${said} `.startsWith(`${phrase} `));
 };
 /** Words that sound like an answer but are not a plain yes or no ("yes just this one", "is that okay", "delete it"):
  *  the question is asked again, and they are no new request. */

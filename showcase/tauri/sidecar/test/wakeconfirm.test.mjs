@@ -1331,10 +1331,10 @@ const inApp = (label) => `In Safari, every step I'd take:\n1. click "${label}"\n
 
 test('asking a delete, send, post or payment question back never approves it, and Hydra asks "Yes or no?" once', () => {
   for (const [question, said] of [
-    ['Delete 3 files?', ['Delete it', 'Delete it?', 'Delete 3 files', 'Delete files', 'Delete the files', 'You can delete it', 'Delete that one', 'Right, delete files', 'Can you do it', 'Yeah right', 'Okay?', 'Is that okay', 'You sure', 'Okay can I delete it', 'Yes just this one', 'Okay just one', 'Yes delete one', "That's okay", 'Okay um', 'Okay open it', 'ええ']],
-    ['Send $50 to Ana?', ['Send it', 'Send $50', 'Send 50 to Ana', 'Send it to Ana', 'Can I send it', 'Yes just one', 'I am okay', 'Yes open it']],
-    [inApp('Send'), ['Send it', 'Send', 'I send it', 'Click send', 'Every step']],
-    [inApp('Post'), ['Post it']],
+    ['Delete 3 files?', ['Delete it?', 'Yes please delete them', 'Delete 3 files', 'Delete files', 'Delete the files', 'You can delete it', 'Delete that one', 'Right, delete files', 'Can you do it', 'Yeah right', 'Okay?', 'Is that okay', 'You sure', 'Okay can I delete it', 'Yes just this one', 'Okay just one', 'Yes delete one', "That's okay", 'Okay um', 'Okay open it', 'ええ']],
+    ['Send $50 to Ana?', ['Send it?', 'Send $50', 'Send 50 to Ana', 'Send it to Ana', 'Can I send it', 'Yes just one', 'I am okay', 'Yes open it']],
+    [inApp('Send'), ['Send it?', 'Send', 'I send it', 'Click send', 'Every step']],
+    [inApp('Post'), ['Post it?']],
     ['Pay $20 to Ana?', ['Pay $20 to Ana', 'Pay Ana']],
     [`${inApp('Buy now')}\n\nPays $49. OK to go on?`, ['Buy now', 'Go on']],
     ['Click "Confirm" in Mail? It could delete, send, quit or sign out. Go ahead?', ['Confirm']],
@@ -1354,7 +1354,7 @@ test('asking a delete, send, post or payment question back never approves it, an
 });
 
 test('a real yes or no answers in every language Hydra listens in, and the verb still opens or quits an app', () => {
-  const yes = ['Yes', 'Yeah', 'Yep', 'Sure', 'OK', 'Go ahead', 'Do it', 'Confirm', 'Yes, delete it', 'Yes please delete them', 'Sí', 'Sí, por favor', 'Oui', "D'accord", 'Ja', 'Ja, bitte', 'Sì', 'Sim', 'はい', 'お願いします', '네', '네, 해줘', '是的', '好的', 'हाँ', 'ठीक है', 'نعم', 'כן'];
+  const yes = ['Yes', 'Yeah', 'Yep', 'Sure', 'OK', 'Go ahead', 'Do it', 'Confirm', 'Yes, delete it', 'Delete it', 'Sí', 'Sí, por favor', 'Oui', "D'accord", 'Ja', 'Ja, bitte', 'Sì', 'Sim', 'はい', 'お願いします', '네', '네, 해줘', '是的', '好的', 'हाँ', 'ठीक है', 'نعم', 'כן'];
   const no = ['No', 'Nope', "Don't", 'Non', 'Nein', 'Não', 'いいえ', '아니요', '不要', 'नहीं', 'لا', 'לא'];
   for (const words of yes) assert.deepEqual(answering('Delete 3 files?', words).answers, ['yes'], words);
   for (const words of no) assert.deepEqual(answering('Delete 3 files?', words).answers, [null], words);
@@ -1383,7 +1383,7 @@ test('while Hydra is heard over an open question, its own voice is dropped befor
 });
 
 test("the owner's words over a held reply keep it cut while a question is open, and Hydra's own words let it go on", () => {
-  for (const [words, stopped] of [['What files', true], ['Delete it', true], ['Can I delete 3 files', false]]) {
+  for (const [words, stopped] of [['What files', true], ['Delete them', true], ['Can I delete 3 files', false]]) {
     const r = sidecar({ realSpoken: true, mac: true });
     r.power.wake('phrase');
     r.state.voicedLines.add('Can I delete 3 files? Say yes or no.');
