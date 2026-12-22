@@ -1331,8 +1331,8 @@ const inApp = (label) => `In Safari, every step I'd take:\n1. click "${label}"\n
 
 test('asking a delete, send, post or payment question back never approves it, and Hydra asks "Yes or no?" once', () => {
   for (const [question, said] of [
-    ['Delete 3 files?', ['Delete it', 'Delete it?', 'Delete 3 files', 'Delete files', 'Delete the files', 'You can delete it', 'Delete that one', 'Right, delete files', 'Can you do it', 'Yeah right', 'Okay?']],
-    ['Send $50 to Ana?', ['Send it', 'Send $50', 'Send 50 to Ana', 'Send it to Ana', 'Can I send it']],
+    ['Delete 3 files?', ['Delete it', 'Delete it?', 'Delete 3 files', 'Delete files', 'Delete the files', 'You can delete it', 'Delete that one', 'Right, delete files', 'Can you do it', 'Yeah right', 'Okay?', 'Is that okay', 'You sure', 'Okay can I delete it', 'Yes just this one', 'Okay just one', 'Yes delete one', "That's okay", 'Okay um', 'Okay open it', 'ええ']],
+    ['Send $50 to Ana?', ['Send it', 'Send $50', 'Send 50 to Ana', 'Send it to Ana', 'Can I send it', 'Yes just one', 'I am okay', 'Yes open it']],
     [inApp('Send'), ['Send it', 'Send', 'I send it', 'Click send', 'Every step']],
     [inApp('Post'), ['Post it']],
     ['Pay $20 to Ana?', ['Pay $20 to Ana', 'Pay Ana']],
@@ -1372,6 +1372,8 @@ test('while Hydra is heard over an open question, its own voice is dropped befor
     ['Delete 3 files?', 'Can I delete 3 files? Say yes or no.', 'yes or no'],
     ['Delete 3 files?', 'Okay, one moment. Opening the rent sheet.', 'okay one moment'],
     ['Delete 3 files?', 'Sure, opening the rent sheet now.', 'sure opening the rent sheet now'],
+    ['Delete 3 files?', "Okay, I'm on it.", 'okay'],
+    ['Delete 3 files?', 'Go ahead and pick one.', 'go ahead'],
   ]) {
     const t = answering(question, words, { voiced, via: 'barge' });
     assert.deepEqual([t.answers, t.added, t.requests, t.lines.filter((line) => line === 'Yes or no?')], [[], [], [], []], words);
