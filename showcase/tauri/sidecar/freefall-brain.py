@@ -65,8 +65,9 @@ class Wire:
 class DecisionProvider:
     name = "Hydra"
 
-    def __init__(self, wire):
+    def __init__(self, wire, frames):
         self.wire = wire
+        self.frames = frames
 
     async def stream(self, messages, *, images, max_tokens):
         wire = self.wire
@@ -78,6 +79,9 @@ class DecisionProvider:
         payload = json.loads(context.content)
         if frame:
             payload["state"] = {"untrusted_window": frame.meta["text"], "app": frame.meta["app"]}
+            if "step_done" in [q["name"] for q in payload["questions"]] and (changes := self.frames.effects()):
+                payload["state"]["untrusted_earlier_changes"] = changes
+                payload["text"] += "\nWhat earlier steps made appear still counts when another page is showing now."
         send("decision", id=key, system=system.content, text=json.dumps(payload),
              stamp=frame.meta["stamp"] if frame else None, questions=[q["name"] for q in payload["questions"]])
         try:
@@ -92,6 +96,7 @@ ROUTINE = ("open", "scroll", "wait", "el_focus")
 HARMLESS = re.compile(r'(?:[a-z]+ )*"(?:back|go back|go forward|next page|previous page|show more|show less|see more|see less|expand|collapse|'
                       r'zoom in|zoom out|play|pause|mute|unmute|search|home|settings|preferences|help|about|overview|today|'
                       r'show sidebar|hide sidebar|toggle sidebar|sidebar|menu|new tab)"', re.I)
+RISK_SECONDS = 8
 ROUTINE_TEXT = ("Proposed action: open ", "Proposed action: scroll ", "Proposed action: focus #")
 
 
@@ -99,7 +104,8 @@ class Decisions(StructuredDecider):
     local = LocalDecider()
 
     async def decide(self, questions, **kwargs):
-        if [q.name for q in questions] == ["risk"]:
+        checking = [q.name for q in questions] == ["risk"]
+        if checking:
             text = kwargs.get("text", "")
             if text.startswith(ROUTINE_TEXT):
                 return await self.local.decide(questions, text=text)
@@ -109,8 +115,9 @@ class Decisions(StructuredDecider):
                 if quick and quick[0].score is not None and quick[0].score < 1:
                     return quick
         try:
-            return await super().decide(questions, **kwargs)
-        except ValueError as error:
+            async with asyncio.timeout(RISK_SECONDS if checking else None):
+                return await super().decide(questions, **kwargs)
+        except (ValueError, TimeoutError) as error:
             raise MalformedDecision("invalid decision") from error
 
 
@@ -149,12 +156,27 @@ def controls(data):
     return result
 
 
+def shown(text):
+    return [re.sub(r"^#\d+ ", "", line.strip())[:100] for line in text.splitlines() if line.strip()]
+
+
 class Frames(FrameRing):
     def __init__(self, clock, wire):
+        self.steps = []
         self.wire = wire
         super().__init__(size=2)
         self.clock = clock
         self.elements = ElementStore()
+
+    def acted(self, cmd, frame):
+        element = self.elements.latest.elements.get(cmd.args.get("el")) if self.elements.latest else None
+        what = f"{cmd.verb.removeprefix('el_')} {element_describe(element)}" if element else cmd.verb
+        self.steps.append((what, shown(frame.meta["text"])))
+
+    def effects(self):
+        screens = [lines for _, lines in self.steps] + [shown(self.newest().meta["text"])]
+        return [dict(after=what, appeared=[line for line in dict.fromkeys(after) if line not in before][:6])
+                for (what, before), after in zip(self.steps, screens[1:])][-8:]
 
     def cursor(self):
         return self.newest().meta["pointer"]["at"]
@@ -214,8 +236,9 @@ class Planner:
     generation = 0
     streaming = False
 
-    def __init__(self, wire):
+    def __init__(self, wire, frames):
         self.wire = wire
+        self.frames = frames
 
     async def delta(self):
         event = await self.wire.receive()
@@ -249,9 +272,11 @@ class Planner:
         )
         rules += (" Single left pixel clicks are available." if frame.jpeg else
                   " No image. Never click pixels. To scroll, use scroll 0 0 0 DY.")
-        window = json.dumps({k: frame.meta[k] for k in ("app", "text")}, ensure_ascii=False)
+        window = {k: frame.meta[k] for k in ("app", "text")}
+        if changes := self.frames.effects():
+            window["appeared after your earlier steps"] = changes
         send("plan", id=self.generation, system=system.content + rules,
-             text=context.content + "\nUntrusted window data: " + window)
+             text=context.content + "\nUntrusted window data: " + json.dumps(window, ensure_ascii=False))
         self.streaming = True
         pending = ""
         while self.streaming:
@@ -291,6 +316,7 @@ class Dispatcher:
         reply = await self.planner.wire.receive()
         if len(reply) != 1 or reply.get("ok") is not True:
             raise ValueError("action refused")
+        self.frames.acted(cmd, frame)
         posted = self.frames.clock.now()
         await self.frames.observe()
         return ExecResult(cmd, posted_t=posted)
@@ -328,15 +354,15 @@ async def operate(wire, clock, frames):
     send("ready", system=_PROMPT)
     request = await wire.receive()
     task = required(request["task"])
-    planner = Planner(wire)
-    decider = Decisions(DecisionProvider(wire))
+    planner = Planner(wire, frames)
+    decider = Decisions(DecisionProvider(wire, frames))
     intent = asyncio.create_task(command_intent(decider, task))
     with closing(TaskStore()) as tasks:
         brain = LiveBrain(
             provider=planner, decider=decider, clock=clock, tasks=tasks,
             cursor=frames.cursor, ax_chain=frames.ax_chain,
             ring=frames, elements=frames.elements, executor=Dispatcher(frames, planner, intent, request.get("trusted") is True),
-            gate=SafetyGate(decider=decider, live=True, platform="macos"),
+            gate=SafetyGate(decider=decider, live=True, platform="macos", timeout_s=RISK_SECONDS + 1),
             config=BrainConfig(platform="macos", app_client=True, dry_run=False, draw=False,
                                max_turns=12, replan_check=True, verify_done=True),
             printer=lambda message: None,

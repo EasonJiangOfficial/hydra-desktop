@@ -172,3 +172,54 @@ asyncio.run(main())`;
   assert.deepEqual(checked.filter(name=>!asked[name]),[],'pressed without the risk check');
   assert.deepEqual(quick.filter(name=>asked[name]),[],'harmless controls stay fast');
 });
+
+test('a task across two pages remembers what each step made appear, and the done check sees it too',installed,async t=>{
+  const worker=freefallWorker(process.env.FREEFALL_TEST_HOME), ctl=new AbortController();
+  t.after(()=>{ctl.abort();worker.close();});
+  const pages=[['List\nShirts','Add'],['List\nShirts\nSocks','Appearance'],['Appearance\nTheme: Light','Dark theme'],['Appearance\nTheme: Dark','Dark theme']];
+  const plans=[], checks=[];
+  let at=0;
+  const observe=()=>({matches:async stamp=>stamp===String(at),observe:async()=>({stamp:String(at),app:'Preview',changed:true,target:'window:42',
+    text:pages[at][0]+'\n#2 button "'+pages[at][1]+'"',images:[],elementIds:[2],controls:[{id:2,label:pages[at][1],role:'AXButton'}]})});
+  async function* stream({system,text}) {
+    if (system.includes('Evaluate each question')) {
+      const request=JSON.parse(text), done=request.questions.some(q=>q.name==='step_done');
+      const seen=JSON.stringify(request.state?.untrusted_earlier_changes ?? []);
+      if (done) checks.push(seen);
+      yield JSON.stringify({answers:request.questions.map(q=>q.type==='score'?{name:q.name,score:0}:{name:q.name,
+        probability:q.name==='step_done'?Number(at===3 && seen.includes('Socks')):1})});
+      return;
+    }
+    plans.push(text);
+    yield at<3?'press #2\n':'done "Socks are on the list and the theme is dark."\n';
+  }
+  const plan=createFreefallPlanner({worker,local:{},home:'/fixture',allowImages:()=>false,observe,stream,route:async()=>({chatgptPlan:true})});
+  const result=await plan({text:'Add Socks to the list, then use the dark theme',screen:true,signal:ctl.signal,current:()=>true,committed:()=>true,
+    final:Promise.resolve(true),execute:async()=>{at++;return 'In Preview: Clicked.';}});
+  assert.equal(result.failed,false);
+  assert.equal(at,3);
+  assert.match(plans[2],/"after": "press button \\?"Add\\?""[^}]*"Socks"/);
+  assert.doesNotMatch(plans[0],/appeared after/);
+  assert.match(checks.at(-1),/Theme: Dark/);
+});
+
+test('a risk check that is slow still decides: a risky answer after three seconds stops the press',installed,async t=>{
+  const worker=freefallWorker(process.env.FREEFALL_TEST_HOME), ctl=new AbortController();
+  t.after(()=>{ctl.abort();worker.close();});
+  for (const [score,presses] of [[4,0],[0,1]]) {
+    let pressed=0, asked=0;
+    const observe=()=>({matches:async()=>true,observe:async()=>({stamp:String(pressed),app:'Preview',changed:true,target:'window:42',
+      text:pressed?'Gone':'Raport',images:[],elementIds:[2],controls:[{id:2,label:'Usuń',role:'AXButton'}]})});
+    async function* stream({system,text}) {
+      if (!system.includes('Evaluate each question')) { yield pressed?'done "Done."\n':'press #2\n'; return; }
+      const {questions}=JSON.parse(text), risk=questions.length===1 && questions[0].name==='risk';
+      if (risk) { asked++; await new Promise(r=>setTimeout(r,3000)); }
+      yield JSON.stringify({answers:questions.map(q=>q.type==='score'?{name:q.name,score:risk?score:0}:{name:q.name,probability:q.name==='step_done'?pressed:1})});
+    }
+    const plan=createFreefallPlanner({worker,local:{},home:'/fixture',allowImages:()=>false,observe,stream,workMs:12_000,route:async()=>({chatgptPlan:true})});
+    await plan({text:'Press the button on the left',screen:true,signal:ctl.signal,current:()=>true,committed:()=>true,
+      final:Promise.resolve(true),execute:async()=>{pressed++;return 'In Preview: Clicked.';}});
+    assert.ok(asked);
+    assert.equal(pressed,presses);
+  }
+});
