@@ -928,6 +928,7 @@ pub fn clean_push(msg: &Value) -> Option<Value> {
         if let (Some(state), Some(seq), Some(at)) = (state, number("seq"), number("at")) {
             let mut view = json!({ "state": state, "seq": seq, "at": at });
             if let Some(ms) = number("ms") { view["ms"] = json!(ms); }
+            if let Some(id) = v.get("error").and_then(Value::as_str).filter(|id| state == "failed" && id.len() == 8 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))) { view["error"] = json!(id); }
             out.insert("voice".into(), view);
         }
     }
@@ -1414,6 +1415,10 @@ mod tests {
         assert_eq!(clean_push(&json!({ "contextRevision": "3" })), None);
         assert_eq!(clean_push(&json!({ "voice": { "state": "hearing", "seq": 4, "at": 1_766_000_000_000u64, "ms": 600, "words": "private" } })),
             Some(json!({ "voice": { "state": "hearing", "seq": 4, "at": 1_766_000_000_000u64, "ms": 600 } })));
+        assert_eq!(clean_push(&json!({ "voice": { "state": "failed", "seq": 5, "at": 1, "error": "0a1b2c3d" } })), Some(json!({ "voice": { "state": "failed", "seq": 5, "at": 1, "error": "0a1b2c3d" } })));
+        for (state, id) in [("failed", "it could not send"), ("failed", "0A1B2C3D"), ("done", "0a1b2c3d")] {
+            assert_eq!(clean_push(&json!({ "voice": { "state": state, "seq": 5, "at": 1, "error": id } })), Some(json!({ "voice": { "state": state, "seq": 5, "at": 1 } })));
+        }
         assert_eq!(clean_push(&json!({ "voice": { "state": "dancing", "seq": 4, "at": 1 } })), None);
         assert_eq!(clean_push(&json!({ "contextRevision": 9_007_199_254_740_992u64, "stopRevision": 0 })), None);
     }

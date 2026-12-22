@@ -38,7 +38,7 @@ interface HydraDesktopState {
     heard?: { take: string; text: string };
     unavailable?: true;
   } | null;
-  voice?: { state: string; seq: number; at: number; ms?: number } | null; // the voice state, one of eleven, with its
+  voice?: { state: string; seq: number; at: number; ms?: number; error?: string } | null; // the voice state, one of eleven, with its
                        // events and timings in docs/voice-web-contract.md. Carries no words. Absent from an older app.
   ui: (UiAction & { at: number }) | null;                       // version 3: the Mac agent moves the window (check isSafePath)
   bands?: number[];    // version 3, added (W5): 24 values 0..1, Hydra's voice while it speaks, the mic while a take

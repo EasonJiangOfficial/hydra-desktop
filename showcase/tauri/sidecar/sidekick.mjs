@@ -183,8 +183,8 @@ function voiceStateFromUi(msg) {
   const e = msg.e;
   if (e?.type === 'tool') { turnActed = true; voiceState.send('tool'); }
   else if (e?.type === 'tool_end') voiceState.send('tool_end');
-  else if (e?.type === 'done') voiceState.send({ type: 'turn_end', how: lastFailed ? 'failed' : 'done', acted: turnActed, voiced: !!e.speech });
-  else if (e?.type === 'error') voiceState.send({ type: 'turn_end', how: 'failed', voiced: !!e.speech });
+  else if (e?.type === 'done') voiceState.send({ type: 'turn_end', how: lastFailed ? 'failed' : 'done', acted: turnActed, voiced: !!e.speech, line: lastReply });
+  else if (e?.type === 'error') voiceState.send({ type: 'turn_end', how: 'failed', voiced: !!e.speech, line: e.message });
 }
 let turnActed = false;
 function voiceTurnStarts() { turnActed = false; voiceState.send('turn'); }

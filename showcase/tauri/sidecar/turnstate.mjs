@@ -47,9 +47,15 @@ function flashOf(before, e, after) {
 }
 
 const ENDINGS = new Set(['done', 'failed']);
+/** FNV-1a over the UTF-8 bytes of the failure's own line: the same line in the page's state.error gives the same id. */
+export function errorId(line) {
+  let h = 0x811c9dc5;
+  for (const byte of new TextEncoder().encode(String(line ?? '').trim())) h = Math.imul(h ^ byte, 0x01000193) >>> 0;
+  return h.toString(16).padStart(8, '0');
+}
 
 export function createTurnState({ publish, recover = () => {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
-  let s = START, seq = 0, sent = '', flash = null, result = null, flashTimer = null, soundTimer = null, spoke = false, lastTick = now();
+  let s = START, seq = 0, sent = '', flash = null, result = null, flashTimer = null, soundTimer = null, spoke = false, failure = '', lastTick = now();
   const since = { take: 0, voice: 0 };
   let audioUntil = 0;
 
@@ -60,7 +66,7 @@ export function createTurnState({ publish, recover = () => {}, now = Date.now, s
     const state = flash && (face === 'idle' || flash === 'woke' && face === 'hearing' || flash === 'interrupted' && face === 'hearing') ? flash : face;
     if (state === sent) return;
     sent = state;
-    publish({ state, seq: ++seq, at: now(), ...(FLASH_MS[state] && { ms: FLASH_MS[state] }) });
+    publish({ state, seq: ++seq, at: now(), ...(FLASH_MS[state] && { ms: FLASH_MS[state] }), ...(state === 'failed' && { error: failure }) });
   }
   /** The reason or the result is still to be said: its look waits for that sound to come and end, up to a limit. */
   function waitForSound(on) {
@@ -85,6 +91,7 @@ export function createTurnState({ publish, recover = () => {}, now = Date.now, s
     if (s.voice !== before.voice || e.type === 'audio') since.voice = now();
     const f = flashOf(before, e, s);
     if (e.type === 'turn') spoke = false;
+    if (f === 'failed') failure = errorId(e.line);
     if (e.type === 'audio') { spoke = true; if (soundTimer) waitForSound(false); }
     if (f && ENDINGS.has(f)) { result = f; waitForSound(!!e.voiced && s.voice === 'silent' && (f === 'failed' || !spoke)); }
     else if (f) setFlash(f);

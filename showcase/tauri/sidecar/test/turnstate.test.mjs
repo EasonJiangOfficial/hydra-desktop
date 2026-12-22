@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { stripTypeScriptTypes } from 'node:module';
-import { createTurnState, faceOf, FLASH_MS, LIMITS_MS, next, VOICE_STATES } from '../turnstate.mjs';
+import { createTurnState, errorId, faceOf, FLASH_MS, LIMITS_MS, next, VOICE_STATES } from '../turnstate.mjs';
 import { createOpenTurn, leftOverLine } from '../openturn.mjs';
 
 function rig() {
@@ -180,27 +180,77 @@ test('a request cut off by a restart is told once, and an old or finished one is
   } finally { fs.rmSync(dir, { recursive: true }); }
 });
 
-test('the contract the web app reads names the same states and flash times, and its example is a legal run', () => {
-  const doc = fs.readFileSync(new URL('../../../../docs/voice-web-contract.md', import.meta.url), 'utf8');
-  const type = doc.match(/type VoiceState = (.+);/)[1].split(' | ').map((s) => s.slice(1, -1));
-  assert.deepEqual(type, VOICE_STATES);
-  for (const [state, ms] of Object.entries(FLASH_MS)) assert.match(doc, new RegExp(`^\\| \`${state}\` \\|[^\n]*\\| ${ms} \\|`, 'm'), state);
-  const sample = JSON.parse(doc.match(/```json\n([^]*?)```/)[1]).map((m) => m.voice);
-  assert.ok(sample.every((v, i) => VOICE_STATES.includes(v.state) && v.seq === i + 1 && v.ms === FLASH_MS[v.state]));
+const doc = fs.readFileSync(new URL('../../../../docs/voice-web-contract.md', import.meta.url), 'utf8');
+const table = (heading) => {
+  const lines = doc.slice(doc.indexOf(`## ${heading}`)).split('\n').slice(1), start = lines.findIndex((l) => l.startsWith('|')), body = lines.slice(start);
+  const [head, , ...rows] = body.slice(0, body.findIndex((l) => !l.startsWith('|'))).map((l) => l.split('|').slice(1, -1).map((c) => c.trim()));
+  return new Map(rows.map((r) => [r[0].replaceAll('`', ''), Object.fromEntries(head.map((h, i) => [h.replaceAll('`', ''), r[i]]))]));
+};
+const fixture = JSON.parse(doc.match(/```json\n([^]*?)```/)[1]);
+
+test('the contract the web app reads names the same states and flash times in both tables', () => {
+  assert.deepEqual(doc.match(/type VoiceState = (.+);/)[1].split(' | ').map((s) => s.slice(1, -1)), VOICE_STATES);
+  assert.deepEqual([...table('What the page shows').keys()], VOICE_STATES);
+  const times = table('When each state comes and goes');
+  assert.deepEqual([...times.keys()], VOICE_STATES);
+  assert.deepEqual(VOICE_STATES.map((s) => Number(times.get(s).ms) || undefined), VOICE_STATES.map((s) => FLASH_MS[s]));
+  assert.match(doc, new RegExp(`\`Hydra could not send the mail\\.\` gives \`${errorId('Hydra could not send the mail.')}\``));
+});
+
+test('the fixture holds every state, both restarts and a state the page does not know', () => {
+  const seen = fixture.map((f) => f.voice);
+  assert.deepEqual([...new Set(seen.map((v) => v.state))].filter((s) => VOICE_STATES.includes(s)).sort(), [...VOICE_STATES].sort());
+  assert.ok(seen.some((v, i) => i && v.seq < seen[i - 1].seq) && seen.some((v, i) => i && v.seq === seen[i - 1].seq && v.at !== seen[i - 1].at) && seen.some((v) => !VOICE_STATES.includes(v.state)));
+  for (const v of seen) assert.deepEqual([v.ms, v.error], [FLASH_MS[v.state], v.state === 'failed' ? errorId('Hydra could not send the mail.') : undefined], v.state);
 });
 
 const web = path.join(process.env.HYDRA_WEB ?? path.join(os.homedir(), 'hydra-elevate'), 'src/components/agent');
-test('every row of the contract makes the web’s own ring show what the row says', { skip: !fs.existsSync(path.join(web, 'rings/engine.ts')) && 'no web code on this Mac' }, () => {
-  const source = (file, name) => { const all = fs.readFileSync(path.join(web, file), 'utf8'), at = all.indexOf(`export function ${name}`); assert.ok(at >= 0, name); return all.slice(at + 7, all.indexOf('\n}\n', at) + 3); };
-  const ringStateOf = new Function(`${stripTypeScriptTypes(source('orb-forms.ts', 'formOf') + source('rings/engine.ts', 'ringStateOf'))}; return ringStateOf;`)();
-  const doc = fs.readFileSync(new URL('../../../../docs/voice-web-contract.md', import.meta.url), 'utf8');
-  const rows = [...doc.matchAll(/^\| `(\w+)` \|(.+)\|$/gm)].map(([, state, rest]) => [state, rest.split('|').map((cell) => cell.trim())]);
-  assert.deepEqual(rows.map(([state]) => state).sort(), [...VOICE_STATES].sort());
-  for (const [state, cells] of rows) for (const work of [false, true]) {
-    assert.equal(ringStateOf(JSON.parse(cells[4].slice(1, -1)), { work }), work && state === 'thinking' ? 'working' : cells[3], state);
+const noWeb = !fs.existsSync(path.join(web, 'rings/engine.ts')) && 'no web code on this Mac';
+const webFile = (file) => fs.readFileSync(path.join(web, file), 'utf8');
+const ringOf = () => {
+  const source = (file, name) => { const all = webFile(file), at = all.indexOf(`export function ${name}`); assert.ok(at >= 0, name); return all.slice(at + 7, all.indexOf('\n}\n', at) + 3); };
+  return new Function(`${stripTypeScriptTypes(source('orb-forms.ts', 'formOf') + source('rings/engine.ts', 'ringStateOf'))}; return ringStateOf;`)();
+};
+const input = (row) => ({ status: row['state.status'], phase: row.Phase, takeOpen: row.takeOpen === 'yes', needsYou: row.needsYou === 'yes' });
+
+test('every row of the contract makes the web’s own ring show what the row says', { skip: noWeb }, () => {
+  const ringStateOf = ringOf(), rows = table('What the page shows');
+  for (const [state, row] of rows) for (const work of [false, true]) {
+    assert.equal(ringStateOf(input(row), { work }), work && state === 'thinking' ? 'working' : row['Ring look'], state);
   }
-  const phases = fs.readFileSync(path.join(web, 'types.ts'), 'utf8').match(/type AgentPhase = (.+);/)[1];
-  for (const [, cells] of rows) assert.ok(phases.includes(`"${JSON.parse(cells[4].slice(1, -1)).phase}"`));
+  const phases = webFile('types.ts').match(/type AgentPhase = (.+);/)[1], statuses = webFile('types.ts').match(/type AgentStatus = (.+);/)[1];
+  for (const [, row] of rows) assert.ok(phases.includes(`"${row.Phase}"`) && statuses.includes(`"${row['state.status']}"`));
+  const latch = { work: false }, OLD = { Asleep: 'asleep', Listening: 'listening', Thinking: 'thinking', Speaking: 'speaking' };
+  for (const { voice, state, ring } of fixture) {
+    const row = rows.get(voice.state), old = OLD[state];
+    assert.equal(ringStateOf(row ? input(row) : { status: old, phase: old === 'thinking' ? 'thinking' : 'idle' }, latch), ring, `${voice.state} ${voice.seq}`);
+  }
+});
+
+test('the level, running, approvals and phrases columns are today’s web code, plus the question that waits', { skip: noWeb }, () => {
+  assert.match(webFile('agent-panel.tsx'), /const running = state\.status === "thinking" \|\| state\.status === "speaking";/);
+  assert.match(webFile('controller.ts'), /const poll = !!this\.bridge && this\.desktopState === "thinking";/);
+  assert.match(webFile('home-stage.tsx'), /state\.status !== "thinking"/);
+  assert.match(webFile('controller.ts'), /status === "speaking" \? this\.levels\.out : status === "listening" && !this\.state\.deafened \? this\.levels\.mic : 0/);
+  for (const [state, row] of table('What the page shows')) {
+    const status = row['state.status'], asks = state === 'asking';
+    assert.deepEqual([state, row['Chat counts it as running'], row['Approvals fetched'], row['Home phrases'], row['Level comes from']], [state,
+      asks || ['thinking', 'speaking'].includes(status) ? 'yes' : 'no', asks || status === 'thinking' ? 'yes' : 'no', asks || status === 'thinking' ? 'hidden' : 'shown',
+      asks ? '`outputLevel` while it is over 0, else `micLevel`' : { speaking: '`outputLevel`', listening: '`micLevel`' }[status] ?? 'none']);
+    assert.ok(row['Screen-reader words'], state);
+  }
+});
+
+test('a failure carries an id made from its own line, and nothing else does', () => {
+  const r = rig();
+  run(r.v, 'turn', { type: 'turn_end', how: 'failed', line: ' Hydra could not send the mail. ' });
+  r.pass(3000, 100);
+  run(r.v, 'turn', { type: 'turn_end', how: 'done', acted: true });
+  assert.deepEqual(r.shown.filter((m) => 'error' in m).map((m) => [m.state, m.error]), [['failed', errorId('Hydra could not send the mail.')]]);
+  assert.notEqual(errorId('Hydra could not send the mail.'), errorId('Hydra could not send the mail'));
+  assert.equal(errorId('foobar'), 'bf9cf968');
+  const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
+  assert.match(side, /how: 'failed', voiced: !!e\.speech, line: e\.message \}/);
 });
 
 test('done and failed wait for the voice to finish, then show for their whole time', () => {
