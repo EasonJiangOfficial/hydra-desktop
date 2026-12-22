@@ -2,3 +2,8 @@
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 export const FALLBACKS = ["not_connected", "provider_error", "server_claude_only", "quota", "mac_outdated"];
 export const BILLING_MODES = ["plan", "api"];
+export const claude56Models = [
+  { id: 'claude-opus-5-6', name: 'Claude Opus 5.6' },
+  { id: 'claude-sonnet-5-6', name: 'Claude Sonnet 5.6' },
+];
+export const isClaude56 = model => claude56Models.some(({ id }) => id === model);

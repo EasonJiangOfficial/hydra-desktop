@@ -1,8 +1,12 @@
-import { getModelsForProvider, getSupportedThinkingLevels } from '@kenkaiiii/gg-core';
+import { getModel, registerRuntimeModels, getModelsForProvider, getSupportedThinkingLevels } from '@kenkaiiii/gg-core';
 import { brainFor, gptRoute, sharedModelProvider } from './agentsettings.mjs';
 import { resolveEffort } from './effort.mjs';
 import { responseFailureFields } from './errors.mjs';
-import { EFFORTS } from './models';
+import { claude56Models, EFFORTS } from './models';
+
+registerRuntimeModels(claude56Models.filter(({ id }) => !getModel(id)).map(model => ({
+  ...model, provider: 'anthropic', supportsThinking: true, thinkingLevels: EFFORTS, maxThinkingLevel: 'max', supportsImages: true,
+})));
 
 const providers = ['anthropic', 'openai', 'xai'];
 const OPUS = 'claude-opus-5-5';

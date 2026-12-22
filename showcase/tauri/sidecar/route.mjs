@@ -103,7 +103,10 @@ function resolve(word, text, cands, defaults, byWord) {
   let set = provs.length ? cands.filter((c) => provs.includes(c.provider)) : (byWord.get(word) ?? []);
   if (!set.length) return null;
   const low = text.toLowerCase();
-  const exact = set.find((c) => low.includes(String(c.name ?? '').toLowerCase()) || low.includes(String(c.id).toLowerCase()));
+  const exact = set.find((c) => {
+    const name = c.name?.toLowerCase().replace(/^claude /, '');
+    return (name && low.includes(name)) || low.includes(c.id.toLowerCase());
+  });
   if (exact) return exact;
   if (set.length === 1) return set[0];
   return set.find((c) => c.id === defaults?.[c.provider]) ?? [...set].sort((a, b) => a.id.length - b.id.length)[0];

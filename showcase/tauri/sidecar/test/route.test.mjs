@@ -104,3 +104,12 @@ assert.equal(hybridOn(undefined), false);
 }
 
 console.log('route tests: passed');
+
+for (const family of ['Opus', 'Sonnet']) {
+  const models = ['5', '6'].map(version => ({
+    provider: 'anthropic', name: 'Claude ' + family + ' 5.' + version,
+    id: 'claude-' + family.toLowerCase() + '-5-' + version,
+  }));
+  assert.equal(findModelByName(family + ' 5.6', models).model, models[1].id);
+  assert.equal(findModelMention('Use ' + family + ' 5.6', models).model, models[1].id);
+}

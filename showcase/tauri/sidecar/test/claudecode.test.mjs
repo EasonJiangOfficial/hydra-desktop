@@ -246,3 +246,16 @@ console.log('claudecode ok');
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(pkg.dependencies['@anthropic-ai/claude-agent-sdk'], CLAUDE_CODE_MANIFEST.sdkVersion, `@anthropic-ai/claude-agent-sdk must stay on ${CLAUDE_CODE_MANIFEST.sdkVersion}, the version gg-core's Claude Code is pinned to`);
 }
+
+for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
+  for (const thinking of [undefined, 'max']) {
+    const sdk = fakeQuery(failing);
+    const selected = new ClaudeCodeAgent({ model, thinking, system: 's', tools: [], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query, onRateLimit: () => {} });
+    await assert.rejects(async () => { for await (const _ of agentEvents(selected.prompt('hi'))); }, /401 not logged in/);
+    const options = sdk.calls.options;
+    assert.equal(options.model, model);
+    assert.deepEqual(options.thinking, { type: 'adaptive' });
+    assert.equal(options.effort, thinking ?? 'low');
+    for (const key of ['temperature', 'speed', 'tool_choice', 'prefill', 'maxThinkingTokens']) assert.equal(options[key], undefined);
+  }
+}

@@ -8,6 +8,7 @@ import { recordClaudeCodeRateLimit } from '@kenkaiiii/gg-core';
 import { ZodError, prettifyError } from 'zod';
 import crypto from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { isClaude56 } from './models';
 import { contextUsageSchema } from './relayschema.mjs';
 
 export const MCP_SERVER = 'gg';
@@ -423,7 +424,7 @@ export const connectorTool = (name) => { const m = /^mcp__(.+?)__(.+)$/.exec(nam
 function sdkOptions(o, resume, link) {
   const bridge = createToolBridge({ tools: o.tools ?? [], signal: () => link.signal, onEvent: (event) => link.onEvent?.(event), onReply: (id) => link.onReply?.(id) });
   const abortController = new AbortController();
-  const effort = effortForThinking(o.thinking);
+  const effort = effortForThinking(o.thinking) ?? (isClaude56(o.model) ? 'low' : undefined);
   const options = {
     cwd: o.cwd,
     model: o.model,

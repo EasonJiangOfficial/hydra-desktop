@@ -4,11 +4,13 @@
 // every 60 s; the server brain per turn), so nothing hard-codes a model. Defaults (the contract's, used until the server
 // answers): Opus 5.5, live low, routine medium. An older server may not send the voice fields: `served` says which
 // ones it did, and the Mac keeps its own values for the rest. PATCH /api/agent/state saves a change made on the Mac.
-import { EFFORTS } from './models';
+import { claude56Models, EFFORTS } from './models';
 import { VPS_QWEN_EFFORT, VPS_QWEN_MODEL, VPS_QWEN_PROVIDER } from './vps-model.mjs';
 
 const MODEL_PROVIDERS = Object.freeze({
-  'claude-opus-5-5': 'anthropic', 'claude-sonnet-5-5': 'anthropic', 'claude-haiku-5-5': 'anthropic',
+  ...Object.fromEntries(claude56Models.map(({ id }) => [id, 'anthropic'])),
+  'claude-haiku-5-5': 'anthropic',
+  'claude-opus-5-5': 'anthropic', 'claude-sonnet-5-5': 'anthropic',
   'gpt-6.2-astra': 'openai', 'gpt-6.2-sol': 'openai', 'grok-4.7': 'xai',
   [VPS_QWEN_MODEL]: VPS_QWEN_PROVIDER,
 });
