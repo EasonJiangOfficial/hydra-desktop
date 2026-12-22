@@ -452,10 +452,10 @@ let ROLE_NAME: [String: String] = ["AXButton": "button", "AXTextField": "text fi
                                    "AXDisclosureTriangle": "disclosure", "AXIncrementor": "stepper",
                                    "AXDateField": "date field", "AXTimeField": "time field", "AXDateTimeArea": "date field"]
 
-let WINDOW_NUMBER = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow").map { unsafeBitCast($0, to: (@convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError).self) }
+@_silgen_name("_AXUIElementGetWindow") func axWindowNumber(_ e: AXUIElement, _ id: UnsafeMutablePointer<CGWindowID>) -> AXError
 func windowNumber(_ e: AXUIElement) -> Int? {
     var id: CGWindowID = 0
-    guard let get = WINDOW_NUMBER, get(e, &id) == .success, id != 0 else { return nil }
+    guard axWindowNumber(e, &id) == .success, id != 0 else { return nil }
     return Int(id)
 }
 
