@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { noSystemMute, MUTE_NOTICE, talkOverOn } from '../nosystemmute.mjs';
+import { noSystemMute, MUTE_NOTICE, TALK_OVER_NOTICE, talkOverNews } from '../nosystemmute.mjs';
 import { aboutHydra } from '../about.mjs';
 
 const root = new URL('../../src-tauri/', import.meta.url);
@@ -302,11 +302,11 @@ try {
   const res = (r) => ({ save: r.save, notice: r.notice });
   let c = { muteWhileTalking: false };
   let r = run(c);
-  assert.deepEqual(res(r), { save: true, notice: false }); assert.equal(c.muteWhileTalking, false); assert.equal(c.noSystemMute, true); assert.equal(c.barge, false);
+  assert.deepEqual(res(r), { save: true, notice: false }); assert.equal(c.muteWhileTalking, false); assert.equal(c.noSystemMute, true); assert.equal(c.barge, undefined, 'talking over it stays at its default');
   // A quit before the caller's save lands: no done file yet, so the next start (config without the flag) runs it all again.
   assert.ok(!fs.existsSync(done), 'the move writes no done file itself');
   c = { muteWhileTalking: false, barge: true };
-  assert.deepEqual(res(run(c)), { save: true, notice: false }); assert.equal(c.barge, false, 'a quit before the save: barge still goes off');
+  assert.deepEqual(res(run(c)), { save: true, notice: false }); assert.equal(c.barge, true, 'the owner turned it on: it stays on');
   r.markDone();
   assert.ok(fs.existsSync(done), 'the move is recorded beside the config, once the save landed');
   assert.deepEqual(res(run(c)), { save: false, notice: false }, 'once only');
@@ -327,7 +327,7 @@ try {
     c = { muteWhileTalking: true, barge: true };
     r = run(c);
     assert.deepEqual(res(r), { save: true, notice: true }, `${what}: told once`);
-    assert.equal(c.muteWhileTalking, false); assert.equal(c.barge, false);
+    assert.equal(c.muteWhileTalking, false); assert.equal(c.barge, true);
     // A quit before the save landed: told on the next start too, never lost.
     assert.deepEqual(res(run({ muteWhileTalking: true, barge: true })), { save: true, notice: true }, `${what}: not lost by a quit before the save`);
     r.markDone();
@@ -350,11 +350,15 @@ try {
 console.log('nosystemmute: ok');
 
 {
-  const c = { barge: false };
-  assert.equal(talkOverOn(c), true);
-  assert.equal(c.barge, true, 'talking over it is on again, once');
-  c.barge = false;
-  assert.equal(talkOverOn(c), false);
-  assert.equal(c.barge, false, 'and stays off for whoever turns it off');
+  for (const barge of [false, true, undefined]) {
+    const c = { barge, noSystemMute: true };
+    assert.equal(talkOverNews(c), barge === false, 'told once when it is off');
+    assert.equal(c.barge, barge, 'the switch is never moved for them');
+    assert.equal(talkOverNews(c), false, 'never twice');
+  }
+  assert.match(TALK_OVER_NOTICE, /Interrupt by talking/);
+  const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
+  assert.match(side, /if \(!config\.talkOver\) \{ talkOverNotice = talkOverNews\(config\); saveConfig\(\); \}/);
+  assert.match(side, /if \(talkOverNotice\) \{ talkOverNotice = false; say\(TALK_OVER_NOTICE\); \}/);
   console.log('talk over switch: passed');
 }

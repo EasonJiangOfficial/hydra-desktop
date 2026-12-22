@@ -301,6 +301,14 @@ export const whileBusy = ({ busy }) => (busy ? 'add_on' : 'new');
 // A double clap is the owner asking Hydra to stop. It cuts the reply.
 export const NOISE_TAKES = new Set(['barge']);
 export const overReply = ({ saying, voiceOn, via }) => (saying && voiceOn && NOISE_TAKES.has(via) ? 'hold' : 'stop');
+/** Every line Hydra's voice was given lately, progress lines and questions included: what a microphone could hear back. */
+export function createVoicedLines({ now = Date.now, keepMs = 60_000, most = 12 } = {}) {
+  let lines = [];
+  return {
+    add(text) { if (typeof text === 'string' && text.trim() && lines.at(-1)?.text !== text) lines = [...lines.slice(1 - most), { text, at: now() }]; },
+    said() { lines = lines.filter((line) => now() - line.at < keepMs); return lines.map((line) => line.text).join(' '); },
+  };
+}
 const STOP_WORDS = new Set(['stop', 'wait', 'pause', 'cancel', 'enough', 'quiet', 'hold', 'shush', 'nevermind']);
 export const afterHeld = ({ words, reply = '' }) => {
   const w = wordsOf(words);

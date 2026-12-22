@@ -1,4 +1,5 @@
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { safe } from './call-context.mjs';
 
 const FRESH_MS = 10 * 60_000, KEEP = 200;
 
@@ -6,9 +7,10 @@ export function createOpenTurn(file, { now = Date.now } = {}) {
   const drop = () => { try { rmSync(file, { force: true }); } catch {} };
   return {
     begin(text) {
-      const said = String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, KEEP);
-      if (!said) return;
-      try { writeFileSync(file, JSON.stringify({ at: now(), said }), { mode: 0o600 }); } catch {}
+      const words = String(text ?? '').replace(/\s+/g, ' ').trim();
+      if (!words) return;
+      drop();
+      try { writeFileSync(file, JSON.stringify({ at: now(), said: safe(words) ? words.slice(0, KEEP) : '' }), { mode: 0o600, flag: 'wx' }); } catch {}
     },
     end: drop,
     takeLeftOver() {
@@ -19,4 +21,4 @@ export function createOpenTurn(file, { now = Date.now } = {}) {
     },
   };
 }
-export const leftOverLine = (said) => `I was restarted before I finished: “${said}”. Say “try again” and I'll pick it up.`;
+export const leftOverLine = (said) => !said ? 'I was restarted before I finished your last request. Ask me again?' : `I was restarted before I finished: “${said}”. Say “try again” and I'll pick it up.`;

@@ -6,9 +6,10 @@ import { launchTargets, resolveLaunch, prepareLaunch } from '../voice-launch.mjs
 import { keepListening } from '../speech.mjs';
 import * as powerModule from '../power.mjs';
 import { callContext } from '../call-context.mjs';
-import { addOnTo, askForTake, bindAskForTake, createEarlyFront, createVoiceApprovalScope, createVoiceFloor, voiceInstruction, isStandaloneApprovalAnswer } from '../voiceturn.mjs';
+import { addOnTo, afterHeld, askForTake, bindAskForTake, createEarlyFront, createVoiceApprovalScope, createVoiceFloor, createVoicedLines, spokenAnswer, voiceInstruction, isStandaloneApprovalAnswer } from '../voiceturn.mjs';
 import { createChatVoice } from '../chatvoice.mjs';
 import { createTurnState } from '../turnstate.mjs';
+import { KEPT_HERE, secretSaid } from '../leaves-mac.mjs';
 
 function fakeClock() {
   let now = 0;
@@ -117,7 +118,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     panelNote: noop, randomUUID: () => 'reset-old-process', volumeNow: () => 100, via: 'menu',
     resumedAt: -Infinity, talkHowLong: () => 'Try again', VOICE_ON: () => false,
     whileBusy: ({ busy }) => busy ? 'add_on' : 'new', overReply: () => holdReply ? 'hold' : 'stop',
-    afterHeld: () => 'stop', heardTrack: { said: () => '', finished: noop },
+    quickAnswer: () => null, batteryNow: () => null, heldCounts: {}, afterHeld, spokenAnswer, KEPT_HERE, secretSaid, voicedLines: createVoicedLines({ now: clock.now }), heardTrack: { said: () => '', finished: noop },
     resumeCut: () => { state.cutTake = false; state.resumedAt = clock.now(); },
     say: (line) => said.push(line), logLine: (kind, meta) => logged.push([kind, { ...meta }]), turnTrace: { begin() {}, mark() {} }, freefall: { brains: { drop() {}, warm() {} } },
     send: (message) => {
@@ -1248,4 +1249,56 @@ test('Stop publishes sleep before the call drops, repeats it and rejects late fo
   r.onVoice({ type: 'voice_take_reset', reset: r.sent.findLast((m) => m.pairingReset).pairingReset });
   r.route({ type: 'orb_listen', from: 'web' });
   assert.equal(r.power.asleep, false);
+});
+
+test('a yes taken back in the same breath never approves a payment or a delete', () => {
+  const source = readFileSync(new URL('../../src-tauri/voice/main.swift', import.meta.url), 'utf8');
+  assert.match(source, /TurnEnd\.ended\(text: best, now: now, heardAt: heardAt, voiceAt: voiceAt, approving: approvalOpen\)/);
+  for (const question of ['Pay $20 to Ana?', 'Delete 3 files?']) {
+    for (const [words, answer] of [
+      ['Okay. No, wait.', []], ['Yes. No, wait.', []], ['Sure. Actually, no.', []], ['Do it. No, stop.', []], ['Go ahead. Wait, no.', []], ["Yeah, no, don't.", []],
+      ['Okay.', ['yes']], ['Go ahead.', ['yes']], ['No.', [null]],
+    ]) {
+      const r = sidecar({ busy: true, realSpoken: true, mac: true }), answers = [];
+      r.power.wake('phrase');
+      r.state.yesNoOpen.set('id', { a: { voiced: true, open: true, heardAt: r.clock.now(), question, answer: (value) => answers.push(value) }, to() {} });
+      r.state.voiceApproval.update(bindAskForTake(r.state.yesNoOpen, r.clock.now()));
+      const nativeApproval = r.sent.findLast((m) => m.nativeApproval)?.nativeApproval;
+      assert.ok(nativeApproval, 'the helper is told an approval is open');
+      r.onVoice({ type: 'voice_take_started', take: 't', nativeApproval, capturedAt: 777 });
+      r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'ask', ask: true, take: 't' });
+      r.onVoice({ type: 'voice', text: words, take: 't' });
+      if (answer.length) assert.deepEqual(answers, answer, words);
+      else assert.ok(!answers.includes('yes'), `${words} approved "${question}"`);
+    }
+  }
+});
+
+test("Hydra's own voice over a running turn never joins it as an instruction, and the person's words do", () => {
+  const during = (words, { voiced = 'Opening the rent sheet now.', playing = true, question = null } = {}) => {
+    const r = sidecar({ busy: true, realSpoken: true, mac: true }), answers = [];
+    r.power.wake('phrase');
+    r.state.voiceState.send('turn');
+    r.state.voicedLines.add(voiced);
+    if (playing) r.state.voiceState.send({ type: 'audio', until: r.clock.now() + 3000 });
+    if (question) {
+      r.state.voicedLines.add(`${question} Say yes or no.`);
+      r.state.yesNoOpen.set('id', { a: { voiced: true, open: true, heardAt: r.clock.now(), question, answer: (value) => answers.push(value) }, to() {} });
+      r.state.voiceApproval.update(bindAskForTake(r.state.yesNoOpen, r.clock.now()));
+    }
+    const nativeApproval = r.sent.findLast((m) => m.nativeApproval)?.nativeApproval;
+    r.state.takeVia = { via: 'barge', at: r.clock.now() };
+    r.onVoice({ type: 'voice_take_started', take: 't', nativeApproval, capturedAt: 777 });
+    r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'barge', take: 't' });
+    r.onVoice({ type: 'voice', text: words, take: 't' });
+    r.onVoice({ type: 'voice_state', state: 'idle', take: 't' });
+    return { added: r.additions.length + r.requests.length, answers, face: r.state.voiceState.shown, hushed: r.hushed.at(-1) };
+  };
+  assert.deepEqual(during('the rent sheet now'), { added: 0, answers: [], face: 'speaking', hushed: false });
+  assert.equal(during('open the calendar').added, 1);
+  assert.equal(during('the rent sheet now', { playing: false }).added, 1, 'nothing was playing, so it was the person');
+  assert.equal(during('Can I open Finder', { question: 'Can I open Finder?' }).added, 0);
+  assert.deepEqual(during('Say yes or no', { question: 'Can I open Finder?' }).answers, []);
+  assert.deepEqual(during('Yes, open Finder', { question: 'Can I open Finder?' }).answers, ['yes']);
+  assert.deepEqual(during('No', { question: 'Can I open Finder?' }).answers, [null]);
 });

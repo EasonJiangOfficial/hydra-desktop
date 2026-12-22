@@ -2456,7 +2456,10 @@ fn main() {
         .expect("failed to run Hydra")
         .run(|app, e| {
             if matches!(e, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
-                sidecar::QUITTING.store(true, Ordering::SeqCst);
+                let restarting = matches!(e, tauri::RunEvent::ExitRequested { code: Some(tauri::RESTART_EXIT_CODE), .. });
+                if !sidecar::QUITTING.swap(true, Ordering::SeqCst) && !restarting {
+                    to_sidecar(app, &json!({ "type": "app_quit" }));
+                }
             }
             // A click on the Dock icon brings the main window back.
             #[cfg(target_os = "macos")]

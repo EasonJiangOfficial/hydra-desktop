@@ -7,7 +7,7 @@ import { attachedTurnContent } from './turn-attachments.mjs';
 // in:  {type:'menu', id} {type:'answer', id, text} {type:'ui_ready'}
 // out: {type:'menu', items} {type:'ui', msg} {type:'overlays', ids}
 import { baseDir, CONFIG_PATH, DATA_DIR, OLDER_DATA, ROAMIES_DIR } from './datadir.mjs';
-import { noSystemMute, MUTE_NOTICE, talkOverOn } from './nosystemmute.mjs';
+import { noSystemMute, MUTE_NOTICE, TALK_OVER_NOTICE, talkOverNews } from './nosystemmute.mjs';
 import { createNotificationPreviewLedger, createNotificationPull, notificationTestPreview } from './notifypull.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { loginChatGPTWithLocalCallback } from './chatgpt-login.mjs';
@@ -62,7 +62,7 @@ import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
 import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain, stripNote, tourBeats, goalFrom, showcaseBeats } from './intro.mjs';
 import { createNoteSync } from './notesync.mjs';
-import { ASK_DEADLINE_MS, actionLine, addOnTo, afterHeld, askForTake, bindAskForTake, createEarlyFront, createSpokenTrack, createVoiceApprovalScope, createVoiceFloor, voiceInstruction, endNote, isStandaloneApprovalAnswer, noteToolFailure, overReply, ownTurn, pcmSecs, pendingWanted, phaseOf, retryGate, retryText, runStart, startProgress, startupCue, tagRun, trackAsk, unansweredNote, wakeActions, whileBusy } from './voiceturn.mjs';
+import { ASK_DEADLINE_MS, actionLine, addOnTo, afterHeld, askForTake, bindAskForTake, createEarlyFront, createSpokenTrack, createVoicedLines, createVoiceApprovalScope, createVoiceFloor, voiceInstruction, endNote, isStandaloneApprovalAnswer, noteToolFailure, overReply, ownTurn, pcmSecs, pendingWanted, phaseOf, retryGate, retryText, runStart, spokenAnswer, startProgress, startupCue, tagRun, trackAsk, unansweredNote, wakeActions, whileBusy } from './voiceturn.mjs';
 import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, keepListening, listenWait } from './speech.mjs';
 import { FILLERS, createSpeaker, voiceProblemText, voiceWhy } from './speaker.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
@@ -271,6 +271,7 @@ function nativeNow() {
 }
 // The reply being spoken (W5 contract 3): its sentences, how much has played, and whether it has all been said.
 const heardTrack = createSpokenTrack();
+const voicedLines = createVoicedLines();
 const voiceFloor = createVoiceFloor();
 const dialogue = callContext();
 // The turn's opener and progress lines (voiceturn.mjs startProgress), touched by its audio as it comes (ui above).
@@ -742,7 +743,7 @@ const speech = createSpeaker({
   LocalVoiceImpl: HydraVoice, localStatus: systemStatus, keepWarmMs: 24 * 3600_000, fillers: FILLERS,
   beatStore: { read: (name) => readJson(path.join(BEAT_DIR, `${name}.json`)), write: (name, data) => writeJson(path.join(BEAT_DIR, `${name}.json`), data) },
   emit: (m) => ui(m),
-  nameEchoRisk: MAC ? speechMentionsHydra : null,
+  nameEchoRisk: MAC ? (text) => { voicedLines.add(text); return speechMentionsHydra(text); } : null,
   log: (kind, data) => logLine(kind, data),
   // Once in a while, not on every reply: the text is there either way.
   onProblem: (what) => {
@@ -1169,8 +1170,17 @@ async function voiceRoute() {
   if (livePicked) return livePicked;
   const picked = localPick();
   if (picked) return { provider: 'local', model: picked, local: true, ready: (options) => localWarm.whenReady(picked, options) };
+  return screenRoute();
+}
+// The live and Mac models only talk: neither can read a window, so screen steps are planned on a subscription.
+async function screenRoute() {
   const primary = await sideRoute();
-  if (primary.cc || primary.chatgptPlan || primary.provider !== 'anthropic') return primary;
+  if (primary.cc || primary.chatgptPlan) return primary;
+  if (primary.provider === 'local') {
+    const cc = await claudeCodeRoute('anthropic');
+    return cc ? { ...primary, provider: 'anthropic', model: SETTINGS_DEFAULTS.model, cc } : primary;
+  }
+  if (primary.provider !== 'anthropic') return primary;
   const backup = voiceBackup('anthropic');
   return backup ? { ...backup, chatgptPlan:true, credsFor:chatgptCredentials } : primary;
 }
@@ -1698,7 +1708,7 @@ function thinkingFor(slot, provider, model) {
 function screenTool() {
   const hydraShow = showTool({ onUi: pushWindowUi });
   return macTool({
-    worker: freefall, home: HOME, route: voiceRoute, local: { hands }, tools: macTools,
+    worker: freefall, home: HOME, route: voiceRoute, screenRoute, local: { hands }, tools: macTools,
     stream: config.voiceSubscriptionFallback && config.modelMode === 'shared' ? voiceStream : undefined,
     current: () => busy && !!controller && !controller.signal.aborted && !relayAsk.getStore() && !viewGate.owner() && config.allowActions,
     allowImages: () => getModel(config.model)?.supportsImages === true,
@@ -3993,7 +4003,7 @@ const phraseListening = () => voiceInputEnabled() && phraseOn() && !power.asleep
 // Cleared when the helper starts again, so a new one hears them all.
 let voiceConfigSent = '';
 // Said once, when the overlay is up: an older build muted the Mac (nosystemmute.mjs). Hydra never unmutes it itself.
-let muteNotice = false;
+let muteNotice = false, talkOverNotice = false;
 const voiceConfig = () => {
   ui({ kind: 'wake_phrase', on: phraseListening() });
   const enabled = voiceInputEnabled();
@@ -4216,7 +4226,7 @@ function startLiveActions(take) {
     }, {once:true});
   }
   const plan = typeof freefall.decide === 'function' && createFreefallPlanner({
-    worker: freefall, home: HOME, route: voiceRoute,
+    worker: freefall, home: HOME, route: voiceRoute, screenRoute,
     stream: tracedStream(config.voiceSubscriptionFallback && config.modelMode === 'shared' ? voiceStream : streamFreefall), local, onScreen, warm:warmWindow,
     dialogue: take.dialogue,
     allowImages: () => current() && !voiceBusy && getModel(model)?.supportsImages === true,
@@ -4416,7 +4426,7 @@ function onVoice(m) {
     if (m.state === 'listening') { emptyTake = true; takeAt = Date.now(); }
     stir(); pendingNow();
     if (m.state === 'listening') voiceState.send({ type: 'take', open: !!take?.continuous });
-    else if (m.state === 'idle') voiceState.send({ type: 'take_end', words: !emptyTake });
+    else if (m.state === 'idle') voiceState.send({ type: 'take_end', words: !emptyTake && !take?.echo });
   }
   if (m.type === 'voice_state') {
     if (m.state === 'idle') take?.earlyFront?.cancel();
@@ -4486,17 +4496,20 @@ function onVoice(m) {
   else if (m.type === 'voice_state' && m.state === 'listening') { addOnTake = false; const via = takeVia && Date.now() - takeVia.at < 3000 ? takeVia.via : ''; takeVia = null; cutTake = overReply({ saying: saidPending, voiceOn: VOICE_ON(), via }) === 'hold'; if (cutTake) hush(true); else speech.stop(); if (!take?.continuous) warmUp(); if (VOICE_ON()) speech.prewarm(); }
   else if (m.type === 'voice_state' && m.state === 'processing' && !take?.finalized) take?.earlyFront?.processing();
   else if (m.type === 'voice' && m.text?.trim()) {
-    const held = cutTake ? afterHeld({ words: m.text, reply: heardTrack.said() }) : null;
-    if (held === 'stop') { cutTake = false; speech.stop(); } // the owner said something over the reply: it stays cut
+    const cut = cutTake, overVoice = cut || addOnTake && voiceState.state.voice === 'held';
+    const voiced = `${heardTrack.said()} ${voicedLines.said()}`;
+    const answers = (yesNoOpen.size > 0 || take.nativeApproval) && spokenAnswer(m.text, voiced) !== null;
+    const held = overVoice && !answers ? afterHeld({ words: m.text, reply: voiced }) : null;
+    if (cut && held === 'stop') { cutTake = false; speech.stop(); } // the owner said something over the reply: it stays cut
     emptyTake = false;
     // Only Hydra's own words came back (a noise opened the take): dropped, and the reply goes on when the take ends.
-    if (held === 'echo') { logLine('echo_words', { chars: m.text.trim().length }); return; }
+    if (held === 'echo') { take.echo = true; logLine('echo_words', { chars: m.text.trim().length }); return; }
     // Key release to the words arriving (mic tail and the recogniser finishing), to see what that step costs.
     if (typeof m.ms === 'number') logLine('voice_final', { ms: m.ms, via: String(m.via ?? ''), chars: m.text.trim().length });
     if ((take.continuous || take.via === 'barge') && config.allowActions && !take.captureDeclined && voiceFloor.active && MAC && HANDS_OK && takeID && !m.area?.file &&
         !take.hadApproval && !take.nativeApproval && !take.chatSpeech && !take.onboarding &&
         !m.ask && !m.chatApproval && !m.capture && autoListenOn() && phraseOn() && !langInfo?.online) {
-      if (held === 'stop') noteInterrupted();
+      if (cut && held === 'stop') noteInterrupted();
       take.committing = true;
       take.live ??= startLiveActions(take);
     }
@@ -5827,6 +5840,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     addServer({ label: m.label.slice(0, 200), baseUrl: m.baseUrl.slice(0, 500), key: typeof m.key === 'string' ? m.key.trim().slice(0, 1000) : '', images: m.images === true }).catch((e) => console.error('add server', e));
   } else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
   else if (m.type === 'answer') { pending.get(m.id)?.(m.text ?? null); pending.delete(m.id); }
+  else if (m.type === 'app_quit') openTurn.end();
   else if (m.type === 'ui_ready') {
     ui({ kind: 'power', asleep: power.asleep });
     ui({ kind: 'hands_reset' }); // nothing is acting in an app when the overlay or this sidecar (re)starts
@@ -5835,9 +5849,10 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (ink.describe()) inkGone = true;
     ink.reset(); noteSync.lost();
     retired.then((notes) => { if (notes.length) { retired = Promise.resolve([]); say(`${notes.join(' ')} Do it on the Model page in ${PANEL}.`, 'concerned'); } });
+    if (talkOverNotice) { talkOverNotice = false; say(TALK_OVER_NOTICE); }
     if (muteNotice) { muteNotice = false; say(MUTE_NOTICE, 'concerned'); }
     const left = openTurn.takeLeftOver();
-    if (left) { logLine('turn_left_over', {}); say(leftOverLine(left), 'concerned'); }
+    if (left !== null) { logLine('turn_left_over', {}); say(leftOverLine(left), 'concerned'); }
     ui({ kind: 'sound', on: config.sound });
     ui({ kind: 'volume', v: volumeNow() / 100 });
     notchUi();
@@ -5978,7 +5993,7 @@ if (MAC && process.env.ROAMIES_REMOTE) phoneConsent.restore(phoneViewOnDisk).cat
   if (move.save) Promise.resolve(saveConfig()).then(() => { if (readJson(CONFIG_PATH)?.noSystemMute) move.markDone(); });
   muteNotice = move.notice;
 }
-if (talkOverOn(config)) saveConfig();
+if (!config.talkOver) { talkOverNotice = talkOverNews(config); saveConfig(); }
 // Retired sign-ins (Claude from before Claude Code, the old ChatGPT, Kimi, Grok and Google ones) no longer work:
 // each is removed from auth.json, and said once.
 let retired = (async () => {

@@ -187,7 +187,7 @@ export function startCallCapture({worker, local, current, signal, observe=create
   };
 }
 
-export function createFreefallPlanner({worker,route,local,home,allowImages,progress,onScreen,timing,log,warm,launch=spawn,
+export function createFreefallPlanner({worker,route,screenRoute=route,local,home,allowImages,progress,onScreen,timing,log,warm,launch=spawn,
   stream=streamFreefall,observe=createFrameStream,dialogue,quick,settleMs=SETTLE_MS}) {
   let guesses = 0;
   return async function plan({text,signal,current,committed,final,previous=[],execute,within,screen=false}) {
@@ -210,9 +210,11 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
     const guess = whole && !requestKind && !committed() && guesses < MAX_GUESSES && words.split(' ').length >= 3 &&
       await settled(final, signal, settleMs) === 'quiet' && current();
     if ((requestKind === 'final' || !requestKind && !guess) && !committed() && (!await final || !current())) return null;
-    const model = await route();
+    let model = await (requestKind ? screenRoute() : route());
     if (!current()) return null;
-    if (!model.cc && !model.chatgptPlan && !((model.local || model.live) && !requestKind && !within)) return within ? {failed:true,reply:'I couldn’t access the planner for that app.'} : null;
+    const plans = () => !!(model.cc || model.chatgptPlan);
+    const noPlanner = () => within ? {failed:true,reply:'I couldn’t access the planner for that app.'} : null;
+    if (!plans() && (requestKind || !model.local && !model.live)) return noPlanner();
     if (!requestKind) {
       if (guess) guesses++;
       if (model.local) {
@@ -236,11 +238,16 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
       }
       if (response.kind === 'local_unavailable') return {failed:true,reply:localLine(response.error)};
       if (response.kind === 'subscriptions_unavailable') return {failed:true,reply:'Neither ChatGPT nor Claude is available right now. Check sign-in and usage limits in Settings.'};
-      if (response.kind !== 'screen' || model.local || model.live) return null;
+      if (response.kind !== 'screen') return null;
       if (negated.test(words) || /^(?:how|why|what if|explain|tell me how)\b/.test(words)) {
         return {reply:'Do you want an explanation or should I use the screen?',failed:false};
       }
       requestKind = 'final';
+      if (!plans()) {
+        model = await screenRoute();
+        if (!current()) return null;
+        if (!plans()) return noPlanner();
+      }
     }
     onScreen?.();
     const active = new AbortController();

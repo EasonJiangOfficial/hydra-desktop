@@ -209,3 +209,22 @@ test('a Discord follow-up reaches the real Brain with Freefall history, never a 
   ctl.abort();
   assert.equal(dialogue.app(),undefined);
 });
+
+test('the live model and the Mac model talk, but screen work always gets a planner that can do it',installed,async t=>{
+  for (const talk of [{provider:'live',model:'gpt-realtime-2.1-mini',live:{say:async function*(){yield 'screen\n';}}},
+    {provider:'local',model:'qwen',local:true,ready:async()=>{}}]) {
+    for (const [words,extra] of [['Click the next button',{}],['Sort out that window',{}],['Click the next button',{screen:true,within:'Preview'}]]) {
+      const worker=freefallWorker(process.env.FREEFALL_TEST_HOME), ctl=new AbortController(), asked=[];
+      t.after(()=>{ctl.abort();worker.close();});
+      const plan=createFreefallPlanner({worker:{...worker,decide:async()=>({addressed:true,risky:false,stop:false})},local:{},home:'/fixture',allowImages:()=>false,
+        route:async()=>talk, screenRoute:async()=>({provider:'anthropic',model:'claude-haiku-5-5',cc:{executable:'/x'}}),
+        dialogue:{read:()=>'',app:()=>null},
+        observe:()=>({observe:async()=>({stamp:'1',app:'Preview',changed:true,target:'window:42',text:'Next page',images:[],elementIds:[2],controls:[{id:2,label:'Next',role:'AXButton'}]}),matches:async()=>true,begin:()=>()=>{}}),
+        stream:async function*(r){asked.push(r.provider);yield r.live||r.local?'screen\n':'done "x"\n';}});
+      await plan({text:words,signal:ctl.signal,current:()=>true,committed:()=>true,final:Promise.resolve(true),previous:[],execute:async()=>'',...extra,onScreen(){}});
+      const direct=extra.screen||words.startsWith('Click');
+      ctl.abort();worker.close();
+      assert.deepEqual([...new Set(asked)],direct?['anthropic']:[talk.provider,'anthropic'],`${talk.provider}: ${words}`);
+    }
+  }
+});

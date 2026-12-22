@@ -163,6 +163,19 @@ test('a request cut off by a restart is told once, and an old or finished one is
     open().begin('Plan my trip'); clock += 11 * 60_000;
     assert.equal(open().takeLeftOver(), null);
     assert.match(leftOverLine('Plan my trip'), /Plan my trip/);
+    fs.writeFileSync(file, 'old', { mode: 0o644 });
+    open().begin('Plan my trip');
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'an older, wider file is replaced');
+    for (const secret of ['Pay with 4242 4242 4242 4242', 'my card is four two four two four two four two four two four two four two four two', 'show me my password', `use ${'x '.repeat(110)} and the key sk-ant-REDACTED`]) {
+      open().begin(secret);
+      assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).said, '', secret);
+      assert.equal(open().takeLeftOver(), '');
+    }
+    assert.doesNotMatch(leftOverLine(''), /[“”]/);
+    const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
+    assert.match(side, /m\.type === 'app_quit'\) openTurn\.end\(\);/);
+    const shell = fs.readFileSync(new URL('../../src-tauri/src/main.rs', import.meta.url), 'utf8');
+    assert.match(shell, /!restarting \{\s*to_sidecar\(app, &json!\(\{ "type": "app_quit" \}\)\);/, 'quitting on purpose is not a cut-off request, a crash or an update is');
   } finally { fs.rmSync(dir, { recursive: true }); }
 });
 
