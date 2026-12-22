@@ -389,7 +389,7 @@ export function createBrainTurn({ hydraTools, api = null, executable, findClaude
       // his words is answered in it too (relaySession, relay.mjs).
       try {
         await relaySession({
-          agent, text: content, h, onRound: () => reply.flush(),
+          agent, text: content, h, claudeRoute: { routine, effort: thinking || 'low' }, onRound: () => reply.flush(),
           onEvent: (e) => {
             if ((e.type === 'text_delta' && e.text) || ['tool_call_start', 'server_tool_call'].includes(e.type)) markWork();
             if (e.type === 'text_delta') reply.push(e.text);

@@ -120,7 +120,7 @@ export const relayEventSchema = z.discriminatedUnion("type", [
     .strict(),
   z.object({ type: z.literal("ui"), action: uiActionSchema }).strict(),
   z.object({ type: z.literal("confirm"), id: z.uuid(), summary: z.string().min(1).max(LIMITS.confirmSummary), danger: z.boolean(), callId: z.uuid().optional() }).strict(),
-  z.object({ type: z.literal("done"), usage: usageSchema }).strict(),
+  z.object({ type: z.literal("done"), usage: usageSchema, claudeAnswer: z.string().max(100).regex(/^claude-(opus|sonnet|haiku|fable)-[0-9.-]+$/).optional() }).strict(),
   // Who answered this turn (models.ts). Named routines may follow the original report with an authorized fallback.
   // A negotiated Default fallback carries the requested Brain model captured by its worker before the run.
   z

@@ -3106,7 +3106,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     else {
       const exhausted = retryEnd && !rvTurn.signal.aborted;
       const how = stalled ? 'stall' : controller.signal.aborted ? (quiet ? 'sleep' : exhausted ? 'retry' : 'stop') : 'error';
-      const message = how === 'retry' ? retryEnd.message : how === 'stall' ? stallMessage() : how === 'error' ? (historyFailed ? err.message : aloud(problem('reply', err, { who: PROVIDER_LABELS[config.provider] }))) : '';
+      const message = how === 'retry' ? retryEnd.message : how === 'stall' ? stallMessage() : how === 'error' ? (historyFailed ? err.message : aloud(problem('reply', err, { who: PROVIDER_LABELS[config.provider], model: config.model }))) : '';
       const ending = endNote({ how, message, voice: !!voice });
       const msg = historyFailed ? ending.line : `${ending.line}${unansweredNote(agent?.unanswered?.())}`;
       endLine = msg;
@@ -5678,7 +5678,7 @@ async function relayTurn(turn, h) {
       // What the owner adds on the web or the phone while this runs goes into the same session (W5 contract 2), and a
       // done Hydra holds for his words is answered in it too (relaySession: relay.mjs, which sends the usage snake_case).
       await relaySession({
-        agent: agentRun, text: content, h, onRound: () => reply.flush(),
+        agent: agentRun, text: content, h, claudeRoute: { routine, effort: thinking || 'low' }, onRound: () => reply.flush(),
         contextRoute: credentials ? { model: runModel, provider, accountId: credentials.accountId } : undefined,
         modelRetries: routine ? undefined : { id: turn.id, provider: PROVIDER_LABELS[provider], log: logLine },
         onEvent: (e) => {

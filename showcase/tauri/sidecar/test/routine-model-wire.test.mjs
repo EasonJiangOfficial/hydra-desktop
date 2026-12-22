@@ -127,3 +127,26 @@ test('retention failure reaches chat and routine without changing the chosen mod
     assert.deepEqual(routes, ['claude-opus-5-6']);
   }
 });
+
+test('a Claude answer identifies its actual model in chat and the closing routine receipt', async () => {
+  const { relaySession, cleanEvent } = await import('../relay.mjs');
+  const model = 'claude-opus-4-8';
+  for (const routine of [true, false]) {
+    const events = [];
+    const agent = { prompt: () => Object.assign((async function* () { yield { type: 'model', model }; })(), { then() {} }) };
+    await relaySession({ agent, text: 'hi', h: { emit: event => events.push(...cleanEvent(event)) }, claudeRoute: { routine, effort: 'high' } });
+    if (routine) assert.equal(events.at(-1).claudeAnswer, model);
+    else assert.deepEqual(events[0], { type: 'model', model, effort: 'high' });
+  }
+});
+
+test('Fable retention names the route in the receipt and chat', async () => {
+  const { explain } = await import('../errors.mjs');
+  const { runRoutineModel } = await import('../routine-model.mjs');
+  const route = { model: 'claude-fable-5-2', provider: 'anthropic', thinking: 'high' };
+  const failure = new Error('API Error: 400 In order to access this model, your organization or workspace must have data retention enabled.');
+  const message = 'Fable 5.2 needs 30-day data retention turned on for this Claude account.';
+  await assert.rejects(runRoutineModel({ route, policy: 'claude' },
+    { recordRoutineModel: async () => true }, { prepare: async () => {}, run: async () => { throw failure; } }),
+    error => error.message === message && explain('reply', error).text === message);
+});
