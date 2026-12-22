@@ -150,6 +150,21 @@ test('the native Claude login gets a single isolated turn with no bridge tools o
   }
 });
 
+test('a Claude reply from another model id is read, and one that is withdrawn is never used', async () => {
+  const script = (stop) => () => ({ close() {}, async interrupt() {}, async *[Symbol.asyncIterator]() {
+    const event = (event) => ({ type: 'stream_event', event, parent_tool_use_id: null, session_id: 'fixture' });
+    yield event({ type: 'message_start', message: { id: 'msg', model: 'claude-haiku-5-5-20261001', usage: {} } });
+    yield event({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'act' } });
+    yield { type: 'assistant', parent_tool_use_id: null, message: { id: 'msg', content: [{ type: 'text', text: 'act' }] } };
+    yield event({ type: 'message_delta', delta: { stop_reason: stop }, usage: {} });
+    yield event({ type: 'message_stop' });
+    yield { type: 'result', subtype: 'success', is_error: false, result: 'act', session_id: 'fixture' };
+  } });
+  const ask = { provider: 'anthropic', model: 'claude-haiku-5-5', system: route.system, text: 'first', cc: { executable: '/fixture/claude', env: {} }, images: [] };
+  assert.deepEqual(await read(ask, { query: script('end_turn') }), ['act']);
+  await assert.rejects(read(ask, { query: script('refusal') }), /Freefall request unavailable/);
+});
+
 test('native Stop returns before an unresponsive Claude process finishes interrupting', async () => {
   const controller = new AbortController();
   const stalled = Promise.withResolvers();

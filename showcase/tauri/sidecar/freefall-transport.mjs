@@ -146,7 +146,7 @@ export async function* streamFreefall(route, { query } = {}) {
         return;
       } else if (event.type === 'retry') throw unavailable(event.reason);
       else if (event.type === 'error') throw unavailable(event.error);
-      else if (event.type !== 'thinking_delta' && event.type !== 'checkpoint') throw unavailable();
+      else if (!['thinking_delta', 'checkpoint', 'message_start', 'model'].includes(event.type)) throw unavailable();
     }
     throw unavailable();
   } catch (error) {
