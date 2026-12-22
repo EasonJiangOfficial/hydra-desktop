@@ -252,15 +252,15 @@ const run = async (steps, { owner = () => null, on = true } = {}) => {
 // ---- 8 (low, principle 4). A retry that ends before its run (not ready): its words go to the thread with why.
 {
   const AsyncFunction = (async () => {}).constructor;
-  const scenarios = [{ retrying: { count: 1 } }, {}, { retrying: { count: 1 }, changed: true }, { settingsUnavailable: true }];
-  for (const { retrying = null, changed = false, settingsUnavailable = false } of scenarios) {
+  const scenarios = [{ retrying: { count: 1 } }, {}, { retrying: { count: 1 }, changed: true }, { settingsUnavailable: true }, { settingsUnavailable: true, routingUnknown: true }];
+  for (const { retrying = null, changed = false, routingUnknown = false, settingsUnavailable = false } of scenarios) {
     const thread = [], said = [], modelChecks = [];
     const turnSignal = new AbortController().signal, pairingSignal = new AbortController().signal;
     const prepSignal = AbortSignal.any([turnSignal, pairingSignal]);
     const pickModel = 'Pick another model on the Model page.';
     const history = { threadId: 'prior-thread', historyRevision: 3 };
     const request = { turnId: 'retry-turn' };
-    const st = { voicePrimary: null, waitForModel: async (signal, current) => {
+    const st = { agentSettings: { routingUnknown }, voicePrimary: null, waitForModel: async (signal, current) => {
       modelChecks.push([signal, current()]);
       return { message: pickModel };
     }, immediate: false, modelWait: null, turnSignal, prepSignal, settingsUnavailable,
@@ -268,7 +268,7 @@ const run = async (steps, { owner = () => null, on = true } = {}) => {
       history, request, toThread: (...args) => thread.push(args), unavailable: (t) => { said.push(t); return 'said'; } };
     assert.equal(await piece('  const prep = modelWait = {};', '  busy = true; quiet = false; autoTurn = null;', [], st, AsyncFunction), changed ? undefined : 'said', 'the prompt ends there');
     assert.deepEqual(modelChecks, settingsUnavailable ? [] : [[prepSignal, !changed]], 'model preparation requires available settings and receives the captured signal and pairing guard');
-    const message = settingsUnavailable ? 'Hydra could not check your selected model. Try again when this Mac can reach Hydra.' : pickModel;
+    const message = routingUnknown ? 'Update Hydra Desktop to use the selected model.' : settingsUnavailable ? 'Hydra could not check your selected model. Try again when this Mac can reach Hydra.' : pickModel;
     assert.deepEqual(said, changed ? [] : [message], 'only the current pairing hears why');
     assert.deepEqual(thread, retrying && !changed ? [['open the page\n\n[added] also the volume', pickModel, 'fixture-pair', history, request.turnId]] : [], 'only a current retry records its words with the pairing, history and turn binding');
   }

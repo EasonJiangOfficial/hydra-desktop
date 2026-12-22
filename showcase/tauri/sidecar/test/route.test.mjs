@@ -113,3 +113,10 @@ for (const family of ['Opus', 'Sonnet']) {
   assert.equal(findModelByName(family + ' 5.6', models).model, models[1].id);
   assert.equal(findModelMention('Use ' + family + ' 5.6', models).model, models[1].id);
 }
+
+for (const family of ['Opus', 'Sonnet']) {
+  const choices = ['5', '6'].map(v => ({ provider: 'anthropic', id: 'claude-' + family.toLowerCase() + '-5-' + v, name: 'Claude ' + family + ' 5.' + v }));
+  for (const [index, word] of ['five', 'six'].entries()) {
+    assert.equal(findModelMention('Use ' + family + ' five point ' + word, choices, { anthropic: choices[1-index].id }).model, choices[index].id);
+  }
+}
