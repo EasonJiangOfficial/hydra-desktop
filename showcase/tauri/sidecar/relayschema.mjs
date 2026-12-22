@@ -107,6 +107,7 @@ export const routineCallSchema = z.object({ turnId: z.uuid(), claimId: z.uuid(),
 
 /** The events a Mac may post: the SSE contract minus `thread` (the server owns threads). */
 export const relayEventSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("withdraw_text"), length: z.number().int().positive() }).strict(),
   z.object({ type: z.literal("text"), delta: z.string().max(LIMITS.textDelta) }).strict(),
   z
     .object({
@@ -115,12 +116,13 @@ export const relayEventSchema = z.discriminatedUnion("type", [
       status: z.enum(["start", "done", "error"]),
       summary: z.string().max(LIMITS.toolSummary),
       callId: z.uuid().optional(),
+      actionId: z.uuid().optional(),
       macLocal: z.literal(true).optional(),
     })
     .strict(),
   z.object({ type: z.literal("ui"), action: uiActionSchema }).strict(),
   z.object({ type: z.literal("confirm"), id: z.uuid(), summary: z.string().min(1).max(LIMITS.confirmSummary), danger: z.boolean(), callId: z.uuid().optional() }).strict(),
-  z.object({ type: z.literal("done"), usage: usageSchema }).strict(),
+  z.object({ type: z.literal("done"), usage: usageSchema, claudeAnswer: z.string().max(100).regex(/^claude-(opus|sonnet|haiku|fable)-[0-9.-]+$/).optional() }).strict(),
   // Who answered this turn (models.ts). Named routines may follow the original report with an authorized fallback.
   // A negotiated Default fallback carries the requested Brain model captured by its worker before the run.
   z
@@ -212,6 +214,7 @@ export const capabilitiesSchema = z.preprocess(
     .object({
       hardTags: z.literal(1).optional().catch(undefined),
       attachments: z.literal(1).optional().catch(undefined),
+      claude56: z.literal(1).optional().catch(undefined),
       modelRoute: z.literal(1).optional().catch(undefined),
       moviePlayback: z.literal(1).optional().catch(undefined),
       routineModels: z.literal(1).optional().catch(undefined),
@@ -313,3 +316,8 @@ export const relaySubturnSchema = z.object({
  */
 export const subturnStatusSchema = z.enum(["queued", "claimed", "done", "error", "expired"]);
 export const subturnResultSchema = z.object({ status: subturnStatusSchema, text: z.string() });
+
+export function refusalText(summaries = [""]) {
+  const completed = summaries.map(value => value.trim()).filter(Boolean).slice(-2);
+  return ["I can't help with that one.", ...completed.map(value => /[.!?。！？]$/.test(value) ? value : value + ".")].join(" ");
+}

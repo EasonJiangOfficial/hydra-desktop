@@ -98,9 +98,10 @@ export class ReplyStream {
     if (!this.started) {
       text = text.replace(/^\s+/, '');
       if (!text) return;
-      if (this.shown) text = ' ' + text;
+      if (this.shown && !this.endsWithSpace) text = ' ' + text;
       this.started = true;
     }
+    this.endsWithSpace = /\s$/.test(text);
     this.shown = true;
     this.emit({ type: 'text', text });
   }
@@ -108,10 +109,18 @@ export class ReplyStream {
   /** Call at each turn boundary (after the model's message and its tool results). */
   endTurn() {
     this.flushPending();
+    this.previousSpace = this.endsWithSpace;
     // Whatever is still held only repeated the previous turn, so it is dropped.
     this.held = '';
     if (norm(this.turn)) this.prev = norm(this.turn);
     this.turn = '';
+    this.started = false;
+  }
+
+  withdraw() {
+    this.pending = this.turn = this.held = '';
+    this.shown = !!this.prev;
+    this.endsWithSpace = this.previousSpace;
     this.started = false;
   }
 
@@ -125,6 +134,45 @@ export class ReplyStream {
 /** Reply text without the body's emote tags ([wave] and the rest), and without the spaces they leave behind. */
 const TAGS_ALL = new RegExp(`[ \\t]*\\[(?:${EMOTES.join('|')})\\][ \\t]*`, 'gi');
 export const stripEmotes = (text) => String(text ?? '').replace(TAGS_ALL, (m, at, s) => (at === 0 || at + m.length === s.length ? '' : ' ')).trim();
+
+export class StreamingReply {
+  constructor(emit) {
+    this.emit = emit;
+    this.reset();
+  }
+  reset() {
+    this.length = 0;
+    this.messageStart();
+    this.stream = new ReplyStream(event => {
+      if (event.type !== 'text') return;
+      this.length += event.text.length;
+      this.emit({ type: 'text', delta: event.text });
+    });
+  }
+  messageStart() {
+    this.toolStarted = this.ended = false;
+  }
+  push(text) { this.ended = false; this.stream.push(text); }
+  tool() {
+    this.toolStarted = !this.ended;
+    if (this.length) this.emit({ type: 'withdraw_text', length: this.length });
+    this.length = 0;
+    this.stream.withdraw();
+  }
+  turnEnd(reason) {
+    this.ended = reason === 'tool_use';
+    if (this.ended && !this.toolStarted) return;
+    this.toolStarted = false;
+    if (reason === 'refusal') {
+      this.tool();
+      this.toolStarted = false;
+      return;
+    }
+    this.stream.endTurn();
+    this.length = 0;
+  }
+  flush() { this.stream.finish(); }
+}
 
 /**
  * Only the final answer is reply text (W5 contract 7): each model turn's words are held until that turn ends; a turn

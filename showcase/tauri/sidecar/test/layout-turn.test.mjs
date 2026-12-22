@@ -54,12 +54,13 @@ test('approved replay reuses the claim and feedback waits for the completed save
   const before = [];
   const f = await fixture({
     result: ({ params }) => params.arguments.approvalId
-      ? { structuredContent: { ui } }
+      ? { structuredContent: { ui }, _meta: { writeSummary: 'Edited the layout on Studio', actionId: id } }
       : { structuredContent: { needsApproval: true, danger: true, approvalId } },
     waitFor: async (id) => { assert.equal(id, approvalId); assert.deepEqual(f.events, []); return 'approved'; },
     beforeRun: (name) => { before.push(name); return true; },
   });
-  await f.run('edit_layout', { ...input, approvalId: 'forged' });
+  const saved = await f.run('edit_layout', { ...input, approvalId: 'forged' });
+  assert.deepEqual(saved.details, { writeSummary: 'Edited the layout on Studio', actionId: id });
   assert.equal(f.confirmations.length, 1);
   assert.deepEqual(f.calls[0].body.params._meta, f.calls[1].body.params._meta);
   assert.equal(f.calls[0].body.params.arguments.approvalId, undefined);

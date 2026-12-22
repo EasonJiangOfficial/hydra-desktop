@@ -293,6 +293,10 @@ test('paired Ask and captured voice use the exact OpenAI API choice, report refu
     'Hydra could not verify the OpenAI API reply. Check the conversation before sending again.',
   ]);
   assert.match(f.sent.findLast(({ msg }) => msg?.kind === 'say')?.msg.text, /could not check your selected model/);
+  state.model = 'claude-opus-9-9';
+  await f.enqueue('Synthetic unsupported Claude choice');
+  assert.equal(f.sent.findLast(({ msg }) => msg?.kind === 'say')?.msg.text, 'Update Hydra Desktop to use the selected model.');
+  assert.equal(f.runs.length, 0);
   watch.stop();
 });
 
@@ -2750,6 +2754,16 @@ for (const runtime of ['mac', 'brain']) test(`the web and phone see what really 
   }
 });
 
+test('a withdrawn answer is cut off, its replacement is spoken by a new voice, and a waiting mail is still said', async () => {
+  const f = fixture({ script: async function* () { yield mailTo('ana', 'a'); yield ended('a', '{"status":"pending_approval"}'); yield { type: 'text_delta', text: 'This is the first draft of the answer. ' }; yield { type: 'withdraw_text' }; yield* reply('This is the answer that stays.'); } });
+  Object.assign(f.st, { changing: createChanging(), voiceMuted: false, activity: new Proxy({ stopped: () => [] }, { get: (o, k) => o[k] ?? noop }) });
+  await f.prompt(request, null, '', true);
+  assert.ok(f.spoken.includes('The mail to ana is waiting for a yes.'));
+  assert.equal(f.spoken.at(-1), 'This is the answer that stays.');
+  const [aborted, ended_] = ['abort', 'end'].map((how) => f.lifecycle.find(([what]) => what === how)?.[1]);
+  assert.ok(aborted && ended_ && aborted !== ended_, JSON.stringify(f.lifecycle));
+});
+
 test('both brains are told what a result that is not done yet means', () => {
   assert.match(BRAIN_SYSTEM, /pending approval[^.]*isn't done/);
   assert.match(fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8'), /check from the results that each was really done\. \$\{NOT_DONE_RULE\}/);
@@ -4026,4 +4040,18 @@ test('a request stopped for a held half saves no reply of its own to the shared 
     { record, queue: (rig) => { rig.enqueue('What time is it', { pairBinding: 'pair' }); } });
   assert.deepEqual(f.runs.map((run) => /late/.test(run.text) ? 'mail' : 'time'), ['mail', 'mail', 'time']);
   assert.equal(record.filter((turn) => /late/.test(turn.user)).length, 1);
+});
+
+test('the relay reports Opus retention once, including on attached turns', async () => {
+  const f = fixture({});
+  const modelRoute = { provider: 'anthropic', model: 'claude-opus-5-6', effort: 'high' };
+  for (const attachmentIds of [undefined, [randomUUID()]]) {
+    const turnFields = { surface: 'desktop', modelRoute, input: { text: request, attachmentIds } };
+    const { events } = await relayRun(f, { turnFields, runTurn: async () => {
+      throw new Error('API Error: 400 In order to access this model, your organization or workspace must have data retention enabled. Private data');
+    } });
+    assert.deepEqual(eventsOf(events, 'error'), [
+      { type: 'error', code: 'opus_retention', message: 'Opus 5.6 needs 30-day data retention turned on for this Claude account.' },
+    ]);
+  }
 });

@@ -1,8 +1,13 @@
-import { getModelsForProvider, getSupportedThinkingLevels } from '@kenkaiiii/gg-core';
+import { getModel, registerRuntimeModels, getModelsForProvider, getSupportedThinkingLevels } from '@kenkaiiii/gg-core';
 import { brainFor, gptRoute, sharedModelProvider } from './agentsettings.mjs';
 import { resolveEffort } from './effort.mjs';
-import { responseFailureFields } from './errors.mjs';
-import { EFFORTS } from './models';
+import { isOpusRetention, retentionMessage, responseFailureFields } from './errors.mjs';
+import { claude56Models, EFFORTS } from './models';
+
+registerRuntimeModels(claude56Models.filter(({ id }) => !getModel(id)).map(model => ({
+  ...model, contextWindow: 1_000_000, maxOutputTokens: 128_000, costTier: model.id.includes('opus') ? 'high' : 'medium',
+  provider: 'anthropic', supportsThinking: true, thinkingLevels: EFFORTS, maxThinkingLevel: 'max', supportsImages: true,
+})));
 
 const providers = ['anthropic', 'openai', 'xai'];
 const OPUS = 'claude-opus-5-5';
@@ -129,6 +134,7 @@ export async function runRoutineModel(pick, h, { prepare, run, server = false })
     return await tryRoute(pick.route, pick.initialFallback);
   } catch (failure) {
     signal?.throwIfAborted();
+    if (isOpusRetention(failure)) throw Object.assign(error('opus_retention', retentionMessage(failure.model ?? activeRoute.model)), { model: failure.model ?? activeRoute.model });
     const reason = routineFailureReason(failure);
     if (!reason || worked || pick.policy !== 'claude' || pick.route.model === OPUS || (server && pick.route.provider && pick.route.provider !== 'anthropic')) return report(failure);
     const fallback = routeFor(OPUS, 'anthropic', pick.route.thinking);

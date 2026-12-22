@@ -356,6 +356,16 @@
         if (!thought) thought = a.think('', { stream: true, quiet: true });
         thought.append(e.text);
         break;
+      case 'withdraw_text': {
+        const keep = spoken.slice(0, -e.length);
+        if (research) panel()?.close();
+        research = false;
+        if (speech) { speech.end(); a.hush(); speech = null; }
+        if (notchOn()) N().reset();
+        spoken = '';
+        if (keep) agentEvent({ type: 'text', text: keep });
+        break;
+      }
       case 'text': {
         if (listen?.open) break;
         if (research) {

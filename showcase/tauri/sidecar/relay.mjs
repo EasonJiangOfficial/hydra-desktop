@@ -34,7 +34,7 @@ import { DANGER, delay, waitApproval } from './hydramcp.mjs';
 import { agentEvents } from './agentstream.mjs';
 import { VPS_QWEN_MODEL } from './vps-model.mjs';
 import { retryGate } from './voiceturn.mjs';
-import { explain, responseFailureFields } from './errors.mjs';
+import { explain, isOpusRetention, retentionMessage, responseFailureFields } from './errors.mjs';
 import { explicitModelRoute } from './agentsettings.mjs';
 import { getModel } from '@kenkaiiii/gg-core';
 // The server's shapes and limits (src/lib/agent/relay-schema.ts, copied verbatim).
@@ -200,13 +200,15 @@ export function cleanEvent(ev) {
     }
     case 'tool': e = { type: 'tool', name: str(ev.name, LIMITS.toolName) || 'tool', status: ev.status, summary: str(ev.summary, LIMITS.toolSummary) }; break;
     case 'ui': e = { type: 'ui', action: ev.action }; break;
+    case 'withdraw_text':
     case 'model': e = { ...ev }; break;
     case 'confirm': e = { type: 'confirm', id: ev.id, summary: str(ev.summary, LIMITS.confirmSummary).trim() || 'Needs your yes.', danger: ev.danger === true }; break;
-    case 'done': { const usage = snakeUsage(ev.usage); e = usage ? { type: 'done', usage } : { type: 'done' }; break; }
+    case 'done': { const usage = snakeUsage(ev.usage); e = { type: 'done', ...(usage && { usage }), ...(ev.claudeAnswer && { claudeAnswer: ev.claudeAnswer }) }; break; }
     case 'error': e = { type: 'error', message: str(ev.message, LIMITS.errorMessage) || 'The Mac could not finish.', ...(ev.code ? { code: str(ev.code, LIMITS.errorCode) } : {}) }; break;
     default: return [];
   }
   if ((e.type === 'tool' || e.type === 'confirm') && ev.callId !== undefined) e.callId = ev.callId;
+  if (e.type === 'tool' && e.status === 'done' && ev.actionId) e.actionId = ev.actionId;
   if (e.type === 'tool' && e.status === 'start' && ev.macLocal === true) e.macLocal = true;
   return relayEventSchema.safeParse(e).success ? [e] : [];
 }
@@ -319,9 +321,10 @@ export function askSummary(app, action, input, max = LIMITS.confirmSummary) {
  * Without h.done (a runner called directly) it ends with a plain done event. modelRetries opts the Mac into tracking
  * and capping retries, with a signal scoped to each prompt so giving up does not Stop the relay turn itself.
  */
-export async function relaySession({ agent, text, h, modelRetries, contextRoute, onEvent = () => {}, onRound = () => {} }) {
+export async function relaySession({ agent, text, h, claudeRoute, modelRetries, contextRoute, onEvent = () => {}, onRound = () => {} }) {
   const { emit, signal, onInput = () => {}, done } = h;
   const usage = {};
+  let claudeAnswer;
   let prompt = text, again = 0, compactions = 0;
   // carried: this run's prompt is the owner's additions (missed, or held at done), already counted seen. Each run whose
   // own prompt didn't get its answer (an error, max turns, a stream that just ended) says so, once for that run's words;
@@ -365,6 +368,11 @@ export async function relaySession({ agent, text, h, modelRetries, contextRoute,
         }
         if (retryEnd) continue;
         if (e.type === 'error') throw e.error ?? new Error('The model could not finish.');
+        if (e.refused && claudeRoute?.routine) throw new Error(e.refused);
+        if (e.type === 'model' && claudeRoute) {
+          if (claudeRoute.routine) claudeAnswer = claudeRoute.claude56 === 1 ? e.model : undefined;
+          else emit({ type: 'model', model: e.model, effort: claudeRoute.effort });
+        }
         if (e.type === 'text_delta' && e.text) closeModelTool();
         if (e.type === 'agent_done') for (const [k, v] of Object.entries(e.totalUsage ?? {})) if (Number.isFinite(v)) usage[k] = (usage[k] ?? 0) + v;
         if (e.type === 'turn_end' && contextRoute) context = requestContext(e.usage, contextRoute);
@@ -409,8 +417,8 @@ export async function relaySession({ agent, text, h, modelRetries, contextRoute,
       ...usage,
       ...(context ? { context: { ...context, ...(context.compactions !== undefined ? { compactions } : {}) } } : {}),
     } : undefined;
-    if (!done) { emit({ type: 'done', ...(u ? { usage: u } : {}) }); return; }
-    const more = await done({ usage: u });
+    if (!done) { emit({ type: 'done', ...(claudeAnswer && { claudeAnswer }), ...(u ? { usage: u } : {}) }); return; }
+    const more = await done({ usage: u, ...(claudeAnswer && { claudeAnswer }) });
     if (!more.length) return;
     prompt = more.map((t) => `${INPUT_PREFIX}${t}`).join('\n\n');
     carried = true;
@@ -698,14 +706,14 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
     // The runner's end (0191 done hold). [] once Hydra took the done (or the turn is over); else the owner's words
     // that came while it worked, which the runner answers in the same session before it calls done() again.
     let holds = 0;
-    const done = async ({ usage } = {}) => {
+    const done = async ({ usage, claudeAnswer } = {}) => {
       for (;;) {
         if (lost || closed) return [];
         await flush();
         await posting;
         if (lost) return [];
         if (!waiting.length) {
-          const end = cleanEvent({ type: 'done', usage });
+          const end = cleanEvent({ type: 'done', usage, claudeAnswer });
           const p = posting.then(() => post(end));
           posting = p;
           const answer = await p;
@@ -741,7 +749,8 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
       if (!closed) {
         const files = !!turn.input?.attachmentIds?.length;
         const safe = e?.[SAFE_ATTACHMENT_CAPACITY] || ['attachment_unavailable', 'attachment_model_unsupported', 'mac_signed_out', 'mac_model_route_invalid', 'mac_model_unavailable', 'mac_chatgpt_limit', 'mac_chatgpt_auth_unavailable', 'vps_qwen_unsupported'].includes(e?.code);
-        if (files && !safe) emit({ type: 'error', code: 'attachment_model_failed', message: turnCtrl.signal.aborted ? 'Stopped.' : "Hydra couldn't finish this file message." });
+        if (!turnCtrl.signal.aborted && isOpusRetention(e)) emit({ type: 'error', code: 'opus_retention', message: retentionMessage(e?.model ?? turn.modelRoute?.model ?? turn.model) });
+        else if (files && !safe) emit({ type: 'error', code: 'attachment_model_failed', message: turnCtrl.signal.aborted ? 'Stopped.' : "Hydra couldn't finish this file message." });
         else emit({ type: 'error', message: String(e?.message ?? e).slice(0, 500) || 'The Mac could not finish.', ...(e?.code ? { code: String(e.code) } : {}) });
       }
     } finally {

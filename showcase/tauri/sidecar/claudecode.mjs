@@ -8,7 +8,9 @@ import { recordClaudeCodeRateLimit } from '@kenkaiiii/gg-core';
 import { ZodError, prettifyError } from 'zod';
 import crypto from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { contextUsageSchema } from './relayschema.mjs';
+import { isOpusRetention, retentionMessage } from './errors.mjs';
+import { isClaude56 } from './models';
+import { contextUsageSchema, refusalText } from './relayschema.mjs';
 
 export const MCP_SERVER = 'gg';
 const TOOL_PREFIX = `mcp__${MCP_SERVER}__`;
@@ -113,6 +115,9 @@ export function renderTranscript(messages, maxChars) {
 // Stateful, one per run. `result` messages are left to the loop.
 class SdkMessageMapper {
   turn = 0; totalUsage = { inputTokens: 0, outputTokens: 0 }; lastAssistant; syntheticError;
+  #sentLength = 0;
+  #answer;
+  get answerModel() { return this.#answer ?? this.o.model; }
   #current; #startedAt; #stopReason = 'end_turn'; #usage = { inputTokens: 0, outputTokens: 0 };
   #adds = []; #handled = 0;
   // SDK results for one assistant message can arrive in separate user messages.
@@ -161,23 +166,59 @@ class SdkMessageMapper {
     }
     return [];
   }
+  #unfinished = false;
+  #withdraw() {
+    const length = this.#sentLength;
+    this.#sentLength = 0;
+    if (this.#current && this.o.messages.at(-1) === this.#current.message) {
+      this.o.messages.pop();
+      this.#current = this.lastAssistant = undefined;
+    }
+    return length ? [{ type: 'withdraw_text', length }] : [];
+  }
   #stream(e) {
     switch (e.type) {
-      case 'message_start': this.#startedAt ??= Date.now(); this.#stopReason = 'end_turn'; this.#usage = toUsage(e.message?.usage); return [];
+      case 'message_start': {
+        const prior = this.#unfinished ? this.#withdraw() : [];
+        this.#unfinished = true;
+        this.#startedAt ??= Date.now();
+        this.#stopReason = 'end_turn';
+        this.#usage = toUsage(e.message?.usage);
+        this.#current = undefined;
+        this.#sentLength = 0;
+        const model = e.message?.model;
+        if (!/^claude-(opus|sonnet|haiku|fable)-[0-9.-]+$/.test(model) || model === this.answerModel) return prior;
+        this.#answer = model;
+        return [...prior, { type: 'model', model }];
+      }
       case 'content_block_delta': {
         const d = e.delta ?? {};
-        if (d.type === 'text_delta') return [{ type: 'text_delta', text: String(d.text) }];
+        if (d.type === 'text_delta') {
+          const text = { type: 'text_delta', text: String(d.text) };
+          this.#sentLength += text.text.length;
+          return [text];
+        }
         if (d.type === 'thinking_delta') return [{ type: 'thinking_delta', text: String(d.thinking) }];
         if (d.type === 'input_json_delta') { const chars = String(d.partial_json ?? '').length; return chars ? [{ type: 'toolcall_delta', chars }] : []; }
         return [];
       }
-      case 'message_delta': this.#stopReason = toStopReason(e.delta?.stop_reason); this.#usage = toUsage(e.usage); return [];
+      case 'message_delta': {
+        if (e.delta?.stop_reason) {
+          this.#unfinished = false;
+          this.#stopReason = toStopReason(e.delta.stop_reason);
+        }
+        this.#usage = toUsage(e.usage);
+        if (this.#stopReason !== 'refusal') return [];
+        return this.#withdraw();
+      }
       case 'message_stop': {
         this.turn++;
         const completedAt = Date.now(), startedAt = this.#startedAt ?? completedAt, usage = this.#usage;
         addUsage(this.totalUsage, usage);
         this.#startedAt = undefined;
-        const out = [{ type: 'turn_end', turn: this.turn, stopReason: this.#stopReason, usage, timing: { startedAt, completedAt, providerDurationMs: completedAt - startedAt } }];
+        const out = this.#unfinished ? this.#withdraw() : [];
+        this.#unfinished = false;
+        out.push({ type: 'turn_end', turn: this.turn, stopReason: this.#stopReason, usage, timing: { startedAt, completedAt, providerDurationMs: completedAt - startedAt } });
         if (this.#stopReason === 'max_tokens' || this.#stopReason === 'refusal') out.push({ type: 'truncated', reason: this.#stopReason, continued: false });
         return out;
       }
@@ -185,6 +226,7 @@ class SdkMessageMapper {
     }
   }
   #assistant(message) {
+    if (this.#stopReason === 'refusal' && message.stop_reason === 'refusal') return [];
     const blocks = Array.isArray(message.content) ? message.content : [];
     if (message.model === SYNTHETIC_MODEL) {
       const text = blocks.map((b) => (b.type === 'text' ? String(b.text) : '')).join('');
@@ -423,7 +465,7 @@ export const connectorTool = (name) => { const m = /^mcp__(.+?)__(.+)$/.exec(nam
 function sdkOptions(o, resume, link) {
   const bridge = createToolBridge({ tools: o.tools ?? [], signal: () => link.signal, onEvent: (event) => link.onEvent?.(event), onReply: (id) => link.onReply?.(id) });
   const abortController = new AbortController();
-  const effort = effortForThinking(o.thinking);
+  const effort = effortForThinking(o.thinking) ?? (isClaude56(o.model) ? 'low' : undefined);
   const options = {
     cwd: o.cwd,
     model: o.model,
@@ -564,7 +606,7 @@ async function* claudeCodeLoop(messages, o) {
     }
   };
   const mapper = new SdkMessageMapper({
-    messages,
+    messages, model: o.model,
     takeResult: (id) => run.bridge.takeResult(id),
     takeFallbackEcho: (call, result) => run.bridge.takeFallbackEcho(call, result),
     onSessionId: o.onSessionId,
@@ -587,6 +629,7 @@ async function* claudeCodeLoop(messages, o) {
   // additions, so one added before the bridge handed back a result of the round was read before the round ended. The
   // fold is the step of the round's last such hand-back. A round of results Claude Code made itself (a connector's)
   // proves nothing: an addition still on its way then waits for its own turn.
+  const writes = new Map();
   let roundAt = 0, lastStop = null;
   let finalText = null, sawDelta = false;
   const folds = [], handed = new Map();
@@ -629,7 +672,12 @@ async function* claudeCodeLoop(messages, o) {
   try {
     for await (const item of channel) {
       if (item.kind === 'wake') continue;
-      if (item.kind === 'event') { if (!aborted) yield item.event; continue; }
+      if (item.kind === 'event') {
+        const e = item.event;
+        if (e.type === 'tool_call_end' && !e.isError && typeof e.details?.writeSummary === 'string') writes.set(e.details.actionId ?? e.toolInvocationId, e.details.writeSummary);
+        if (!aborted) yield e;
+        continue;
+      }
       if (item.kind === 'end') { settle(turnTook, false, true); break; }
       if (item.kind === 'error') {
         // Only a Stop ends quietly: an error that merely says "abort" is an error (R11c-B2), so what was added is named.
@@ -638,6 +686,9 @@ async function* claudeCodeLoop(messages, o) {
         throw item.error instanceof Error ? item.error : new Error(String(item.error));
       }
       const message = item.message;
+      if (!aborted && !message.parent_tool_use_id && [message.event?.delta?.stop_reason, message.message?.stop_reason, message.stop_reason].includes('schema_enforcement_failed')) {
+        throw new Error('That answer broke off. Try again.');
+      }
       // After Stop, keep the transcript in step until Claude Code reports the interrupted result, but stop emitting.
       if (aborted) { if (message.type === 'result') break; mapper.handle(message); continue; }
       if (message.type !== 'result') {
@@ -645,6 +696,7 @@ async function* claudeCodeLoop(messages, o) {
         // An assistant message that starts after an addition is its answer (or takes it in).
         if (!message.parent_tool_use_id) {
           if (message.type === 'stream_event' && message.event?.type === 'message_start') {
+            yield { type: 'message_start' };
             streamed = true;
             answeredAt = msgAt = ++step;
             if (lastStop === 'tool_use' && roundAt) folds.push(roundAt);
@@ -667,6 +719,15 @@ async function* claudeCodeLoop(messages, o) {
       }
       // Read before an error throws or max turns breaks: an error result names what its turn took too (R11f-1).
       const own = tookOf(message), took = own ?? turnTook;
+      if (lastStop === 'refusal') {
+        const text = refusalText([...writes.values()]);
+        messages.push({ role: 'assistant', content: [{ type: 'text', text }] });
+        yield { type: 'text_delta', text };
+        yield { type: 'turn_end', stopReason: 'end_turn', usage: {}, refused: refusalText() };
+        settle(took, true);
+        headDone = true;
+        break;
+      }
       if (message.subtype !== 'success' || message.is_error) settle(took, false, !own);
       if (message.subtype === 'error_max_turns') { hitMaxTurns = cut = true; o.takeInput?.(null); usage = await contextUsage(q, o.model, compactions.size); break; }
       if (message.subtype !== 'success') {
@@ -683,6 +744,7 @@ async function* claudeCodeLoop(messages, o) {
       settle(took, true);
       // The first turn to end well is the head's own: the head is always the first message it takes.
       headDone = true;
+      writes.clear();
       turnAt = step; turnTook = null; results.push(step);
       if (took) { if (added.some((a) => !a.done)) continue; }
       else if (addedAt > answeredAt) continue;
@@ -692,7 +754,11 @@ async function* claudeCodeLoop(messages, o) {
       usage = await contextUsage(q, o.model, compactions.size); // before close: what the session now holds
       break;
     }
-  } catch (e) { cut = true; throw e; } finally {
+  } catch (e) {
+    cut = true;
+    if (isOpusRetention(e)) throw Object.assign(new Error(retentionMessage(mapper.answerModel)), { code: 'opus_retention', model: mapper.answerModel });
+    throw e;
+  } finally {
     o.takeInput?.(null);
     // Every word added stays in the history, answered or not (shown as unanswered then): after the closed tool calls.
     if (aborted) mapper.pairDanglingToolCalls(INTERRUPTED_NOTE);

@@ -55,7 +55,7 @@ import { cleanDeviceKey, cleanHydraUrl, createHydraLink, HYDRA_KEY_SECRET } from
 import { SystemVoice, systemStatus } from './sysvoice.mjs';
 import { HydraVoice } from './hydravoice.mjs';
 import { KEY_NAME as SYNC_KEY, MIN_PASSPHRASE, checkFolder, folderReady, merge as syncMerge, newDevice, prepareFolder, readRemotes, suggestFolders, tooMuchGone, writeOwn } from './sync.mjs';
-import { EMOTES, EchoFilter, FinalText, ReplyStream, stripEmotes } from './reply.mjs';
+import { EMOTES, EchoFilter, StreamingReply, FinalText, ReplyStream, stripEmotes } from './reply.mjs';
 import { downloadModel, isReady, modelDir, sizeLabel, totalBytes } from './voicemodel.mjs';
 import { copyText, createTools, expand, fitImage, imageBlock, oneYesNoAtATime, winOpen } from './tools.mjs';
 import { describeMarks } from './marks.mjs';
@@ -252,6 +252,9 @@ function trackReply(msg) {
     replyNow = { id: `r${++replySeq}`, text: '' }; replyPush(false);
   } else if (e.type === 'tool' && replyNow) {
     replyNow.text = ''; // words before a tool are narration, not the answer (W5 contract 7)
+  } else if (e.type === 'withdraw_text' && replyNow) {
+    replyNow.text = replyNow.text.slice(0, -e.length);
+    replyPush(false);
   } else if (e.type === 'text' && replyNow) {
     replyNow.text += String(e.text ?? '');
     if (Date.now() - replyAt > 100) replyPush(false); else replyTimer ??= setTimeout(() => replyPush(false), 100);
@@ -2766,7 +2769,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   try {
     if (voicePrimary) switchVoice();
     if (retrying?.voiceRevision !== undefined && routed?.slot !== 'voiceSubscription') return unavailable('Neither ChatGPT nor Claude is available right now.');
-    ready = settingsUnavailable ? { message: 'Hydra could not check your selected model. Try again when this Mac can reach Hydra.' } : await waitForModel(prepSignal, current);
+    ready = settingsUnavailable ? { message: agentSettings.unknownClaude ? 'Update Hydra Desktop to use the selected model.' : 'Hydra could not check your selected model. Try again when this Mac can reach Hydra.' } : await waitForModel(prepSignal, current);
     if (ready?.error && current() && switchVoice(ready.error)) ready = await waitForModel(prepSignal, current);
   }
   finally { if (modelWait === prep) modelWait = null; }
@@ -2803,11 +2806,12 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   let hatching = agentish;
   const hatchOff = () => { if (hatching) { hatching = false; ui({ kind: 'agents', e: { type: 'hatch_off' } }); } };
   // Voice: the socket opens now, while the model thinks; sentences are spoken as soon as each is ready.
-  const voice = VOICE_ON() && !news && !retrying?.quietVoice ? startSpeech(!!intro) : (speech.stop(), null);
+  let voice = VOICE_ON() && !news && !retrying?.quietVoice ? startSpeech(!!intro) : (speech.stop(), null);
   const voiceInterrupted = () => retrying?.quietVoice === true || !!voice && namedInterruptedVoices.has(voice);
   turnVoice = voice;
   if (voice) heardTrack.start(voice.id);
-  const spoken = voice && new SpeechText((t) => { heardTrack.line(t); voice.say(t); if (!answerSaid) { answerSaid = true; pendingNow(); } }, speech.localOpts?.());
+  const makeSpoken = () => voice && new SpeechText((t) => { heardTrack.line(t); voice.say(t); if (!answerSaid) { answerSaid = true; pendingNow(); } }, speech.localOpts?.());
+  let spoken = makeSpoken();
   // A filler ("Let me check.") when no answer has started within 1.1 s (W5 contract 3), then a progress line ("Checking
   // it now.") each 5.5 s with nothing new (C2, E4); never while muted, while the owner talks or while a yes/no waits.
   // Only the owner's own turns (ownTurn): a reminder, the agents' news or a focus nudge plays no pending sound and says
@@ -2866,8 +2870,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     // The hold is for the pre-tool beat only: a short line before a tool call is dropped once the tool starts. It isn't
     // released at a sentence end, since "On it, checking Paris." is a whole sentence; past 40 characters it's an answer.
     let beatText = voice ? '' : null, trimNext = false;
+    let displayed = 0;
     const showText = (text) => {
       if (trimNext) { text = text.replace(/^\s+/, ''); if (!text) return; trimNext = false; }
+      displayed += text.length;
       ui({ kind: 'agent', e: { type: 'text', text } });
     };
     const releaseBeat = (drop) => {
@@ -2875,7 +2881,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       const t = beatText; beatText = null;
       if (drop && t.trim()) trimNext = true; else if (t) showText(t);
     };
-    const cues = voice ? new CueFilter() : null; // voice cues are for the voice only, never shown
+    let cues = voice ? new CueFilter() : null; // voice cues are for the voice only, never shown
     const echo = new EchoFilter(); // tool calls written out as text never reach the screen or the voice
     const reply = new ReplyStream((ev) => {
       if (spoken && ev.type === 'emote') spoken.emote(ev.action);
@@ -2984,6 +2990,24 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       }
       if (retryEnd || ctl.signal.aborted) continue;
       watch.event(e);
+      if (e.type === 'withdraw_text') {
+        echo.flush();
+        reply.withdraw();
+        if (displayed) ui({ kind: 'agent', e: { type: 'withdraw_text', length: displayed } });
+        displayed = 0;
+        lastReply = '';
+        if (hold != null) hold = '';
+        beatText = null;
+        cues = voice ? new CueFilter() : null;
+        if (voice && turnVoice === voice && !voiceInterrupted()) {
+          progress.stop();
+          voice.abort();
+          voice = turnVoice = pendingVoice = VOICE_ON() && !voiceMuted && !voiceBusy ? startSpeech(!!intro) : null;
+          if (voice) heardTrack.start(voice.id);
+          spoken = makeSpoken();
+        }
+        continue;
+      }
       if (e.type === 'text_delta') {
         if (retryWaiting) { retryWaiting = false; progress.resume(); }
         progress.touch();
@@ -3004,6 +3028,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         reply.endTurn();
         if (!history || e.stopReason === 'tool_use') spoken?.flush();
         releaseBeat(false);
+        displayed = 0;
         trail.settle();
         // Cache health, for the log: how much of each call was read from the prompt cache.
         const u = e.usage ?? {};
@@ -3176,7 +3201,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     else {
       const exhausted = retryEnd && !rvTurn.signal.aborted;
       const how = stalled ? 'stall' : controller.signal.aborted ? (quiet ? 'sleep' : exhausted ? 'retry' : 'stop') : 'error';
-      const message = how === 'retry' ? retryEnd.message : how === 'stall' ? stallMessage() : how === 'error' ? (historyFailed ? err.message : aloud(problem('reply', err, { who: PROVIDER_LABELS[config.provider] }))) : '';
+      const message = how === 'retry' ? retryEnd.message : how === 'stall' ? stallMessage() : how === 'error' ? (historyFailed ? err.message : aloud(problem('reply', err, { who: PROVIDER_LABELS[config.provider], model: config.model }))) : '';
       const ending = endNote({ how, message, voice: !!voice });
       if (how === 'error' && !historyFailed && changing.started) unfinished = changing.unfinished(ending.line);
       const msg = historyFailed ? ending.line : `${unfinished || ending.line}${unansweredNote(agent?.unanswered?.())}`;
@@ -5793,25 +5818,27 @@ async function relayTurn(turn, h) {
     const localToolNames = new Set(macTools.filter((tool) => nativeToolNeedsMac(tool.name)).map((tool) => tool.name));
     logLine('relay_request', { surface: turn.surface, chars: said.said.length, history: said.history, model: runModel, thinking, sub: isSubturn(turn) });
     // Only the final answer is the reply, without emote tags (W5 contract 7).
-    const reply = new FinalText((t) => emit({ type: 'text', delta: t }));
+    const reply = !credentials && turn.surface !== 'routine' && turn.context?.claude56 === 1 ? new StreamingReply(emit) : new FinalText((t) => emit({ type: 'text', delta: t }));
     try {
       // What the owner adds on the web or the phone while this runs goes into the same session (W5 contract 2), and a
       // done Hydra holds for his words is answered in it too (relaySession: relay.mjs, which sends the usage snake_case).
       await relaySession({
-        agent: agentRun, text: content, h, onRound: () => reply.flush(),
+        agent: agentRun, text: content, h, claudeRoute: { routine, claude56: turn.context?.claude56, effort: thinking || 'low' }, onRound: () => reply.flush(),
         contextRoute: credentials ? { model: runModel, provider, accountId: credentials.accountId } : undefined,
         modelRetries: routine ? undefined : { id: turn.id, provider: PROVIDER_LABELS[provider], log: logLine },
         onEvent: (e) => {
           if ((e.type === 'text_delta' && e.text) || ['tool_call_start', 'server_tool_call'].includes(e.type)) markWork();
-          if (e.type === 'text_delta') reply.push(e.text);
+          if (e.type === 'message_start') reply.messageStart?.();
+          else if (e.type === 'withdraw_text') reply.tool();
+          else if (e.type === 'text_delta') reply.push(e.text);
           else if (e.type === 'turn_end') reply.turnEnd(e.stopReason);
           else if (e.type === 'tool_call_start') {
-            reply.tool();
             names.set(e.toolInvocationId ?? e.toolCallId, e);
             const macLocal = turn.context?.phoneMacEvents === 1 && localToolNames.has(e.name);
             emit({ type: 'tool', name: e.name, status: 'start', summary: words(e.name), ...callFields(e), ...(macLocal && { macLocal: true }) });
+            reply.tool();
           }
-          else if (e.type === 'tool_call_end') { const { name: n = 'tool', args } = names.get(e.toolInvocationId ?? e.toolCallId) ?? {}; emit({ type: 'tool', name: n, ...stepReport(n, args, e.isError, resultText(e.result), words(n)), ...callFields(e) }); }
+          else if (e.type === 'tool_call_end') { const { name: n = 'tool', args } = names.get(e.toolInvocationId ?? e.toolCallId) ?? {}; emit({ type: 'tool', name: n, ...stepReport(n, args, e.isError, resultText(e.result), e.details?.writeSummary || words(n)), ...(turn.surface === 'routine' && e.details?.actionId && { actionId: e.details.actionId }), ...callFields(e) }); }
         },
       });
     } catch (error) {

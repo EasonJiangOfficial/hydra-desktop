@@ -204,7 +204,22 @@ function describe(err) {
  * Returns { code, text, known, copy, where, raw }: text is one line of at most MAX_LINE characters (fewer where the
  * setup guide shows it) built only from the table above; copy says whether to offer Copy details; raw is the full error, for the log and Copy details.
  */
+export const opusRetention = 'Opus 5.6 needs 30-day data retention turned on for this Claude account.';
+export function claudeName(model) {
+  const match = /^claude-(opus|sonnet|haiku|fable)-(\d+)-(\d+)/.exec(model);
+  return match ? match[1][0].toUpperCase() + match[1].slice(1) + ' ' + match[2] + '.' + match[3] : 'Claude';
+}
+export function retentionMessage(model) {
+  return opusRetention.replace('Opus 5.6', claudeName(model ?? 'claude-opus-5-6'));
+}
+export const isOpusRetention = err => err?.code === 'opus_retention' ||
+  String(err?.message ?? err).includes('In order to access this model, your organization or workspace must have data retention enabled.');
+
 export function explain(area, err, ctx = {}) {
+  if (area === 'reply' && isOpusRetention(err)) {
+    const text = retentionMessage(err?.model ?? ctx.model);
+    return { code: 'opus_retention', text, known: true, copy: false, where: null, raw: text };
+  }
   const a = AREAS[area] ?? AREAS.reply;
   const { summary, raw } = describe(area === 'reply' ? openAIResponseSummary(err) ?? err : err);
   const fit = fitter(ctx);

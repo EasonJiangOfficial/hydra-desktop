@@ -66,7 +66,7 @@ const agent = new ClaudeCodeAgent({
 
 const types = [];
 for await (const e of agentEvents(agent.prompt('what is in a.txt?'))) types.push(e.type);
-assert.deepEqual(types, ['text_delta', 'turn_end', 'tool_call_start', 'tool_call_end', 'checkpoint', 'text_delta', 'turn_end', 'agent_done'], 'SDK messages map to agent events');
+assert.deepEqual(types, ['message_start', 'text_delta', 'turn_end', 'tool_call_start', 'tool_call_end', 'checkpoint', 'message_start', 'text_delta', 'turn_end', 'agent_done'], 'SDK messages map to agent events');
 assert.deepEqual(ran, ['~/a.txt'], 'the bridged tool ran once');
 
 const o = calls.options;
@@ -245,4 +245,214 @@ console.log('claudecode ok');
 {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(pkg.dependencies['@anthropic-ai/claude-agent-sdk'], CLAUDE_CODE_MANIFEST.sdkVersion, `@anthropic-ai/claude-agent-sdk must stay on ${CLAUDE_CODE_MANIFEST.sdkVersion}, the version gg-core's Claude Code is pinned to`);
+}
+
+for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
+  for (const thinking of [undefined, 'max']) {
+    const sdk = fakeQuery(failing);
+    const selected = new ClaudeCodeAgent({ model, thinking, system: 's', tools: [], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query, onRateLimit: () => {} });
+    await assert.rejects(async () => { for await (const _ of agentEvents(selected.prompt('hi'))); }, /401 not logged in/);
+    const options = sdk.calls.options;
+    assert.equal(options.model, model);
+    assert.deepEqual(options.thinking, { type: 'adaptive' });
+    assert.equal(options.effort, thinking ?? 'low');
+    for (const key of ['temperature', 'speed', 'tool_choice', 'prefill', 'maxThinkingTokens']) assert.equal(options[key], undefined);
+  }
+}
+
+for (const packet of [
+  ev({ type: 'message_delta', delta: { stop_reason: 'schema_enforcement_failed' } }),
+  { type: 'assistant', message: { stop_reason: 'schema_enforcement_failed', content: [] } },
+]) {
+  const sdk = fakeQuery(async function* (ctx) {
+    await ctx.nextInput();
+    yield packet;
+    yield { type: 'result', subtype: 'success', is_error: false, result: 'invalid' };
+  });
+  const broken = new ClaudeCodeAgent({ model: 'claude-opus-5-6', system: 's', tools: [], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
+  await assert.rejects(async () => { for await (const _ of agentEvents(broken.prompt('hi'))); }, /That answer broke off/);
+}
+
+for (const model of ['claude-opus-5-5', 'claude-opus-5-6']) {
+  let stopped = false;
+  const gate = Promise.withResolvers();
+  const sdk = fakeQuery(async function* (ctx) {
+    await ctx.nextInput();
+    yield ev({ type: 'message_start', message: { model } });
+    yield ev({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'First' } });
+    await Promise.race([gate.promise, new Promise(resolve => setTimeout(resolve, 300))]);
+    stopped = true;
+    yield ev({ type: 'message_stop' });
+    yield { type: 'result', subtype: 'success', is_error: false, result: 'First' };
+  });
+  const agent = new ClaudeCodeAgent({ model, system: 's', tools: [], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
+  let early = false;
+  for await (const event of agentEvents(agent.prompt('hi'))) {
+    if (event.type === 'text_delta') { early = !stopped; gate.resolve(); }
+  }
+  assert.ok(early, model);
+}
+
+{
+  const sdk = fakeQuery(async function* (ctx) {
+    await ctx.nextInput();
+    for (const [id, model, text, stop_reason] of [
+      ['first', 'claude-opus-5-6', 'Refused draft.', 'refusal'],
+      ['second', 'claude-opus-5-6', 'Refused draft.', 'refusal'],
+      ['third', 'claude-opus-4-8', 'Answer.', 'end_turn'],
+    ]) {
+      yield ev({ type: 'message_start', message: { id, model } });
+      yield ev({ type: 'content_block_delta', delta: { type: 'text_delta', text } });
+      yield { type: 'assistant', message: { id, model, content: [{ type: 'text', text }] } };
+      if (id === 'second') yield { type: 'system', subtype: 'model_refusal_fallback', direction: 'retry', fallback_model: 'claude-opus-4-8' };
+      yield ev({ type: 'message_delta', delta: { stop_reason }, usage: { output_tokens: 10 } });
+      yield ev({ type: 'message_stop' });
+    }
+    yield { type: 'result', subtype: 'success', is_error: false, result: 'Answer.' };
+  });
+  const agent = new ClaudeCodeAgent({ model: 'claude-opus-5-6', system: 's', tools: [], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
+  const events = [];
+  for await (const e of agentEvents(agent.prompt('hi'))) events.push(e);
+  assert.deepEqual(events.filter(e => e.type === 'withdraw_text').map(e => e.length), [14, 14]);
+  assert.equal(events.reduce((s, e) => e.type === 'text_delta' ? s + e.text : e.type === 'withdraw_text' ? s.slice(0, -e.length) : s, ''), 'Answer.');
+  assert.equal(events.find(e => e.type === 'model')?.model, 'claude-opus-4-8');
+  assert.doesNotMatch(JSON.stringify(agent.getMessages()), /Refused draft/);
+}
+
+{
+  const sdk = fakeQuery(async function* (ctx) {
+    await ctx.nextInput();
+    throw new Error('API Error: 400 In order to access this model, your organization or workspace must have data retention enabled.');
+  });
+  const agent = new ClaudeCodeAgent({ model: 'claude-fable-5-2', system: 's', tools: [], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
+  await assert.rejects(async () => { for await (const _ of agentEvents(agent.prompt('hi'))); },
+    { code: 'opus_retention', message: 'Fable 5.2 needs 30-day data retention turned on for this Claude account.' });
+}
+
+{
+  const sdk = fakeQuery(async function* (ctx) {
+    await ctx.nextInput();
+    yield ev({ type: 'message_start', message: { model: 'claude-opus-5-6' } });
+    yield ev({ type: 'message_delta', delta: { stop_reason: 'refusal' } });
+    yield ev({ type: 'message_stop' });
+    yield { type: 'assistant', message: { stop_reason: 'refusal', content: [{ type: 'text', text: 'Late draft' }] } };
+    yield { type: 'result', subtype: 'success', is_error: true, result: 'raw error' };
+  });
+  const agent = new ClaudeCodeAgent({ model: 'claude-opus-5-6', system: 's', tools: [], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
+  const output = [];
+  for await (const e of agentEvents(agent.prompt('hi'))) if (e.type === 'text_delta') output.push(e.text);
+  assert.deepEqual(output, ["I can't help with that one."]);
+  assert.equal(agent.getMessages().at(-1).content[0].text, output[0]);
+  assert.doesNotMatch(JSON.stringify(agent.getMessages()), /Late draft/);
+}
+
+for (const words of [0, 1, 200]) {
+  for (const ending of ['answer', 'stop', 'drop']) {
+    const draft = 'Draft😀 '.repeat(words);
+    const signal = new AbortController();
+    const resume = Promise.withResolvers();
+    const sdk = fakeQuery(async function* (ctx) {
+      await ctx.nextInput();
+      const model = 'claude-opus-5-6';
+      yield ev({ type: 'message_start', message: { model } });
+      if (draft) yield ev({ type: 'content_block_delta', delta: { type: 'text_delta', text: draft } });
+      yield { type: 'assistant', message: { id: 'draft', model, content: [{ type: 'text', text: draft }] } };
+      yield ev({ type: 'message_delta', delta: { stop_reason: 'refusal' } });
+      if (ending === 'drop') throw new Error('Connection lost');
+      yield ev({ type: 'message_stop' });
+      if (ending === 'stop') { await resume.promise; return; }
+      yield ev({ type: 'message_start', message: { model: 'claude-opus-4-8' } });
+      yield ev({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Replacement.' } });
+      yield { type: 'assistant', message: { id: 'final', model: 'claude-opus-4-8', content: [{ type: 'text', text: 'Replacement.' }] } };
+      yield ev({ type: 'message_delta', delta: { stop_reason: 'end_turn' } });
+      yield ev({ type: 'message_stop' });
+      yield { type: 'result', subtype: 'success', is_error: false, result: 'Replacement.' };
+    });
+    const agent = new ClaudeCodeAgent({ signal: signal.signal, model: 'claude-opus-5-6', system: 's', tools: [], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
+    const { StreamingReply } = await import('../reply.mjs');
+    const { cleanEvent } = await import('../relay.mjs');
+    const wire = [];
+    const reply = new StreamingReply(event => wire.push(...cleanEvent(event)));
+    const run = async () => {
+      for await (const e of agentEvents(agent.prompt('hi'))) {
+        if (e.type === 'text_delta') reply.push(e.text);
+        if (e.type === 'withdraw_text') reply.tool();
+        if (e.type === 'turn_end') {
+          reply.turnEnd(e.stopReason);
+          if (ending === 'stop') { signal.abort(); resume.resolve(); }
+        }
+      }
+    };
+    if (ending === 'drop') await assert.rejects(run(), /Connection lost/);
+    else await run();
+    assert.deepEqual(wire.filter(e => e.type === 'withdraw_text').map(e => e.length), words ? [draft.length] : []);
+    assert.equal(wire.reduce((text, e) => e.type === 'text' ? text + e.delta : text.slice(0, -e.length), ''), ending === 'answer' ? 'Replacement.' : '');
+    assert.doesNotMatch(JSON.stringify(agent.getMessages()), /Draft/);
+    assert.equal(agent.getMessages().filter(m => m.role === 'assistant').length, ending === 'answer' ? 1 : 0);
+  }
+}
+
+for (const model of ['claude-opus-5-5', 'claude-opus-5-6']) {
+  const sdk = fakeQuery(async function* (ctx) {
+    await ctx.nextInput();
+    for (const text of ['Half', 'Answer']) {
+      yield ev({ type: 'message_start', message: { model } });
+      yield ev({ type: 'content_block_delta', delta: { type: 'text_delta', text } });
+      if (text === 'Answer') yield ev({ type: 'message_delta', delta: { stop_reason: 'end_turn' } });
+      yield ev({ type: 'message_stop' });
+    }
+    yield { type: 'result', subtype: 'success', is_error: false, result: 'Answer' };
+  });
+  const agent = new ClaudeCodeAgent({ model, system: 's', tools: [], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
+  const deltas = [];
+  for await (const e of agentEvents(agent.prompt('hi'))) {
+    if (e.type === 'text_delta') deltas.push(e.text);
+    if (e.type === 'withdraw_text') deltas.push(-e.length);
+  }
+  assert.deepEqual(deltas, ['Half', -4, 'Answer']);
+}
+
+if (process.env.HYDRA_RELAY_SCHEMA) {
+  const { titles, answer } = JSON.parse(readFileSync(new URL('./refusal.fixture.json', 'file://' + process.env.HYDRA_RELAY_SCHEMA)));
+  const sdk = fakeQuery(async function* (ctx) {
+    await ctx.nextInput();
+    for (const [i, path] of [...titles, titles.at(-1), 'read'].entries()) {
+      await ctx.rpc('tools/call', { name: path === 'read' ? 'read_file' : 'create_task', arguments: { path }, _meta: { 'claudecode/toolUseId': 't' + i } });
+    }
+    yield ev({ type: 'message_start', message: { model: 'claude-opus-5-6' } });
+    yield ev({ type: 'message_delta', delta: { stop_reason: 'refusal' } });
+    yield ev({ type: 'message_stop' });
+    yield { type: 'result', subtype: 'success', is_error: true };
+  });
+  const write = { ...readFile, name: 'create_task', execute: async ({ path }) => ({ content: 'ok', details: { writeSummary: 'Task: ' + path, actionId: 'action-' + titles.indexOf(path) } }) };
+  const agent = new ClaudeCodeAgent({ model: 'claude-opus-5-6', system: 's', tools: [readFile, write], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
+  const output = [];
+  for await (const e of agentEvents(agent.prompt('hi'))) if (e.type === 'text_delta') output.push(e.text);
+  assert.deepEqual(output, [answer]);
+  assert.equal(agent.getMessages().at(-1).content[0].text, answer);
+}
+
+{
+  const sdk = fakeQuery(async function* (ctx) {
+    const first = await ctx.nextInput();
+    await ctx.rpc('tools/call', { name: 'create_task', arguments: { path: 'Film' }, _meta: { 'claudecode/toolUseId': 't1' } });
+    yield ev({ type: 'message_start', message: { model: 'claude-opus-5-6' } });
+    yield ev({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Added.' } });
+    yield ev({ type: 'message_delta', delta: { stop_reason: 'end_turn' } });
+    yield ev({ type: 'message_stop' });
+    yield { type: 'result', subtype: 'success', is_error: false, result: 'Added.', user_message_uuids: [first.uuid] };
+    const second = await ctx.nextInput();
+    yield ev({ type: 'message_start', message: { model: 'claude-opus-5-6' } });
+    yield ev({ type: 'message_delta', delta: { stop_reason: 'refusal' } });
+    yield ev({ type: 'message_stop' });
+    yield { type: 'result', subtype: 'success', is_error: true, user_message_uuids: [second.uuid] };
+  });
+  const write = { ...readFile, name: 'create_task', execute: async () => ({ content: 'ok', details: { writeSummary: 'Task: Film', actionId: 'a' } }) };
+  const agent = new ClaudeCodeAgent({ model: 'claude-opus-5-6', system: 's', tools: [write], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
+  const output = [];
+  for await (const e of agentEvents(agent.prompt('hi'))) {
+    if (e.type === 'tool_call_end') agent.addInput('and this');
+    if (e.type === 'text_delta') output.push(e.text);
+  }
+  assert.deepEqual(output, ['Added.', "I can't help with that one."]);
 }

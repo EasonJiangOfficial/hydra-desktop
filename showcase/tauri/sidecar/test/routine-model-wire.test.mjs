@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { CAPABILITIES_HEADER, capabilitiesSchema, relayEventSchema } from '../relayschema.mjs';
 import { hydraApi, setCapabilities } from '../hydramcp.mjs';
-import { createSettingsWatch, readRoutineSettings } from '../agentsettings.mjs';
+import { MODELS, cleanSettings, explicitModelRoute, createSettingsWatch, readRoutineSettings } from '../agentsettings.mjs';
 import { BILLING_MODES, EFFORTS, FALLBACKS } from '../models';
 import { fetchRoutineXaiKey, routineModelPick } from '../routine-model.mjs';
 
@@ -16,7 +16,7 @@ test('sidecar and Linux opt into receipts without dropping existing capability v
     await req('/api/agent/relay/next?slot=routine', { modelRoute: true, relayFiles: true });
     assert.equal(JSON.parse(sent[0]).approveAllDeletionTags, 1, 'older servers still get the deletion guard');
     assert.deepEqual(capabilitiesSchema.parse(sent[0]), {
-      hardTags: 1, signedIn: ['chatgpt'], moviePlayback: 1, attachments: 1, modelRoute: 1, routineModels: 1,
+      hardTags: 1, signedIn: ['chatgpt'], moviePlayback: 1, attachments: 1, modelRoute: 1, claude56: 1, routineModels: 1,
     });
     assert.ok(sent[0].length < 500);
   } finally { setCapabilities({}); }
@@ -47,6 +47,8 @@ test('relay schema and its imported vocabulary match the pinned web sources', as
   const schemaPath = process.env.HYDRA_RELAY_SCHEMA;
   if (!schemaPath) return;
   const web = await readFile(new URL('./models.ts', `file://${schemaPath}`), 'utf8');
+  const cloud = JSON.parse(web.match(/const CLOUD_MODEL_IDS = (\[.*\]) as const/)[1]);
+  assert.deepEqual(MODELS.filter(id => id.startsWith('claude-')), cloud.filter(id => id.startsWith('claude-')));
   const declarations = { BILLING_MODES, EFFORTS, FALLBACKS };
   for (const [name, values] of Object.entries(declarations)) {
     const match = web.match(new RegExp(`^export const ${name} = (\\[.*\\]) as const;`, 'm'));
@@ -92,4 +94,59 @@ test('a routine settings response from a retired pairing cannot seed the new pai
   pending.resolve(Response.json({ settings: { model: 'gpt-6.2-sol', effortRoutine: 'high' } }, { headers: { 'X-Hydra-Settings-Only': '1' } }));
   assert.equal(await read, null);
   assert.equal(watch.modelServed, false);
+});
+
+test('both Claude 5.6 routes preserve the selected id and max effort', () => {
+  for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
+    assert.equal(cleanSettings({ model }).model, model);
+    assert.equal(explicitModelRoute({ model, effort: 'max', provider: 'anthropic' }).model, model);
+    const { route } = routineModelPick({ surface: 'routine', model, effort: 'max', ifUnavailable: 'stop' }, {});
+    assert.deepEqual(route, { model, provider: 'anthropic', thinking: 'max' });
+  }
+});
+
+test('every shared Claude model has a usable context, output limit and price tier', async () => {
+  const { getModel } = await import('@kenkaiiii/gg-core');
+  for (const id of MODELS.filter(id => id.startsWith('claude-'))) {
+    const model = getModel(id);
+    assert.ok(model.contextWindow > 0 && model.maxOutputTokens > 0 && model.costTier, id);
+  }
+});
+
+test('retention failure reaches chat and routine without changing the chosen model', async () => {
+  const { explain, opusRetention } = await import('../errors.mjs');
+  const { runRoutineModel } = await import('../routine-model.mjs');
+  const failure = new Error('API Error: 400 In order to access this model, your organization or workspace must have data retention enabled.');
+  assert.equal(explain('reply', failure).text, 'Opus 5.6 needs 30-day data retention turned on for this Claude account.');
+  if (process.env.HYDRA_RELAY_SCHEMA) assert.ok((await readFile(new URL('./models.ts', 'file://' + process.env.HYDRA_RELAY_SCHEMA), 'utf8')).includes(opusRetention));
+  for (const policy of ['stop', 'claude']) {
+    const routes = [];
+    await assert.rejects(runRoutineModel({ route: { model: 'claude-opus-5-6', provider: 'anthropic', thinking: 'max' }, policy },
+      { recordRoutineModel: async () => true }, { prepare: async route => routes.push(route.model), run: async () => { throw failure; } }),
+      { message: opusRetention });
+    assert.deepEqual(routes, ['claude-opus-5-6']);
+  }
+});
+
+test('a Claude answer identifies its actual model in chat and the closing routine receipt', async () => {
+  const { relaySession, cleanEvent } = await import('../relay.mjs');
+  const model = 'claude-opus-4-8';
+  for (const routine of [true, false]) {
+    const events = [];
+    const agent = { prompt: () => Object.assign((async function* () { yield { type: 'model', model }; })(), { then() {} }) };
+    await relaySession({ agent, text: 'hi', h: { emit: event => events.push(...cleanEvent(event)) }, claudeRoute: { routine, claude56: 1, effort: 'high' } });
+    if (routine) assert.equal(events.at(-1).claudeAnswer, model);
+    else assert.deepEqual(events[0], { type: 'model', model, effort: 'high' });
+  }
+});
+
+test('Fable retention names the route in the receipt and chat', async () => {
+  const { explain } = await import('../errors.mjs');
+  const { runRoutineModel } = await import('../routine-model.mjs');
+  const route = { model: 'claude-fable-5-2', provider: 'anthropic', thinking: 'high' };
+  const failure = new Error('API Error: 400 In order to access this model, your organization or workspace must have data retention enabled.');
+  const message = 'Fable 5.2 needs 30-day data retention turned on for this Claude account.';
+  await assert.rejects(runRoutineModel({ route, policy: 'claude' },
+    { recordRoutineModel: async () => true }, { prepare: async () => {}, run: async () => { throw failure; } }),
+    error => error.message === message && explain('reply', error).text === message);
 });

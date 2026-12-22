@@ -9,6 +9,7 @@
 // - showTool: the agent's way to move the Hydra window (the server's UiAction shape).
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { outcomeOf } from './changing.mjs';
 import { HYDRA_ORIGIN, PLAY_MOVIE } from './movieplayback.mjs';
 import { LAYOUT_TURN_META } from './layout-turn-context.mjs';
 import { CAPABILITIES_HEADER, LIMITS, LOCAL_ARTIFACT_HEADER, MOVIE_PAGE_META, PANEL_PARAMS, ROUTINE_CALL_META, SCOPES, TURN_CLAIM_HEADER, TURN_HEADER, scopeSchema, toolTurnIdSchema, uiActionSchema } from './relayschema.mjs';
@@ -49,7 +50,7 @@ export function hydraApi({ base = HYDRA_ORIGIN, getKey, moviePlayback = false, r
     // tags deletions, as the web contract reads it: x-hydra-capabilities: {"approveAllDeletionTags":1}.
     const headers = { Authorization: `Bearer ${key}`, [CAPABILITIES_HEADER]: capabilitiesNow({ routineModels, phoneMacChoice, ui: path === MCP_PATH && mcpUi === true }) };
     if (relayFiles || modelRoute || moviePlayback || vpsQwen || vpsQwenOnly || ownerFinderOpen || qwenPreload || qwenFreshPreload) headers[CAPABILITIES_HEADER] = JSON.stringify({
-      ...JSON.parse(headers[CAPABILITIES_HEADER]), ...(relayFiles && { attachments: 1 }), ...(modelRoute && { modelRoute: 1 }),
+      ...JSON.parse(headers[CAPABILITIES_HEADER]), ...(relayFiles && { attachments: 1 }), ...(modelRoute && { modelRoute: 1, claude56: 1 }),
       ...(vpsQwen && { vpsQwen: 1 }),
       ...(vpsQwenOnly && { vpsQwenOnly: 1 }),
       ...(qwenPreload && { qwenPreload: 1 }),
@@ -337,6 +338,10 @@ export function createHydraTools({ api, log = () => {}, windowUi = false }) {
           if (!layoutCall || sentUi) signal?.throwIfAborted();
           const text = textOf(res);
           if (res?.isError) throw new Error(text || `${t.name} failed.`);
+          const writeSummary = res?._meta?.writeSummary;
+          const written = typeof writeSummary === 'string' && [text || 'Done.', res.structuredContent ?? 'Done.'].every((said) => outcomeOf(t.name, input, false, said) === 'done');
+          const result = content => written
+            ? { content, details: { writeSummary, actionId: res._meta.actionId } } : content;
           if (plays) {
             if (!res.structuredContent && isMovieAnswerWithoutAction(text)) return text;
             const action = uiActionSchema.safeParse(res?.structuredContent?.ui);
@@ -357,7 +362,7 @@ export function createHydraTools({ api, log = () => {}, windowUi = false }) {
                 catch { log('hydra_window_action', { error: 'push_failed' }); }
               }
             }
-            return text || 'Done.';
+            return result(text || 'Done.');
           }
           const handled = new Set();
           const actions = res?.structuredContent?.ui;
@@ -387,7 +392,8 @@ export function createHydraTools({ api, log = () => {}, windowUi = false }) {
               }
             }
           }
-          return textOf(res, handled, sequence, delivery && !delivery.isCurrent()) || 'Done.';
+          const content = textOf(res, handled, sequence, delivery && !delivery.isCurrent()) || 'Done.';
+          return result(content);
         },
       }));
     },
