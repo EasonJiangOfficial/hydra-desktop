@@ -8,7 +8,7 @@ import { recordClaudeCodeRateLimit } from '@kenkaiiii/gg-core';
 import { ZodError, prettifyError } from 'zod';
 import crypto from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { isOpusRetention, opusRetention } from './errors.mjs';
+import { isOpusRetention, retentionMessage } from './errors.mjs';
 import { isClaude56 } from './models';
 import { contextUsageSchema } from './relayschema.mjs';
 
@@ -115,6 +115,9 @@ export function renderTranscript(messages, maxChars) {
 // Stateful, one per run. `result` messages are left to the loop.
 class SdkMessageMapper {
   turn = 0; totalUsage = { inputTokens: 0, outputTokens: 0 }; lastAssistant; syntheticError;
+  #pendingText = [];
+  #answer;
+  #reviewText = false;
   #current; #startedAt; #stopReason = 'end_turn'; #usage = { inputTokens: 0, outputTokens: 0 };
   #adds = []; #handled = 0;
   // SDK results for one assistant message can arrive in separate user messages.
@@ -165,10 +168,25 @@ class SdkMessageMapper {
   }
   #stream(e) {
     switch (e.type) {
-      case 'message_start': this.#startedAt ??= Date.now(); this.#stopReason = 'end_turn'; this.#usage = toUsage(e.message?.usage); return [];
+      case 'message_start': {
+        this.#startedAt ??= Date.now();
+        this.#stopReason = 'end_turn';
+        this.#usage = toUsage(e.message?.usage);
+        this.#current = undefined;
+        this.#pendingText.length = 0;
+        const model = e.message?.model;
+        this.#reviewText = !this.o.acceptFinalText && typeof model === 'string';
+        if (!/^claude-(opus|sonnet|haiku|fable)-[0-9.-]+$/.test(model) || model === (this.#answer ?? this.o.model)) return [];
+        this.#answer = model;
+        return [{ type: 'model', model }];
+      }
       case 'content_block_delta': {
         const d = e.delta ?? {};
-        if (d.type === 'text_delta') return [{ type: 'text_delta', text: String(d.text) }];
+        if (d.type === 'text_delta') {
+          const text = { type: 'text_delta', text: String(d.text) };
+          if (!this.#reviewText) return [text];
+          this.#pendingText.push(text);
+        }
         if (d.type === 'thinking_delta') return [{ type: 'thinking_delta', text: String(d.thinking) }];
         if (d.type === 'input_json_delta') { const chars = String(d.partial_json ?? '').length; return chars ? [{ type: 'toolcall_delta', chars }] : []; }
         return [];
@@ -179,7 +197,13 @@ class SdkMessageMapper {
         const completedAt = Date.now(), startedAt = this.#startedAt ?? completedAt, usage = this.#usage;
         addUsage(this.totalUsage, usage);
         this.#startedAt = undefined;
-        const out = [{ type: 'turn_end', turn: this.turn, stopReason: this.#stopReason, usage, timing: { startedAt, completedAt, providerDurationMs: completedAt - startedAt } }];
+        const refused = this.#stopReason === 'refusal';
+        const text = this.#pendingText.splice(0);
+        if (refused && this.#current && this.o.messages.at(-1) === this.#current.message) {
+          this.o.messages.pop();
+          this.#current = this.lastAssistant = undefined;
+        }
+        const out = [...(refused ? [] : text), { type: 'turn_end', turn: this.turn, stopReason: this.#stopReason, usage, timing: { startedAt, completedAt, providerDurationMs: completedAt - startedAt } }];
         if (this.#stopReason === 'max_tokens' || this.#stopReason === 'refusal') out.push({ type: 'truncated', reason: this.#stopReason, continued: false });
         return out;
       }
@@ -566,7 +590,7 @@ async function* claudeCodeLoop(messages, o) {
     }
   };
   const mapper = new SdkMessageMapper({
-    messages,
+    messages, model: o.model, acceptFinalText: o.acceptFinalText,
     takeResult: (id) => run.bridge.takeResult(id),
     takeFallbackEcho: (call, result) => run.bridge.takeFallbackEcho(call, result),
     onSessionId: o.onSessionId,
@@ -699,7 +723,7 @@ async function* claudeCodeLoop(messages, o) {
     }
   } catch (e) {
     cut = true;
-    if (isOpusRetention(e)) throw Object.assign(new Error(opusRetention), { code: 'opus_retention' });
+    if (isOpusRetention(e)) throw Object.assign(new Error(retentionMessage(o.model)), { code: 'opus_retention', model: o.model });
     throw e;
   } finally {
     o.takeInput?.(null);

@@ -272,3 +272,38 @@ for (const packet of [
   const broken = new ClaudeCodeAgent({ model: 'claude-opus-5-6', system: 's', tools: [], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
   await assert.rejects(async () => { for await (const _ of agentEvents(broken.prompt('hi'))); }, /That answer broke off/);
 }
+
+{
+  const sdk = fakeQuery(async function* (ctx) {
+    await ctx.nextInput();
+    for (const [id, model, text, stop_reason] of [
+      ['first', 'claude-opus-5-6', 'Refused draft.', 'refusal'],
+      ['second', 'claude-opus-5-6', 'Refused draft.', 'refusal'],
+      ['third', 'claude-opus-4-8', 'Answer.', 'end_turn'],
+    ]) {
+      yield ev({ type: 'message_start', message: { id, model } });
+      yield ev({ type: 'content_block_delta', delta: { type: 'text_delta', text } });
+      yield { type: 'assistant', message: { id, model, content: [{ type: 'text', text }] } };
+      if (id === 'second') yield { type: 'system', subtype: 'model_refusal_fallback', direction: 'retry', fallback_model: 'claude-opus-4-8' };
+      yield ev({ type: 'message_delta', delta: { stop_reason }, usage: { output_tokens: 10 } });
+      yield ev({ type: 'message_stop' });
+    }
+    yield { type: 'result', subtype: 'success', is_error: false, result: 'Answer.' };
+  });
+  const agent = new ClaudeCodeAgent({ model: 'claude-opus-5-6', system: 's', tools: [], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
+  const events = [];
+  for await (const e of agentEvents(agent.prompt('hi'))) events.push(e);
+  assert.deepEqual(events.filter(e => e.type === 'text_delta').map(e => e.text), ['Answer.']);
+  assert.equal(events.find(e => e.type === 'model')?.model, 'claude-opus-4-8');
+  assert.doesNotMatch(JSON.stringify(agent.getMessages()), /Refused draft/);
+}
+
+{
+  const sdk = fakeQuery(async function* (ctx) {
+    await ctx.nextInput();
+    throw new Error('API Error: 400 In order to access this model, your organization or workspace must have data retention enabled.');
+  });
+  const agent = new ClaudeCodeAgent({ model: 'claude-fable-5-2', system: 's', tools: [], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
+  await assert.rejects(async () => { for await (const _ of agentEvents(agent.prompt('hi'))); },
+    { code: 'opus_retention', message: 'Fable 5.2 needs 30-day data retention turned on for this Claude account.' });
+}
