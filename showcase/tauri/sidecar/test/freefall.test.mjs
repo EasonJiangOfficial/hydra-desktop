@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
 import { createLiveActions, freefallWorker } from '../freefall.mjs';
 
 function fixture({ recognize = async () => null, guard = true } = {}) {
@@ -112,4 +113,11 @@ test('a newly installed application is discoverable outside the built-in aliases
   assert.deepEqual(sent, ['Fixture Editor']);
   await live.finish('Switch to Fixture Editor');
   assert.equal(sent.length, 1);
+});
+
+test('each file that runs the real Freefall has a home of its own, as Freefall lets one agent act per home', () => {
+  const files = readdirSync(new URL('.', import.meta.url)).filter((file) => file.endsWith('.test.mjs'));
+  const real = files.filter((file) => /process\.env\.FREEFALL_TEST_HOME/.test(readFileSync(new URL(file, import.meta.url), 'utf8')));
+  assert.ok(real.length > 3);
+  for (const file of real) assert.match(readFileSync(new URL(file, import.meta.url), 'utf8').match(/^import .*$/m)[0], /^import '\.\/ownhome\.mjs';$/, file);
 });
