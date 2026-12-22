@@ -1119,6 +1119,7 @@ final class Voice {
                 woke = true; bargeWoke = true; wakeWords = max(0, WakeWord.tokens(text).count - WakeWord.tokens(rest).count); best = rest
             }
             gate.end()
+            hush.taken()
             bargeReply = nil
             let n = BargeGate.realWords(text).count
             log("talked over Hydra: \(n) word\(n == 1 ? "" : "s") heard, listening")
@@ -1143,6 +1144,7 @@ final class Voice {
         afterVoiceGen += 1
         claps.reset()
         gate.end()
+        hush.taken()
         bargeReply = nil
         if !keepRecognizer {
             feed.set(nil); rec?.cancel(); rec = nil
@@ -1170,9 +1172,37 @@ final class Voice {
         guard phase == .barge else { return }
         gate.end()
         bargeReply = nil
+        if hush.on { hush.taken(); unhush(why) }
         feed.set(nil); rec?.cancel(); rec = nil
         phase = .idle; best = ""
         log("talk over Hydra: \(why)")
+    }
+    private var hush = Hush()
+    private func hushed(at heard: Double) {
+        guard phase == .barge, bargeOn, let reply = bargeReply, reply.route == .duplex, out.audible, hush.onset(reply: reply.id, now: uptime()) else { return }
+        out.hush(true)
+        log("hushed for a voice after \(Int((uptime() - heard) * 1000)) ms")
+        emit(["type": "hush", "on": true, "playback": reply.id])
+    }
+    private func unhush(_ why: String) {
+        guard out.hushed else { return }
+        out.hush(false)
+        log("speaking again: \(why)")
+        emit(["type": "hush", "on": false])
+    }
+    private func syncHush() {
+        let wanted = phase == .barge && bargeOn && bargeReply?.route == .duplex
+        if !wanted, out.hushed, phase == .idle || phase == .wake { hush.taken(); unhush("nobody is talking") }
+        guard wanted != hub.has("hush") else { return }
+        guard wanted else { hub.remove("hush"); return }
+        var detector: SpeechOnset?
+        hub.add("hush") { [weak self] buffer in
+            guard let x = buffer.floatChannelData?[0] else { return }
+            let found = detector ?? SpeechOnset(rate: buffer.format.sampleRate, window: SpeechOnset.hushWindow, needed: SpeechOnset.hushNeeded)
+            detector = found
+            let at = uptime()
+            if found.feed(x, count: Int(buffer.frameLength)) { DispatchQueue.main.async { self?.hushed(at: at) } }
+        }
     }
     func stopPlayback(id: String? = nil) {
         if id == nil || bargeReply?.id == id { endBarge("playback stopped") }
@@ -1311,8 +1341,6 @@ final class Voice {
     private static let tapLimit = 0.25
     // A release must last this long to count, so one glitchy frame of key state can't end a session.
     private static let releaseDebounce = 0.09
-    private static let pauseEnds = 1.2
-    private static let wordsEnd = 2.5 // hands-free: no new words for this long ends it, even with background sound
     private static let maxSession = 60.0
     private static let wakeRecycle = 30.0 // a fresh wake recogniser this often, so memory stays bounded
     private static let wakePause = 1.2 // words stopped this long without the phrase: start fresh for the next thing said
@@ -1401,6 +1429,7 @@ final class Voice {
 
         if inConversation && (!conversationAllowed || !hub.running) { cancel() }
         syncMic(now)
+        syncHush()
         updateInputBands()
         resumeAfterPlayback(now)
         listenOverSpeech()
@@ -1419,6 +1448,7 @@ final class Voice {
             if paused || (now - wakeAt > Self.wakeRecycle && quiet) || now - wakeAt > Self.wakeRecycle * 2 { recycleWake(now) }
         case .barge:
             if chord && !prevChord && !blocked { endBarge("the talk keys"); arm(now); return }
+            if hush.expired(now: now, words: !BargeGate.realWords(best).isEmpty) { unhush("no words") }
             guard let echo = currentBargeEcho(now: now) else { return }
             switch gate.tick(now: now, nameEcho: echo.blocked) {
             case .drop:
@@ -1444,9 +1474,9 @@ final class Voice {
         case .handsFree:
             // Pressing again switches to push-to-talk; letting go then sends.
             if chord && !prevChord && !blocked { phase = .holding; releasedAt = nil; askTake = false; return }
-            let quiet = now - max(heardAt, voiceAt)
             // Steady sound in the room (a fan, music) keeps the level up, so words that stopped coming end it too.
-            if !best.isEmpty && (quiet > Self.pauseEnds || now - heardAt > Self.wordsEnd) { end(quiet > Self.pauseEnds ? "pause" : "no new words"); finish(alreadyQuiet: quiet > Self.pauseEnds) }
+            let turn = TurnEnd.ended(text: best, now: now, heardAt: heardAt, voiceAt: voiceAt)
+            if turn.ended { end(turn.quiet ? "pause" : "no new words"); finish(alreadyQuiet: turn.quiet) }
             else if best.isEmpty && now - listenAt > nothingWait {
                 if inConversation { refreshConversation(now) }
                 else { end("nothing heard"); cancel() }
@@ -1664,12 +1694,14 @@ final class Voice {
         if !best.isEmpty { emit(["type": "partial", "text": best, "take": currentTake ?? ""]) }
     }
 
+    private var spokeUntil = 0.0
     private func finish(recognizerDone: Bool = false, alreadyQuiet: Bool = false) {
         guard phase == .armed || phase == .holding || phase == .handsFree else { return }
         let shown = phase != .armed
         reportEmpty = shown && !failed && !quietEmpty
         phase = .finishing
         finishedAt = uptime(); endedVia = "recognizer"
+        spokeUntil = alreadyQuiet ? voiceAt : heardAt
         wave.think()
         wave.setHidden(true)
         ink.capture { [weak self] in self?.wave.setHidden(false) }
@@ -1723,7 +1755,7 @@ final class Voice {
         }
         // What was marked on screen while talking rides along with the words.
         ink.take { area in
-            var msg: [String: Any] = ["type": "final", "text": text, "take": take, "ms": Int(((uptime() - self.finishedAt) * 1000).rounded()), "via": self.endedVia]
+            var msg: [String: Any] = ["type": "final", "text": text, "take": take, "ms": Int(((uptime() - self.finishedAt) * 1000).rounded()), "via": self.endedVia, "quiet": Int(max(0, (uptime() - self.spokeUntil) * 1000))]
             if let area { msg["area"] = area }
             log("sent what was said\(area == nil ? "" : ", with the circled area")")
             emit(msg)
@@ -2288,6 +2320,8 @@ if let i = args.firstIndex(of: "--bench-claps") {
     }
     exit(bad)
 }
+if args.contains("--test-turnend") { exit(TurnEndTest.run()) }
+if let i = args.firstIndex(of: "--bench-end"), i + 1 < args.count { EndBench.run(dir: args[i + 1], prefix: i + 2 < args.count ? args[i + 2] : "") }
 // --test-bands: the orb's spectrum (24 bands from an FFT) and its 30-a-second pace; exits 1 on a failure.
 if args.contains("--test-bands") { exit(OutTest.bands()) }
 // --test-ducking: voice processing ducks other audio the least it can.

@@ -1,0 +1,144 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createTurnState, faceOf, LIMITS_MS, next, VOICE_STATES } from '../turnstate.mjs';
+import { createOpenTurn, leftOverLine } from '../openturn.mjs';
+
+function rig() {
+  let clock = 1000, timers = [];
+  const shown = [], recovered = [];
+  const v = createTurnState({
+    publish: (m) => shown.push(m), recover: (what) => recovered.push(what), now: () => clock,
+    setTimer: (fn, ms) => { const t = { fn, at: clock + ms }; timers.push(t); return t; },
+    clearTimer: (t) => { timers = timers.filter((x) => x !== t); },
+  });
+  const pass = (ms, step = 1000) => {
+    for (let left = ms; left > 0; left -= step) {
+      clock += Math.min(step, left);
+      for (const t of timers.filter((x) => x.at <= clock)) { timers = timers.filter((x) => x !== t); t.fn(); }
+      v.tick();
+    }
+  };
+  return { v, shown, recovered, pass, jump: (ms) => { clock += ms; v.tick(); }, states: () => shown.map((m) => m.state) };
+}
+const run = (v, ...events) => { for (const e of events) v.send(e); };
+
+test('one spoken request walks through its states in order, each published once', () => {
+  const { v, states, shown, pass } = rig();
+  run(v, 'sleep', 'wake', 'take');
+  pass(700, 100);
+  run(v, 'words', 'words', { type: 'take_end', words: true }, 'turn', 'tool', 'tool_end', 'audio');
+  run(v, { type: 'turn_end', how: 'done', acted: true }, 'audio_end');
+  pass(1000, 100);
+  assert.deepEqual(states(), ['asleep', 'woke', 'hearing', 'idle', 'thinking', 'working', 'thinking', 'speaking', 'done', 'idle']);
+  assert.deepEqual(shown.map((m) => m.seq), shown.map((_, i) => i + 1));
+  assert.equal(shown.find((m) => m.state === 'done').ms, 900);
+});
+
+test('talking over the reply flashes interrupted and holds the voice, a noise lets it go on, words cut it', () => {
+  const a = rig();
+  run(a.v, 'turn', 'audio', { type: 'turn_end', how: 'done' }, 'take');
+  assert.equal(a.v.shown, 'interrupted');
+  assert.equal(a.v.state.voice, 'held');
+  a.pass(500, 100);
+  assert.equal(a.v.shown, 'hearing');
+  a.v.send({ type: 'take_end', words: false });
+  assert.equal(a.v.shown, 'speaking');
+  run(a.v, 'take', { type: 'take_end', words: true });
+  assert.equal(a.v.state.voice, 'silent');
+});
+
+test('talking while it works keeps the work, and a yes given by voice brings its voice back', () => {
+  const { v } = rig();
+  run(v, 'turn', 'tool', 'ask', 'audio', 'take', { type: 'take_end', words: true }, 'ask_end');
+  assert.equal(v.state.turn, 'running');
+  assert.equal(v.state.voice, 'speaking');
+});
+
+test('a failure and a quiet end are told apart', () => {
+  const { v, states } = rig();
+  run(v, 'turn', { type: 'turn_end', how: 'failed' });
+  assert.equal(v.shown, 'failed');
+  run(v, 'turn', { type: 'turn_end', how: 'done', acted: false });
+  assert.equal(v.shown, 'idle');
+  assert.ok(!states().includes('done'));
+});
+
+test('every lost ending recovers by itself', () => {
+  const take = rig();
+  take.v.send('take');
+  take.pass(LIMITS_MS.take + 2000);
+  assert.deepEqual(take.recovered, ['take_lost']);
+  assert.equal(take.v.shown, 'idle');
+
+  const audio = rig();
+  audio.v.send({ type: 'audio', until: 1000 + 20_000 });
+  audio.pass(20_000 + LIMITS_MS.playback - 1000);
+  assert.deepEqual(audio.recovered, [], 'a long reply still playing is left alone');
+  audio.pass(3000);
+  assert.deepEqual(audio.recovered, ['playback_lost']);
+  assert.equal(audio.v.shown, 'idle');
+
+  const helper = rig();
+  run(helper.v, 'turn', 'audio', 'take', 'helper_lost');
+  assert.equal(helper.v.state.take, false);
+  helper.v.send('take');
+  assert.equal(helper.v.state.take, false, 'no take without a microphone');
+  run(helper.v, 'helper_ready', 'take');
+  assert.equal(helper.v.state.take, true);
+
+  const slept = rig();
+  slept.v.send('turn');
+  slept.jump(LIMITS_MS.clockJump + 1);
+  assert.deepEqual(slept.recovered, ['mac_slept']);
+  assert.equal(slept.v.shown, 'idle');
+  slept.jump(LIMITS_MS.clockJump + 1);
+  assert.equal(slept.recovered.length, 1, 'an idle Mac that sleeps says nothing');
+});
+
+test('every reachable state keeps the checked rules (the same rules as docs/voice-state.tla)', () => {
+  const events = ['sleep', 'wake', 'take', 'words', { type: 'take_end', words: true }, { type: 'take_end', words: false }, 'turn', 'tool', 'tool_end', 'ask', 'ask_end',
+    'audio', 'audio_end', { type: 'turn_end', how: 'done' }, 'stop', 'helper_lost', 'helper_ready'];
+  const first = { asleep: false, take: false, words: false, asking: false, turn: 'none', tool: false, voice: 'silent', helper: true };
+  const seen = new Map([[JSON.stringify(first), first]]), queue = [first];
+  while (queue.length) {
+    const s = queue.shift();
+    for (const e of events) {
+      const n = next(s, typeof e === 'string' ? { type: e } : e), key = JSON.stringify(n);
+      assert.ok(VOICE_STATES.includes(faceOf(n)));
+      assert.ok(!(n.take && n.voice === 'speaking'), `speaks over the person: ${key}`);
+      assert.ok(n.take || n.voice !== 'held', `voice held with nobody talking: ${key}`);
+      assert.ok(!n.asleep || (!n.take && n.turn === 'none' && n.voice === 'silent' && !n.asking), `busy while asleep: ${key}`);
+      assert.ok(n.helper || !n.take, `a take with no microphone: ${key}`);
+      assert.ok(n.turn === 'running' || !n.tool, `a tool with no turn: ${key}`);
+      if (!seen.has(key)) { seen.set(key, n); queue.push(n); }
+    }
+  }
+  assert.ok(seen.size > 40 && seen.size < 200, String(seen.size));
+});
+
+test('the app passes exactly these states to the page', () => {
+  const rust = fs.readFileSync(new URL('../../src-tauri/src/hydra.rs', import.meta.url), 'utf8');
+  const list = rust.match(/const VOICE_STATES: \[&str; (\d+)\] = \[([^\]]+)\]/);
+  assert.deepEqual(JSON.parse(`[${list[2]}]`), VOICE_STATES);
+  assert.equal(Number(list[1]), VOICE_STATES.length);
+});
+
+test('a request cut off by a restart is told once, and an old or finished one is not', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'open-turn-'));
+  try {
+    let clock = 1_000_000;
+    const file = path.join(dir, 'open.json'), open = () => createOpenTurn(file, { now: () => clock });
+    open().begin('Plan  my trip');
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert.equal(open().takeLeftOver(), 'Plan my trip');
+    assert.equal(open().takeLeftOver(), null);
+    open().begin('Plan my trip'); open().end();
+    assert.equal(open().takeLeftOver(), null);
+    open().begin('Plan my trip'); clock += 11 * 60_000;
+    assert.equal(open().takeLeftOver(), null);
+    assert.match(leftOverLine('Plan my trip'), /Plan my trip/);
+  } finally { fs.rmSync(dir, { recursive: true }); }
+});

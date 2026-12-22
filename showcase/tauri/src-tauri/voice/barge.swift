@@ -36,8 +36,10 @@ final class SpeechOnset {
     private var bed = -120.0 // dB
     private var recent: [Bool] = [], rest = 0, frames = 0
     static let rise = 9.0, window = 25, needed = 15, learnFrames = 50, floorDb = -60.0
+    static let hushWindow = 9, hushNeeded = 7
+    private let span: Int, enough: Int
 
-    init(rate: Double) { self.rate = rate; hop = max(64, Int(rate / 100)); frame.reserveCapacity(hop) }
+    init(rate: Double, window: Int = SpeechOnset.window, needed: Int = SpeechOnset.needed) { span = window; enough = needed; self.rate = rate; hop = max(64, Int(rate / 100)); frame.reserveCapacity(hop) }
 
     /// Mono samples (-1...1). True at the moment a talk is confirmed.
     func feed(_ samples: UnsafePointer<Float>, count: Int) -> Bool {
@@ -59,9 +61,9 @@ final class SpeechOnset {
         let loud = db > max(bed + Self.rise, Self.floorDb)
         if !loud { bed = db > bed ? min(db, bed + 1) : bed - 0.02 }
         recent.append(loud)
-        if recent.count > Self.window { recent.removeFirst() }
+        if recent.count > span { recent.removeFirst() }
         if rest > 0 { rest -= 1; return false }
-        if recent.filter({ $0 }).count >= Self.needed { recent.removeAll(); rest = 100; return true }
+        if recent.filter({ $0 }).count >= enough { recent.removeAll(); rest = 100; return true }
         return false
     }
 }

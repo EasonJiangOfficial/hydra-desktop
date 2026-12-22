@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { noSystemMute, MUTE_NOTICE } from '../nosystemmute.mjs';
+import { noSystemMute, MUTE_NOTICE, talkOverOn } from '../nosystemmute.mjs';
 import { aboutHydra } from '../about.mjs';
 
 const root = new URL('../../src-tauri/', import.meta.url);
@@ -256,7 +256,7 @@ const OLD_OUTPUT_MUTE = `enum OutputMute {
   assert.match(read('voice/cue.swift'), /sees every trigger with its source\. Listen and wake are/, 'the cue.swift header is whole');
   assert.doesNotMatch(side, /config\.muteWhileTalking = config\.muteWhileTalking === false/, 'mutetalk no longer flips it');
   assert.match(side, /muteWhileTalking: false/, 'off by default');
-  assert.match(side, /const bargeOn = \(\) => MAC && config\.barge === true && !bargeUnavailable;/, 'interrupt by talking: off unless turned on');
+  assert.match(side, /const bargeOn = \(\) => MAC && config\.barge !== false && !bargeUnavailable;/, 'interrupt by talking: on unless turned off');
   assert.match(mainRs, /"cmd": "barge", "on": msg\.get\("barge"\)\.and_then\(Value::as_bool\)\.unwrap_or\(false\)/, 'the app defaults it off');
   assert.match(swift, /static let bargeDefault = false/);
   // A barge command with no bool "on" leaves it off, like every other on/off command.
@@ -348,3 +348,13 @@ try {
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 
 console.log('nosystemmute: ok');
+
+{
+  const c = { barge: false };
+  assert.equal(talkOverOn(c), true);
+  assert.equal(c.barge, true, 'talking over it is on again, once');
+  c.barge = false;
+  assert.equal(talkOverOn(c), false);
+  assert.equal(c.barge, false, 'and stays off for whoever turns it off');
+  console.log('talk over switch: passed');
+}

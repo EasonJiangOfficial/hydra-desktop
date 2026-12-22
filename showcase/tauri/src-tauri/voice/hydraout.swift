@@ -259,7 +259,7 @@ final class HydraOut {
                 if self.pending == 0 { self.idle() }
             }
         }
-        if !paused && !p.isPlaying { p.play() }
+        if !paused && !hushed && !p.isPlaying { p.play() }
     }
 
     /// A mark after this reply's chunks so far (an ask's question): reported (onPlayed) once they have all played. A
@@ -275,6 +275,7 @@ final class HydraOut {
     }
 
     func stop() {
+        hushed = false
         guard pending > 0 || current != nil else { return }
         generation += 1
         resetEcho(now: uptime())
@@ -284,8 +285,17 @@ final class HydraOut {
         idle()
     }
 
+    private(set) var hushed = false
+    func hush(_ on: Bool) {
+        guard hushed != on else { return }
+        hushed = on
+        guard let p = player, !paused else { return }
+        if on { p.pause() } else if pending > 0 { p.play() }
+    }
+
     func pause(_ on: Bool) {
         paused = on
+        hushed = false
         guard let p = player else { return }
         if on { p.pause() } else if pending > 0 { p.play() }
     }

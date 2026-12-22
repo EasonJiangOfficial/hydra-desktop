@@ -379,7 +379,7 @@ const BRIDGE_JS: &str = r#"(() => {
   const T = '__HYDRA_TOKEN__';
   const documentId = globalThis.crypto?.randomUUID?.().replaceAll('-', '') ?? null;
   let reportedPath = '', softAnchor = null;
-  let snap = { state: 'Asleep', wake: 'off', micLevel: 0, outputLevel: 0, detached: false, muted: false, paused: false, deafened: false, reply: null, heard: null, chatSpeech: null, ui: null };
+  let snap = { state: 'Asleep', wake: 'off', micLevel: 0, outputLevel: 0, detached: false, muted: false, paused: false, deafened: false, reply: null, heard: null, chatSpeech: null, ui: null, voice: null };
   let notificationSoundClick = null;
   let latestNotificationTest = null;
   let appearance = '__HYDRA_APPEARANCE__';
@@ -911,6 +911,8 @@ pub fn movie_request(app: &AppHandle, kind: &str, msg: &Value) {
     crate::to_sidecar(app, &answer);
 }
 
+/// The same list, in the same order, as VOICE_STATES in sidecar/turnstate.mjs (test/turnstate.test.mjs compares them).
+const VOICE_STATES: [&str; 11] = ["asleep", "woke", "idle", "hearing", "thinking", "working", "speaking", "interrupted", "asking", "done", "failed"];
 /// What may go to the page from the app: the orb's state and levels, attached or not (version 2); muted, paused, the
 /// reply being spoken, the words heard, a UI action and a promise call's answer (version 3). Anything else is dropped.
 pub fn clean_push(msg: &Value) -> Option<Value> {
@@ -920,6 +922,15 @@ pub fn clean_push(msg: &Value) -> Option<Value> {
     let mut out = serde_json::Map::new();
     if let Some(s) = state { out.insert("state".into(), json!(s)); }
     if let Some(w) = msg.get("wake").and_then(Value::as_str).filter(|w| ["phrase", "off"].contains(w)) { out.insert("wake".into(), json!(w)); }
+    if let Some(v) = msg.get("voice") {
+        let state = v.get("state").and_then(Value::as_str).filter(|s| VOICE_STATES.contains(s));
+        let number = |k: &str| v.get(k).and_then(Value::as_u64).filter(|n| (1..=9_007_199_254_740_991).contains(n));
+        if let (Some(state), Some(seq), Some(at)) = (state, number("seq"), number("at")) {
+            let mut view = json!({ "state": state, "seq": seq, "at": at });
+            if let Some(ms) = number("ms") { view["ms"] = json!(ms); }
+            out.insert("voice".into(), view);
+        }
+    }
     if let Some(v) = level("micLevel") { out.insert("micLevel".into(), json!(v)); }
     if let Some(v) = level("outputLevel") { out.insert("outputLevel".into(), json!(v)); }
     // W5 contract 5: the orb's spectrum, 24 bands of 0..1 (output while speaking, the mic while listening).

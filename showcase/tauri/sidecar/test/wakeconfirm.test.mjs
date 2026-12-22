@@ -117,7 +117,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     whileBusy: ({ busy }) => busy ? 'add_on' : 'new', overReply: () => holdReply ? 'hold' : 'stop',
     afterHeld: () => 'stop', heardTrack: { said: () => '' },
     resumeCut: () => { state.cutTake = false; state.resumedAt = clock.now(); },
-    say: (line) => said.push(line), logLine: (kind, meta) => logged.push([kind, { ...meta }]),
+    say: (line) => said.push(line), logLine: (kind, meta) => logged.push([kind, { ...meta }]), voiceState: { send() {} }, turnTrace: { begin() {}, mark() {} }, freefall: { brains: { drop() {}, warm() {} } },
     send: (message) => {
       sent.push({ ...message });
       if (wakeCueDelay && message.type === 'cue' && message.name === 'wake') clock.advance(wakeCueDelay);

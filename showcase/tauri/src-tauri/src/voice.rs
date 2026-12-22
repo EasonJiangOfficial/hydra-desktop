@@ -494,7 +494,7 @@ fn handle_voice(app: &AppHandle, msg: Value) {
                 area.get("file").and_then(Value::as_str).zip(worker.as_ref())
                     .is_some_and(|(file, worker)| worker.area.owns_image(std::path::Path::new(file)))
             });
-            to_sidecar(app, &json!({ "type": "voice", "text": msg.get("text"), "area": area, "ms": msg.get("ms"), "via": msg.get("via"), "take": msg.get("take"), "onboarding": onboarding }));
+            to_sidecar(app, &json!({ "type": "voice", "text": msg.get("text"), "area": area, "ms": msg.get("ms"), "quiet": msg.get("quiet"), "via": msg.get("via"), "take": msg.get("take"), "onboarding": onboarding }));
         }
         Some("error") => {
             let mut m = msg.clone();
@@ -516,6 +516,7 @@ fn handle_voice(app: &AppHandle, msg: Value) {
         Some("barge_unavailable") => to_sidecar(app, &json!({ "type": "voice_barge_unavailable" })),
         Some("barge_available") => to_sidecar(app, &json!({ "type": "voice_barge_available" })),
         Some("trigger") => to_sidecar(app, &json!({ "type": "voice_trigger", "via": msg.get("via").cloned().unwrap_or(Value::Null) })),
+        Some("hush") => to_sidecar(app, &json!({ "type": "voice_hush", "on": msg.get("on"), "playback": msg.get("playback") })),
         Some("sleep_word") => to_sidecar(app, &json!({ "type": "agent_power", "on": false, "from": "sleep_word" })),
         // "Clap twice" heard the owner's claps (or not), and the live clap level for the panel.
         Some("clap_calibrated") | Some("clap_level") => {

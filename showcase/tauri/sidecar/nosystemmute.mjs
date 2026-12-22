@@ -14,6 +14,14 @@ import path from 'node:path';
 const MUTED = 'output muted while listening';
 export const MUTE_NOTICE = "Older Hydra builds muted your Mac's sound while I listened. I never do that now. If your sound is still off, turn it back on in Control Center.";
 
+/** Once: talking over Hydra goes on. The move below had switched it off for everyone; whoever turns it off after this keeps it off. */
+export function talkOverOn(config) {
+  if (config.talkOver) return false;
+  config.talkOver = true;
+  config.barge = true;
+  return true;
+}
+
 /**
  * The one-time move. `logDirs`: where sidekick-voice.log may be; `done`: the file that says the move ran.
  * Returns { save: the caller saves the config, notice: tell the owner MUTE_NOTICE once, markDone: call once that save landed }.

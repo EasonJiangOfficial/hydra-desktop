@@ -7,7 +7,7 @@ import { attachedTurnContent } from './turn-attachments.mjs';
 // in:  {type:'menu', id} {type:'answer', id, text} {type:'ui_ready'}
 // out: {type:'menu', items} {type:'ui', msg} {type:'overlays', ids}
 import { baseDir, CONFIG_PATH, DATA_DIR, OLDER_DATA, ROAMIES_DIR } from './datadir.mjs';
-import { noSystemMute, MUTE_NOTICE } from './nosystemmute.mjs';
+import { noSystemMute, MUTE_NOTICE, talkOverOn } from './nosystemmute.mjs';
 import { createNotificationPreviewLedger, createNotificationPull, notificationTestPreview } from './notifypull.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { loginChatGPTWithLocalCallback } from './chatgpt-login.mjs';
@@ -96,6 +96,8 @@ import { brainPool, createFreefallPlanner, startCallCapture, warmLive } from './
 import { macTool } from './usemac.mjs';
 import { quickAnswer } from './quick.mjs';
 import { createTurnTrace } from './turntrace.mjs';
+import { createTurnState } from './turnstate.mjs';
+import { createOpenTurn, leftOverLine } from './openturn.mjs';
 import { createLiveActions, freefallWorker } from './freefall.mjs';
 
 import { openOwnerFinder } from './owner-finder.mjs';
@@ -144,6 +146,43 @@ let pendingVoice = null, answerSaid = false, pendingSent = false, phaseSent = ''
 // foldWaitOwn: it's the owner's own (ownTurn), the only kind that gets the pending sound meanwhile.
 let foldWait = null, foldWaitOwn = false, modelWait = null;
 let localTurnLife = new AbortController();
+const openTurn = createOpenTurn(path.join(DATA_DIR, 'open-turn.json'));
+const voiceState = createTurnState({
+  publish: (voice) => { logLine('voice_face', { state: voice.state }); pushWeb({ voice }); },
+  recover: recoverVoice,
+});
+setInterval(() => voiceState.tick(), 1000).unref();
+function recoverVoice(what, was) {
+  logLine('voice_recovered', { what });
+  if (what === 'voice_held') return hush(false);
+  if (what === 'playback_lost') { heardTrack.finished(); voiceOnOverlay = false; saidPending = false; stir(); return nativeNow(); }
+  if (what === 'take_lost') return retireVoiceTake();
+  if (what === 'mac_slept') {
+    const working = was.turn === 'running' && busy;
+    speech.stop();
+    if (was.take) retireVoiceTake();
+    if (working) { cancelLocalTurns('mac_slept'); quiet = true; controller?.abort(); }
+    voiceConfigSent = '';
+    voiceConfig();
+    if (working) { const line = 'Your Mac went to sleep while I was on that, so I stopped. Ask me again?'; sayAside(line); say(line, 'concerned'); }
+  }
+}
+function voiceStateFromUi(msg) {
+  if (msg.kind === 'power') return voiceState.send(msg.asleep ? 'sleep' : 'wake');
+  if (msg.kind === 'speech' && !msg.guideEpoch) {
+    if (msg.stop) voiceState.send('audio_end');
+    else if (msg.pcm) voiceState.send({ type: 'audio', until: queuedSpeechUntil });
+    return;
+  }
+  if (msg.kind !== 'agent') return;
+  const e = msg.e;
+  if (e?.type === 'tool') { turnActed = true; voiceState.send('tool'); }
+  else if (e?.type === 'tool_end') voiceState.send('tool_end');
+  else if (e?.type === 'done') voiceState.send({ type: 'turn_end', how: lastFailed ? 'failed' : 'done', acted: turnActed });
+  else if (e?.type === 'error') voiceState.send({ type: 'turn_end', how: 'failed' });
+}
+let turnActed = false;
+function voiceTurnStarts() { turnActed = false; voiceState.send('turn'); }
 const ui = (msg) => {
   const request = msg.kind === 'agent' ? localRequestPair.getStore() : null;
   if (request?.guide && (request.guide !== intro || request.pairingSignal.aborted)) return;
@@ -156,6 +195,7 @@ const ui = (msg) => {
     if (!msg.guideEpoch) chatVoice?.output(msg);
     if (msg.stop) {
       queuedSpeechUntil = 0;
+      voiceStateFromUi(msg);
       send({ type: 'onboard', msg });
       if (MAC) send({ type: 'voice_play', msg });
       send({ type: 'ui', msg });
@@ -173,6 +213,7 @@ const ui = (msg) => {
     if (msg.pcm) { heardTrack.audio(msg); if (msg.id === turnVoice?.id) turnProgress?.touch(pcmSecs(msg)); }
     nativeSpeech(msg);
   }
+  if (!intro) voiceStateFromUi(msg);
   if (intro && msg.kind === 'agent') return ob({ kind: 'chat', e: msg.e });
   send({ type: 'ui', msg });
 };
@@ -238,6 +279,7 @@ function pendingNow() {
   // system turn (a reminder, the agents' news), over a yes/no or any approval, or asleep.
   const asking = yesNoOpen.size > 0 || (typeof approvalOpen !== 'undefined' && approvalOpen > 0);
   const on = !power.asleep && ((!!foldWait && foldWaitOwn && !voiceBusy && VOICE_ON() && yesNoOpen.size === 0) || pendingWanted({ voice: pendingVoice && turnVoice === pendingVoice, busy, answerSaid, listening: voiceBusy, asking }));
+  if (typeof voiceState !== 'undefined' && asking !== voiceState.state.asking) voiceState.send(asking ? 'ask' : 'ask_end');
   if (on !== pendingSent) {
     pendingSent = on;
     send({ type: 'pending', on });
@@ -400,8 +442,8 @@ const phraseOn = () => WAKE_OK && config.wakeWord !== false;
 const clapTalkOn = () => MAC && config.clapTalk !== false;
 let bargeUnavailable = false; // the voice helper found no echo cancellation: barge-in is off this session
 let clapCalibrating = false; // the panel's "Clap twice" is listening
-// Off unless turned on: the Mac's echo cancellation it needs turns other apps' sound down while Hydra talks (nosystemmute.mjs).
-const bargeOn = () => MAC && config.barge === true && !bargeUnavailable;
+// Its echo cancellation turns other apps' sound down a little while Hydra talks (voice/hydraout.swift asks macOS for the least).
+const bargeOn = () => MAC && config.barge !== false && !bargeUnavailable;
 const voiceInputEnabled = () => VOICE_OK && !!config.voice && voiceReady() && config.voiceDeafened !== true;
 // Where the orb lives (owner: "the voice agent is completely separate from the app, which shouldn't be the case unless I
 // detatch it"). Attached, the default: in the Hydra window (the web app draws it from the bridge) and the menu bar icon
@@ -1740,10 +1782,12 @@ function enqueue(text, { interrupt = false, frontSoon = null, image = null, note
   }, () => {
     if (turnSignal.aborted) return;
     if (stop) { stop.active = revision; stop.byVoice = byVoice; }
-    listeningForChanges = !!stop && byVoice && MAC && autoListenOn() && phraseOn() && (bargeOn() || config.barge === true) &&
+    listeningForChanges = !!stop && byVoice && MAC && autoListenOn() && phraseOn() && (bargeOn() || config.barge !== false) &&
       !langInfo?.online && !hydraRevoked && !pairingSignal.aborted && pairBinding === notePairing();
     if (listeningForChanges && !voiceFloor.active) send({ type: 'voice_turn', on: true });
     if (retry && !pairingSignal.aborted && pairBinding === notePairing()) retryInfo = retry;
+    voiceTurnStarts();
+    if (submitted && !guide && !news) openTurn.begin(text);
     return prompt(text, image, note, byVoice, news, listenAfter, pairBinding, pairingSignal, turnSignal);
   })).catch((e) => console.error('prompt', e))
     .finally(() => {
@@ -1755,6 +1799,8 @@ function enqueue(text, { interrupt = false, frontSoon = null, image = null, note
         publishLocalStop();
       }
       if (--queued === 0) {
+        voiceState.send({ type: 'turn_end', how: 'ended' });
+        openTurn.end();
         if (pendingNativeModel) settleNativeModel();
         else if (config.modelMode === 'native' && config.model === MAC_QWEN_MODEL && preferAccountModel) syncSharedModel();
         power.busy(); // idle sleep counts from the end of the queued work, including a failed preparation
@@ -2895,6 +2941,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         if (toolNames.get(e.toolCallId) === 'send_agent') { if (e.isError) release(); else { launched = true; hold = null; hatching = false; } }
         { const n = toolNames.get(e.toolCallId); if (e.isError) learn.bad++; else if (n !== 'plan_steps' && n !== 'use_skill') learn.ok++; if (n === 'save_skill' && !e.isError) learn.saved = true; }
         activity.end(e.toolCallId, e.isError); panel();
+        voiceState.send('tool_end');
         turnTrace.mark('tool_done');
         logLine(e.isError ? 'tool_error' : 'tool_done', { turn, id: e.toolCallId, ms: e.durationMs, result: String(e.result ?? '').replace(/\s+/g, ' ').slice(0, e.isError ? 1000 : 400) });
         if (e.isError && toolNames.get(e.toolCallId) !== 'plan_steps') trail.error(typeof e.result === 'string' ? e.result : '');
@@ -3915,7 +3962,7 @@ let muteNotice = false;
 const voiceConfig = () => {
   ui({ kind: 'wake_phrase', on: phraseListening() });
   const enabled = voiceInputEnabled();
-  if (!enabled) { voiceHelperUp = false; clearWakeTake(); } // the helper stops; it says when it's up again
+  if (!enabled) { voiceHelperUp = false; voiceState.send('helper_lost'); clearWakeTake(); } // the helper stops; it says when it's up again
   // The key phrase listens asleep too (it wakes Hydra, W5 contract 4); it's Hydra's own (agent_settings.wake_phrase).
   // No mute: Hydra never mutes or unmutes the Mac (nosystemmute.mjs).
   const msg = { type: 'voice_config', enabled, sound: !!config.sound, wake: enabled && phraseOn(), wakeName: config.wakeName || '', wakePhrase: wakePhraseNow(), lang: MAC ? speechLangId() : 'auto', clap: enabled && MAC && (power.asleep || clapTalkOn()), asleep: power.asleep, clapTalk: clapTalkOn(), barge: enabled && bargeOn(), clapSensitivity: clapSensitivity(), clapCal: config.clapCalibration ?? null, sleepWord: sleepWordNow(), ...(NEEDS_MODEL ? { model: MODEL_DIR } : {}) };
@@ -4172,9 +4219,13 @@ function startLiveActions(take) {
       onScreen();
       turnTrace.mark('route', { how: 'action' });
       turnTrace.mark('first_tool');
+      voiceTurnStarts();
+      turnActed = true;
+      voiceState.send('tool');
       const tool = name === 'hydra_show' ? show : local.tools.find(t => t.name === name);
       const result = await tool.execute(args, { signal, browserGuard, voiceWindow });
       turnTrace.mark('tool_done');
+      voiceState.send('tool_end');
       logLine('voice_live_action', { name, early: !take.finalized });
       return result;
     }),
@@ -4191,6 +4242,7 @@ function startLiveActions(take) {
 }
 
 function onVoice(m) {
+  if (m.type === 'voice_hush') { logLine('hush', { on: !!m.on }); return; }
   if (m.type === 'voice_manual_input') { voiceFloor.pauseScreen?.(); return; }
   if (m.type === 'voice_chat_listen_unavailable') { chatVoice?.listenFailed(m.capture); return; }
   if (m.type === 'voice_take_reset') {
@@ -4281,6 +4333,7 @@ function onVoice(m) {
       turnTrace.mark('words_final');
     } else if (m.text?.trim() && !take.spoke) {
       take.spoke = true;
+      voiceState.send('words');
       turnTrace.mark('voice_start');
       if (VOICE_ON() && !take.onboarding) speech.prewarm?.();
     }
@@ -4327,6 +4380,8 @@ function onVoice(m) {
     voiceBusy = m.state === 'listening' || m.state === 'processing';
     if (m.state === 'listening') { emptyTake = true; takeAt = Date.now(); }
     stir(); pendingNow();
+    if (m.state === 'listening') voiceState.send('take');
+    else if (m.state === 'idle') voiceState.send({ type: 'take_end', words: !emptyTake });
   }
   if (m.type === 'voice_state') {
     if (m.state === 'idle') take?.earlyFront?.cancel();
@@ -4415,7 +4470,7 @@ function onVoice(m) {
   else if (m.type === 'voice_state' && m.state === 'idle') { voicePairing = null; addOnTake = false; hush(false); askTake = null; for (const [id, w] of yesNoOpen) if (w.a.voiced && !w.took) askArm(id, w); if (emptyTake) { emptyTake = false; emptyTakeEnded(); } if (snap?.waitingVoice) snap.waitingVoice = false; if (cutTake) resumeCut(); } // the take ended (its words came first)
   else if (m.type === 'voice_ready') {
     if (MAC) send({ type: 'ring_cursor', reset: true });
-    micPick(); voiceHelperUp = true; voiceConfigSent = ''; voiceConfig();
+    micPick(); voiceHelperUp = true; voiceConfigSent = ''; voiceConfig(); voiceState.send('helper_ready');
     voiceApproval.resend(); chatVoice?.resendApproval();
     ui({ kind: 'volume', v: volumeNow() / 100 });
     if (trayClapMeter || desktopClapMeter) send({ type: 'voice_clap_meter', on: true });
@@ -5736,6 +5791,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     ink.reset(); noteSync.lost();
     retired.then((notes) => { if (notes.length) { retired = Promise.resolve([]); say(`${notes.join(' ')} Do it on the Model page in ${PANEL}.`, 'concerned'); } });
     if (muteNotice) { muteNotice = false; say(MUTE_NOTICE, 'concerned'); }
+    const left = openTurn.takeLeftOver();
+    if (left) { logLine('turn_left_over', {}); say(leftOverLine(left), 'concerned'); }
     ui({ kind: 'sound', on: config.sound });
     ui({ kind: 'volume', v: volumeNow() / 100 });
     notchUi();
@@ -5808,7 +5865,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'voice_barge_unavailable') { bargeUnavailable = true; logLine('barge', { unavailable: true }); panel(); }
   // Talking over Hydra (barge-in): the helper already cut its voice off; the next turn knows what was heard.
   else if (m.type === 'hydra_settings_changed' && hydraKey && !hydraRevoked) agentSettings.refresh({ fresh: true, timeout: 3_000 });
-  else if (m.type === 'reply_said') { heardTrack.finished(); voiceOnOverlay = false; nativeNow(); power.busy(); if (!busy) { holdWake(false); saidPending = false; clearTimeout(saidCap); stir(); } }
+  else if (m.type === 'reply_said') { voiceState.send('audio_end'); heardTrack.finished(); voiceOnOverlay = false; nativeNow(); power.busy(); if (!busy) { holdWake(false); saidPending = false; clearTimeout(saidCap); stir(); } }
   else if (m.type === 'listen_cancel') {
     voicePairing?.earlyFront?.cancel();
     autoTurn = null;
@@ -5876,6 +5933,7 @@ if (MAC && process.env.ROAMIES_REMOTE) phoneConsent.restore(phoneViewOnDisk).cat
   if (move.save) Promise.resolve(saveConfig()).then(() => { if (readJson(CONFIG_PATH)?.noSystemMute) move.markDone(); });
   muteNotice = move.notice;
 }
+if (talkOverOn(config)) saveConfig();
 // Retired sign-ins (Claude from before Claude Code, the old ChatGPT, Kimi, Grok and Google ones) no longer work:
 // each is removed from auth.json, and said once.
 let retired = (async () => {

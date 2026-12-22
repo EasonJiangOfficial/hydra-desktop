@@ -81,7 +81,7 @@ function fakeClock() {
     },
     agentSettings: { current: SETTINGS_DEFAULTS }, hostedLiveModel,
     accountModel: () => null, VPS_QWEN_MODEL, vpsNativeInput: null, addOnTo, agent: { addInput: (text) => { additions.push(text); return true; } },
-    turnWords: 'first', turnIntent: 'first', logLine: () => {}, turnProgress: null, maybeCompact: () => {},
+    turnWords: 'first', turnIntent: 'first', logLine: () => {}, voiceState: { send() {} }, voiceTurnStarts() {}, openTurn: { begin() {}, end() {} }, turnProgress: null, maybeCompact: () => {},
   };
   const { enqueue, cancelLocalTurns, working } = runInNewContext([
     ...['enqueue', 'addOn', 'publishLocalStop', 'cancelLocalTurns'].map(fromSource),
