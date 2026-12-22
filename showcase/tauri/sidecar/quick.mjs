@@ -24,7 +24,7 @@ function sum(words) {
     : ['times', 'multiplied by', 'x', '*', '×'].includes(op) ? left * right : right === 0 ? null : left / right;
   if (value === null) return 'You can’t divide by zero.';
   const shown = Math.round(value * 1e4) / 1e4;
-  return `${shown === value ? '' : 'About '}${shown.toLocaleString('en-US', { maximumFractionDigits: 4 })}.`;
+  return `${Number(value.toPrecision(12)) === shown ? '' : 'About '}${shown.toLocaleString('en-US', { maximumFractionDigits: 4 })}.`;
 }
 
 /** Answers that need no model: the clock, the date, simple sums and counts Hydra already holds. Null for anything else. */
@@ -52,4 +52,22 @@ export function quickAnswer(text, { now = new Date(), battery, held = {} } = {})
   }
   const maths = words.match(/^(?:what(?:'s| is)|how much is|calculate) (.+)$/);
   return maths ? sum(maths[1]) : null;
+}
+
+/** The charge read ahead of the question, so asking never waits on pmset. Older than a minute counts as unknown. */
+export function createBattery({ read, now = Date.now }) {
+  let level = null, at = -Infinity, reading = false;
+  return {
+    refresh() {
+      if (reading) return;
+      reading = true;
+      read((error, out) => {
+        reading = false;
+        const percent = error ? NaN : Number(String(out).match(/(\d+)%/)?.[1]);
+        level = Number.isInteger(percent) ? { percent, charging: /AC Power/.test(out) } : null;
+        at = now();
+      });
+    },
+    now: () => now() - at <= 60_000 ? level : null,
+  };
 }

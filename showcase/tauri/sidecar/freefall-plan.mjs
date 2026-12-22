@@ -187,8 +187,27 @@ export function startCallCapture({worker, local, current, signal, observe=create
   };
 }
 
+const WORK_MS = 45_000, ACTION_MS = 90_000;
+/** Limits the planner's own work. An action has its own longer limit, because it may be waiting for the owner's yes. */
+function workClock(ms) {
+  const over = new AbortController();
+  let left = ms, since, timer;
+  const run = (span) => { since = performance.now(); timer = setTimeout(() => over.abort(), span); };
+  run(left);
+  return {
+    signal: over.signal,
+    stop: () => clearTimeout(timer),
+    async hold(action) {
+      clearTimeout(timer);
+      left -= performance.now() - since;
+      run(ACTION_MS);
+      try { return await action(); } finally { clearTimeout(timer); run(Math.max(0, left)); }
+    },
+  };
+}
+
 export function createFreefallPlanner({worker,route,screenRoute=route,local,home,allowImages,progress,onScreen,timing,log,warm,launch=spawn,
-  stream=streamFreefall,observe=createFrameStream,dialogue,quick,settleMs=SETTLE_MS}) {
+  stream=streamFreefall,observe=createFrameStream,dialogue,quick,settleMs=SETTLE_MS,workMs=WORK_MS}) {
   let guesses = 0;
   return async function plan({text,signal,current,committed,final,previous=[],execute,within,screen=false}) {
     if (secretSaid(text) || voiceInstruction(text) === 'stop' || isStandaloneApprovalAnswer(text)) return null;
@@ -251,7 +270,8 @@ export function createFreefallPlanner({worker,route,screenRoute=route,local,home
     }
     onScreen?.();
     const active = new AbortController();
-    const life = AbortSignal.any([signal, active.signal, AbortSignal.timeout(45000)]);
+    const clock = workClock(workMs);
+    const life = AbortSignal.any([signal, active.signal, clock.signal]);
     const valid = () => !life.aborted && current();
     const frames = observe({hands:local.hands, tools:local.tools, home, current:valid, signal:life, warm,
       allowImages:() => committed() && allowImages()});
@@ -364,7 +384,7 @@ export function createFreefallPlanner({worker,route,screenRoute=route,local,home
             const forward = {name:'open',args:{target:within}};
             if (!issued && !raised && committed() && !isPasswordApp(within) && checkOpen(within,home).level === SAFE) {
               raised = true;
-              if (!confirmed(forward,await execute(forward,text,life)) || !valid()) break;
+              if (!confirmed(forward,await clock.hold(() => execute(forward,text,life))) || !valid()) break;
               for (let tries = 0; tries < 8 && valid() && (frame?.app !== within || !frame.target); tries++) {
                 frame = await frames.observe({settle:true,visual,pointed}) ?? frame;
               }
@@ -415,7 +435,7 @@ export function createFreefallPlanner({worker,route,screenRoute=route,local,home
           narration = null;
           issued = true;
           log?.('dispatch',!committed());
-          const result = await execute(action,text,life);
+          const result = await clock.hold(() => execute(action,text,life));
           if (!confirmed(action,result)) return failed;
           send({ok:true});
         } else if (request.type === 'done') {
@@ -424,9 +444,10 @@ export function createFreefallPlanner({worker,route,screenRoute=route,local,home
         } else break;
       }
     } catch (error) {
-      why = error.message;
+      why = clock.signal.aborted ? 'time limit' : /^[a-z_]{1,40}$/i.test(error?.code) ? error.code : error?.name ?? 'error';
       log?.('unavailable',!committed(),why);
     } finally {
+      clock.stop();
       stopFrames?.();
       active.abort();
       life.removeEventListener('abort',stop);

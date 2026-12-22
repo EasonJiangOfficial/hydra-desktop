@@ -33,6 +33,10 @@ test('a finished task reports ok, its app is remembered, and an unfinished one n
   }).execute({ task: 'open Notes' }, ctx()), /Some steps ran/);
 });
 
+test('the tool leaves room for an approval minute on top of the work', () => {
+  assert.ok(tool(async () => null).timeoutMs >= 45_000 + 2 * 90_000);
+});
+
 test('Stop during a screen task ends it without a result', async () => {
   const stop = new AbortController();
   const run = tool(async () => { stop.abort(new Error('stopped')); return { failed: false, reply: 'Done.' }; });

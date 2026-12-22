@@ -9,7 +9,7 @@ export function macTool({ planner = createFreefallPlanner, tools, execute, curre
     name: USE_MAC,
     description: 'Do something on this Mac: open or bring forward an app, a website or a page inside Hydra, press, type, scroll, switch tabs, close or minimise a window. It finds the window or tab itself, even behind another. Give one plain instruction with the exact names. Use it right away when asked for anything on the screen. Never say something is done unless this returned ok.',
     parameters: z.object({ task: z.string().min(1).max(500), app: z.string().max(60).optional() }),
-    timeoutMs: 60_000,
+    timeoutMs: 5 * 60_000,
     execute: async ({ task, app }, ctx) => {
       const reasons = [], done = [];
       const plan = planner({ ...options, local: { ...options.local, tools },

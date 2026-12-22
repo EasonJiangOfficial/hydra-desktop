@@ -10,7 +10,7 @@ function decisions(text,observations) {
 }
 
 const installed = { skip: !process.env.FREEFALL_TEST_HOME, timeout: 40_000 };
-function fixture(t,{match=true, command='press #2', effect, signedIn=true}={}) {
+function fixture(t,{match=true, command='press #2', effect, signedIn=true, workMs, act}={}) {
   const worker = freefallWorker(process.env.FREEFALL_TEST_HOME);
   const ctl = new AbortController();
   t.after(() => {ctl.abort();worker.close();});
@@ -35,10 +35,10 @@ function fixture(t,{match=true, command='press #2', effect, signedIn=true}={}) {
     matches: async stamp => match && stamp===String(id),
   });
   const plan = createFreefallPlanner({worker,local:{},route: async () => ({chatgptPlan:signedIn}),
-    home:'/fixture', allowImages:()=>false, log:(...args)=>logs.push(args),stream,observe});
+    home:'/fixture', allowImages:()=>false, log:(...args)=>logs.push(args),stream,observe,workMs});
   const live = createLiveActions({plan,recognize:worker.recognize,signal:ctl.signal,home:'/fixture',
     current:()=>!ctl.signal.aborted, hands:async()=>null,
-    execute:async a => {actions.push(a);action.resolve();return effect ?? 'In Preview: Clicked.';}});
+    execute:async a => {actions.push(a);action.resolve();await act?.();return effect ?? 'In Preview: Clicked.';}});
   return {live,inputs,actions,ctl,logs,action:action.promise,planning:planning.promise};
 }
 
@@ -63,6 +63,19 @@ test('Freefall immediately focuses a visible control while speech is partial',in
   assert.deepEqual(f.logs.at(-1),['dispatch',true]);
   await f.live.finish('Click to focus the next control');
   assert.equal(f.actions.length,1);
+});
+
+test('a yes the owner takes a while to give does not use up the time to finish the task',installed,async t=>{
+  const f = fixture(t,{workMs:8000,act:()=>new Promise(r=>setTimeout(r,9000))});
+  const result = await f.live.finish('Click the next button.');
+  assert.deepEqual([result.failed,f.actions.length],[false,1]);
+});
+
+test('what stopped a screen task is logged as a code, never as words from the window',installed,async t=>{
+  const f = fixture(t,{act:()=>{throw new Error('No control called "Account 4111 of Sam"');}});
+  await f.live.finish('Click the next button.');
+  assert.doesNotMatch(JSON.stringify(f.logs),/4111|Sam/);
+  assert.equal(f.logs.at(-1)[0],'unavailable');
 });
 
 test('delegated work starts with the real window and consumes one verified receipt', installed, async t => {

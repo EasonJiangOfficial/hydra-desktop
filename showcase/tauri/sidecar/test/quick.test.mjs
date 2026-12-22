@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { quickAnswer } from '../quick.mjs';
+import { createBattery, quickAnswer } from '../quick.mjs';
 import { createTurnTrace, quantile, summarize } from '../turntrace.mjs';
 
 const now = new Date(2026, 11, 21, 15, 4);
@@ -10,10 +10,23 @@ test('the clock, the date, sums, the battery and held counts are answered on the
   for (const [text, reply] of [
     ['What time is it?', /^It’s 3:04\sPM\.$/], ['Hey Hydra, what’s the time right now?', /3:04/], ['what day is it', /Monday, December 21/],
     ['What’s tomorrow?', /Tomorrow is Tuesday, December 22/], ['What is 12 times 7?', /^84\.$/], ['what’s 15% of 80', /^12\.$/],
-    ['how much is twenty five plus nine', /^34\.$/], ['what is 10 divided by 3', /^About 3\.3333\.$/], ['what is 4 divided by 0', /zero/],
+    ['how much is twenty five plus nine', /^34\.$/], ['what is 10 divided by 3', /^About 3\.3333\.$/], ['what is 0.1 + 0.2', /^0\.3\.$/], ['what is 1.1 times 3', /^3\.3\.$/], ['what is 0.00001 times 2', /^About 0\.$/], ['what is 4 divided by 0', /zero/],
     ['How much battery do I have left?', /81 percent, and charging/], ['How many things are on my list?', /^3\.$/],
     ['how many agents are running', /^Just one\.$/], ['How many reminders do I have today', /^None\.$/], ['Are you still there?', /here/],
   ]) assert.match(ask(text) ?? '', reply, text);
+});
+
+test('the battery is read ahead of the question, never while it is asked, and an old or failed reading is not used', () => {
+  let t = 0, reads = 0, done;
+  const battery = createBattery({ read: (cb) => { reads++; done = cb; }, now: () => t });
+  battery.refresh(); battery.refresh();
+  assert.deepEqual([reads, battery.now()], [1, null]);
+  done(null, "Now drawing from 'AC Power'\n -InternalBattery-0 81%; charging");
+  assert.deepEqual([battery.now(), reads], [{ percent: 81, charging: true }, 1]);
+  t = 61_000;
+  assert.equal(battery.now(), null);
+  battery.refresh(); done(new Error('slow'));
+  assert.equal(battery.now(), null);
 });
 
 test('anything else, in any language or shape, goes to a model', () => {

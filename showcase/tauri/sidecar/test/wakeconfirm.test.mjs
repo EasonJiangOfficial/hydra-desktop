@@ -118,7 +118,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     panelNote: noop, randomUUID: () => 'reset-old-process', volumeNow: () => 100, via: 'menu',
     resumedAt: -Infinity, talkHowLong: () => 'Try again', VOICE_ON: () => false,
     whileBusy: ({ busy }) => busy ? 'add_on' : 'new', overReply: () => holdReply ? 'hold' : 'stop',
-    quickAnswer: () => null, batteryNow: () => null, heldCounts: {}, afterHeld, spokenAnswer, KEPT_HERE, secretSaid, voicedLines: createVoicedLines({ now: clock.now }), heardTrack: { said: () => '', finished: noop },
+    quickAnswer: () => null, createBattery: () => ({ now: () => null, refresh() {} }), battery: { now: () => null, refresh() {} }, heldCounts: {}, afterHeld, spokenAnswer, KEPT_HERE, secretSaid, voicedLines: createVoicedLines({ now: clock.now }), heardTrack: { said: () => '', finished: noop },
     resumeCut: () => { state.cutTake = false; state.resumedAt = clock.now(); },
     say: (line) => said.push(line), logLine: (kind, meta) => logged.push([kind, { ...meta }]), turnTrace: { begin() {}, mark() {} }, freefall: { brains: { drop() {}, warm() {} } },
     send: (message) => {

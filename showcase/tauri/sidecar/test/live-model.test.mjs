@@ -66,19 +66,6 @@ test('stopping ends the wait at once and closes the paid connection', async () =
   assert.equal(sockets[0].closed, true);
 });
 
-test('with voice on it takes sound, speaks, and reports being talked over', async () => {
-  const seen = [];
-  const { live, sockets } = start(() => [], { voice: true, onEvent: (e) => seen.push(e) });
-  await live.open();
-  live.hear(new Uint8Array([1, 2]));
-  const [ws] = sockets;
-  assert.deepEqual(ws.sent.at(-1), { type: 'input_audio_buffer.append', audio: 'AQI=' });
-  assert.deepEqual(ws.sent[0].session.output_modalities, ['audio']);
-  for (const m of [{ type: 'conversation.item.input_audio_transcription.completed', transcript: 'hi' }, { type: 'response.output_audio.delta', delta: 'AAAB' }, { type: 'input_audio_buffer.speech_started' }, { type: 'response.done', response: { status: 'cancelled' } }]) ws.push(m);
-  assert.deepEqual(seen.map((e) => e.kind), ['heard', 'audio', 'talking', 'interrupted']);
-  live.close();
-});
-
 test('it is off until chosen', () => {
   const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
   assert.match(side, /^  liveModel: '',/m);

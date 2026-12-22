@@ -96,7 +96,7 @@ import { brainPool, createFreefallPlanner, startCallCapture, warmLive } from './
 import { macTool } from './usemac.mjs';
 import { createLiveModel, LIVE_MODELS } from './live-model.mjs';
 import { liveSystem } from './live-reply.mjs';
-import { quickAnswer } from './quick.mjs';
+import { createBattery, quickAnswer } from './quick.mjs';
 import { createTurnTrace } from './turntrace.mjs';
 import { createTurnState } from './turnstate.mjs';
 import { createLocalWarm, ollamaTag } from './ollama-live.mjs';
@@ -4158,13 +4158,7 @@ const heldCounts = {
   reminders: () => openCommitments().filter((c) => c.kind === 'reminder').length,
   agents: () => agents.running(),
 };
-function batteryNow() {
-  try {
-    const out = String(execFileSync('/usr/bin/pmset', ['-g', 'batt'], { timeout: 500 }));
-    const percent = Number(out.match(/(\d+)%/)?.[1]);
-    return Number.isInteger(percent) ? { percent, charging: /AC Power/.test(out) } : null;
-  } catch { return null; }
-}
+const battery = createBattery({ read: (done) => execFile('/usr/bin/pmset', ['-g', 'batt'], { timeout: 2000 }, done) });
 const tracedStream = (stream) => async function* (route) {
   for await (const chunk of stream(route)) {
     turnTrace.mark('first_token');
@@ -4172,6 +4166,7 @@ const tracedStream = (stream) => async function* (route) {
   }
 };
 function startLiveActions(take) {
+  if (MAC) battery.refresh();
   if (!busy && !queued && !agentSettings.routingUnknown && !hydraRevoked) syncSharedModel();
   const selected = accountModel();
   if (selected && (selected.provider !== config.provider || selected.model !== config.model)) return;
@@ -4232,7 +4227,7 @@ function startLiveActions(take) {
     allowImages: () => current() && !voiceBusy && getModel(model)?.supportsImages === true,
     progress: narrate,
     timing: (questions, ms, received) => logLine('voice_decision', { questions, ms, received }),
-    quick: (words) => quickAnswer(words, { battery: batteryNow, held: heldCounts }),
+    quick: (words) => quickAnswer(words, { battery: battery.now, held: heldCounts }),
     log: (phase, early, why) => {
       logLine('voice_freefall', { phase, early, provider, model, ...(why && { why }) });
       turnTrace.mark('route', { how: phase === 'handoff' ? 'agent' : phase });
@@ -5091,7 +5086,7 @@ function hush(on) {
   if (MAC) send({ type: 'voice_play', msg: { paused: on } });
 }
 function quickAside(text) {
-  const line = busy && !yesNoOpen.size && quickAnswer(text, { battery: batteryNow, held: heldCounts });
+  const line = busy && !yesNoOpen.size && quickAnswer(text, { battery: battery.now, held: heldCounts });
   if (!line || !turnProgress?.aside(line)) return false;
   logLine('quick_aside', { chars: line.length });
   return true;
