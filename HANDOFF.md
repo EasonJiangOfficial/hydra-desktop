@@ -4,6 +4,16 @@ Branch `claude/voice-overhaul`, local commits only. Nothing is pushed or install
 
 ## State on 2026-12-22
 
+Review 6 (of `c6a7bdd`) found 1 high and 5 low problems. All are fixed, each with a test, plus two small additions:
+
+| Commit | What it does |
+|---|---|
+| `65c9b27` | High: a yes covers one table row. It is tied to the whole row and to how many rows hold the same words, counted when asked and again before the press. |
+| `7d63289` | The five lows: refused step and backup model, crash while asking, old unfinished request, what was sent, "Please proceed". |
+| `a1ed20c` | `voice.state` stays `thinking` until a late first sound plays or can't come. The contract's "Which one wins" is new; fields and fixture are the same. |
+
+Proof, old and new: `~/HydraDev/proof/2026-12-22-voice-fix6/`.
+
 Review 5 (of `4881d0b`) found 6 medium and 6 low problems. All 12 are fixed, each with a test:
 
 | Commit | What it does |
@@ -19,6 +29,8 @@ Proof, old and new: `~/HydraDev/proof/2026-12-22-voice-fix5/`.
 
 ## Decisions
 
+- When rows can't be told apart, or a list has more than about 200 rows, any change beside the button means no press. Two
+  identical "Timer" rows with running clocks are therefore never pressed. Safety over fewer questions, as the brief says.
 - "Great, send it" is asked again: two words beside the action break the one-extra-word rule.
 - A single changing text beside a button (a song title, "Recording 0:09") is still refused, because nothing else names the row.
 - A risky press takes about one second longer to ask, because the row is read twice.
@@ -28,7 +40,7 @@ Proof, old and new: `~/HydraDev/proof/2026-12-22-voice-fix5/`.
 
 ## Remaining
 
-- Independent recheck of the six commits above.
+- Independent recheck of the three round 6 commits.
 - The web side of the contract (`claude/hydra-elevate`).
 - A build and an install, only when the owner asks. The Swift hands helper changed, so the build must rebuild it.
 - Try on the installed app: a real crash while a mail is being sent, then "try again".
