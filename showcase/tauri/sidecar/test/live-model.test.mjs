@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import vm from 'node:vm';
 import { createLiveModel, LIVE_MODELS } from '../live-model.mjs';
 import { liveReply, liveSystem } from '../live-reply.mjs';
 import { streamFreefall } from '../freefall-transport.mjs';
@@ -70,4 +71,20 @@ test('it is off until chosen', () => {
   const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
   assert.match(side, /^  liveModel: '',/m);
   assert.match(side, /if \(!LIVE_MODELS\.includes\(config\.liveModel\)\) return null;/);
+});
+
+test('with the live or a Mac model picked, talk goes to it and screen steps go to a signed-in subscription', async () => {
+  const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
+  const cut = (name) => side.match(new RegExp(`^async function ${name}\\(\\) \\{\\n[\\s\\S]*?^\\}`, 'm'))[0];
+  const routes = (picked) => vm.runInNewContext(`${cut('voiceRoute')}\n${cut('screenRoute')}\n({ voiceRoute, screenRoute })`, {
+    livePick: () => picked === 'live' ? { provider: 'live', live: {} } : null, localPick: () => picked === 'local' ? 'qwen3.5:4b' : null,
+    localWarm: { whenReady() {} }, sideRoute: async () => picked === 'local' ? { provider: 'local', model: 'qwen3.5:4b' } : { provider: 'anthropic', cc: { executable: 'claude' } },
+    claudeCodeRoute: async () => ({ executable: 'claude' }), SETTINGS_DEFAULTS: { model: 'claude' }, voiceBackup: () => null, chatgptCredentials: null,
+  });
+  for (const picked of ['live', 'local']) {
+    const { voiceRoute, screenRoute } = routes(picked);
+    assert.equal((await voiceRoute()).provider, picked);
+    const screen = await screenRoute();
+    assert.deepEqual([screen.provider, screen.cc.executable], ['anthropic', 'claude']);
+  }
 });
