@@ -6,6 +6,8 @@ import Speech
 enum TurnEnd {
     static let short = 0.45, question = 0.6, normal = 1.0, hanging = 1.5
     static let settle = 0.2
+    /// While a yes or no is open: room to take it back ("Okay… no, wait"), whatever the words or the language.
+    static let approving = 1.2
     static let wordsStopped = 2.5
     private static let hangingWords: Set<String> = [
         "and", "or", "but", "so", "because", "then", "also", "plus", "if", "when", "while", "which", "who", "where",
@@ -53,9 +55,9 @@ enum TurnEnd {
         return normal
     }
 
-    static func ended(text: String, now: Double, heardAt: Double, voiceAt: Double) -> (ended: Bool, quiet: Bool) {
+    static func ended(text: String, now: Double, heardAt: Double, voiceAt: Double, approving: Bool = false) -> (ended: Bool, quiet: Bool) {
         guard !text.isEmpty else { return (false, false) }
-        let need = pause(after: text)
+        let need = approving ? max(Self.approving, pause(after: text)) : pause(after: text)
         if now - voiceAt > need && now - heardAt > min(settle, need) { return (true, true) }
         return (now - heardAt > wordsStopped, false)
     }
@@ -101,6 +103,14 @@ enum TurnEndTest {
         check("someone still making sound is not cut off", TurnEnd.ended(text: "Open Safari.", now: 10, heardAt: 9, voiceAt: 9.9) == (false, false))
         check("steady noise ends it once words stop", TurnEnd.ended(text: "Open Safari.", now: 10, heardAt: 7, voiceAt: 10) == (true, false))
         check("no words never ends it", TurnEnd.ended(text: "", now: 10, heardAt: 0, voiceAt: 0) == (false, false))
+
+        for t in ["Okay", "Yes", "Yes, please.", "Sure.", "Do it", "Go ahead.", "Yeah", "Allow", "Alright", "Yes, open it.", "No", "Sí", "Да", "はい", "Pay it."] {
+            check("a yes or no can be taken back for 1.2 s: \(t)", TurnEnd.ended(text: t, now: 11.15, heardAt: 10, voiceAt: 10, approving: true) == (false, false)
+                && TurnEnd.ended(text: t, now: 10 + max(1.2, TurnEnd.pause(after: t)) + 0.05, heardAt: 10, voiceAt: 10, approving: true).ended)
+        }
+        check("new sound restarts that time", TurnEnd.ended(text: "Okay", now: 11.3, heardAt: 10, voiceAt: 10.8, approving: true) == (false, false))
+        check("words still arriving hold it", TurnEnd.ended(text: "Okay. No", now: 11.3, heardAt: 11.2, voiceAt: 10, approving: true) == (false, false))
+        check("without an approval a yes still ends soon", TurnEnd.ended(text: "Okay", now: 10.5, heardAt: 10, voiceAt: 10).ended)
 
         var h = Hush()
         check("a voice hushes the reply", h.onset(reply: "a", now: 1) && h.on)
@@ -152,7 +162,7 @@ enum EndBench {
         for i in 0 ..< n { s += b[i] * b[i] }
         return min(1, max(0, (Double(20 * log10(max(sqrt(s / Float(max(n, 1))), 1e-7))) + 55) / 40))
     }
-    static func run(dir: String, prefix: String) -> Never {
+    static func run(dir: String, prefix: String, approving: Bool = false) -> Never {
         let base = URL(fileURLWithPath: dir)
         let files = ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasPrefix(prefix) && $0.hasSuffix(".wav") }.sorted()
         var queue = files, live: [ObjectIdentifier: Job] = [:]
@@ -177,7 +187,7 @@ enum EndBench {
                 }
                 let at = now - job.started
                 if job.old == nil, !job.text.isEmpty, now - max(job.heardAt, job.voiceAt) > 1.2 || now - job.heardAt > 2.5 { job.old = (at, job.text) }
-                if job.new == nil, TurnEnd.ended(text: job.text, now: now, heardAt: job.heardAt, voiceAt: job.voiceAt).ended { job.new = (at, job.text) }
+                if job.new == nil, TurnEnd.ended(text: job.text, now: now, heardAt: job.heardAt, voiceAt: job.voiceAt, approving: approving).ended { job.new = (at, job.text) }
                 guard job.pos + 1024 > job.samples.count else { return }
                 t.invalidate(); job.rec?.cancel()
                 let row: [String: Any] = ["file": f, "speechEnd": job.lastVoice, "old": job.old?.0 ?? -1, "oldText": job.old?.1 ?? "", "new": job.new?.0 ?? -1, "newText": job.new?.1 ?? "", "text": job.text]

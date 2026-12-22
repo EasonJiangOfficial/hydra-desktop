@@ -1475,7 +1475,7 @@ final class Voice {
             // Pressing again switches to push-to-talk; letting go then sends.
             if chord && !prevChord && !blocked { phase = .holding; releasedAt = nil; askTake = false; return }
             // Steady sound in the room (a fan, music) keeps the level up, so words that stopped coming end it too.
-            let turn = TurnEnd.ended(text: best, now: now, heardAt: heardAt, voiceAt: voiceAt)
+            let turn = TurnEnd.ended(text: best, now: now, heardAt: heardAt, voiceAt: voiceAt, approving: approvalOpen)
             if turn.ended { end(turn.quiet ? "pause" : "no new words"); finish(alreadyQuiet: turn.quiet) }
             else if best.isEmpty && now - listenAt > nothingWait {
                 if inConversation { refreshConversation(now) }
@@ -1633,6 +1633,9 @@ final class Voice {
     private var currentChatCapture: String?
     private var approvalScopes = VoiceApprovalScopes()
     private var currentApproval = VoiceApprovalScopes()
+    private var approvalOpen: Bool {
+        askTake || [currentApproval, approvalScopes].contains { $0.native != nil || $0.chat != nil }
+    }
     func setApprovalScope(lane: String, token: String?) {
         switch lane {
         case "native" where approvalScopes.native != token: approvalScopes.native = token
@@ -2321,7 +2324,7 @@ if let i = args.firstIndex(of: "--bench-claps") {
     exit(bad)
 }
 if args.contains("--test-turnend") { exit(TurnEndTest.run()) }
-if let i = args.firstIndex(of: "--bench-end"), i + 1 < args.count { EndBench.run(dir: args[i + 1], prefix: i + 2 < args.count ? args[i + 2] : "") }
+if let i = args.firstIndex(of: "--bench-end"), i + 1 < args.count { EndBench.run(dir: args[i + 1], prefix: i + 2 < args.count && !args[i + 2].hasPrefix("--") ? args[i + 2] : "", approving: args.contains("--approving")) }
 // --test-bands: the orb's spectrum (24 bands from an FFT) and its 30-a-second pace; exits 1 on a failure.
 if args.contains("--test-bands") { exit(OutTest.bands()) }
 // --test-ducking: voice processing ducks other audio the least it can.
