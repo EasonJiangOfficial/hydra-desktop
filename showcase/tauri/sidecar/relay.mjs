@@ -34,7 +34,7 @@ import { DANGER, delay, waitApproval } from './hydramcp.mjs';
 import { agentEvents } from './agentstream.mjs';
 import { VPS_QWEN_MODEL } from './vps-model.mjs';
 import { retryGate } from './voiceturn.mjs';
-import { explain, responseFailureFields } from './errors.mjs';
+import { explain, isOpusRetention, opusRetention, responseFailureFields } from './errors.mjs';
 import { explicitModelRoute } from './agentsettings.mjs';
 import { getModel } from '@kenkaiiii/gg-core';
 // The server's shapes and limits (src/lib/agent/relay-schema.ts, copied verbatim).
@@ -741,7 +741,8 @@ export function createRelay({ api, runTurn, log = () => {}, sleep = delay, waitS
       if (!closed) {
         const files = !!turn.input?.attachmentIds?.length;
         const safe = e?.[SAFE_ATTACHMENT_CAPACITY] || ['attachment_unavailable', 'attachment_model_unsupported', 'mac_signed_out', 'mac_model_route_invalid', 'mac_model_unavailable', 'mac_chatgpt_limit', 'mac_chatgpt_auth_unavailable', 'vps_qwen_unsupported'].includes(e?.code);
-        if (files && !safe) emit({ type: 'error', code: 'attachment_model_failed', message: turnCtrl.signal.aborted ? 'Stopped.' : "Hydra couldn't finish this file message." });
+        if (!turnCtrl.signal.aborted && isOpusRetention(e)) emit({ type: 'error', code: 'opus_retention', message: opusRetention });
+        else if (files && !safe) emit({ type: 'error', code: 'attachment_model_failed', message: turnCtrl.signal.aborted ? 'Stopped.' : "Hydra couldn't finish this file message." });
         else emit({ type: 'error', message: String(e?.message ?? e).slice(0, 500) || 'The Mac could not finish.', ...(e?.code ? { code: String(e.code) } : {}) });
       }
     } finally {

@@ -178,6 +178,7 @@ export const brainFor = (settings, surface) => ({
 export function createSettingsWatch({ api, onChange = () => {}, onInitialModel = () => {}, log = () => {}, everyMs = SETTINGS_EVERY_MS, setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (h) => clearTimeout(h) }) {
   // known: a read answered since start (paired), so the wake phrase is Hydra's own, not the default (R10-14).
   let current = { ...SETTINGS_DEFAULTS }, served = new Set(), timer = null, running = false, inflight = null, known = false, avatar = null;
+  let unknownClaude = false;
   let generation = 0, sequence = 0, accepted = 0, edits = 0, modelServed = false, routingUnknown = false, sawModel = false, settingsOnly = false, vpsQwenAvailable = false;
   let saving = null, life = new AbortController();
   const arm = () => { if (!running) return; if (timer) clearTimer(timer); timer = setTimer(() => { timer = null; refresh(); }, everyMs); timer?.unref?.(); };
@@ -211,7 +212,10 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
     if (!body || typeof body !== 'object') return;
     const raw = settingsOf(body);
     const routeServed = routingModelServed(raw);
-    if (raw.model !== undefined) routingUnknown = !routeServed;
+    if (raw.model !== undefined) {
+      routingUnknown = !routeServed;
+      unknownClaude = routingUnknown && typeof raw.model === 'string' && raw.model.startsWith('claude-');
+    }
     const next = cleanSettings(body, current);
     const nextAvatar = Object.hasOwn(body, 'activeAvatar') ? cleanAvatar(body) : avatar;
     const changed = [...new Set([...Object.keys(next), ...Object.keys(current)])].filter((k) =>
@@ -317,6 +321,7 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
     get avatar() { return avatar; },
     get known() { return known; },
     get modelServed() { return modelServed; },
+    get unknownClaude() { return unknownClaude; },
     get routingUnknown() { return routingUnknown; },
     get saving() { return !!saving; },
     get settingsOnly() { return settingsOnly; },
@@ -331,7 +336,7 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
     stop({ reset = false } = {}) {
       life.abort(); life = new AbortController();
       generation += 1; inflight = null; saving = null;
-      running = false; known = false; modelServed = false; routingUnknown = false; sawModel = false; settingsOnly = false; vpsQwenAvailable = false; served = new Set(); if (timer) clearTimer(timer); timer = null;
+      running = false; known = false; modelServed = false; unknownClaude = false; routingUnknown = false; sawModel = false; settingsOnly = false; vpsQwenAvailable = false; served = new Set(); if (timer) clearTimer(timer); timer = null;
       if (reset) { current = { ...SETTINGS_DEFAULTS }; avatar = null; }
     },
   };

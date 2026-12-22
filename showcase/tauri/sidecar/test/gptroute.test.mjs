@@ -289,6 +289,10 @@ test('paired Ask and captured voice use the exact OpenAI API choice, report refu
     'Hydra could not verify the OpenAI API reply. Check the conversation before sending again.',
   ]);
   assert.match(f.sent.findLast(({ msg }) => msg?.kind === 'say')?.msg.text, /could not check your selected model/);
+  state.model = 'claude-opus-9-9';
+  await f.enqueue('Synthetic unsupported Claude choice');
+  assert.equal(f.sent.findLast(({ msg }) => msg?.kind === 'say')?.msg.text, 'Update Hydra Desktop to use the selected model.');
+  assert.equal(f.runs.length, 0);
   watch.stop();
 });
 
@@ -3703,4 +3707,18 @@ test('a card number or a key never reaches the full agent, by voice or typed', a
   await f.enqueue('Summarise page 0123456789abcdef0123456789abcdef');
   await f.enqueue('Call 555 123 4567', { byVoice: true });
   assert.equal(f.runs.length, 2);
+});
+
+test('the relay reports Opus retention once, including on attached turns', async () => {
+  const f = fixture({});
+  const modelRoute = { provider: 'anthropic', model: 'claude-opus-5-6', effort: 'high' };
+  for (const attachmentIds of [undefined, [randomUUID()]]) {
+    const turnFields = { surface: 'desktop', modelRoute, input: { text: request, attachmentIds } };
+    const { events } = await relayRun(f, { turnFields, runTurn: async () => {
+      throw new Error('API Error: 400 In order to access this model, your organization or workspace must have data retention enabled. Private data');
+    } });
+    assert.deepEqual(eventsOf(events, 'error'), [
+      { type: 'error', code: 'opus_retention', message: 'Opus 5.6 needs 30-day data retention turned on for this Claude account.' },
+    ]);
+  }
 });

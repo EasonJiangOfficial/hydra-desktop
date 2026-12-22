@@ -2702,7 +2702,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   try {
     if (voicePrimary) switchVoice();
     if (retrying?.voiceRevision !== undefined && routed?.slot !== 'voiceSubscription') return unavailable('Neither ChatGPT nor Claude is available right now.');
-    ready = settingsUnavailable ? { message: agentSettings.routingUnknown ? 'Update Hydra Desktop to use the selected model.' : 'Hydra could not check your selected model. Try again when this Mac can reach Hydra.' } : await waitForModel(prepSignal, current);
+    ready = settingsUnavailable ? { message: agentSettings.unknownClaude ? 'Update Hydra Desktop to use the selected model.' : 'Hydra could not check your selected model. Try again when this Mac can reach Hydra.' } : await waitForModel(prepSignal, current);
     if (ready?.error && current() && switchVoice(ready.error)) ready = await waitForModel(prepSignal, current);
   }
   finally { if (modelWait === prep) modelWait = null; }
