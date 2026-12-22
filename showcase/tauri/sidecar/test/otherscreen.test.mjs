@@ -65,6 +65,19 @@ test('a window that does not come forward, or an empty screen, ends it before an
 test('"the right screen" meaning the correct one is not the right-hand monitor', async () => {
   const hands = async (kind) => kind === 'windows' ? { displays: [[0, 0, 100, 100], [100, 0, 100, 100]], windows: [{ id: 1, app: 'Notes', bounds: [0, 0, 100, 100] }, { id: 2, app: 'Mail', bounds: [100, 0, 100, 100] }] }
     : { window: { id: 1, bounds: [0, 0, 100, 100] } };
-  for (const words of ['Is this the right screen for my settings?', 'is this the right screen', 'Am I on the right screen?', 'I think that’s the right monitor', 'find the right screen to change my name']) assert.equal(await otherScreenWindow(words, hands), null, words);
+  for (const words of ['Is this the right screen for my settings?', 'is this the right screen', 'Am I on the right screen?', 'I think that’s the right monitor', 'find the right screen to change my name', 'Go to the right screen in Settings', 'take me to the right screen in System Settings', 'open the right screen of the app']) assert.equal(await otherScreenWindow(words, hands), null, words);
   for (const words of ['press Archive on the right screen', 'what is this on the right screen', 'close the window on my right monitor', 'what is on the right-hand screen']) assert.deepEqual(await otherScreenWindow(words, hands), { id: 2, app: 'Mail' }, words);
+});
+
+test('a "right screen" that could be a page or a monitor moves nothing and says so', async () => {
+  for (const words of ['Go to the right screen', 'take me to the right screen please.', 'find the right screen']) assert.deepEqual(await otherScreenWindow(words, mac({ front: mail })), { unclear: true }, words);
+  for (const words of ['go to the right monitor', 'press New on the right screen', 'move this window to the right screen']) assert.deepEqual(await otherScreenWindow(words, mac({ front: mail })), { id: 7, app: 'Notes' }, words);
+  assert.equal(await otherScreenWindow('Go to the right screen', mac()), null);
+});
+
+test('the planner asks which one, and presses nothing', async () => {
+  const did = [], plan = createFreefallPlanner({ worker: { decide: async () => ({ kind: 'screen' }) }, local: { hands: mac({ front: mail }) }, home: '/fixture', allowImages: () => false, observe: () => { throw new Error('looked'); }, route: async () => ({ chatgptPlan: true }) });
+  const result = await plan({ text: 'Go to the right screen', screen: true, signal: new AbortController().signal, current: () => true, committed: () => true, final: Promise.resolve(true), execute: async (action) => { did.push(action); return 'Done'; } });
+  assert.match(result.reply, /monitor on your right, or the right page/);
+  assert.deepEqual([result.failed, did], [false, []]);
 });

@@ -30,7 +30,8 @@ enum TurnEnd {
     private static let whole: Set<String> = ["yes", "no", "yeah", "yep", "nope", "stop", "thanks", "okay", "ok", "cancel", "sure", "correct", "wait", "never mind", "thank you", "do it", "go ahead", "go back", "not now"]
     private static let things: Set<String> = ["it", "that", "this", "those", "these"], particles: Set<String> = ["on", "off", "up", "down", "in", "out"]
 
-    private static let endInAnd: Set<String> = ["thousand", "errand", "operand", "ampersand", "quicksand"]
+    private static let endInAnd: Set<String> = ["thousand", "errand", "operand", "ampersand", "quicksand", "ferdinand", "fernand", "samarkand", "chateaubriand", "brigand", "versand",
+        "leinwand", "aufwand", "einwand", "gewand", "rückwand", "pinnwand", "trennwand"]
     private static let andEndings = ["land", "hand", "stand", "band", "mand", "brand", "pand", "grand", "strand"]
     /// The recogniser sometimes writes a trailing "and" onto the word before it: "Turn on the lightsand".
     static func gluedAnd(_ word: String) -> Bool {
@@ -102,7 +103,8 @@ enum TurnEndTest {
             check("ends soon after: \(t)", TurnEnd.pause(after: t) <= TurnEnd.short)
         }
         for t in ["What time is it?", "How are you doing today", "Can you hear me?"] { check("ends a question soon: \(t)", TurnEnd.pause(after: t) <= TurnEnd.question) }
-        for t in ["Remind me", "Can you", "I want", "Please show me", "What", "Open", "Remind me to", "Can you find the", "I want to go to the store and", "Send a message to", "Open Safari and", "So, um", "What is the", "Tell me about,", "Play", "", "I think I'm", "Turn on", "Turn on the lightsand", "Turn on the lights and."] {
+        for t in ["Text Ferdinand", "Call Ferdinand", "Zeig es auf der Leinwand", "Was ist der Aufwand"] { check("a word that ends in and is no trailing and: \(t)", TurnEnd.pause(after: t) <= TurnEnd.normal) }
+        for t in ["Remind me", "Can you", "I want", "Please show me", "What", "Open", "Remind me to", "Can you find the", "I want to go to the store and", "Send a message to", "Open Safari and", "So, um", "What is the", "Tell me about,", "Play", "", "I think I'm", "Turn on", "Turn on the lightsand", "Close the windowand", "Turn on the lights and."] {
             check("waits after: \(t)", TurnEnd.pause(after: t) >= TurnEnd.hanging)
         }
         check("quiet and settled words end it", TurnEnd.ended(text: "Open Safari.", now: 10, heardAt: 9.7, voiceAt: 9.5) == (true, true))

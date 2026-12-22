@@ -272,6 +272,7 @@ export function createFreefallPlanner({worker,route,screenRoute=route,local,home
     }
     const aim = within ? null : await otherScreenWindow(text, local.hands).catch(() => null);
     if (aim?.none) return !committed() && !await final ? null : {failed:true,reply:'There’s no window open on that screen.'};
+    if (aim?.unclear) return !committed() && !await final ? null : {failed:false,reply:'Do you mean the monitor on your right, or the right page in the app? I left everything where it is.'};
     if (aim) {
       if (!committed() && !await final || !current()) return null;
       const raise = {name:'manage_app',args:{do:'switch',window:aim.id}};

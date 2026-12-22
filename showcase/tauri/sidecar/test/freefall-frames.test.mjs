@@ -9,7 +9,7 @@ const home = mkdtempSync(join(tmpdir(), 'hydra-frames-'));
 test.after(() => rmSync(home, { recursive: true, force: true }));
 process.env.ROAMIES_HANDS = join(home, 'hands.mjs');
 const win = { id: 35, app: 'Safari', bundle: 'com.apple.Safari', title: 'Recipes', url: 'https://example.org/recipes', bounds: [12, 25, 800, 640] };
-const controls = [{ id: 2, role: 'AXButton', label: 'Next' }, { id: 3, role: 'AXLink', label: 'Further', offscreen: true }];
+const controls = [{ id: 2, role: 'radio', label: 'Next', tab: true }, { id: 3, role: 'AXLink', label: 'Further', offscreen: true }];
 writeFileSync(process.env.ROAMIES_HANDS, [
   "import fs from 'node:fs';",
   "const [cmd, arg, target, cap, mode] = process.argv.slice(2);",

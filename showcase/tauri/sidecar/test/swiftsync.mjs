@@ -47,9 +47,9 @@ export function swiftPatterns() {
   };
   // NFKC, as the sidecar builds them and as the helper folds a label (Thai SARA AM, Japanese voiced marks).
   return { ...Object.fromEntries(Object.entries(out).map(([k, v]) => [k, k === 'UNREAD' ? v : v.normalize('NFKC')])),
-    RISKY: names.RISKY_CLICK.source, LOOKALIKE: [...names.LOOKALIKES].map((pair) => pair.join('')).join(' '), NAMELESS_OK: names.NAMELESS_ROLES.map((role) => `"${role}"`).join(', ') };
+    RISKY: names.RISKY_CLICK.source, LOOKALIKE: [...names.LOOKALIKES].map((pair) => pair.join('')).join(' '), WHOLE_NAMES: names.WHOLE_NAMES, NAMELESS_OK: names.NAMELESS_ROLES.map((role) => `"${role}"`).join(', ') };
 }
-const PLAIN = { LOOKALIKE: /^(let LOOKALIKE = #")(.*)("#)$/m, NAMELESS_OK: /^(let NAMELESS_OK: Set<String> = \[)(.*)(\])$/m };
+const PLAIN = { LOOKALIKE: /^(let LOOKALIKE = #")(.*)("#)$/m, WHOLE_NAMES: /^(let WHOLE_NAMES = #")(.*)("#)$/m, NAMELESS_OK: /^(let NAMELESS_OK: Set<String> = \[)(.*)(\])$/m };
 const LINE = (name) => (PLAIN[name] ?? (name === 'CARD_BRANDS' ? /^( {4}static let CARD_BRANDS: \[\(String, \[Int\]\)\] = )(.*)()$/m : new RegExp(`^let ${name} = try! NSRegularExpression\\(pattern: #"(.*)"#, options: (.*)\\)$`, 'm')));
 const lineOf = (name) => (name === 'CARD_BRANDS' || PLAIN[name] ? 2 : 1);
 export function swiftHas() {

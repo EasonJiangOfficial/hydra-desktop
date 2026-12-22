@@ -1464,7 +1464,7 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
             else if (label && refused.some((press) => press.label != null && sameName(press.label, label))) notes.push(pressNote(label, 'risky'));
             else if (s.do === 'click_at' && refused.some((press) => press.verb === 'click') || s.do === 'key' && refused.some((press) => press.key && parseKey(press.key)?.key === parseKey(s.key)?.key)
               || typed && refused.some((press) => press.text && press.text.trim() === typed.trim())) notes.push(`Step ${mapped.indexOf(s) + 1} was held back a moment ago because it could send, delete or pay.`);
-            if (unread && unread !== 'risky' && on) unnamedPresses.push([s, label ?? '']);
+            if (unread && unread !== 'risky' && on) unnamedPresses.push([s, label ?? '', on.mark]);
             const keyDoes = s.do === 'key' ? riskyKey(s.key) : null;
             if (keyDoes) notes.push(`${s.key} ${keyDoes}.`);
             if (label && ['click', 'focus'].includes(s.do)) s.shown = label; // named in the question; the helper ignores it
@@ -1556,7 +1556,7 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
             delete plan.app;
           }
           if (!(await confirm(question, ctx, { deletion: tagged, pay, routine: true }))) throw new Error(`${userName} said no, so nothing ran.`);
-          for (const [s, label] of unnamedPresses) Object.assign(s, { confirmed: true, confirmedLabel: label });
+          for (const [s, label, mark] of unnamedPresses) Object.assign(s, { confirmed: true, confirmedLabel: label, ...(mark && { confirmedMark: mark }) });
           // The helper stops before a risky step it only sees there (a click at a spot on a Delete button, Return on a
           // dialog whose default button sends or deletes): ask, then go on from that step. A no stops the plan.
           // A relay turn, before the window is said yes to (R11c review, F4): the helper's words quote the window (what a
@@ -1640,21 +1640,21 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
               // button is only a confirm word (OK, Go, Continue) that is not money here.
               const goesOn = ['click', 'click_at', 'click_text', 'choose', 'focus'].includes(plan.steps[r.step]?.do) || (['key', 'type', 'fill'].includes(plan.steps[r.step]?.do) && confirmWord(r.label));
               if (goesOn && !String(r.label ?? '').split(' | ').some((l) => pressCheck(l) || refused.some((press) => press.label != null && sameName(press.label, l))) && !payNow && r.label) {
-                plan.steps = [{ ...plan.steps[r.step], confirmed: true, confirmedLabel: r.label }, ...plan.steps.slice(r.step + 1)];
+                plan.steps = [{ ...plan.steps[r.step], confirmed: true, confirmedLabel: r.label, confirmedMark: r.mark }, ...plan.steps.slice(r.step + 1)];
                 r = await actOnce();
                 continue;
               }
               if (!(await confirm(`${r.why || `That step could delete, send or quit.`} Go ahead?`, ctx, { deletion: true, pay: pay || payNow }))) {
                 throw new Error(`${userName} said no, so I stopped before it${before.length ? ` (done first: ${told(before)})` : ''}. Nothing after it ran.`);
               }
-              plan.steps = [{ ...plan.steps[r.step], confirmed: true, confirmedLabel: r.label ?? '' }, ...plan.steps.slice(r.step + 1)];
+              plan.steps = [{ ...plan.steps[r.step], confirmed: true, confirmedLabel: r.label ?? '', confirmedMark: r.mark }, ...plan.steps.slice(r.step + 1)];
               r = await actOnce();
             }
             if (r.needsConfirm) throw new Error(unq(r.why) || 'That step needs a yes first.');
             return before.length && Array.isArray(r.done) ? { ...r, done: [...before, ...r.done] } : r;
           };
           // A retry acts somewhere else (the app just opened, or another window): no yes carries over to it.
-          const unconfirm = () => { plan.steps = plan.steps.map(({ confirmed, confirmedLabel, ...st }) => st); delete plan.wholeOk; delete plan.planApp; };
+          const unconfirm = () => { plan.steps = plan.steps.map(({ confirmed, confirmedLabel, confirmedMark, ...st }) => st); delete plan.wholeOk; delete plan.planApp; };
           let res;
           try {
             try { res = await act(); }

@@ -40,7 +40,7 @@ export function createFrameStream({ hands, tools, current, signal: owner, home =
       onReadWindow(actual, controls, hit) {
         if (identity(actual) !== identity(w) || controls.some(c => credentialField(c))) return;
         visible = controls.filter(c => !c.offscreen && Number.isSafeInteger(c.id) && c.id >= 0)
-          .map(({ id, role, label }) => ({ id, role: String(role ?? ''), label: String(label ?? '') }));
+          .map(({ id, role, label, tab }) => ({ id, role: String(role ?? ''), label: String(label ?? ''), ...(tab === true && { tab }) }));
         if (!pointed || !Array.isArray(hit?.at) || hit.at.length !== 2 || !hit.at.every(Number.isFinite) || !Array.isArray(hit.ids)) return;
         const [x,y,width,height] = w.bounds;
         const [px,py] = hit.at;
