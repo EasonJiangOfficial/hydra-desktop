@@ -1412,6 +1412,9 @@ mod tests {
         assert_eq!(clean_push(&json!({ "contextRevision": 3, "stopRevision": 4, "deafened": true, "muted": true })),
             Some(json!({ "contextRevision": 3, "stopRevision": 4, "deafened": true, "muted": true })));
         assert_eq!(clean_push(&json!({ "contextRevision": "3" })), None);
+        assert_eq!(clean_push(&json!({ "voice": { "state": "hearing", "seq": 4, "at": 1_766_000_000_000u64, "ms": 600, "words": "private" } })),
+            Some(json!({ "voice": { "state": "hearing", "seq": 4, "at": 1_766_000_000_000u64, "ms": 600 } })));
+        assert_eq!(clean_push(&json!({ "voice": { "state": "dancing", "seq": 4, "at": 1 } })), None);
         assert_eq!(clean_push(&json!({ "contextRevision": 9_007_199_254_740_992u64, "stopRevision": 0 })), None);
     }
 

@@ -220,4 +220,16 @@ for (const text of ['Stop.', 'Hydra, stop now.', 'Cancel that!', 'Never mind.'])
   legacy.processing();
   assert.equal(await legacy.take('No partial delivered').p, 'App');
 }
+{
+  const said = [];
+  let talking = false, alive = true;
+  const progress = startProgress({ voice: { beat() {}, progress: (line) => (said.push(line), 'mark') }, live: () => alive, muted: () => talking, setTimer: () => ({}), clearTimer() {} });
+  progress.touch(5);
+  assert.equal(progress.aside('It’s 4:05.'), true, 'queued behind what is still being said');
+  talking = true;
+  assert.equal(progress.aside('No.'), false, 'never over the person');
+  talking = false; alive = false;
+  assert.equal(progress.aside('No.'), false, 'never after its turn');
+  assert.deepEqual(said, ['It’s 4:05.']);
+}
 console.log('voice turn: passed');

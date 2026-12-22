@@ -1774,7 +1774,7 @@ function publishLocalStop() {
   menu();
 }
 function enqueue(text, { interrupt = false, frontSoon = null, image = null, note = '', byVoice = false, listenAfter = false, news = null, pairBinding = notePairing(), pairingSignal = pairingLife.signal, retry = null, guide = null, submitted = !news && !guide } = {}) {
-  if (submitted && !pairingSignal.aborted && interrupt && busy && !frontSoon?.live && !image && addOn(text, pairBinding)) return running;
+  if (submitted && !pairingSignal.aborted && interrupt && busy && !frontSoon?.live && !image && addOn(text, pairBinding, byVoice)) return running;
   const stoppable = submitted && !guide && !news && !pairingSignal.aborted;
   const stop = stoppable ? (pendingLocalStop ??= { id: ++localStopSequence, turns: new Set() }) : null;
   const revision = stop && new AbortController();
@@ -4991,7 +4991,7 @@ async function onSpoken(text, area, { pairBinding = notePairing(), pairingSignal
   }
   hush(false);
   if (asked) { const { id, w, said } = asked; addOnTake = false; w.to({ kind: 'cancel_ask', id }); w.a.answer(said === 'yes' ? 'yes' : null, 'voice'); return; }
-  if (addOnTake) { addOnTake = false; if (!live && addOn(text, pairBinding)) return; }
+  if (addOnTake) { addOnTake = false; if (!live && addOn(text, pairBinding, true)) return; }
   let frontSoon = earlyFront?.take(text);
   if (live && !area?.file && voicePairing?.live === live) {
     voicePairing.committing = true;
@@ -5046,8 +5046,15 @@ function hush(on) {
   send({ type: 'ui', msg: { kind: 'voice_pause', on } });
   if (MAC) send({ type: 'voice_play', msg: { paused: on } });
 }
-function addOn(text, pairBinding) {
+function quickAside(text) {
+  const line = busy && !yesNoOpen.size && quickAnswer(text, { battery: batteryNow, held: heldCounts });
+  if (!line || !turnProgress?.aside(line)) return false;
+  logLine('quick_aside', { chars: line.length });
+  return true;
+}
+function addOn(text, pairBinding, byVoice = false) {
   if (!turnWords || pairBinding !== notePairing() || pairBinding !== requestPair) return false;
+  if (byVoice && quickAside(text)) return true;
   const hosted = vpsNativeInput?.(text);
   if (hosted === 'refused') return true;
   const into = hosted ? 'turn' : addOnTo(text, { busy, addInput: (t) => !vpsNativeInput && agent?.addInput?.(t), enqueue });

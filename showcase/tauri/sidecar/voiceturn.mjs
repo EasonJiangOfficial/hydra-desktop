@@ -190,7 +190,7 @@ const ACTION_LINES = new Map([
  */
 export function startProgress({ voice, live, muted = () => false, waiting = () => false, onLine = () => {}, ms = FILLER_MS, every = PROGRESS_MS, lines = PROGRESS,
   random = Math.random, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
-  if (!voice) return { touch() {}, stop() {}, pause() {}, resume() {}, action() { return false; }, say() { return false; } };
+  if (!voice) return { touch() {}, stop() {}, pause() {}, resume() {}, action() { return false; }, say() { return false; }, aside() { return false; } };
   let lastAction = null, pendingAudio = false;
   let t = null, stopped = false, paused = false, opened = false, quietFrom = now(), last = null;
   const arm = (at) => { if (t) clearTimer(t); t = stopped || paused ? null : setTimer(fire, Math.max(0, at - now())); t?.unref?.(); };
@@ -220,6 +220,12 @@ export function startProgress({ voice, live, muted = () => false, waiting = () =
       lastAction = line;
       opened = true;
       quietFrom = now();
+      arm(quietFrom + every);
+      return true;
+    },
+    aside(line) {
+      if (!line || stopped || !live() || muted() || !voice.progress?.(line, 'action')) return false;
+      quietFrom = Math.max(quietFrom, now());
       arm(quietFrom + every);
       return true;
     },
