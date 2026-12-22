@@ -71,7 +71,7 @@ const over = agent.match(/\n      over: \(ctx, env\) => \{([\s\S]*?)\n      \},/
 assert.match(over, /\n        if \(tool\) drawTag\(ctx, tool\);/);
 assert.doesNotMatch(over, /orbAttached/);
 assert.match(host, /case 'done':\n        responding = false;\n        if \(toolsRan && !e\.stopped\) Roamie\.sfx\?\.play\('done'\);\n        toolsRan = false;/);
-assert.match(side, /if \(retryNext\) \{ if \(!controller\.signal\.aborted\) voice\?\.end\(\); ui\(\{ kind: 'agent', e: \{ type: 'done', stopped: true \} \}\); \}/);
+assert.match(side, /if \(retryNext \|\| restartWithout\) \{ if \(!controller\.signal\.aborted\) voice\?\.end\(\); ui\(\{ kind: 'agent', e: \{ type: 'done', stopped: true \} \}\); \}/);
 // Build 4 E1: a quiet stop (sleep) now says why, as an error line, which never chimes 'done' either.
 const failure = side.match(/const exhausted = retryEnd[^\n]*\n\s*const how = stalled[^\n]*;/)?.[0];
 assert.ok(failure, 'the prompt determines how its failure ended');
