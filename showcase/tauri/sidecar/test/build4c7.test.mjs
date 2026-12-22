@@ -72,7 +72,7 @@ const side = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
     assert.deepEqual(runTrigger(via, { reset: 'retiring-take' }), rejected, 'a trigger from a retiring take is ignored');
   }
   assert.doesNotMatch(side, /m\.state === 'listening'\) \{ addOnTake = false; speech\.stop\(\);/, 'the old cut is gone');
-  assert.match(side, /const held = overVoice && !answers \? afterHeld\(\{ words: m\.text, reply: voiced \}\) : null;\n\s+if \(cut && held === 'stop'\) \{ cutTake = false; speech\.stop\(\); \}/,
+  assert.match(side, /const held = !overVoice \? null : !answering \? afterHeld\(\{ words: m\.text, reply: voiced \}\)\n\s+: isEcho\(\{ words: m\.text, reply: voiced \}\) \? 'echo' : spokenAnswer\(m\.text, voiced\) === null \? 'stop' : null;\n\s+if \(cut && held === 'stop'\) \{ cutTake = false; speech\.stop\(\); \}/,
     'the owner\'s words over the reply keep it cut');
   assert.match(side, /if \(held === 'echo'\) \{ take\.echo = true; logLine\('echo_words', \{ chars: m\.text\.trim\(\)\.length \}\); return; \}/, "Hydra's own words are dropped, never sent as a request");
   assert.match(side, /m\.state === 'idle'\) \{ voicePairing = null; addOnTake = false; hush\(false\);[^\n]*if \(snap\?\.waitingVoice\) snap\.waitingVoice = false; if \(cutTake\) resumeCut\(\); \}/, 'a take that heard nothing lets the reply go on');

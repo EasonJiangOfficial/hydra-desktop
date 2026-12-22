@@ -4520,7 +4520,8 @@ function onVoice(m) {
     const cut = cutTake, overVoice = cut || addOnTake && voiceState.state.voice === 'held';
     const voiced = `${heardTrack.said()} ${voicedLines.said()}`;
     const answering = yesNoOpen.size > 0 || take.nativeApproval;
-    const held = !overVoice ? null : answering ? (isEcho({ words: m.text, reply: voiced }) ? 'echo' : null) : afterHeld({ words: m.text, reply: voiced });
+    const held = !overVoice ? null : !answering ? afterHeld({ words: m.text, reply: voiced })
+      : isEcho({ words: m.text, reply: voiced }) ? 'echo' : spokenAnswer(m.text, voiced) === null ? 'stop' : null;
     if (cut && held === 'stop') { cutTake = false; speech.stop(); } // the owner said something over the reply: it stays cut
     emptyTake = false;
     // Only Hydra's own words came back (a noise opened the take): dropped, and the reply goes on when the take ends.

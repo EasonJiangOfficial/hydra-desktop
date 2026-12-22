@@ -1379,3 +1379,20 @@ test('while Hydra is heard over an open question, its own voice is dropped befor
   }
   assert.deepEqual(answering('Delete 3 files?', 'Yes', { voiced: 'Can I delete 3 files? Say yes or no.', via: 'barge' }).answers, ['yes']);
 });
+
+test("the owner's words over a held reply keep it cut while a question is open, and Hydra's own words let it go on", () => {
+  for (const [words, stopped] of [['What files', true], ['Delete it', true], ['Can I delete 3 files', false]]) {
+    const r = sidecar({ realSpoken: true, mac: true });
+    r.power.wake('phrase');
+    r.state.voicedLines.add('Can I delete 3 files? Say yes or no.');
+    r.state.yesNoOpen.set('a', { a: trackAsk({ id: 'a', question: 'Delete 3 files?', choices: true, resolve: () => {}, now: r.clock.now, setTimer: r.clock.setTimer, clearTimer: r.clock.clearTimer }), took: true, to() {} });
+    r.onVoice({ type: 'voice_take_started', take: 't1' });
+    r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'ask', take: 't1' });
+    r.state.cutTake = true;
+    r.speechActions.length = 0;
+    r.onVoice({ type: 'voice', text: words, take: 't1' });
+    assert.equal(r.speechActions.includes('stop'), stopped, words);
+    r.onVoice({ type: 'voice_state', state: 'idle', take: 't1' });
+    assert.equal(Number.isFinite(r.state.resumedAt), !stopped, `${words}: the old sentence ${stopped ? 'stays cut' : 'goes on'}`);
+  }
+});
