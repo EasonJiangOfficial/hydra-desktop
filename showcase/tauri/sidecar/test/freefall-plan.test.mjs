@@ -258,7 +258,7 @@ function pressing(t, label, { risk = 0, role = 'AXButton', command = 'press #2' 
 }
 
 test('the planner never presses a nameless, disguised or foreign Send itself, however low the model scores it', installed, async (t) => {
-  for (const label of ['', 'Wyślij', '投稿', 'Ѕеnd', 'ส่ง']) {
+  for (const label of ['', 'Wyślij', '投稿', 'Ѕеnd', 'หน้าแรก']) {
     const { result, did, refused } = await pressing(t, label);
     assert.deepEqual([label, result, did.length, refused.map((press) => press.label)], [label, null, 0, [label]]);
   }
@@ -273,7 +273,7 @@ test('a press the model scores risky is handed over with its name, and a harmles
 test('a link is pressed before the sentence ends only when its name can be read and is harmless', () => {
   const start = (label) => canStart({ verb: 'el_press', args: { el: 3 } }, { controls: [{ id: 3, label, role: 'AXLink' }] }, `press ${label}`);
   assert.equal(start('Overview'), true);
-  for (const label of ['ส่ง', 'Wyślij', 'S\u200bend', '']) assert.equal(start(label), false, label);
+  for (const label of ['หน้าแรก', 'Wyślij', 'S\u200bend', '']) assert.equal(start(label), false, label);
 });
 
 test('after half a card or an open label nothing leaves until the sentence is finished', async () => {

@@ -497,6 +497,7 @@ test('after a restart the server copy still comes back without the half, and the
   const history = [{ role: 'user', content: `book a table\n${half}` }, { role: 'assistant', content: [{ type: 'text', text: 'Got 4111 1111, go on.' }] },
     { role: 'user', content: 'the year 2026' }, { role: 'assistant', content: [{ type: 'text', text: 'Yes, 2026.' }] }];
   const back = createTakenOut(file).clean(history);
+  assert.match(sidekick, /createTakenOut\(path\.join\(DATA_DIR, 'kept-here\.json'\)\)/, 'the app keeps its marks on disk');
   assert.doesNotMatch(JSON.stringify(back), /4111/);
   assert.match(back[0].content, /^book a table\n/);
   assert.deepEqual(back.slice(2), history.slice(2));
