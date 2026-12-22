@@ -148,10 +148,12 @@ export class StreamingReply {
   push(text) { this.stream.push(text); }
   tool() {
     if (this.length) this.emit({ type: 'withdraw_text', length: this.length });
-    this.reset();
+    this.length = 0;
+    this.stream.withdraw();
   }
   turnEnd(reason) {
-    if (reason === 'refusal' || reason === 'tool_use') return this.tool();
+    if (reason === 'refusal') return this.tool();
+    if (reason === 'tool_use') return;
     this.stream.endTurn();
     this.length = 0;
   }

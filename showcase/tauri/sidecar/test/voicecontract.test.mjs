@@ -429,13 +429,13 @@ console.log('voice contract tests: passed');
 
 
 for (const surface of ['phone', 'web', 'routine']) {
-  for (const context of [{}, { claude56: 1 }]) {
+  for (const context of [{ claude56: 1 }, {}]) {
     const events = [];
     const { query } = sdk(async function* (ctx) {
       await ctx.next();
       const refusal = says('Draft😀', 'refusal');
       yield* refusal.slice(0, 2);
-      if (context.claude56) await until(() => events.some(e => e.delta === 'Draft😀'));
+      if (surface !== 'routine' && context.claude56) await until(() => events.some(e => e.delta === 'Draft😀'));
       yield* refusal.slice(2);
       const answer = says('Replacement.');
       answer[0].event.message.model = 'claude-opus-4-8';
@@ -445,8 +445,40 @@ for (const surface of ['phone', 'web', 'routine']) {
     const turn = createBrainTurn({ hydraTools: { tools: () => [] }, executable: '/x/claude', cwd: os.tmpdir(), query, settings: async () => SETTINGS_DEFAULTS });
     await turn({ id: randomUUID(), surface, ...(surface === 'routine' && { model: 'claude-opus-5-6', effort: 'high', ifUnavailable: 'stop' }), input: { text: 'hi' }, context }, { recordRoutineModel: async () => true, emit: event => events.push(event), signal: new AbortController().signal, approve: async () => 'declined' });
     const words = events.filter(e => e.type === 'text' || e.type === 'withdraw_text');
-    assert.deepEqual(words, [...(context.claude56 ? [{ type: 'text', delta: 'Draft😀' }, { type: 'withdraw_text', length: 7 }] : []), { type: 'text', delta: 'Replacement.' }]);
-    if (surface === 'routine') assert.equal(events.at(-1).claudeAnswer, 'claude-opus-4-8');
+    assert.deepEqual(words, [...(surface !== 'routine' && context.claude56 ? [{ type: 'text', delta: 'Draft😀' }, { type: 'withdraw_text', length: 7 }] : []), { type: 'text', delta: 'Replacement.' }]);
+    if (surface === 'routine') assert.equal(events.at(-1).claudeAnswer, context.claude56 ? 'claude-opus-4-8' : undefined);
     else assert.equal(events.filter(e => e.type === 'model').at(-1)?.model, 'claude-opus-4-8');
   }
+}
+
+{
+  const source = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
+  const start = source.indexOf("      if (e.type === 'withdraw_text') {");
+  const handler = source.slice(start, source.indexOf("      if (e.type === 'text_delta') {", start));
+  const run = new Function('ui', 'voice', 'startSpeech', `
+    const echo = { flush() {} }, reply = { withdraw() {} }, progress = { stop() {} }, heardTrack = { start() {} };
+    const voiceInterrupted = () => false, VOICE_ON = () => true, voiceMuted = false, voiceBusy = false, intro = false;
+    const CueFilter = class {}, makeSpoken = () => voice.id;
+    let displayed = 5, lastReply = 'Draft', hold = null, beatText, cues, turnVoice = voice, pendingVoice, spoken;
+    for (const e of [{type: 'withdraw_text', length: 5}]) { ${handler} }
+    return [lastReply, spoken];
+  `);
+  const screen = [];
+  let stops = 0;
+  const result = run(m => screen.push(m.e), { abort: () => stops++ }, () => ({ id: 'replacement' }));
+  assert.deepEqual(screen, [{ type: 'withdraw_text', length: 5 }]);
+  assert.equal(stops, 1);
+  assert.deepEqual(result, ['', 'replacement']);
+}
+
+{
+  const { StreamingReply } = await import('../reply.mjs');
+  const events = [];
+  const reply = new StreamingReply(event => events.push(event));
+  reply.push('First.');
+  reply.turnEnd('end_turn');
+  reply.push('Draft.');
+  reply.tool();
+  reply.push('Second.');
+  assert.equal(events.at(-1).delta, ' Second.');
 }

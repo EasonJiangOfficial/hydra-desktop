@@ -134,7 +134,7 @@ test('a Claude answer identifies its actual model in chat and the closing routin
   for (const routine of [true, false]) {
     const events = [];
     const agent = { prompt: () => Object.assign((async function* () { yield { type: 'model', model }; })(), { then() {} }) };
-    await relaySession({ agent, text: 'hi', h: { emit: event => events.push(...cleanEvent(event)) }, claudeRoute: { routine, effort: 'high' } });
+    await relaySession({ agent, text: 'hi', h: { emit: event => events.push(...cleanEvent(event)) }, claudeRoute: { routine, claude56: 1, effort: 'high' } });
     if (routine) assert.equal(events.at(-1).claudeAnswer, model);
     else assert.deepEqual(events[0], { type: 'model', model, effort: 'high' });
   }

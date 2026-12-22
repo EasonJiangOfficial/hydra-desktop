@@ -5698,12 +5698,12 @@ async function relayTurn(turn, h) {
     const localToolNames = new Set(macTools.filter((tool) => nativeToolNeedsMac(tool.name)).map((tool) => tool.name));
     logLine('relay_request', { surface: turn.surface, chars: said.said.length, history: said.history, model: runModel, thinking, sub: isSubturn(turn) });
     // Only the final answer is the reply, without emote tags (W5 contract 7).
-    const reply = !credentials && turn.context?.claude56 === 1 ? new StreamingReply(emit) : new FinalText((t) => emit({ type: 'text', delta: t }));
+    const reply = !credentials && turn.surface !== 'routine' && turn.context?.claude56 === 1 ? new StreamingReply(emit) : new FinalText((t) => emit({ type: 'text', delta: t }));
     try {
       // What the owner adds on the web or the phone while this runs goes into the same session (W5 contract 2), and a
       // done Hydra holds for his words is answered in it too (relaySession: relay.mjs, which sends the usage snake_case).
       await relaySession({
-        agent: agentRun, text: content, h, claudeRoute: { routine, effort: thinking || 'low' }, onRound: () => reply.flush(),
+        agent: agentRun, text: content, h, claudeRoute: { routine, claude56: turn.context?.claude56, effort: thinking || 'low' }, onRound: () => reply.flush(),
         contextRoute: credentials ? { model: runModel, provider, accountId: credentials.accountId } : undefined,
         modelRetries: routine ? undefined : { id: turn.id, provider: PROVIDER_LABELS[provider], log: logLine },
         onEvent: (e) => {
@@ -5712,10 +5712,10 @@ async function relayTurn(turn, h) {
           else if (e.type === 'text_delta') reply.push(e.text);
           else if (e.type === 'turn_end') reply.turnEnd(e.stopReason);
           else if (e.type === 'tool_call_start') {
-            reply.tool();
             names.set(e.toolInvocationId ?? e.toolCallId, e.name);
             const macLocal = turn.context?.phoneMacEvents === 1 && localToolNames.has(e.name);
             emit({ type: 'tool', name: e.name, status: 'start', summary: words(e.name), ...callFields(e), ...(macLocal && { macLocal: true }) });
+            reply.tool();
           }
           else if (e.type === 'tool_call_end') { const n = names.get(e.toolInvocationId ?? e.toolCallId) ?? 'tool'; emit({ type: 'tool', name: n, status: e.isError ? 'error' : 'done', summary: e.isError ? resultText(e.result).slice(0, 160) : words(n), ...callFields(e) }); }
         },
