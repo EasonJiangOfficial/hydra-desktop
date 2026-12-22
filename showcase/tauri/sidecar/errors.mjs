@@ -205,9 +205,12 @@ function describe(err) {
  * setup guide shows it) built only from the table above; copy says whether to offer Copy details; raw is the full error, for the log and Copy details.
  */
 export const opusRetention = 'Opus 5.6 needs 30-day data retention turned on for this Claude account.';
-export function retentionMessage(model) {
+export function claudeName(model) {
   const match = /^claude-(opus|sonnet|haiku|fable)-(\d+)-(\d+)/.exec(model);
-  return match ? match[1][0].toUpperCase() + match[1].slice(1) + ' ' + match[2] + '.' + match[3] + opusRetention.slice('Opus 5.6'.length) : opusRetention;
+  return match ? match[1][0].toUpperCase() + match[1].slice(1) + ' ' + match[2] + '.' + match[3] : 'Claude';
+}
+export function retentionMessage(model) {
+  return opusRetention.replace('Opus 5.6', claudeName(model ?? 'claude-opus-5-6'));
 }
 export const isOpusRetention = err => err?.code === 'opus_retention' ||
   String(err?.message ?? err).includes('In order to access this model, your organization or workspace must have data retention enabled.');

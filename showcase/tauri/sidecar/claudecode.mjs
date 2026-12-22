@@ -8,7 +8,7 @@ import { recordClaudeCodeRateLimit } from '@kenkaiiii/gg-core';
 import { ZodError, prettifyError } from 'zod';
 import crypto from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { isOpusRetention, retentionMessage } from './errors.mjs';
+import { claudeName, isOpusRetention, retentionMessage } from './errors.mjs';
 import { isClaude56 } from './models';
 import { contextUsageSchema } from './relayschema.mjs';
 
@@ -117,6 +117,7 @@ class SdkMessageMapper {
   turn = 0; totalUsage = { inputTokens: 0, outputTokens: 0 }; lastAssistant; syntheticError;
   #pendingText = [];
   #answer;
+  get answerModel() { return this.#answer ?? this.o.model; }
   #reviewText = false;
   #current; #startedAt; #stopReason = 'end_turn'; #usage = { inputTokens: 0, outputTokens: 0 };
   #adds = []; #handled = 0;
@@ -176,7 +177,7 @@ class SdkMessageMapper {
         this.#pendingText.length = 0;
         const model = e.message?.model;
         this.#reviewText = !this.o.acceptFinalText && typeof model === 'string';
-        if (!/^claude-(opus|sonnet|haiku|fable)-[0-9.-]+$/.test(model) || model === (this.#answer ?? this.o.model)) return [];
+        if (!/^claude-(opus|sonnet|haiku|fable)-[0-9.-]+$/.test(model) || model === this.answerModel) return [];
         this.#answer = model;
         return [{ type: 'model', model }];
       }
@@ -703,6 +704,7 @@ async function* claudeCodeLoop(messages, o) {
         throw new Error(detail || `Claude Code stopped: ${message.subtype}`);
       }
       if (message.is_error) throw new Error(message.result || mapper.syntheticError || 'Claude Code request failed.');
+      if (lastStop === 'refusal') throw new Error(`${claudeName(mapper.answerModel)} declined this one. Pick another model or say it another way.`);
       if (!streamed && !sawDelta && !mapper.turn && !mapper.syntheticError && typeof finalText === 'string' && finalText.trim() && finalText === message.result) {
         yield { type: 'final_text', text: finalText };
       }
@@ -723,7 +725,7 @@ async function* claudeCodeLoop(messages, o) {
     }
   } catch (e) {
     cut = true;
-    if (isOpusRetention(e)) throw Object.assign(new Error(retentionMessage(o.model)), { code: 'opus_retention', model: o.model });
+    if (isOpusRetention(e)) throw Object.assign(new Error(retentionMessage(mapper.answerModel)), { code: 'opus_retention', model: mapper.answerModel });
     throw e;
   } finally {
     o.takeInput?.(null);

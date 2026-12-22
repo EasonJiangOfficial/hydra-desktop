@@ -307,3 +307,16 @@ for (const packet of [
   await assert.rejects(async () => { for await (const _ of agentEvents(agent.prompt('hi'))); },
     { code: 'opus_retention', message: 'Fable 5.2 needs 30-day data retention turned on for this Claude account.' });
 }
+
+{
+  const sdk = fakeQuery(async function* (ctx) {
+    await ctx.nextInput();
+    yield ev({ type: 'message_start', message: { model: 'claude-opus-5-6' } });
+    yield ev({ type: 'message_delta', delta: { stop_reason: 'refusal' } });
+    yield ev({ type: 'message_stop' });
+    yield { type: 'result', subtype: 'success', is_error: false, result: '' };
+  });
+  const agent = new ClaudeCodeAgent({ model: 'claude-opus-5-6', system: 's', tools: [], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
+  await assert.rejects(async () => { for await (const _ of agentEvents(agent.prompt('hi'))); },
+    { message: 'Opus 5.6 declined this one. Pick another model or say it another way.' });
+}

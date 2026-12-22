@@ -134,7 +134,7 @@ export async function runRoutineModel(pick, h, { prepare, run, server = false })
     return await tryRoute(pick.route, pick.initialFallback);
   } catch (failure) {
     signal?.throwIfAborted();
-    if (isOpusRetention(failure)) throw Object.assign(error('opus_retention', retentionMessage(activeRoute.model)), { model: activeRoute.model });
+    if (isOpusRetention(failure)) throw Object.assign(error('opus_retention', retentionMessage(failure.model ?? activeRoute.model)), { model: failure.model ?? activeRoute.model });
     const reason = routineFailureReason(failure);
     if (!reason || worked || pick.policy !== 'claude' || pick.route.model === OPUS || (server && pick.route.provider && pick.route.provider !== 'anthropic')) return report(failure);
     const fallback = routeFor(OPUS, 'anthropic', pick.route.thinking);
