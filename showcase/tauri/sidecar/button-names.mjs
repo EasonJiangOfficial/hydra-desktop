@@ -24,7 +24,7 @@ const WORDS = {
   other: 'odeslat smazat odstranit zveřejnit zaplatit koupit potvrdit slet slett svar besvar udgiv publiser betal køb kjøp bekræft bekreft lähetä poista julkaise maksa osta vahvista küldés küldése törlés törlése közzététel fizetés megrendelés trimite șterge ștergeți publică plătește cumpără gửi xóa xoá đăng mua|log ud|logg ut|trả lời|thanh toán|xác nhận|đăng xuất',
 };
 // Read only as the whole name: inside a longer one they are ordinary words of another language.
-const WHOLE = 'poster|posta';
+const WHOLE = 'poster|posta|استبعاد|ख़ारिज करें|hylkää|matikan|wyłącz|вимкнути|כיבוי|vypnout|slå av|kikapcsolás|oprire';
 const JOINED = '投稿(?!一覧|者|日|を見|を表示|を検索)|返信|公開|申し込|申込|登録解除|初期化|上書き|置き換え|ゴミ箱|保存しない|購読|转发|轉發|发布|發佈|發布|发表|發表|提交|回复|回覆|重置|清除|替换|替換|覆盖|覆蓋|不保存|不儲存|退订|退訂|取消订阅|取消訂閱|卸载|解除安裝|关机|關機|重新启动|重新啟動|重启|退出|订阅|訂閱|废纸篓|垃圾桶|게시(?!물|판|글)|제출|답장|답글|발행|초기화|구독|탈퇴|비우기|덮어쓰기|저장 안 함|재시동|시스템 종료|발송|제거|지우기|바꾸기|전달하기|^(?:确认|確認|確認する|確定|終了|종료|재시작)$';
 
 // What a person can't see, or sees as something else: joiners, marks that take no room, the Hangul and Braille blanks.

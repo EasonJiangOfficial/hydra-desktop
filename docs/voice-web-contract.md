@@ -108,7 +108,17 @@ Nothing changes on the relay, in a table or in a permission.
 ## What stays on the Mac
 
 Card numbers, codes, PINs, passwords and social security numbers said aloud are kept from the cloud model by a check on the
-words (`sidecar/leaves-mac.mjs`). It is a net for slips, not a vault: a secret said in a way the check does not know goes through.
+words (`sidecar/leaves-mac.mjs`). It is a net for slips, not a vault: a secret said in a way the check does not know goes through. What it holds:
+
+- A card number of 13 to 19 digits that passes the card checksum, in one go or over turns that say nothing but the number, cut where a
+  card is cut (4-4-4-4 or 4-6-5) or with eight digits together.
+- A number in the same sentence as a card, account, PIN, security code, one-time code or social security label, or in the next turn when
+  the sentence gives it ("my pin is", "here's my card"). A question or a complaint ("where is my card") opens nothing.
+- Six digits in one unbroken run with nothing that says what they count. A date is not one.
+- A password after its label, in the same sentence or the next short turn, spelled out or not.
+- A social security number as 3-2-4, or over up to three turns after its label.
+
+Amounts, dates, times, ranges, counts and phone numbers are not held, and are never joined with another sentence's.
 
 ## Settings the Mac app reads
 

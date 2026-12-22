@@ -37,8 +37,8 @@ const KANA_RUN = new RegExp(`^(?:${[...KANA_DIGITS.keys()].join('|')}){2,}$`);
 const KANA_INSIDE = new RegExp(`(?:${[...KANA_DIGITS.keys()].join('|')}){4,}`, 'g');
 const HANGUL_RUN = /^[영공일이삼사오육륙칠팔구]{2,}$/;
 const HANGUL = new Map([...'영일이삼사오육칠팔구'].map((digit, n) => [digit, n]).concat([['공', 0], ['륙', 6]]));
-const PAUSES = new Set(`um uh umm uhm er erm ah eh hm hmm mm like then and dash hyphen space minus comma next
-  y e luego después pues eh este guion et puis ensuite euh ben tiret und dann äh ähm öh strich poi quindi ehm trattino depois então né hã traço
+const PAUSES = new Set(`um uh umm uhm er erm ah eh hm hmm mm like then dash hyphen space minus comma next thousand hundred
+  luego después pues eh este guion puis ensuite euh ben tiret dann äh ähm öh strich poi quindi ehm trattino depois então né hã traço
   えっと ええと えーと あの で と それから のち ハイフン の 음 어 그리고 그다음 다음 다시 대시 嗯 呃 啊 那个 然后 再 杠 और फिर उम अम डैश و ثم يعني اه شرطة ו ואז אה אממ מקף`.split(/\s+/));
 
 const wordsOf = (text) => asciiDigits(text).toLowerCase().replace(HAN_DIGITS, (run) => ` ${[...run].join(' ')} `).replace(KANA_INSIDE, ' $& ').match(/[\p{L}\p{M}\p{N}'’]+/gu)?.map((word) => word.replace(/’/g, "'")) ?? [];
@@ -94,21 +94,20 @@ export function numbersJoined(text, { umIsOne = false } = {}) {
 const HOW_MANY = /\b(first|last|next|final|other|middle) (?:two|three|four|five|six|eight|twelve|\d{1,2})\b(?: (?:digits|numbers))?/gi;
 const readings = (text) => [...new Set([text, String(text).replace(HOW_MANY, '$1')].flatMap((said) => [numbersJoined(said), ...(/\bum\b/i.test(said) ? [numbersJoined(said, { umIsOne: true })] : [])]))];
 
-const either = (...parts) => parts.join('|');
 const LABELS = {
   pin: [String.raw`pins?|pin ?codes?|pin numbers?|pass ?codes?|geheimzahl`, ['ピン番号', '暗証', '핀 ?번호']],
   cvv: [String.raw`cvv2?|cvc2?|csc|security (?:code|number)|(?:digits|numbers?|code)(?: that(?:'s| is))? on the back|back of (?:the|my) card|cryptogramme|prüfnummer|sicherheitscode`, ['安全码', '安全碼']],
   card: [String.raw`cards?|card numbers?|amex|visa|mastercard|tarjetas?|carte|karte|kreditkarte|kartennummer|kreditkartennummer|carta|cart[ãa]o|कार्ड|(?:ال)?بطاق(?:ة|ه|تي)|ה?כרטיס`, ['カード', '카드', '卡号', '卡號', '银行卡', '信用卡']],
   social: [String.raw`(?:social security|social|ssn|tax id|taxpayer id|ein)(?: numbers?)?(?:'s)?(?! (?:media|calendar|life|network|networks|app|apps|post|posts|account|accounts|feed|team|event|studies|club|skills|worker|work|security (?!number|is|digits)))|seguridad social|dni|sécurité sociale|sozialversicherungsnummer|codice fiscale|cpf|आधार|ה?תעודת זהות`, ['マイナンバー', '주민', '身份证']],
   account: [String.raw`routing numbers?|account numbers?|cuenta|compte|kontonummer|conto|conta|खाता|(?:ال)?حساب(?:ي)?`, ['口座番号', '계좌']],
-  code: [String.raw`codes?|otp|2fa|one time pass ?(?:word|code)|c[óo]digos?|clave|bestätigungscode|codice|senha|कोड|ओटीपी|पिन|(?:ال)?(?:رمز|كود|رقم السري)(?:ي)?|ה?(?:קוד|פין)`, ['コード', '認証番号', '코드', '인증', '验证码', '驗證碼', '校验码', '密码', '口令']],
+  code: [String.raw`codes?|otp|2fa|authenticator(?: app)?|(?:six|four|6|4) digit number|one time pass ?(?:word|code)|c[óo]digos?|clave|bestätigungscode|codice|senha|कोड|ओटीपी|पिन|(?:ال)?(?:رمز|كود|رقم السري)(?:ي)?|ה?(?:קוד|פין)`, ['コード', '認証番号', '코드', '인증', '验证码', '驗證碼', '校验码', '密码', '口令']],
 };
 const labelled = (kinds, flags = 'gu') => new RegExp(`(?<![\\p{L}\\p{M}\\p{N}])(?:${kinds.map((kind) => LABELS[kind][0]).join('|')})(?![\\p{L}\\p{M}\\p{N}])|${kinds.flatMap((kind) => LABELS[kind][1]).join('|') || '(?!)'}`, flags);
 const NUMBERED = labelled(Object.keys(LABELS));
 const SOCIAL = labelled(['social'], 'u'), PIN = labelled(['pin'], 'u'), CVV = labelled(['cvv'], 'u'), CARD = labelled(['card'], 'u');
 const OTHER_CODE = /(?:zip|postal|post|area|country|error|status|exit|promo|discount|coupon|voucher|dress|colou?r|source|http|product|qr|bar|airport|course|morse|response|sample|clean) codes?$|codes?(?= (?:review|editor|base|block|sample|line|lines)\b)|(?:post|report|score|birthday|flash|sim|graphics|index|business|gift|greeting|trading|playing|boarding|key) cards?$|(?:savings|checking|twitter|instagram|github|email|work|school) accounts?$|código postal|codigo postal|code postal|codice postale/u;
 const PLAIN_BEFORE = /(?:^| )(?:in|since|until|by|at|on|around|about|before|after|over|under|for|from|line|lines|page|room|version|chapter|episode|step|request|pr|issue|ticket|bug|channel|port|localhost|flight|route|year|en|desde|hasta|im|seit|aus|von|vom|bis|ab|à|depuis|nel|dal|em)$/;
-const UNITS = String.raw`dollars?|euros?|bucks|pounds|cents|percent|points|people|users|customers|followers|subscribers|likes|views|times|seconds|milliseconds|minutes?|hours?|days?|weeks?|months?|years?|miles|kilometers|meters|feet|foot|inches|inch|pixels|px|by|x|am|pm|files|lines|rows|items|copies|cities|calories|steps|tokens|pages|words|requests|tests|usd|eur|gbp|characters|digits?|euro|dólares|minutos|usuarios|prozent|minuten|minutes|円|원|元|块|分|時|年|月|日|行|ピクセル|人|個|个|줄|분|시|년|명|개|원`;
+const UNITS = String.raw`dollars?|euros?|bucks|pounds|cents|percent|points|people|users|customers|followers|subscribers|likes|views|times|seconds|milliseconds|minutes?|hours?|days?|weeks?|months?|years?|miles|kilometers|meters|feet|foot|inches|inch|pixels|px|by|x|am|pm|files|lines|rows|items|copies|cities|calories|steps|tokens|pages|words|groups?|parts?|more|requests|tests|usd|eur|gbp|characters|digits?|euro|dólares|minutos|usuarios|prozent|minuten|minutes|円|원|元|块|分|時|年|月|日|行|ピクセル|人|個|个|줄|분|시|년|명|개|원`;
 const PLAIN_AFTER = new RegExp(`^ ?(?:${UNITS})(?![a-z])`);
 const COPULA = String.raw`(?:is|are|was|were|it's|equals|es|son|est|sont|ist|sind|lautet|è|é|sono|são|to|jest|är|adalah)`;
 
@@ -144,12 +143,16 @@ function letteredCode(words) {
   return false;
 }
 
-// Six digits with nothing that says what they count are what a one-time code looks like.
-const COUNTED_BEFORE = /(?:^| )(?:order|orders|tracking|invoice|ticket|issue|case|population|serial|model|part|zip|postal|zipcode|flight|request|page|line|port|version|build|id|sku|item|room|total|sum|about|around|over|under|nearly|almost|roughly|plus|minus|times|by|made|sold|earned|spent|cost|costs|paid|budget)(?: (?:number|of|is|was|are|code|id))*$/;
-function loneCode(words) {
-  return [...words.matchAll(/(?<!\d)\d{6}(?!\d)/g)].some((value) => {
-    const before = words.slice(0, value.index).trimEnd(), after = words.slice(value.index + 6);
-    return !/000$/.test(value[0]) && !COUNTED_BEFORE.test(before) && !PLAIN_AFTER.test(after) && !/^ (?:times|plus|minus|divided|and \d)/.test(after) && !/\d$/.test(before);
+// Six digits written or said in one unbroken run, with nothing that says what they count, are what a one-time code looks like.
+const COUNTED_BEFORE = /(?:^| )(?:order|orders|tracking|invoice|ticket|issue|case|population|serial|model|part|zip|postal|zipcode|flight|request|page|line|port|version|build|id|sku|item|room|total|sum|price|po|folder|colou?r|employee|about|around|over|under|nearly|almost|roughly|plus|minus|times|by|made|sold|earned|spent|cost|costs|paid|budget)(?: (?:number|of|is|was|are|code|id|to))*$/;
+const DATE_RUN = /^(?:0\d|1[0-2])(?:[0-2]\d|3[01])[23]\d$/;
+function loneCode(text) {
+  const words = wordsOf(text), digit = (i) => { const value = NUMBER.get(words[i] === 'oh' ? 'zero' : words[i]) ?? words[i] ?? ''; return /^\d$/.test(value) ? value : null; };
+  return words.some((word, i) => {
+    let end = i, run = /^\d{6}$/.test(word) ? word : '';
+    if (!run && digit(i - 1) === null) { while (digit(end) !== null) run += digit(end++); end -= 1; }
+    const before = words.slice(0, i).join(' '), after = words.slice(end + 1).join(' ');
+    return run.length === 6 && !/000$/.test(run) && !DATE_RUN.test(run) && !/\d$/.test(before) && !/^(?:\d|times|plus|minus|divided)/.test(after) && !COUNTED_BEFORE.test(before) && !PLAIN_AFTER.test(after);
   });
 }
 const UNLOCKS = /(?<!\p{L})(?:unlock|log in|sign in|get in)(?: [\p{L}']+){0,3} (?:with|using) \d{4,8}(?!\d)/u;
@@ -184,14 +187,14 @@ const PASSWORDS = [
   /ה?(?:סיסמה|סיסמא)(?: שלי)?(?: (?:היא|זה))? (?!(?:שגויה|נכונה|לא|חלשה|חזקה|בטוחה|מה|פגה|ארוכה|קצרה|של|שלי|היא|נדרשת)(?: |$))[\p{L}\p{N}]/u,
 ];
 const TAIL = String.raw`(?:'s| (?:is|are|was|it's|es|est|ist|lautet|è|é|please|again|now|here|um|uh))*`;
-const FOR = String.raw`(?: (?:for|to|on|of)(?: [\p{L}']+){1,3})?`;
+const FOR = String.raw`(?: (?:for|to|on|of|del|de|du|des|für|vom|von|pour|per|do|da)(?: [\p{L}']+){1,3})?`;
 const OPEN_PASSWORD = new RegExp(`(?<!\\p{L})(?:${PASS}|contraseña|clave|mot de passe|passwort|kennwort|senha|hasło|пароль|şifrem?|lösenord|wachtwoord)${FOR}${TAIL}$|(?:パスワード|合言葉)(?:は|が)?$|(?:비밀번호|암호)(?:는|은)?$|(?:密码|密碼|口令)是?$|पासवर्ड(?: है)?$|(?:كلمة (?:المرور|السر)|الباسورد)(?: هي)?$|ה?(?:סיסמה|סיסמא)(?: שלי)?(?: היא)?$`, 'u');
 const OPEN_NUMBER = new RegExp(`(?:${NUMBERED.source})${FOR}${TAIL}(?:は|는|은|是|है|هو|הוא)?$`, 'u');
-const REQUEST = /^(?:(?:hydra|hey|okay|ok|please|now|and|then|so|can you|could you|would you|will you|por favor|bitte|puedes|kannst du|peux tu) )*(?:open|close|quit|launch|start|stop|pause|resume|play|skip|show|hide|find|search|look|google|check|read|write|draft|make|create|add|set|remind|schedule|cancel|move|copy|paste|save|send|text|call|email|message|reply|turn|go|switch|scroll|click|press|tap|type|enter|delete|remove|rename|summari[sz]e|translate|explain|tell|give|help|fix|run|build|deploy|update|change|reset|book|order|buy|list|sort|take|put|bring|mute|unmute|what|what's|when|where|who|why|how|which|is|are|do|does|did|can|could|should|will|abre|abrir|cierra|pon|busca|muestra|ouvre|ferme|mets|cherche|montre|öffne|schließ|schließe|spiel|spiele|such|suche|zeig|zeige|apri|chiudi|metti|cerca|mostra|abra|feche|toque|mostre|otwórz|открой|включи|öppna|spela|aç)(?: |$)|^(?:打开|打開|播放|关闭|關閉|搜索|帮我)|(?:開いて|閉じて|再生して|見せて|探して|열어|틀어|닫아|보여)(?:줘|ください)?(?:요)?$/u;
+const REQUEST = /^(?:(?:hydra|hey|okay|ok|please|now|and|then|so|can you|could you|would you|will you|por favor|bitte|puedes|kannst du|peux tu) )*(?:open|close|quit|launch|start|stop|pause|resume|play|skip|show|hide|find|search|look|google|check|read|write|draft|make|create|add|set|remind|schedule|cancel|move|copy|paste|save|send|text|call|email|message|reply|turn|go|switch|scroll|click|press|tap|type|enter|delete|remove|rename|summari[sz]e|translate|explain|tell|give|help|fix|run|build|deploy|update|change|reset|book|order|buy|list|sort|take|put|bring|mute|unmute|what|what's|whats|when|where|who|why|how|which|is|are|do|does|did|can|could|should|will|abre|abrir|cierra|pon|busca|muestra|ouvre|ferme|mets|cherche|montre|öffne|schließ|schließe|spiel|spiele|such|suche|zeig|zeige|apri|chiudi|metti|cerca|mostra|abra|feche|toque|mostre|otwórz|открой|включи|öppna|spela|aç)(?: |$)|^(?:打开|打開|播放|关闭|關閉|搜索|帮我)|(?:開いて|閉じて|再生して|見せて|探して|열어|틀어|닫아|보여)(?:줘|ください)?(?:요)?$/u;
 const PLAIN_REPLY = /^(?:(?:yes|yeah|yep|no|nope|ok|okay|sure|thanks|thank you|never ?mind|nothing|forget it|cool|great|good|nice|perfect|right|got it|i see|hello|hi|hey|bye|wait|hold on|hydra|please|sorry|not now|all good|looks good|it works|that's all|that's it|gracias|danke|merci|grazie|obrigado|um|uh|sí|si|oui|ja|nein|non|sim|não) ?)+$/;
 
 /** A sentence that names a card, a code, a PIN, a password or a social security number and then gives it. */
-const givesSecret = (words) => namedNumber(words) || letteredCode(words) || loneCode(words) || UNLOCKS.test(words) || PASSWORDS.some((pattern) => pattern.test(words));
+const givesSecret = (words) => namedNumber(words) || letteredCode(words) || UNLOCKS.test(words) || PASSWORDS.some((pattern) => pattern.test(words));
 /** Three digits, two, then four, said or written apart: a social security number with or without its name. */
 const SSN_SHAPE = /(?<![\d.])\d{3}[ -]\d{2}[ -]\d{4}(?![\d.])/;
 const everyDigit = (words) => /^\d+$/.test(words);
@@ -202,20 +205,35 @@ export function secretSaid(text, { typed = false } = {}) {
   if (typedCredential(text) || SSN_SHAPE.test(asciiDigits(text))) return true;
   const all = readings(text);
   if (/(?:^| )(?:double|triple) /i.test(` ${text}`) && all.some((words) => everyDigit(words) && words.length >= 4)) return true;
-  return all.some((words) => !!typedCredential(words) || givesSecret(words)) || !!cardIn(all.map((words) => [{ groups: groupsOf(words) }]));
+  return loneCode(text) || all.some((words) => !!typedCredential(words) || givesSecret(words)) || !!cardIn([read(text)]);
 }
 
 /** The numbers in a sentence that could be part of a longer one: not a count ("10 minutes"), not when a card runs out. */
-const groupsOf = (words) => [...words.replace(EXPIRES, ' ').matchAll(/(?<!\d)\d+(?!\d)/g)].filter((value, _, all) => !PLAIN_AFTER.test(value.input.slice(value.index + value[0].length))).map((value) => value[0]);
-/** Whether neighbouring groups, whatever words were between them, make a card number. Returns the first turn it starts in. */
-function cardIn(sides) {
-  for (const turns of sides) for (const least of [1, 3]) {
-    const groups = turns.flatMap((turn, at) => turn.groups.filter((group) => group.length >= least).map((digits) => ({ digits, at })));
+const groupsOf = (words) => [...words.replace(EXPIRES, ' ').matchAll(/(?<!\d)\d+(?!\d)/g)].filter((value) => !PLAIN_AFTER.test(value.input.slice(value.index + value[0].length))).map((value) => value[0]);
+// The words around a number while it is being given ("the first half is", "and at the end"). A sentence with any other
+// word in it is about an amount, a date or a place, and its numbers are never joined with another sentence's.
+const GIVING = new Set([...PAUSES, ...`the a my it it's its is are was has goes so i think got yeah yes okay ok sorry wait hold on let me see now oh well also
+  quadruple number numbers digit digits group groups half part bit rest first second third fourth last middle final finally end ending ends start starts begins front back says with in at of for from to more
+  and y e et und で と es son est sont ist sind è sono é são el los la las le les der die das mi mon ma mein meine il lo mio mia o os meu minha primero primera primeros última últimos première premiers dernière derniers erste ersten letzte letzten`.split(/\s+/)]);
+const read = (text) => {
+  const sides = String(text).length > LONG ? [''] : readings(text), words = sides[0], said = words.split(' ');
+  return { text, words, sides: sides.map(groupsOf), short: said.length <= 6 || said.every((word) => word.length === 1),
+    giving: CARD.test(words) || words.replace(EXPIRES, ' ').replace(NUMBERED, ' ').split(' ').every((word) => !word || /^\d+$/.test(word) || GIVING.has(word)),
+    request: REQUEST.test(words), reply: PLAIN_REPLY.test(words) };
+};
+const CARD_CUTS = { 14: [4, 10], 15: [4, 10], 16: [4, 8, 12] };
+/** Whether the numbers given in neighbouring turns make a card: cut where a card is cut, or with eight digits said in one go. */
+function cardIn(turns) {
+  for (const side of [0, 1, 2, 3]) {
+    const groups = turns.flatMap((turn, at) => turn.giving ? (turn.sides[side] ?? turn.sides[0]).map((digits) => ({ digits, at })) : []);
     for (let from = 0; from < groups.length; from++) {
-      let joined = '';
+      const cuts = [];
+      let joined = '', long = false;
       for (let to = from; to < groups.length && joined.length + groups[to].digits.length <= 19; to++) {
+        if (joined) cuts.push(joined.length);
         joined += groups[to].digits;
-        if (to > from && cardNumber(joined)) return { from: groups[from].at, to: groups[to].at };
+        long ||= groups[to].digits.length >= 8;
+        if (cuts.length && (long || cuts.every((cut) => CARD_CUTS[joined.length]?.includes(cut))) && cardNumber(joined)) return { from: groups[from].at, to: groups[to].at };
       }
     }
   }
@@ -223,46 +241,37 @@ function cardIn(sides) {
 }
 
 const JOIN_MS = 2 * 60_000, LONG = 300;
+const ASKS = /(?:^| )(?:forgot|forget|lost|lose|need|want|declined|stolen|looking|can't|cannot|don't|didn't|wrong|problem|about|olvidé|perdí|oublié|perdu|vergessen|verloren)(?: |$)/;
 /** A card, a code or a password said over more than one turn. check() looks at the words with the turns before them;
  *  earlier: the turns already in the conversation that hold part of one. note() adds what was said. */
 export function createSplitSecrets({ now = Date.now } = {}) {
   let turns = [];
   const recent = () => (turns = turns.filter((turn) => now() - turn.at < JOIN_MS));
-  const read = (text) => {
-    const all = String(text).length > LONG ? [''] : readings(text), words = all[0];
-    return { text, words, sides: all.map(groupsOf), short: words.split(' ').length <= 6, bare: words.split(' ').every((word) => /^\d+$/.test(word) || PAUSES.has(word)),
-      request: REQUEST.test(words), reply: PLAIN_REPLY.test(words) };
+  const opens = ({ words, sides, request }) => request || ASKS.test(words) || OTHER_CODE.test(words) ? null : OPEN_PASSWORD.test(words) ? 'password'
+    : OPEN_NUMBER.test(words) || sides[0].length && words.search(NUMBERED) >= 0 ? 'number' : null;
+  const lettered = (turn) => {
+    const said = turn.words.split(' ').filter((word) => !GIVING.has(word)), joined = said.join('');
+    return said.every((word) => /\d/.test(word) || word.length === 1) && new RegExp(`^${MIXED}$`, 'u').test(joined) && joined.length <= 12 || said.filter((word) => NATO.includes(word)).length > 1;
   };
-  const opens = (words) => OPEN_PASSWORD.test(words) && !/^(?:(?:please|can you|i need to|i want to|help me) )*(?:reset|change|update|open|fix|recover|i forgot|i lost|forgot|lost)(?: |$)/.test(words) ? 'password' : OPEN_NUMBER.test(words) && !OTHER_CODE.test(words) ? 'number' : null;
-  const value = (turn) => turn.sides[0].some((group) => group.length >= 3 || turn.bare) || new RegExp(`^(?:it's |it is |is )?${MIXED}$`, 'u').test(turn.words) ||
-    turn.words.split(' ').filter((word) => NATO.includes(word)).length > 1;
   return {
     check(text, { typed = false } = {}) {
-      const before = recent(), here = read(text), last = before.at(-1);
-      let secret = secretSaid(text, { typed }), earlier = [];
-      const from = (at) => before.slice(at).filter((turn) => !turn.kept && turn.sides[0].length).map((turn) => turn.text);
-      if (before.length && here.sides[0].length) {
-        const most = Math.max(here.sides.length, ...before.map((turn) => turn.sides.length));
-        const card = cardIn(Array.from({ length: most }, (_, side) => [...before, here].map((turn) => ({ groups: turn.sides[side] ?? turn.sides.at(-1) }))));
-        if (card && card.to === before.length && card.from < before.length) { secret = true; earlier = from(card.from); }
-        if (!earlier.length && last && here.bare && SSN_SHAPE.test(asciiDigits(`${last.text} ${here.text}`))) { secret = true; earlier = from(before.length - 1); }
-      }
-      if (!secret && last && !typed) {
-        const digits = here.sides[0].length > 0;
-        if (last.open === 'password') secret = value(here) || here.short && !here.request && !here.reply;
-        else if (last.open === 'number') secret = value(here);
-        else if (last.kept) secret = digits && (here.bare || !here.request && here.sides[0].some((group) => group.length >= 3)) || EXPIRES.test(` ${here.words}`) ||
-          last.more && here.short && !here.request && !here.reply;
-        EXPIRES.lastIndex = 0;
-      }
-      return { secret, earlier };
+      const before = recent(), here = read(text), last = before.at(-1), number = here.giving && here.sides[0].length > 0;
+      const parts = (at) => before.slice(at).filter((turn) => !turn.kept && turn.giving && turn.sides[0].length).map((turn) => turn.text);
+      const card = cardIn([...before, here]);
+      if (card && card.to === before.length && card.from < before.length) return { secret: true, earlier: parts(card.from) };
+      if (last && number && here.sides[0].join('').length === 4 && /(?<![\d.])\d{3}[ -]\d{2}$/.test(asciiDigits(last.text))) return { secret: true, earlier: last.kept ? [] : [last.text] };
+      if (secretSaid(text, { typed })) return { secret: true, earlier: [] };
+      if (!last || typed) return { secret: false, earlier: [] };
+      const more = here.short && !here.request && !here.reply;
+      const secret = last.open === 'password' ? more || number || lettered(here) : last.open ? number || lettered(here)
+        : last.kept && (number || ` ${here.words}`.search(EXPIRES) >= 0 || last.more && more);
+      return { secret, earlier: secret && last.open === 'number' && number ? parts(before.findLastIndex((turn) => turn.words.search(NUMBERED) >= 0)) : [] };
     },
     /** The next words may be the secret itself: wait for the whole sentence before any of it leaves. */
     waiting: () => { const last = recent().at(-1); return !!last && (last.kept || !!last.open); },
     note(text, { kept = false } = {}) {
-      const last = recent().at(-1), here = read(text);
-      const still = !kept && last?.open && !(here.request && !here.sides[0].length) ? last.open : null;
-      turns = [...turns.slice(-11), { ...here, kept, open: kept ? null : opens(here.words) ?? still, more: kept && PASSWORDS.some((pattern) => pattern.test(here.words)), at: now() }];
+      const last = recent().at(-1), here = read(text), still = !here.request && !here.sides[0].length ? last?.open : null;
+      turns = [...turns.slice(-11), { ...here, kept, open: kept ? null : opens(here) ?? still, more: kept && PASSWORDS.some((pattern) => pattern.test(here.words)), at: now() }];
     },
     clear() { turns = []; },
   };
