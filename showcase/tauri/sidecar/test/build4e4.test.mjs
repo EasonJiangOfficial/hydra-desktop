@@ -34,7 +34,7 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
       asleep, why, wakeActions, Date, chatVoice: null, clearWakeTake() {}, voiceInputEnabled: () => enabled, logLine() {}, voiceConfig() {}, menu() {}, interruptQuietly() {}, asksAsleep() {}, speech: { stop() {} },
       send: (m) => sent.push(m), ui: (m) => uis.push(m), pushWeb: (m) => web.push(m), speakLine: (t) => said.push(t),
       notificationPull: null,
-      refreshHydraTools: () => { toolRefreshes += 1; },
+      refreshHydraTools: () => { toolRefreshes += 1; }, warmLocalPick: () => {},
     });
     return JSON.parse(JSON.stringify({ sent, uis, web, said, toolRefreshes })); // out of the vm's realm
   };

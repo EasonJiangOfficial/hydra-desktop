@@ -126,7 +126,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     addOnTo, askForTake, bindAskForTake, isStandaloneApprovalAnswer, turnWords: 'previous request', turnIntent: 'previous request', requestPair: null,
     agent: { addInput: (value) => { additions.push(value); return true; } },
     enqueue: (value) => { requests.push(value); }, takeSnap: () => null,
-    asksAsleep: noop, interruptQuietly: noop, nativeNow: noop, ui: noop, menu: noop, pushWeb: noop, refreshHydraTools: noop,
+    asksAsleep: noop, interruptQuietly: noop, nativeNow: noop, ui: noop, menu: noop, pushWeb: noop, refreshHydraTools: noop, warmLocalPick: noop,
     stir: () => refreshed.push(['stir', state.voiceBusy]), pendingNow: () => refreshed.push(['pendingNow', state.voiceBusy]),
     namedInterruptedVoices: new WeakSet(), turnVoice: {}, saidCap: null, pendingVoice: {},
     turnProgress: { stop: () => speechActions.push('progress'), resume: noop }, noteInterrupted: () => speechActions.push('note'),
