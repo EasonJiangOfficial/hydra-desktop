@@ -79,7 +79,7 @@ function promptContent({ provider, model, cc, text, images = [] }) {
   return [{ type: 'text', text }, ...frames];
 }
 
-export const fastModel = route => route.local ? route.model : route.cc || route.provider === 'anthropic' ? 'claude-haiku-5-5' : 'gpt-6-luna';
+export const fastModel = route => route.local || route.live ? route.model : route.cc || route.provider === 'anthropic' ? 'claude-haiku-5-5' : 'gpt-6-luna';
 
 function sideAgent({ model, system, cwd, signal, query, cc }) {
   return new ClaudeCodeAgent({
@@ -112,6 +112,7 @@ function openRequest({ provider, model, cc, cwd, chatgptPlan, system }, content,
 
 export async function* streamFreefall(route, { query } = {}) {
   if (route.local) return yield* streamOllama(route);
+  if (route.live) return yield* route.live.say(route);
   const stop = new AbortController();
   const signal = route.signal ? AbortSignal.any([route.signal, stop.signal]) : stop.signal;
   signal.throwIfAborted();

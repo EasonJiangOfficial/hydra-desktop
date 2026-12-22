@@ -94,6 +94,8 @@ import { subscriptionStream, subscriptionLimit } from './freefall-transport.mjs'
 import { streamFreefall } from './freefall-transport.mjs';
 import { brainPool, createFreefallPlanner, startCallCapture, warmLive } from './freefall-plan.mjs';
 import { macTool } from './usemac.mjs';
+import { createLiveModel, LIVE_MODELS } from './live-model.mjs';
+import { liveSystem } from './live-reply.mjs';
 import { quickAnswer } from './quick.mjs';
 import { createTurnTrace } from './turntrace.mjs';
 import { createTurnState } from './turnstate.mjs';
@@ -342,6 +344,7 @@ const DEFAULTS = {
   delegate: 'ask', // 'ask': hand work to subagents only when they ask for an agent or background work; 'auto': also by itself
   crew: {}, // the model picked for each specialist ('provider:model'); one with none follows hybrid models if they are on
   voiceSubscriptionFallback: false,
+  liveModel: '',
   backups: false, // the master switch for backup models when one is at its limit or unavailable
   fallbacks: ['', ''], // backup models, in order, for when the default hits its usage limit (limits.mjs)
   efforts: {}, // how hard each model slot thinks: default, each heavy job, backup1, backup2 ('' = automatic, 'off', or a level)
@@ -1142,7 +1145,27 @@ function voiceBackup(provider) {
 const localWarm = createLocalWarm({ log: (what, data) => logLine('local_warm', { what, ...data }) });
 const localPick = () => config.provider === 'local' && ollamaTag(config.model) ? config.model : null;
 function warmLocalPick() { const model = localPick(); if (model) void localWarm.warm(model); }
+let liveModel = null;
+function livePick() {
+  if (!LIVE_MODELS.includes(config.liveModel)) return null;
+  if (liveModel?.model !== config.liveModel) {
+    liveModel?.live.close();
+    liveModel = { model: config.liveModel, live: createLiveModel({ model: config.liveModel, system: liveSystem, key: async () => {
+      const key = (await auth.resolveApiKey('openai').catch(() => null))?.accessToken;
+      return key?.startsWith('sk-') ? key : null;
+    } }) };
+  }
+  return { provider: 'live', ...liveModel };
+}
+function setLiveModel(name) {
+  config.liveModel = LIVE_MODELS.includes(name) ? name : '';
+  saveConfig();
+  if (!config.liveModel) { liveModel?.live.close(); liveModel = null; }
+  menu();
+}
 async function voiceRoute() {
+  const livePicked = livePick();
+  if (livePicked) return livePicked;
   const picked = localPick();
   if (picked) return { provider: 'local', model: picked, local: true, ready: (options) => localWarm.whenReady(picked, options) };
   const primary = await sideRoute();
@@ -4843,6 +4866,7 @@ async function onMenu(id, via, localTurnId) {
   else if (id === 'snoozelisten') { config.snoozeListen = !config.snoozeListen; saveConfig(); menu(); }
   else if (id === 'wakeword' && WAKE_OK) { config.wakeWord = !phraseOn(); if (!config.wakeWord) endConversation(); saveConfig(); agentStale = true; voiceConfig(); menu(); }
   else if (id === 'claptalk' && MAC) { config.clapTalk = !clapTalkOn(); saveConfig(); voiceConfig(); menu(); }
+  else if (id.startsWith('livemodel:') && MAC) setLiveModel(id.slice(10));
   else if (id === 'barge' && MAC) { config.barge = !bargeOn(); saveConfig(); voiceConfig(); menu(); }
   else if (id.startsWith('wakephrase:') && WAKE_OK) {
     // Typed in place on the Listening page (no ask: that rendered on the overlay orb, hidden while it's attached).

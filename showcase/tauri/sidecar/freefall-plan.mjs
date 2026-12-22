@@ -209,7 +209,7 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
     if ((requestKind === 'final' || !requestKind && !guess) && !committed() && (!await final || !current())) return null;
     const model = await route();
     if (!current()) return null;
-    if (!model.cc && !model.chatgptPlan && !(model.local && !requestKind && !within)) return within ? {failed:true,reply:'I couldn’t access the planner for that app.'} : null;
+    if (!model.cc && !model.chatgptPlan && !((model.local || model.live) && !requestKind && !within)) return within ? {failed:true,reply:'I couldn’t access the planner for that app.'} : null;
     if (!requestKind) {
       if (guess) guesses++;
       if (model.local) {
@@ -233,7 +233,7 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
       }
       if (response.kind === 'local_unavailable') return {failed:true,reply:localLine(response.error)};
       if (response.kind === 'subscriptions_unavailable') return {failed:true,reply:'Neither ChatGPT nor Claude is available right now. Check sign-in and usage limits in Settings.'};
-      if (response.kind !== 'screen' || model.local) return null;
+      if (response.kind !== 'screen' || model.local || model.live) return null;
       if (negated.test(words) || /^(?:how|why|what if|explain|tell me how)\b/.test(words)) {
         return {reply:'Do you want an explanation or should I use the screen?',failed:false};
       }

@@ -43,11 +43,12 @@ async function firstLine(chunks, signal) {
 const FIRST_LINE_MS = 4500, LOCAL_LINE_MS = 12_000;
 
 export async function liveReply({ model, text, signal, context = '', stream, onUnavailable }) {
-  const { provider, model: name, chatgptPlan, credsFor, cc, cwd, local } = model ?? {};
+  const { provider, model: name, chatgptPlan, credsFor, cc, cwd, local, live } = model ?? {};
   const plan = provider === 'openai' && chatgptPlan === true && !cc && typeof credsFor === 'function';
   const claude = provider === 'anthropic' && !chatgptPlan && typeof cc?.executable === 'string' && cc.executable.trim();
   const mac = provider === 'local' && local === true && !cc && !chatgptPlan;
-  if ((!plan && !claude && !mac) || typeof name !== 'string' || !name.trim() || signal?.aborted ||
+  const realtime = provider === 'live' && typeof live?.say === 'function' && !cc && !chatgptPlan;
+  if ((!plan && !claude && !mac && !realtime) || typeof name !== 'string' || !name.trim() || signal?.aborted ||
       typeof text !== 'string' || !text.trim() || text.length > 4096 || typeof context !== 'string') return unavailable;
   const prior = context.slice(-4096);
   if (credentialTurn(text) || typedCredential(text) || typedCredential(prior)) return unavailable;
@@ -59,7 +60,7 @@ export async function liveReply({ model, text, signal, context = '', stream, onU
   life.addEventListener('abort', onAbort, { once: true });
   try {
     const chunks = stream({
-      provider, model: name, ...(plan ? { chatgptPlan, credsFor } : mac ? { local } : { cc, cwd }),
+      provider, model: name, ...(plan ? { chatgptPlan, credsFor } : mac ? { local } : realtime ? { live } : { cc, cwd }),
       signal: life, ...(mac ? { text, context } : { system: liveSystem, text: JSON.stringify({ context: prior, text }) }),
     });
     const result = await Promise.race([firstLine(chunks, life), cancelled.promise]);
