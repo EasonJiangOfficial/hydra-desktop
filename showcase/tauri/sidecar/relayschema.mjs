@@ -107,6 +107,7 @@ export const routineCallSchema = z.object({ turnId: z.uuid(), claimId: z.uuid(),
 
 /** The events a Mac may post: the SSE contract minus `thread` (the server owns threads). */
 export const relayEventSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("withdraw_text"), length: z.number().int().positive() }).strict(),
   z.object({ type: z.literal("text"), delta: z.string().max(LIMITS.textDelta) }).strict(),
   z
     .object({

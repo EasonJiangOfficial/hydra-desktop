@@ -115,10 +115,9 @@ export function renderTranscript(messages, maxChars) {
 // Stateful, one per run. `result` messages are left to the loop.
 class SdkMessageMapper {
   turn = 0; totalUsage = { inputTokens: 0, outputTokens: 0 }; lastAssistant; syntheticError;
-  #pendingText = [];
+  #sentLength = 0;
   #answer;
   get answerModel() { return this.#answer ?? this.o.model; }
-  #reviewText = false;
   #current; #startedAt; #stopReason = 'end_turn'; #usage = { inputTokens: 0, outputTokens: 0 };
   #adds = []; #handled = 0;
   // SDK results for one assistant message can arrive in separate user messages.
@@ -174,9 +173,8 @@ class SdkMessageMapper {
         this.#stopReason = 'end_turn';
         this.#usage = toUsage(e.message?.usage);
         this.#current = undefined;
-        this.#pendingText.length = 0;
+        this.#sentLength = 0;
         const model = e.message?.model;
-        this.#reviewText = !this.o.acceptFinalText && typeof model === 'string';
         if (!/^claude-(opus|sonnet|haiku|fable)-[0-9.-]+$/.test(model) || model === this.answerModel) return [];
         this.#answer = model;
         return [{ type: 'model', model }];
@@ -185,26 +183,31 @@ class SdkMessageMapper {
         const d = e.delta ?? {};
         if (d.type === 'text_delta') {
           const text = { type: 'text_delta', text: String(d.text) };
-          if (!this.#reviewText) return [text];
-          this.#pendingText.push(text);
+          this.#sentLength += text.text.length;
+          return [text];
         }
         if (d.type === 'thinking_delta') return [{ type: 'thinking_delta', text: String(d.thinking) }];
         if (d.type === 'input_json_delta') { const chars = String(d.partial_json ?? '').length; return chars ? [{ type: 'toolcall_delta', chars }] : []; }
         return [];
       }
-      case 'message_delta': this.#stopReason = toStopReason(e.delta?.stop_reason); this.#usage = toUsage(e.usage); return [];
+      case 'message_delta': {
+        this.#stopReason = toStopReason(e.delta?.stop_reason);
+        this.#usage = toUsage(e.usage);
+        if (this.#stopReason !== 'refusal') return [];
+        const length = this.#sentLength;
+        this.#sentLength = 0;
+        if (this.#current && this.o.messages.at(-1) === this.#current.message) {
+          this.o.messages.pop();
+          this.#current = this.lastAssistant = undefined;
+        }
+        return length ? [{ type: 'withdraw_text', length }] : [];
+      }
       case 'message_stop': {
         this.turn++;
         const completedAt = Date.now(), startedAt = this.#startedAt ?? completedAt, usage = this.#usage;
         addUsage(this.totalUsage, usage);
         this.#startedAt = undefined;
-        const refused = this.#stopReason === 'refusal';
-        const text = this.#pendingText.splice(0);
-        if (refused && this.#current && this.o.messages.at(-1) === this.#current.message) {
-          this.o.messages.pop();
-          this.#current = this.lastAssistant = undefined;
-        }
-        const out = [...(refused ? [] : text), { type: 'turn_end', turn: this.turn, stopReason: this.#stopReason, usage, timing: { startedAt, completedAt, providerDurationMs: completedAt - startedAt } }];
+        const out = [{ type: 'turn_end', turn: this.turn, stopReason: this.#stopReason, usage, timing: { startedAt, completedAt, providerDurationMs: completedAt - startedAt } }];
         if (this.#stopReason === 'max_tokens' || this.#stopReason === 'refusal') out.push({ type: 'truncated', reason: this.#stopReason, continued: false });
         return out;
       }
@@ -212,6 +215,7 @@ class SdkMessageMapper {
     }
   }
   #assistant(message) {
+    if (this.#stopReason === 'refusal' && message.stop_reason === 'refusal') return [];
     const blocks = Array.isArray(message.content) ? message.content : [];
     if (message.model === SYNTHETIC_MODEL) {
       const text = blocks.map((b) => (b.type === 'text' ? String(b.text) : '')).join('');
@@ -591,7 +595,7 @@ async function* claudeCodeLoop(messages, o) {
     }
   };
   const mapper = new SdkMessageMapper({
-    messages, model: o.model, acceptFinalText: o.acceptFinalText,
+    messages, model: o.model,
     takeResult: (id) => run.bridge.takeResult(id),
     takeFallbackEcho: (call, result) => run.bridge.takeFallbackEcho(call, result),
     onSessionId: o.onSessionId,

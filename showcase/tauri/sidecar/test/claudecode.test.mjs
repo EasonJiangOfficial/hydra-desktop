@@ -273,6 +273,26 @@ for (const packet of [
   await assert.rejects(async () => { for await (const _ of agentEvents(broken.prompt('hi'))); }, /That answer broke off/);
 }
 
+for (const model of ['claude-opus-5-5', 'claude-opus-5-6']) {
+  let stopped = false;
+  const gate = Promise.withResolvers();
+  const sdk = fakeQuery(async function* (ctx) {
+    await ctx.nextInput();
+    yield ev({ type: 'message_start', message: { model } });
+    yield ev({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'First' } });
+    await Promise.race([gate.promise, new Promise(resolve => setTimeout(resolve, 300))]);
+    stopped = true;
+    yield ev({ type: 'message_stop' });
+    yield { type: 'result', subtype: 'success', is_error: false, result: 'First' };
+  });
+  const agent = new ClaudeCodeAgent({ model, system: 's', tools: [], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
+  let early = false;
+  for await (const event of agentEvents(agent.prompt('hi'))) {
+    if (event.type === 'text_delta') { early = !stopped; gate.resolve(); }
+  }
+  assert.ok(early, model);
+}
+
 {
   const sdk = fakeQuery(async function* (ctx) {
     await ctx.nextInput();
@@ -293,7 +313,8 @@ for (const packet of [
   const agent = new ClaudeCodeAgent({ model: 'claude-opus-5-6', system: 's', tools: [], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
   const events = [];
   for await (const e of agentEvents(agent.prompt('hi'))) events.push(e);
-  assert.deepEqual(events.filter(e => e.type === 'text_delta').map(e => e.text), ['Answer.']);
+  assert.deepEqual(events.filter(e => e.type === 'withdraw_text').map(e => e.length), [14, 14]);
+  assert.equal(events.reduce((s, e) => e.type === 'text_delta' ? s + e.text : e.type === 'withdraw_text' ? s.slice(0, -e.length) : s, ''), 'Answer.');
   assert.equal(events.find(e => e.type === 'model')?.model, 'claude-opus-4-8');
   assert.doesNotMatch(JSON.stringify(agent.getMessages()), /Refused draft/);
 }
@@ -319,4 +340,50 @@ for (const packet of [
   const agent = new ClaudeCodeAgent({ model: 'claude-opus-5-6', system: 's', tools: [], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
   await assert.rejects(async () => { for await (const _ of agentEvents(agent.prompt('hi'))); },
     { message: 'Opus 5.6 declined this one. Pick another model or say it another way.' });
+}
+
+for (const words of [0, 1, 200]) {
+  for (const ending of ['answer', 'stop', 'drop']) {
+    const draft = 'Draft😀 '.repeat(words);
+    const signal = new AbortController();
+    const resume = Promise.withResolvers();
+    const sdk = fakeQuery(async function* (ctx) {
+      await ctx.nextInput();
+      const model = 'claude-opus-5-6';
+      yield ev({ type: 'message_start', message: { model } });
+      if (draft) yield ev({ type: 'content_block_delta', delta: { type: 'text_delta', text: draft } });
+      yield { type: 'assistant', message: { id: 'draft', model, content: [{ type: 'text', text: draft }] } };
+      yield ev({ type: 'message_delta', delta: { stop_reason: 'refusal' } });
+      if (ending === 'drop') throw new Error('Connection lost');
+      yield ev({ type: 'message_stop' });
+      if (ending === 'stop') { await resume.promise; return; }
+      yield ev({ type: 'message_start', message: { model: 'claude-opus-4-8' } });
+      yield ev({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Replacement.' } });
+      yield { type: 'assistant', message: { id: 'final', model: 'claude-opus-4-8', content: [{ type: 'text', text: 'Replacement.' }] } };
+      yield ev({ type: 'message_delta', delta: { stop_reason: 'end_turn' } });
+      yield ev({ type: 'message_stop' });
+      yield { type: 'result', subtype: 'success', is_error: false, result: 'Replacement.' };
+    });
+    const agent = new ClaudeCodeAgent({ signal: signal.signal, model: 'claude-opus-5-6', system: 's', tools: [], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
+    const { StreamingReply } = await import('../reply.mjs');
+    const { cleanEvent } = await import('../relay.mjs');
+    const wire = [];
+    const reply = new StreamingReply(event => wire.push(...cleanEvent(event)));
+    const run = async () => {
+      for await (const e of agentEvents(agent.prompt('hi'))) {
+        if (e.type === 'text_delta') reply.push(e.text);
+        if (e.type === 'withdraw_text') reply.tool();
+        if (e.type === 'turn_end') {
+          reply.turnEnd(e.stopReason);
+          if (ending === 'stop') { signal.abort(); resume.resolve(); }
+        }
+      }
+    };
+    if (ending === 'drop') await assert.rejects(run(), /Connection lost/);
+    else await run();
+    assert.deepEqual(wire.filter(e => e.type === 'withdraw_text').map(e => e.length), words ? [draft.length] : []);
+    assert.equal(wire.reduce((text, e) => e.type === 'text' ? text + e.delta : text.slice(0, -e.length), ''), ending === 'answer' ? 'Replacement.' : '');
+    assert.doesNotMatch(JSON.stringify(agent.getMessages()), /Draft/);
+    assert.equal(agent.getMessages().filter(m => m.role === 'assistant').length, ending === 'answer' ? 1 : 0);
+  }
 }

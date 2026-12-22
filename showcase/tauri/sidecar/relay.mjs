@@ -200,6 +200,7 @@ export function cleanEvent(ev) {
     }
     case 'tool': e = { type: 'tool', name: str(ev.name, LIMITS.toolName) || 'tool', status: ev.status, summary: str(ev.summary, LIMITS.toolSummary) }; break;
     case 'ui': e = { type: 'ui', action: ev.action }; break;
+    case 'withdraw_text':
     case 'model': e = { ...ev }; break;
     case 'confirm': e = { type: 'confirm', id: ev.id, summary: str(ev.summary, LIMITS.confirmSummary).trim() || 'Needs your yes.', danger: ev.danger === true }; break;
     case 'done': { const usage = snakeUsage(ev.usage); e = { type: 'done', ...(usage && { usage }), ...(ev.claudeAnswer && { claudeAnswer: ev.claudeAnswer }) }; break; }
