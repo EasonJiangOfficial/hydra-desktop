@@ -4,6 +4,20 @@ Branch `claude/voice-overhaul`, local commits only. Nothing is pushed or install
 
 ## State on 2026-12-22
 
+After round 6 (`680b00e`):
+
+| Commit | What it does |
+|---|---|
+| `2e288e5` | A send, post, payment, delete or invite that waits for a yes, was declined, failed or has no clear answer is never called done or sent. One check, `outcomeOf` in `changing.mjs`, feeds the spoken line, the end-of-turn line, the crash record, the panel and the steps the web and phone see. A connected app's call is on the crash record from the yes on. |
+| `44e2be8` | Merge of `claude/opus-56-mac` (`3aa0caa`). The default model stays Opus 5.5. The server's write receipt is passed on only when the write is done. |
+| `2323cb2` | Freefall reads Claude replies again: the Opus branch added a `message_start` event that its transport refused. |
+| `c9dcef9` | Each test file that runs the real Freefall has its own home. Freefall lets one agent act per home (`~/.freefall/acting.lock`). |
+
+Left as it is: when Claude withdraws an answer while the waiting line is still being spoken, that line is cut off with it.
+Only the prompt rule then makes Hydra say it again.
+
+Proof, old and new: `~/HydraDev/proof/2026-12-22-voice-fix7/`.
+
 Review 6 (of `c6a7bdd`) found 1 high and 5 low problems. All are fixed, each with a test, plus two small additions:
 
 | Commit | What it does |
@@ -40,7 +54,7 @@ Proof, old and new: `~/HydraDev/proof/2026-12-22-voice-fix5/`.
 
 ## Remaining
 
-- Independent recheck of the three round 6 commits.
+- Independent recheck of the round 6 commits and of the four commits after `680b00e`.
 - The web side of the contract (`claude/hydra-elevate`).
 - A build and an install, only when the owner asks. The Swift hands helper changed, so the build must rebuild it.
 - Try on the installed app: a real crash while a mail is being sent, then "try again".
