@@ -4,9 +4,10 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { launchTargets, resolveLaunch, prepareLaunch } from '../voice-launch.mjs';
 import { keepListening } from '../speech.mjs';
+import * as voiceTurn from '../voiceturn.mjs';
 import * as powerModule from '../power.mjs';
 import { callContext } from '../call-context.mjs';
-import { addOnTo, afterHeld, askForTake, bindAskForTake, createEarlyFront, createVoiceApprovalScope, createVoiceFloor, createVoicedLines, spokenAnswer, voiceInstruction, isStandaloneApprovalAnswer } from '../voiceturn.mjs';
+import { addOnTo, afterHeld, askForTake, bindAskForTake, createEarlyFront, trackAsk, createVoiceApprovalScope, createVoiceFloor, createVoicedLines, spokenAnswer, voiceInstruction, isStandaloneApprovalAnswer } from '../voiceturn.mjs';
 import { createChatVoice } from '../chatvoice.mjs';
 import { createTurnState } from '../turnstate.mjs';
 import { KEPT_HERE, secretSaid } from '../leaves-mac.mjs';
@@ -126,7 +127,8 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
       if (wakeCueDelay && message.type === 'cue' && message.name === 'wake') clock.advance(wakeCueDelay);
     },
     onSpoken: (words) => { power.talked(); spoken.push(words); },
-    addOnTo, askForTake, bindAskForTake, isStandaloneApprovalAnswer, turnWords: 'previous request', turnIntent: 'previous request', requestPair: null,
+    addOnTo, askForTake, bindAskForTake, isStandaloneApprovalAnswer, isEcho: voiceTurn.isEcho, repeatedAsk: voiceTurn.repeatedAsk,
+    syncVoiceApproval: () => state.voiceApproval.update(bindAskForTake(state.yesNoOpen, clock.now())), turnWords: 'previous request', turnIntent: 'previous request', requestPair: null,
     agent: { addInput: (value) => { additions.push(value); return true; } },
     enqueue: (value) => { requests.push(value); }, takeSnap: () => null,
     asksAsleep: noop, interruptQuietly: noop, nativeNow: noop, ui: noop, menu: noop, pushWeb: noop, refreshHydraTools: noop, warmLocalPick: noop,
@@ -1301,4 +1303,79 @@ test("Hydra's own voice over a running turn never joins it as an instruction, an
   assert.deepEqual(during('Say yes or no', { question: 'Can I open Finder?' }).answers, []);
   assert.deepEqual(during('Yes, open Finder', { question: 'Can I open Finder?' }).answers, ['yes']);
   assert.deepEqual(during('No', { question: 'Can I open Finder?' }).answers, [null]);
+});
+
+function answering(question, words, { voiced = '', via = 'ask' } = {}) {
+  const r = sidecar({ busy: true, realSpoken: true, mac: true }), answers = [], lines = [];
+  r.power.wake('phrase');
+  r.state.voiceState.send('turn');
+  if (voiced) r.state.voicedLines.add(voiced);
+  const a = trackAsk({ id: 'a', question, choices: true, voice: { progress: (line, kind) => { lines.push(line); return kind === 'ask' ? `mark-${lines.length}` : true; } },
+    resolve: (value) => answers.push(value), now: r.clock.now, setTimer: r.clock.setTimer, clearTimer: r.clock.clearTimer });
+  a.played(r.clock.now());
+  const w = { a, took: true, to() {} };
+  r.state.yesNoOpen.set('a', w);
+  r.state.syncVoiceApproval();
+  const say = (text, take) => {
+    const nativeApproval = r.sent.findLast((m) => 'nativeApproval' in m)?.nativeApproval;
+    if (via === 'barge') { r.state.voiceState.send({ type: 'audio', until: r.clock.now() + 3000 }); r.state.takeVia = { via, at: r.clock.now() }; }
+    r.onVoice({ type: 'voice_take_started', take, nativeApproval });
+    r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via, ask: via === 'ask', take });
+    r.onVoice({ type: 'voice', text, take });
+    r.onVoice({ type: 'voice_state', state: 'idle', take });
+  };
+  say(words, 't1');
+  return { r, a, w, say, answers, lines, added: r.additions, requests: r.requests };
+}
+const inApp = (label) => `In Safari, every step I'd take:\n1. click "${label}"\n\n"${label}" could delete, send, quit or sign out.`;
+
+test('asking a delete, send, post or payment question back never approves it, and Hydra asks "Yes or no?" once', () => {
+  for (const [question, said] of [
+    ['Delete 3 files?', ['Delete it', 'Delete it?', 'Delete 3 files', 'Delete files', 'Delete the files', 'You can delete it', 'Delete that one', 'Right, delete files', 'Can you do it', 'Yeah right', 'Okay?']],
+    ['Send $50 to Ana?', ['Send it', 'Send $50', 'Send 50 to Ana', 'Send it to Ana', 'Can I send it']],
+    [inApp('Send'), ['Send it', 'Send', 'I send it', 'Click send', 'Every step']],
+    [inApp('Post'), ['Post it']],
+    ['Pay $20 to Ana?', ['Pay $20 to Ana', 'Pay Ana']],
+    [`${inApp('Buy now')}\n\nPays $49. OK to go on?`, ['Buy now', 'Go on']],
+    ['Click "Confirm" in Mail? It could delete, send, quit or sign out. Go ahead?', ['Confirm']],
+  ]) for (const words of said) {
+    const t = answering(question, words);
+    assert.deepEqual([t.answers, t.added, t.requests], [[], [], []], `${question} <- ${words}`);
+    assert.equal(t.lines.at(-1), 'Yes or no?', words);
+    assert.ok(t.a.open, 'the question stays open');
+    assert.equal(t.a.heardAt, null, 'the next take waits until "Yes or no?" has played');
+    t.a.played(t.r.clock.now());
+    t.r.state.syncVoiceApproval();
+    t.say(words, 't2');
+    assert.equal(t.lines.filter((line) => line === 'Yes or no?').length, 1, 'asked again once');
+    t.say('Yes', 't3');
+    assert.deepEqual(t.answers, ['yes'], `${words}, then yes`);
+  }
+});
+
+test('a real yes or no answers in every language Hydra listens in, and the verb still opens or quits an app', () => {
+  const yes = ['Yes', 'Yeah', 'Yep', 'Sure', 'OK', 'Go ahead', 'Do it', 'Confirm', 'Yes, delete it', 'Yes please delete them', 'Sí', 'Sí, por favor', 'Oui', "D'accord", 'Ja', 'Ja, bitte', 'Sì', 'Sim', 'はい', 'お願いします', '네', '네, 해줘', '是的', '好的', 'हाँ', 'ठीक है', 'نعم', 'כן'];
+  const no = ['No', 'Nope', "Don't", 'Non', 'Nein', 'Não', 'いいえ', '아니요', '不要', 'नहीं', 'لا', 'לא'];
+  for (const words of yes) assert.deepEqual(answering('Delete 3 files?', words).answers, ['yes'], words);
+  for (const words of no) assert.deepEqual(answering('Delete 3 files?', words).answers, [null], words);
+  for (const words of ['Quit it', 'Quit Pages']) assert.deepEqual(answering('Quit Pages?', words).answers, ['yes'], words);
+  assert.deepEqual(answering('Quit Pages? It has unsaved changes.', 'Quit it').answers, []);
+  assert.deepEqual(answering('Delete 3 files?', 'What files').added, ['(added while you were working) What files'], 'a real question still reaches the request');
+});
+
+test('while Hydra is heard over an open question, its own voice is dropped before anything can be an answer', () => {
+  for (const [question, voiced, words] of [
+    ['Can I open Finder?', 'Can I open Finder? Say yes or no.', 'Can I open Finder'],
+    ['Can I open Finder?', 'Can I open Finder? Say yes or no.', 'open Finder say yes or no'],
+    ['Delete 3 files?', 'Can I delete 3 files? Say yes or no.', 'Can I delete 3 files'],
+    ['Delete 3 files?', 'Can I delete 3 files? Say yes or no.', 'delete 3 files'],
+    ['Delete 3 files?', 'Can I delete 3 files? Say yes or no.', 'yes or no'],
+    ['Delete 3 files?', 'Okay, one moment. Opening the rent sheet.', 'okay one moment'],
+    ['Delete 3 files?', 'Sure, opening the rent sheet now.', 'sure opening the rent sheet now'],
+  ]) {
+    const t = answering(question, words, { voiced, via: 'barge' });
+    assert.deepEqual([t.answers, t.added, t.requests, t.lines.filter((line) => line === 'Yes or no?')], [[], [], [], []], words);
+    assert.ok(t.a.open);
+  }
+  assert.deepEqual(answering('Delete 3 files?', 'Yes', { voiced: 'Can I delete 3 files? Say yes or no.', via: 'barge' }).answers, ['yes']);
 });

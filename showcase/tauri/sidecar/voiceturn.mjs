@@ -5,6 +5,8 @@ import { createHash } from 'node:crypto';
 import { MAC_SCREEN_TOOLS, ADDED_PREFIX as INPUT_PREFIX } from './relayschema.mjs';
 import { spokenText } from './sysvoice.mjs';
 import { PROGRESS, pickFiller } from './speaker.mjs';
+import { riskyWords } from './safety.mjs';
+import { AMOUNT } from './hardlimits-core.mjs';
 
 export const FILLER_MS = 1100;
 // A progress line after this long with nothing new (no model text, no audio still playing): every 5 to 6 s (E4).
@@ -309,6 +311,14 @@ export function createVoicedLines({ now = Date.now, keepMs = 60_000, most = 12 }
     said() { lines = lines.filter((line) => now() - line.at < keepMs); return lines.map((line) => line.text).join(' '); },
   };
 }
+/** Hydra's own voice back in the microphone: its words, in the order it said them. A bare yes or no is the person's,
+ *  even though the question says "yes or no". */
+export function isEcho({ words, reply = '' }) {
+  if (afterHeld({ words, reply }) !== 'echo' || spokenAnswer(words) !== null) return false;
+  const said = wordsOf(reply);
+  let at = -1;
+  return wordsOf(words).every((word) => (at = said.indexOf(word, at + 1)) >= 0);
+}
 const STOP_WORDS = new Set(['stop', 'wait', 'pause', 'cancel', 'enough', 'quiet', 'hold', 'shush', 'nevermind']);
 export const afterHeld = ({ words, reply = '' }) => {
   const w = wordsOf(words);
@@ -337,24 +347,59 @@ const wordsOf = (t) => String(t ?? '').toLowerCase().replace(/[’]/g, "'").spli
 // Consent said with a negative word: "I don't mind" is a yes (a clear one: a thanks beside it never cancels it);
 // "never mind" alone says nothing either way.
 const CONSENT = [[/\b(?:don'?t|do not) mind\b/g, 'yes'], [/\bnever ?mind\b/g, '']];
+const LANGUAGE_YES = new Set(`sí|si|claro|claro que sí|por supuesto|vale|dale|adelante|hazlo|sí hazlo|oui|ouais|d'accord|bien sûr|vas y|allez y|fais le|oui vas y|ja|jawohl|klar|natürlich|in ordnung|mach das|ja mach das|sì|certo|va bene|procedi|fallo|sì fallo|sim|pode|pode sim|com certeza|faça isso
+はい|うん|ええ|いいよ|いいですよ|お願いします|やって|네|예|응|그래|좋아|좋아요|해줘|네해줘|是|是的|对|對|好|好的|可以|行|确认|確認|हाँ|हां|जी|जी हाँ|जी हां|ठीक है|कर दो|हाँ कर दो|نعم|أيوه|ايوه|أيوة|أجل|حسنا|حسنًا|تمام|موافق|כן|בטח|בסדר|אישור|תעשה את זה`.split(/[|\n]/));
+const LANGUAGE_NO = new Set(`no|non|nein|nö|não|nao|cancelar|annule|abbrechen|annulla|cancela|no lo hagas|ne le fais pas|mach das nicht|non farlo|não faça isso|いいえ|いや|だめ|ダメ|やめて|キャンセル|아니|아니요|아니오|안돼|안돼요|취소|不|不是|不要|不行|不用|不可以|取消|नहीं|जी नहीं|मत करो|रद्द करो|لا|كلا|إلغاء|לא|ביטול`.split('|'));
+const LANGUAGE_PLEASE = / (?:por favor|s'il te plaît|s'il vous plaît|bitte|per favore|merci|gracias|danke|grazie|obrigado|obrigada|कृपया|من فضلك|בבקשה)$/;
+const unspaced = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+function otherLanguageAnswer(text) {
+  const words = String(text ?? '').normalize('NFKC').toLowerCase().replace(/’/g, "'").split(/[^\p{L}\p{M}\p{N}']+/u).filter(Boolean);
+  const said = words.join(unspaced.test(words.join('')) ? '' : ' ').replace(LANGUAGE_PLEASE, '');
+  const once = words.length > 1 && words.every((word) => word === words[0]) ? words[0] : said;
+  return LANGUAGE_YES.has(once) ? 'yes' : LANGUAGE_NO.has(once) ? 'no' : null;
+}
+
+const REAL_YES = new Set(['yes', 'yeah', 'yea', 'yep', 'yup', 'sure', 'ok', 'okay', 'alright', 'absolutely', 'definitely', 'confirm', 'confirmed', 'approve', 'approved', 'allow']);
+const REAL_YES_PHRASES = ['go ahead', 'do it', 'of course', 'go for it', 'please do'];
+const BACK_AS_A_QUESTION = /^(?:hydra )?(?:can|could|may|should|shall|do|did|will|would|am|are) (?:i|you|we)\b/;
+const UNFINISHED = new Set(['i', 'and', 'so', 'then', 'the', 'can', 'may', 'is', 'am', "that's", 'right', 'well']);
+const LIGHT_ASK = /^(?:can i )?(?:open|quit|close|hide|minimize|search|read|fetch|bring|start|use|list|connect|remember|create|save)\b[^\n]*$/i;
+const COSTS = new RegExp(`${AMOUNT}|unsaved|lose`, 'i');
+/** Opening, closing or reading something, with no money, deletion or sending in it: naming the action back approves it. */
+const lightAsk = (question) => LIGHT_ASK.test(question.trim()) && !riskyWords(question.replace(/\bquit\b/gi, '')) && !COSTS.test(question);
+
 export function spokenAnswer(text, question = '') {
+  const other = otherLanguageAnswer(text);
   let t = String(text ?? '').toLowerCase().replace(/[’]/g, "'");
   for (const [re, to] of CONSENT) t = t.replace(re, to);
-  const w = wordsOf(t);
-  if (!w.length || w.length > 8) return null;
+  const w = wordsOf(t), light = !question || lightAsk(question);
+  if (!light && /[?？؟]\s*$/.test(t)) return null;
+  if (other) return other;
+  if (!w.length || w.length > 8 || BACK_AS_A_QUESTION.test(w.join(' '))) return null;
   const obj = new Set(wordsOf(question).filter((x) => !YES_STRONG.has(x) && !NO_STRONG.has(x)));
   const fits = (set) => w.every((x) => set.has(x) || VERB_WORDS.has(x) || obj.has(x));
   const said = ` ${w.join(' ')} `;
   // An acknowledgement ("okay thanks", "ok, thank you hydra") answers nothing: only a yes word beyond ok/okay/alright,
-  // or a yes phrase anywhere ("okay thanks, do it"), says yes next to a thanks. The question's own verb with "it" or
-  // its target is a yes phrase too ("quit it", "quit safari" to "Can I quit Safari?").
+  // or a yes phrase anywhere ("okay thanks, do it"), says yes next to a thanks. Asked to open or quit something, the
+  // question's own verb with "it" or its target is a yes phrase too ("quit it", "quit safari" to "Can I quit Safari?").
   const thanked = w.some((x) => THANKS.has(x));
-  const qw = wordsOf(question), verb = qw.find((x) => VERB_WORDS.has(x));
-  const phrases = [...YES_PHRASES, ...(verb ? ['it', 'that', 'them', ...obj].filter((o) => o !== verb).map((o) => `${verb} ${o}`) : [])];
-  const yes = (w.some((x) => YES_STRONG.has(x) && !(thanked && ACK.has(x))) || phrases.some((p) => said.includes(` ${p} `))) && fits(YES_WORDS);
+  const qw = wordsOf(question), verb = light && qw.find((x) => VERB_WORDS.has(x));
+  const strong = light ? YES_STRONG : REAL_YES;
+  const phrases = [...(light ? YES_PHRASES : REAL_YES_PHRASES), ...(verb ? ['it', 'that', 'them', ...obj].filter((o) => o !== verb).map((o) => `${verb} ${o}`) : [])];
+  const known = light ? YES_WORDS : new Set([...YES_WORDS, ...REAL_YES, 'them', 'those']);
+  const yes = (w.some((x) => strong.has(x) && !(thanked && ACK.has(x)) && !(/^(?:confirm|approve|allow)/.test(x) && obj.has(x))) || phrases.some((p) => said.includes(` ${p} `))) &&
+    fits(known) && (light || !UNFINISHED.has(w.at(-1)));
   const no = w.some((x) => NO_STRONG.has(x)) && fits(NO_WORDS);
   return yes && !no ? 'yes' : no && !yes ? 'no' : null;
 }
+
+/** Words that only turn the question over ("Delete it", "Send 50 to Ana", "Okay?"): no answer, and no new request. */
+export function onlyRepeatsAsk(text, question = '') {
+  const w = wordsOf(text), asked = new Set(wordsOf(question));
+  return !!question && w.length > 0 && w.length <= 8 && spokenAnswer(text, question) === null && !w.some((x) => NO_STRONG.has(x)) &&
+    w.every((x) => asked.has(x) || YES_WORDS.has(x) || REAL_YES.has(x) || VERB_WORDS.has(x) || ['them', 'those', 'these', 'should', 'could', 'we', 'click', 'post', 'pay', 'buy', 'to'].includes(x));
+}
+
 const APPROVAL_ONLY = new Set(['approve', 'approved', 'confirm', 'decline', 'declined', 'do not']);
 
 /** A standalone answer without an action to perform. A yes/no lead-in to a command remains a request. */
@@ -490,8 +535,8 @@ export function trackAsk({ id, route, question, approvalTarget, choices = false,
   // The full prompt and the Allow button stay on screen, and a spoken yes cannot answer it.
   const speech = choices ? speechQuestion(question, approvalTarget) : null;
   const said = speech && voice ? voice.progress?.(speech.line, speech.visual ? 'progress' : 'ask') : null;
-  const mark = !speech?.visual && typeof said === 'string' && said ? said : null;
-  let voiced = !!mark, open = true, timer = null, playedAt = null;
+  let mark = !speech?.visual && typeof said === 'string' && said ? said : null;
+  let voiced = !!mark, open = true, timer = null, playedAt = null, again = false;
   log('ask', { id, route, ...(choices ? { yesno: true } : {}), ...(said ? { spoken: true } : {}) });
   const done = (answer, how, by) => {
     if (!open) return false;
@@ -513,7 +558,16 @@ export function trackAsk({ id, route, question, approvalTarget, choices = false,
     at: t0,
     question,
     /** The question's mark, as the voice's player reports it (voice_played), or null when it wasn't said. */
-    mark,
+    get mark() { return mark; },
+    /** Says "Yes or no?" once. The question stays open and is heard again when that has played. */
+    askAgain() {
+      if (!open || !voiced || again) return false;
+      again = true;
+      const next = voice.progress?.('Yes or no?', 'ask');
+      if (typeof next !== 'string' || !next) return false;
+      mark = next; playedAt = null;
+      return true;
+    },
     /** The player played all of the question (its mark came back) at `at`. */
     played(at = now()) { if (open && voiced && playedAt == null) playedAt = at; },
     /** When its question finished playing (null while it hasn't): only a take that started after it answers it by
@@ -565,6 +619,11 @@ export function askForTake(asks, { text, takeAt, binding = bindAskForTake(asks, 
   if (current !== w || !canAnswerVoiceAsk(w, takeAt)) return null;
   const said = spokenAnswer(text, w.a.question);
   return said ? { id, w, said } : null;
+}
+
+/** The open question a take only repeated back, so it is asked again instead of approved or added to the request. */
+export function repeatedAsk(asks, { text, takeAt, binding = bindAskForTake(asks, takeAt) }) {
+  return binding && asks.get(binding.id) === binding.w && canAnswerVoiceAsk(binding.w, takeAt) && onlyRepeatsAsk(text, binding.w.a.question) ? binding.w : null;
 }
 
 /** One short sentence for a tool or task that timed out or failed. A bare timeout is "That timed out.";

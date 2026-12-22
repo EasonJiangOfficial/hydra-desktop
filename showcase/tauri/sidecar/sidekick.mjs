@@ -62,7 +62,7 @@ import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
 import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain, stripNote, tourBeats, goalFrom, showcaseBeats } from './intro.mjs';
 import { createNoteSync } from './notesync.mjs';
-import { ASK_DEADLINE_MS, actionLine, addOnTo, afterHeld, askForTake, bindAskForTake, createEarlyFront, createSpokenTrack, createVoicedLines, createVoiceApprovalScope, createVoiceFloor, voiceInstruction, endNote, isStandaloneApprovalAnswer, noteToolFailure, overReply, ownTurn, pcmSecs, pendingWanted, phaseOf, retryGate, retryText, runStart, spokenAnswer, startProgress, startupCue, tagRun, trackAsk, unansweredNote, wakeActions, whileBusy } from './voiceturn.mjs';
+import { ASK_DEADLINE_MS, actionLine, addOnTo, afterHeld, askForTake, bindAskForTake, isEcho, repeatedAsk, createEarlyFront, createSpokenTrack, createVoicedLines, createVoiceApprovalScope, createVoiceFloor, voiceInstruction, endNote, isStandaloneApprovalAnswer, noteToolFailure, overReply, ownTurn, pcmSecs, pendingWanted, phaseOf, retryGate, retryText, runStart, spokenAnswer, startProgress, startupCue, tagRun, trackAsk, unansweredNote, wakeActions, whileBusy } from './voiceturn.mjs';
 import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, keepListening, listenWait } from './speech.mjs';
 import { FILLERS, createSpeaker, voiceProblemText, voiceWhy } from './speaker.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
@@ -4493,8 +4493,8 @@ function onVoice(m) {
   else if (m.type === 'voice' && m.text?.trim()) {
     const cut = cutTake, overVoice = cut || addOnTake && voiceState.state.voice === 'held';
     const voiced = `${heardTrack.said()} ${voicedLines.said()}`;
-    const answers = (yesNoOpen.size > 0 || take.nativeApproval) && spokenAnswer(m.text, voiced) !== null;
-    const held = overVoice && !answers ? afterHeld({ words: m.text, reply: voiced }) : null;
+    const answering = yesNoOpen.size > 0 || take.nativeApproval;
+    const held = !overVoice ? null : answering ? (isEcho({ words: m.text, reply: voiced }) ? 'echo' : null) : afterHeld({ words: m.text, reply: voiced });
     if (cut && held === 'stop') { cutTake = false; speech.stop(); } // the owner said something over the reply: it stays cut
     emptyTake = false;
     // Only Hydra's own words came back (a noise opened the take): dropped, and the reply goes on when the take ends.
@@ -5004,6 +5004,14 @@ async function onSpoken(text, area, { pairBinding = notePairing(), pairingSignal
   if (instruction === 'stop') {
     discardVoiceArea(area);
     return onMenu('stop', 'voice');
+  }
+  const repeated = !asked && repeatedAsk(yesNoOpen, { text, takeAt: MAC ? Number.MAX_SAFE_INTEGER : capturedAt, binding });
+  if (repeated) {
+    addOnTake = false;
+    repeated.took = false;
+    repeated.a.askAgain?.();
+    syncVoiceApproval();
+    return discardVoiceArea(area);
   }
   const couldAnswerApproval = hadApproval || nativeApproval || yesNoOpen.size > 0 || ['barge_name', 'barge_clap', 'barge', 'orb'].includes(via);
   if (MAC && !asked && couldAnswerApproval && isStandaloneApprovalAnswer(text)) {
