@@ -98,9 +98,10 @@ export class ReplyStream {
     if (!this.started) {
       text = text.replace(/^\s+/, '');
       if (!text) return;
-      if (this.shown) text = ' ' + text;
+      if (this.shown && !this.endsWithSpace) text = ' ' + text;
       this.started = true;
     }
+    this.endsWithSpace = /\s$/.test(text);
     this.shown = true;
     this.emit({ type: 'text', text });
   }
@@ -108,6 +109,7 @@ export class ReplyStream {
   /** Call at each turn boundary (after the model's message and its tool results). */
   endTurn() {
     this.flushPending();
+    this.previousSpace = this.endsWithSpace;
     // Whatever is still held only repeated the previous turn, so it is dropped.
     this.held = '';
     if (norm(this.turn)) this.prev = norm(this.turn);
@@ -118,6 +120,7 @@ export class ReplyStream {
   withdraw() {
     this.pending = this.turn = this.held = '';
     this.shown = !!this.prev;
+    this.endsWithSpace = this.previousSpace;
     this.started = false;
   }
 
@@ -139,6 +142,7 @@ export class StreamingReply {
   }
   reset() {
     this.length = 0;
+    this.toolStarted = this.waitingForTool = false;
     this.stream = new ReplyStream(event => {
       if (event.type !== 'text') return;
       this.length += event.text.length;
@@ -147,13 +151,21 @@ export class StreamingReply {
   }
   push(text) { this.stream.push(text); }
   tool() {
+    this.toolStarted = !this.waitingForTool;
+    this.waitingForTool = false;
     if (this.length) this.emit({ type: 'withdraw_text', length: this.length });
     this.length = 0;
     this.stream.withdraw();
   }
   turnEnd(reason) {
-    if (reason === 'refusal') return this.tool();
-    if (reason === 'tool_use') return;
+    this.waitingForTool = reason === 'tool_use' && !this.toolStarted;
+    this.toolStarted = false;
+    if (this.waitingForTool) return;
+    if (reason === 'refusal') {
+      this.tool();
+      this.toolStarted = false;
+      return;
+    }
     this.stream.endTurn();
     this.length = 0;
   }

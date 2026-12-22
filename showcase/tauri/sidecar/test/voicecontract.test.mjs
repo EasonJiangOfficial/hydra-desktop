@@ -482,3 +482,65 @@ for (const surface of ['phone', 'web', 'routine']) {
   reply.push('Second.');
   assert.equal(events.at(-1).delta, ' Second.');
 }
+
+for (const file of ['brain-server', 'sidekick']) {
+  const source = fs.readFileSync(new URL('../' + file + '.mjs', import.meta.url), 'utf8');
+  const start = source.lastIndexOf('const reply = ', source.indexOf('new StreamingReply(emit)'));
+  const dispatch = source.indexOf("if (e.type === 'withdraw_text') reply.tool()", start);
+  const end = source.indexOf("else if (e.type === 'tool_call_end')", dispatch);
+  const replay = new Function('StreamingReply', 'FinalText', 'emit', 'turn', `
+    const credentials = null, names = new Map(), words = String, callFields = () => ({}), localToolNames = new Set();
+    ${source.slice(start, source.indexOf('\n', start))}
+    return e => { ${source.slice(dispatch, end)} };
+  `);
+  const { StreamingReply } = await import('../reply.mjs');
+  for (const surface of ['web', 'routine']) {
+    const events = [];
+    const send = replay(StreamingReply, FinalText, event => events.push(event), { surface, context: { claude56: 1 } });
+    send({ type: 'text_delta', text: 'Draft' });
+    send({ type: 'turn_end', stopReason: 'tool_use' });
+    send({ type: 'tool_call_start', name: 'read_file' });
+    send({ type: 'text_delta', text: 'Answer' });
+    send({ type: 'turn_end', stopReason: 'end_turn' });
+    assert.deepEqual(events.map(e => e.type), surface === 'web' ? ['text', 'tool', 'withdraw_text', 'text'] : ['tool', 'text']);
+    assert.equal(events.at(-1).delta, 'Answer');
+  }
+}
+
+for (const suffix of ['', ' ']) {
+  const { StreamingReply } = await import('../reply.mjs');
+  let saved = '';
+  const reply = new StreamingReply(e => { saved = e.type === 'text' ? saved + e.delta : saved.slice(0, -e.length); });
+  reply.push('Checking.');
+  reply.tool();
+  reply.push('Also this.' + suffix);
+  reply.turnEnd('tool_use');
+  reply.push(' Answer.');
+  reply.turnEnd('end_turn');
+  assert.equal(saved, 'Also this. Answer.');
+}
+
+{
+  const events = [];
+  const { query } = sdk(async function* (ctx) {
+    await ctx.next();
+    yield* says('Rejected draft', 'refusal');
+    yield { type: 'result', subtype: 'success', is_error: true };
+  });
+  const turn = createBrainTurn({ hydraTools: { tools: () => [] }, executable: '/x/claude', cwd: os.tmpdir(), query, settings: async () => SETTINGS_DEFAULTS });
+  await assert.rejects(turn({ id: randomUUID(), surface: 'routine', model: 'claude-opus-5-6', effort: 'high', ifUnavailable: 'stop', input: { text: 'hi' }, context: { claude56: 1 } },
+    { recordRoutineModel: async () => true, emit: event => events.push(event), signal: new AbortController().signal }), /I can't help with that one/);
+  assert.equal(events.some(e => e.type === 'done' || e.type === 'text'), false);
+}
+
+{
+  const { StreamingReply } = await import('../reply.mjs');
+  const events = [];
+  const reply = new StreamingReply(event => events.push(event));
+  for (const draft of ['One', 'Two']) {
+    reply.push(draft);
+    reply.turnEnd('tool_use');
+    reply.tool();
+  }
+  assert.deepEqual(events.filter(e => e.type === 'withdraw_text').map(e => e.length), [3, 3]);
+}
