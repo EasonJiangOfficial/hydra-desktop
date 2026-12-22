@@ -104,3 +104,26 @@ test('both Claude 5.6 routes preserve the selected id and max effort', () => {
     assert.deepEqual(route, { model, provider: 'anthropic', thinking: 'max' });
   }
 });
+
+test('every shared Claude model has a usable context, output limit and price tier', async () => {
+  const { getModel } = await import('@kenkaiiii/gg-core');
+  for (const id of MODELS.filter(id => id.startsWith('claude-'))) {
+    const model = getModel(id);
+    assert.ok(model.contextWindow > 0 && model.maxOutputTokens > 0 && model.costTier, id);
+  }
+});
+
+test('retention failure reaches chat and routine without changing the chosen model', async () => {
+  const { explain, opusRetention } = await import('../errors.mjs');
+  const { runRoutineModel } = await import('../routine-model.mjs');
+  const failure = new Error('API Error: 400 In order to access this model, your organization or workspace must have data retention enabled.');
+  assert.equal(explain('reply', failure).text, 'Opus 5.6 needs 30-day data retention turned on for this Claude account.');
+  if (process.env.HYDRA_RELAY_SCHEMA) assert.ok((await readFile(new URL('./models.ts', 'file://' + process.env.HYDRA_RELAY_SCHEMA), 'utf8')).includes(opusRetention));
+  for (const policy of ['stop', 'claude']) {
+    const routes = [];
+    await assert.rejects(runRoutineModel({ route: { model: 'claude-opus-5-6', provider: 'anthropic', thinking: 'max' }, policy },
+      { recordRoutineModel: async () => true }, { prepare: async route => routes.push(route.model), run: async () => { throw failure; } }),
+      { message: opusRetention });
+    assert.deepEqual(routes, ['claude-opus-5-6']);
+  }
+});

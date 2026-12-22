@@ -8,6 +8,7 @@ import { recordClaudeCodeRateLimit } from '@kenkaiiii/gg-core';
 import { ZodError, prettifyError } from 'zod';
 import crypto from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { isOpusRetention, opusRetention } from './errors.mjs';
 import { isClaude56 } from './models';
 import { contextUsageSchema } from './relayschema.mjs';
 
@@ -639,6 +640,9 @@ async function* claudeCodeLoop(messages, o) {
         throw item.error instanceof Error ? item.error : new Error(String(item.error));
       }
       const message = item.message;
+      if (!aborted && !message.parent_tool_use_id && [message.event?.delta?.stop_reason, message.message?.stop_reason, message.stop_reason].includes('schema_enforcement_failed')) {
+        throw new Error('That answer broke off. Try again.');
+      }
       // After Stop, keep the transcript in step until Claude Code reports the interrupted result, but stop emitting.
       if (aborted) { if (message.type === 'result') break; mapper.handle(message); continue; }
       if (message.type !== 'result') {
@@ -693,7 +697,11 @@ async function* claudeCodeLoop(messages, o) {
       usage = await contextUsage(q, o.model, compactions.size); // before close: what the session now holds
       break;
     }
-  } catch (e) { cut = true; throw e; } finally {
+  } catch (e) {
+    cut = true;
+    if (isOpusRetention(e)) throw Object.assign(new Error(opusRetention), { code: 'opus_retention' });
+    throw e;
+  } finally {
     o.takeInput?.(null);
     // Every word added stays in the history, answered or not (shown as unanswered then): after the closed tool calls.
     if (aborted) mapper.pairDanglingToolCalls(INTERRUPTED_NOTE);

@@ -259,3 +259,16 @@ for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
     for (const key of ['temperature', 'speed', 'tool_choice', 'prefill', 'maxThinkingTokens']) assert.equal(options[key], undefined);
   }
 }
+
+for (const packet of [
+  ev({ type: 'message_delta', delta: { stop_reason: 'schema_enforcement_failed' } }),
+  { type: 'assistant', message: { stop_reason: 'schema_enforcement_failed', content: [] } },
+]) {
+  const sdk = fakeQuery(async function* (ctx) {
+    await ctx.nextInput();
+    yield packet;
+    yield { type: 'result', subtype: 'success', is_error: false, result: 'invalid' };
+  });
+  const broken = new ClaudeCodeAgent({ model: 'claude-opus-5-6', system: 's', tools: [], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
+  await assert.rejects(async () => { for await (const _ of agentEvents(broken.prompt('hi'))); }, /That answer broke off/);
+}
