@@ -426,3 +426,27 @@ const done = { type: 'result', subtype: 'success', is_error: false, result: 'ok'
   assert.match(shell, /"cmd": "wake_phrase", "phrase": p/);
 }
 console.log('voice contract tests: passed');
+
+
+for (const surface of ['phone', 'web', 'routine']) {
+  for (const context of [{}, { claude56: 1 }]) {
+    const events = [];
+    const { query } = sdk(async function* (ctx) {
+      await ctx.next();
+      const refusal = says('Draft😀', 'refusal');
+      yield* refusal.slice(0, 2);
+      if (context.claude56) await until(() => events.some(e => e.delta === 'Draft😀'));
+      yield* refusal.slice(2);
+      const answer = says('Replacement.');
+      answer[0].event.message.model = 'claude-opus-4-8';
+      yield* answer;
+      yield done;
+    });
+    const turn = createBrainTurn({ hydraTools: { tools: () => [] }, executable: '/x/claude', cwd: os.tmpdir(), query, settings: async () => SETTINGS_DEFAULTS });
+    await turn({ id: randomUUID(), surface, ...(surface === 'routine' && { model: 'claude-opus-5-6', effort: 'high', ifUnavailable: 'stop' }), input: { text: 'hi' }, context }, { recordRoutineModel: async () => true, emit: event => events.push(event), signal: new AbortController().signal, approve: async () => 'declined' });
+    const words = events.filter(e => e.type === 'text' || e.type === 'withdraw_text');
+    assert.deepEqual(words, [...(context.claude56 ? [{ type: 'text', delta: 'Draft😀' }, { type: 'withdraw_text', length: 7 }] : []), { type: 'text', delta: 'Replacement.' }]);
+    if (surface === 'routine') assert.equal(events.at(-1).claudeAnswer, 'claude-opus-4-8');
+    else assert.equal(events.filter(e => e.type === 'model').at(-1)?.model, 'claude-opus-4-8');
+  }
+}
