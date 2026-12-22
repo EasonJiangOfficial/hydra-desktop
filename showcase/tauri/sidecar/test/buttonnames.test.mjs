@@ -51,7 +51,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'button-names-')), fake = path
 fs.writeFileSync(fake, `import fs from 'node:fs'; const a = process.argv.slice(2); const control = JSON.parse(fs.readFileSync(${JSON.stringify(shown)}, 'utf8'));
 const win = { id: 7, app: 'Messages', title: 'Ana', bounds: [0, 0, 800, 600] }; let o = { ok: true, window: win };
 if (a[0] === 'ui') o = { ok: true, window: win, controls: [{ id: 1, bounds: [10, 10, 30, 30], ...(!control.label && { mark: 'AXButton|go|10,10,30,30' }), ...control }], texts: ['Ana'], note: '' };
-if (a[0] === 'act') { fs.appendFileSync(${JSON.stringify(acts)}, a[1] + '\\n'); const p = JSON.parse(a[1]), live = control.live; o = live && p.steps[0].confirmedMark !== live ? { ok: false, needsConfirm: true, step: 0, label: '', mark: live, why: 'Click the control?', done: [], window: win } : { ok: true, done: p.steps.map((s) => s.do), window: win }; }
+if (a[0] === 'act') { fs.appendFileSync(${JSON.stringify(acts)}, a[1] + '\\n'); const p = JSON.parse(a[1]), live = control.live; o = control.moving || live && p.steps[0].confirmedMark !== live ? { ok: false, needsConfirm: true, step: 0, label: control.moving ? 'Short' : '', mark: control.moving ? String(Math.random()) : live, why: 'Click the control?', done: [], window: win } : { ok: true, done: p.steps.map((s) => s.do), window: win }; }
 if (a[0] === 'front') o = { ok: true, app: win.app, title: win.title };
 console.log(JSON.stringify(o));`);
 process.env.ROAMIES_HANDS = fake;
@@ -90,6 +90,11 @@ test('that yes is for that button: another one in its place is asked about again
   assert.deepEqual(moved.ran.map((plan) => plan.steps[0].confirmedMark), [mark, other]);
   const spot = await press({ label: 'Card' }, { answer: 'Allow', live: 'AXGroup||10,10,30,30', step: { do: 'click', id: 1 } });
   assert.deepEqual([spot.asks, spot.ran.at(-1).steps[0].confirmedMark], [1, 'AXGroup||10,10,30,30']);
+});
+
+test('a spot that keeps moving is asked about, never tried again and again', async () => {
+  const { asks, ran } = await press({ label: 'Card', moving: true });
+  assert.deepEqual([asks, ran.length], [1, 2]);
 });
 
 test('a press the planner refused asks again in the main agent, whatever its name', async () => {

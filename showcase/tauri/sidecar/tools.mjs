@@ -1639,7 +1639,7 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
               // A click on a word that is not money here runs on; so does a Return or a typed line break whose default
               // button is only a confirm word (OK, Go, Continue) that is not money here.
               const goesOn = ['click', 'click_at', 'click_text', 'choose', 'focus'].includes(plan.steps[r.step]?.do) || (['key', 'type', 'fill'].includes(plan.steps[r.step]?.do) && confirmWord(r.label));
-              if (goesOn && !String(r.label ?? '').split(' | ').some((l) => pressCheck(l) || refused.some((press) => press.label != null && sameName(press.label, l))) && !payNow && r.label) {
+              if (goesOn && !String(r.label ?? '').split(' | ').some((l) => pressCheck(l) || refused.some((press) => press.label != null && sameName(press.label, l))) && !payNow && r.label && plan.steps[r.step].confirmedLabel !== r.label) {
                 plan.steps = [{ ...plan.steps[r.step], confirmed: true, confirmedLabel: r.label, confirmedMark: r.mark }, ...plan.steps.slice(r.step + 1)];
                 r = await actOnce();
                 continue;
