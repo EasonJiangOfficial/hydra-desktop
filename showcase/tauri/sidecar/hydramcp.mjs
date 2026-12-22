@@ -336,6 +336,9 @@ export function createHydraTools({ api, log = () => {}, windowUi = false }) {
           if (!layoutCall || sentUi) signal?.throwIfAborted();
           const text = textOf(res);
           if (res?.isError) throw new Error(text || `${t.name} failed.`);
+          const writeSummary = res?._meta?.writeSummary;
+          const result = content => typeof writeSummary === 'string'
+            ? { content, details: { writeSummary, actionId: res._meta.actionId } } : content;
           if (plays) {
             if (!res.structuredContent && isMovieAnswerWithoutAction(text)) return text;
             const action = uiActionSchema.safeParse(res?.structuredContent?.ui);
@@ -356,7 +359,7 @@ export function createHydraTools({ api, log = () => {}, windowUi = false }) {
                 catch { log('hydra_window_action', { error: 'push_failed' }); }
               }
             }
-            return text || 'Done.';
+            return result(text || 'Done.');
           }
           const handled = new Set();
           const actions = res?.structuredContent?.ui;
@@ -387,8 +390,7 @@ export function createHydraTools({ api, log = () => {}, windowUi = false }) {
             }
           }
           const content = textOf(res, handled, sequence, delivery && !delivery.isCurrent()) || 'Done.';
-          const writeSummary = res?._meta?.writeSummary;
-          return typeof writeSummary === 'string' ? { content, details: { writeSummary } } : content;
+          return result(content);
         },
       }));
     },

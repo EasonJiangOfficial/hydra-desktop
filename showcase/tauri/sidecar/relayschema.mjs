@@ -116,6 +116,7 @@ export const relayEventSchema = z.discriminatedUnion("type", [
       status: z.enum(["start", "done", "error"]),
       summary: z.string().max(LIMITS.toolSummary),
       callId: z.uuid().optional(),
+      actionId: z.uuid().optional(),
       macLocal: z.literal(true).optional(),
     })
     .strict(),

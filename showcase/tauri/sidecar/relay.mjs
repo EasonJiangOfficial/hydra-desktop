@@ -208,6 +208,7 @@ export function cleanEvent(ev) {
     default: return [];
   }
   if ((e.type === 'tool' || e.type === 'confirm') && ev.callId !== undefined) e.callId = ev.callId;
+  if (e.type === 'tool' && e.status === 'done' && ev.actionId) e.actionId = ev.actionId;
   if (e.type === 'tool' && e.status === 'start' && ev.macLocal === true) e.macLocal = true;
   return relayEventSchema.safeParse(e).success ? [e] : [];
 }
