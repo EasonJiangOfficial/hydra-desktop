@@ -40,7 +40,7 @@ import { createHydraPage, createWindowUi } from '../webpage.mjs';
 import { streamFreefall } from '../freefall-transport.mjs';
 import { macTool } from '../usemac.mjs';
 import { quickAnswer } from '../quick.mjs';
-import { changesSomething, cutOffLine } from '../changing.mjs';
+import { createChanging } from '../changing.mjs';
 import { KEPT_HERE, STOPPED_HERE, createSplitSecrets, createTakenOut, secretSaid, withoutSaid } from '../leaves-mac.mjs';
 import { matchesLocalHistory, replaceLocalHistory } from '../local-history.mjs';
 import { appendVpsChat, streamVpsChat } from '../vps-chat.mjs';
@@ -69,7 +69,7 @@ function sidekick(stubs) {
   stubs.streamFreefall ??= streamFreefall;
   stubs.macTool ??= macTool;
   stubs.quickAnswer ??= quickAnswer;
-  Object.assign(stubs, { secretSaid, KEPT_HERE, withoutSaid, splitSecrets: createSplitSecrets(), takenOut: createTakenOut(), takeOutLater: [], restartWithout: false, changing: new Map(), changesSomething, cutOffLine, STOPPED_HERE, liveModel: null });
+  Object.assign(stubs, { secretSaid, KEPT_HERE, withoutSaid, splitSecrets: createSplitSecrets(), takenOut: createTakenOut(), takeOutLater: [], restartWithout: false, changing: createChanging(), STOPPED_HERE, liveModel: null });
   stubs.SpeechText ??= SpeechText;
   stubs.voiceRoute ??= async () => null;
   stubs.voiceFloor ??= voiceTurn.createVoiceFloor();
@@ -2687,6 +2687,33 @@ test('a real rate-limit error still hands the local request to the next model', 
   assert.equal(f.runs[0].signal.aborted, false);
 });
 
+const mailTo = (to, id) => ({ type: 'tool_call_start', toolCallId: id, name: 'use_connection', args: { server: 'gmail', tool: 'send_message', args: { to: `${to}@example.com` } } });
+const ended = (toolCallId, result, isError = false) => ({ type: 'tool_call_end', toolCallId, result, isError, durationMs: 1 });
+for (const [name, events, again, line] of [
+  ['one mail went out', [mailTo('ana', 'a'), ended('a', 'Sent.')], false, /^I sent the mail to ana\. .*The rest of your request isn't finished\.$/],
+  ['one mail went out and another has no answer yet', [mailTo('ana', 'a'), mailTo('ben', 'b'), ended('a', 'Sent.')], false, /^I sent the mail to ana\. I stopped while sending the mail to ben\. It may have gone out\. .*Should I check what went through\?$/],
+  ['the only mail has no answer yet', [mailTo('ana', 'a')], false, /^I stopped while sending the mail to ana\. It may have gone out\. /],
+  ['they said no to the mail', [mailTo('ana', 'a'), ended('a', "Alex said no, so send_message didn't run.", true)], false, /^Rate limit The rest of your request isn't finished\.$/],
+  ['only reads ran', [{ type: 'tool_call_start', toolCallId: 'r', name: 'use_connection', args: { server: 'gmail', tool: 'listMessages' } }, ended('r', '3 mails')], true],
+]) for (const mode of ['backups', 'hybrid']) test(`the limit hits after ${name}, with ${mode} on: ${again ? 'the next model takes it' : 'no other model starts the request again'}`, async () => {
+  const f = fixture({ config: { [mode]: true }, script: async function* (_, round) {
+    if (round > 1) { yield* reply('The backup answered.'); return; }
+    yield* events;
+    yield { type: 'error', error: Object.assign(new Error('Rate limit'), { status: 429 }) };
+  } });
+  const synced = [];
+  Object.assign(f.st, { activity: new Proxy({ stopped: () => [] }, { get: (o, k) => o[k] ?? noop }), session: { messages: [] }, syncSession: (_, said = []) => synced.push(...said.map((m) => m.content)), chainOrder: () => [{ provider: 'anthropic', spec: 'anthropic:backup' }], explain: () => ({}) });
+  await f.prompt(request, null, '', true);
+  await f.st.running;
+  assert.equal(logsOf(f, 'limit')[0]?.kind, 'limit', 'the next request still skips the model at its limit');
+  assert.equal(f.runs.length, again ? 2 : 1);
+  const shown = eventsOf(f.ui, 'error').map((e) => e.message);
+  if (again) return assert.deepEqual(shown, []);
+  assert.match(shown[0], line);
+  assert.equal(f.spoken.at(-1), shown[0]);
+  assert.deepEqual(synced, shown, 'the chat keeps it, so "try again" is answered from it');
+});
+
 test('a backup model retry cannot adopt a replacement device pairing', async () => {
   let pair = 'device-a';
   const f = fixture({ config: { backups: true }, script: async function* (_, round) {
@@ -3819,6 +3846,22 @@ test('a send that is running ends before the request stops for a held card, so i
   assert.equal(f.runs.length, 2);
   assert.match(f.runs[1].text, /never repeat a step/);
   assert.deepEqual(said, [KEPT_HERE]);
+});
+
+test('two sends run when the card is finished: the request stops only after the second one ended', async () => {
+  const aborted = [];
+  const { f, said } = await halvesDuring(async function* (run, halves) {
+    yield SEND; yield { ...SEND, toolCallId: 'second' };
+    halves();
+    yield SENT;
+    aborted.push(run.signal.aborted);
+    yield { ...SENT, toolCallId: 'second' };
+    aborted.push(run.signal.aborted);
+    run.signal.throwIfAborted();
+  });
+  assert.deepEqual(aborted, [false, true]);
+  assert.equal(f.runs.length, 2);
+  assert.deepEqual(said, [KEPT_HERE], 'nothing was cut off, so nothing is asked');
 });
 
 test('a send cut off halfway is not started again: Hydra says it may have gone out, and asks', async () => {

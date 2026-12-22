@@ -101,7 +101,7 @@ import { createTurnTrace } from './turntrace.mjs';
 import { createTurnState } from './turnstate.mjs';
 import { createLocalWarm, ollamaTag } from './ollama-live.mjs';
 import { createOpenTurn, leftOverLine } from './openturn.mjs';
-import { changesSomething, cutOffLine } from './changing.mjs';
+import { createChanging } from './changing.mjs';
 import { KEPT_HERE, STOPPED_HERE, createSplitSecrets, createTakenOut, secretSaid, withoutSaid } from './leaves-mac.mjs';
 import { createLiveActions, freefallWorker } from './freefall.mjs';
 
@@ -278,7 +278,7 @@ const dialogue = callContext();
 const splitSecrets = createSplitSecrets();
 const takenOut = createTakenOut(path.join(DATA_DIR, 'kept-here.json'));
 let takeOutLater = [], restartWithout = false;
-const changing = new Map();
+const changing = createChanging();
 let plannerRefused = [], turnRefused = [];
 // The turn's opener and progress lines (voiceturn.mjs startProgress), touched by its audio as it comes (ui above).
 let turnProgress = null;
@@ -2789,7 +2789,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   let retryEnd = null, completedArtifactTurnId, providerStopReason, replySaveStarted = false;
   let writing = null; // the beat timer while a tool call is being written
   const doneWriting = () => { clearTimeout(writing); writing = null; };
-  let voiceOutputStarted = false;
+  let voiceOutputStarted = false, unfinished = '';
   let runFrom = -1, runTag = null; // where this request's own messages start in the agent's history; its first one's tag
   let lastSeen = 0; // the newest call's whole prompt (cache log): tools, system prompt and chat
   let usageReport = null;
@@ -3012,10 +3012,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         toolNames.set(e.toolCallId, e.name);
         if (process.env.ROAMIES_USAGE) { toolT.set(e.toolCallId, Date.now()); console.error(`[tool] ${e.name} ${JSON.stringify(toolArgs).slice(0, 160)}`); }
         ui({ kind: 'agent', e: { type: 'tool', id: e.toolCallId, anim: anim(e.name, e.args ?? {}) } });
-        if (changesSomething(e.name, e.args)) changing.set(e.toolCallId, cutOffLine(e.name, e.args));
+        changing.start(e.toolCallId, e.name, e.args);
         if (activity.start(e.toolCallId, e.name, e.args ?? {})) panel();
       } else if (e.type === 'tool_call_end') {
-        if (changing.delete(e.toolCallId) && restartWithout) stopForHeld();
+        if (changing.end(e.toolCallId, e.isError, e.result) && restartWithout && !changing.running) stopForHeld();
         if (toolNames.get(e.toolCallId) === 'send_agent') { if (e.isError) release(); else { launched = true; hold = null; hatching = false; } }
         { const n = toolNames.get(e.toolCallId); if (e.isError) learn.bad++; else if (n !== 'plan_steps' && n !== 'use_skill') learn.ok++; if (n === 'save_skill' && !e.isError) learn.saved = true; }
         activity.end(e.toolCallId, e.isError); panel();
@@ -3114,7 +3114,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       voiceBackup(voicePrimary) && subscriptionLimit(err);
     if (voiceRetry) {
       voiceLimits.mark(voiceRetry.kind === 'missing' ? voicePrimary + ':' + config.model : voicePrimary, voiceRetry.until, voiceRetry.kind);
-      retryNext = { text, image, note, byVoice, listenAfter, news, info: { text, from:modelName(config.model), kind:voiceRetry.kind,
+      if (!changing.started) retryNext = { text, image, note, byVoice, listenAfter, news, info: { text, from:modelName(config.model), kind:voiceRetry.kind,
         count:1, voiceRevision:listenEpoch, primaryModel:config.model, quietVoice:voiceInterrupted(), untilText:untilWords(voiceRetry.until), turnId:localMcpTurn?.receipt.turnId, windowSequence:localMcpTurn?.windowSequence } };
     }
     const lim = historyFailed || sharedTurn || localMcpTurn?.artifactStarted || responsesFailure?.noReplay || responsesFailure?.reason || controller.signal.aborted || stalled || config.provider === 'local' || !(config.hybrid || config.backups)
@@ -3123,7 +3123,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       // A model that's gone from the account is skipped on its own; anything else takes its whole platform out for a while.
       limits.mark(lim.kind === 'missing' ? `${config.provider}:${config.model}` : config.provider, lim.until, lim.kind);
       logLine('limit', { provider: config.provider, model: config.model, kind: lim.kind, until: lim.until });
-      if (retryCount < 2 && firstFree(chainOrder(), limits).pick) {
+      if (retryCount < 2 && !changing.started && firstFree(chainOrder(), limits).pick) {
         // The backup says how to give Roamies more of ChatGPT, since the error that would have isn't shown.
         const fix = explain('reply', err).where === 'chatgpt' ? chatGPTUsageHelp() : '';
         // What they added while it worked goes along with the retry (R11e-6), each once: the run's own messages (the
@@ -3141,7 +3141,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       const how = stalled ? 'stall' : controller.signal.aborted ? (quiet ? 'sleep' : exhausted ? 'retry' : 'stop') : 'error';
       const message = how === 'retry' ? retryEnd.message : how === 'stall' ? stallMessage() : how === 'error' ? (historyFailed ? err.message : aloud(problem('reply', err, { who: PROVIDER_LABELS[config.provider] }))) : '';
       const ending = endNote({ how, message, voice: !!voice });
-      const msg = historyFailed ? ending.line : `${ending.line}${unansweredNote(agent?.unanswered?.())}`;
+      if (how === 'error' && !historyFailed && changing.started) unfinished = changing.unfinished(ending.line);
+      const msg = historyFailed ? ending.line : `${unfinished || ending.line}${unansweredNote(agent?.unanswered?.())}`;
       endLine = msg;
       if (how === 'error' && !historyFailed) console.error('prompt failed', responseFailureDiagnostic(err) ?? err);
       logLine('turn_note', { turn: requestNo, how });
@@ -3177,11 +3178,11 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     if (!guide || (guide === intro && !pairingSignal.aborted)) {
       if (session && !retryNext) session.contextUsage = usageReport;
       if (retryNext || request?.historyInvalidated) syncSession(runStart(agent?.getMessages?.() ?? [], runTag, runFrom));
-      else syncSession();
+      else syncSession(undefined, unfinished ? [{ role: 'assistant', content: unfinished }] : []);
       contextChanged();
     }
     // Its history is saved without the run the retry repeats: no later sync may write that run back.
-    if (retryNext || request?.historyInvalidated) agent = null;
+    if (retryNext || unfinished || request?.historyInvalidated) agent = null;
     // This request's turns, once they're in the session: the skill pass may learn from them (after their next message).
     let req = null;
     if ((learnAfter || rated) && session) {
@@ -3203,7 +3204,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     menu();
   }
   if (restartWithout) {
-    const on = goesOnAfter() && pairingCurrent(), words = turnWords, line = [...changing.values()][0] ?? (words ? '' : STOPPED_HERE);
+    const on = goesOnAfter() && pairingCurrent(), words = turnWords, line = changing.cutOff() ?? (words ? '' : STOPPED_HERE);
     restartWithout = false;
     takeOutSaid(takeOutLater.splice(0));
     if (!on) return;
@@ -5154,7 +5155,7 @@ function leaveOut(earlier) {
   takeOutLater.push(...earlier);
   if (!busy || !controller || vpsNativeInput) return;
   restartWithout = true;
-  if (!changing.size) stopForHeld();
+  if (!changing.running) stopForHeld();
 }
 function stopForHeld() {
   logLine('stopped', { by: 'kept_here' });

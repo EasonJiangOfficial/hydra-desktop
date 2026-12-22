@@ -10,7 +10,7 @@ import { callContext } from '../call-context.mjs';
 import { addOnTo, afterHeld, askForTake, bindAskForTake, createEarlyFront, trackAsk, createVoiceApprovalScope, createVoiceFloor, createVoicedLines, spokenAnswer, voiceInstruction, isStandaloneApprovalAnswer } from '../voiceturn.mjs';
 import { createChatVoice } from '../chatvoice.mjs';
 import { createTurnState } from '../turnstate.mjs';
-import { changesSomething, cutOffLine } from '../changing.mjs';
+import { createChanging } from '../changing.mjs';
 import { KEPT_HERE, STOPPED_HERE, createSplitSecrets, createTakenOut, secretSaid, withoutSaid } from '../leaves-mac.mjs';
 
 function fakeClock() {
@@ -120,7 +120,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     panelNote: noop, randomUUID: () => 'reset-old-process', volumeNow: () => 100, via: 'menu',
     resumedAt: -Infinity, talkHowLong: () => 'Try again', VOICE_ON: () => false,
     whileBusy: ({ busy }) => busy ? 'add_on' : 'new', overReply: () => holdReply ? 'hold' : 'stop',
-    quickAnswer: () => null, createBattery: () => ({ now: () => null, refresh() {} }), battery: { now: () => null, refresh() {} }, heldCounts: {}, afterHeld, spokenAnswer, KEPT_HERE, secretSaid, splitSecrets: createSplitSecrets(), takenOut: createTakenOut(), takeOutLater: [], restartWithout: false, changing: new Map(), changesSomething, cutOffLine, STOPPED_HERE, withoutSaid, voicedLines: createVoicedLines({ now: clock.now }), heardTrack: { said: () => '', finished: noop },
+    quickAnswer: () => null, createBattery: () => ({ now: () => null, refresh() {} }), battery: { now: () => null, refresh() {} }, heldCounts: {}, afterHeld, spokenAnswer, KEPT_HERE, secretSaid, splitSecrets: createSplitSecrets(), takenOut: createTakenOut(), takeOutLater: [], restartWithout: false, changing: createChanging(), STOPPED_HERE, withoutSaid, voicedLines: createVoicedLines({ now: clock.now }), heardTrack: { said: () => '', finished: noop },
     resumeCut: () => { state.cutTake = false; state.resumedAt = clock.now(); },
     say: (line) => said.push(line), logLine: (kind, meta) => logged.push([kind, { ...meta }]), turnTrace: { begin() {}, mark() {} }, freefall: { brains: { drop() {}, warm() {} } },
     send: (message) => {

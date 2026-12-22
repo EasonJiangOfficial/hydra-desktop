@@ -345,23 +345,23 @@ const agentWith = (query, o = {}) => new ClaudeCodeAgent({ model: 'claude-opus-5
     side.indexOf("    // This request's turns, once they're in the session:"),
   );
   assert.match(finalize, /syncSession\(/, 'uses the production history finalizer');
-  for (const [retryNext, request] of [[null, null], [{}, null], [null, { historyInvalidated: true }]]) {
+  for (const [retryNext, request, unfinished = ''] of [[null, null], [{}, null], [null, { historyInvalidated: true }], [null, null, 'I sent the mail.']]) {
     const messages = [{ role: 'user', content: 'prior turn' }, { role: 'user', content: 'active turn' }];
     const agent = { getMessages: () => messages };
     const events = [];
     const state = {
-      guide: null, retryNext, request, directExchange: undefined, session: {}, usageReport: {}, agent,
+      guide: null, retryNext, request, unfinished, directExchange: undefined, session: {}, usageReport: {}, agent,
       runTag: tagRun(messages[1]), runFrom: 0, runStart,
-      syncSession(cut) {
+      syncSession(cut, said = []) {
         assert.equal(state.agent, agent, 'save comes before discarding the active agent');
-        events.push(['save', cut]);
+        events.push(['save', cut, ...said.map((m) => m.content)]);
       },
       contextChanged() { events.push(['context']); },
     };
     vm.runInNewContext(finalize, state);
     const discard = !!(retryNext || request?.historyInvalidated);
-    assert.deepEqual(events, [['save', discard ? 1 : undefined], ['context']]);
-    assert.equal(state.agent, discard ? null : agent);
+    assert.deepEqual(events, [['save', discard ? 1 : undefined, ...(unfinished ? [unfinished] : [])], ['context']]);
+    assert.equal(state.agent, discard || unfinished ? null : agent);
   }
 }
 
