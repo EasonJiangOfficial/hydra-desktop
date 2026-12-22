@@ -118,3 +118,12 @@ test('a question or a complaint about a password opens nothing, and giving it do
   for (const lead of ['my pin is', 'the code is', "here's my card", 'la contraseña del wifi', 'mein passwort für das wlan ist']) assert.ok(said([lead, '9021']).at(-1).secret, lead);
   assert.deepEqual(said(['my ssn starts with 078', 'middle is 05', 'last four 1120']).map((turn) => [turn.secret, turn.earlier]), [[false, []], [true, ['my ssn starts with 078']], [true, []]]);
 });
+
+test('a typed follow-up after a held number goes through; the same words said aloud are held', () => {
+  for (const [first, next] of [['my card number is 4242 4242', 'and 4242'], ['my pin is 4821', '9021']]) {
+    const aloud = createSplitSecrets(), typed = createSplitSecrets();
+    aloud.note(first, { kept: true });
+    typed.note(first, { kept: true });
+    assert.deepEqual([first, aloud.check(next).secret, typed.check(next, { typed: true }).secret], [first, true, false]);
+  }
+});

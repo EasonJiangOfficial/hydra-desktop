@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, statSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Agent } from '@kenkaiiii/gg-agent';
@@ -496,6 +496,7 @@ test('after a restart the server copy still comes back without the half, and the
   assert.ok(JSON.parse(disk).marks.every((mark) => /^\d+:[0-9a-f]{5}$/.test(mark)), 'length and 20 bits only');
   const history = [{ role: 'user', content: `book a table\n${half}` }, { role: 'assistant', content: [{ type: 'text', text: 'Got 4111 1111, go on.' }] },
     { role: 'user', content: 'the year 2026' }, { role: 'assistant', content: [{ type: 'text', text: 'Yes, 2026.' }] }];
+  assert.equal(statSync(file).mode & 0o777, 0o600, 'only this person can read the marks');
   const back = createTakenOut(file).clean(history);
   assert.match(sidekick, /createTakenOut\(path\.join\(DATA_DIR, 'kept-here\.json'\)\)/, 'the app keeps its marks on disk');
   assert.doesNotMatch(JSON.stringify(back), /4111/);

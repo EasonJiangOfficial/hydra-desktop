@@ -3845,7 +3845,7 @@ test('Stop right after a held half says it stopped, starts nothing again, and sa
   const record = [];
   const { f } = await halvesDuring(async function* (run, halves, rig) { halves(); rig.st.localTurnLife.abort('stop'); run.signal.throwIfAborted(); }, { record });
   assert.equal(f.runs.length, 1);
-  assert.ok(f.ui.some((e) => e.type === 'error' && e.message === 'Okay, stopping.'), JSON.stringify(f.ui));
+  assert.deepEqual(f.ui.map((e) => [e.type, e.message]), [['start', undefined], ['error', 'Okay, stopping.']], 'one ending, and nothing begun again');
   assert.doesNotMatch(JSON.stringify([record, f.st.session.messages]), /4242/);
 });
 
