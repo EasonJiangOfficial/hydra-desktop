@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { ClaudeCodeAgent } from '../claudecode.mjs';
 import { matchesLocalHistory, replaceLocalHistory } from '../local-history.mjs';
-import { withoutSaid } from '../leaves-mac.mjs';
+import { createTakenOut } from '../leaves-mac.mjs';
 import { createVoiceFloor, startProgress } from '../voiceturn.mjs';
 import { createLocalSync } from '../relay.mjs';
 import { hydraApi } from '../hydramcp.mjs';
@@ -121,8 +123,7 @@ function sidekickFunction(name, next, scope, close = '') {
   const start = sidekick.indexOf(name);
   const end = sidekick.indexOf(next, start);
   assert.ok(start >= 0 && end > start);
-  scope.withoutSaid ??= withoutSaid;
-  scope.takenOut ??= [];
+  scope.takenOut ??= createTakenOut();
   if (!/resetAgentFromSession/.test(name)) scope.resetAgentFromSession ??= sidekickFunction('function resetAgentFromSession(', '\n}\n', scope, '\n}');
   return new Function('scope', `with (scope) { ${sidekick.slice(start, end)}${close}; return ${name.match(/function (\w+)/)[1]}; }`)(scope);
 }
@@ -472,16 +473,38 @@ test('an approval during dictation cannot resume a superseded local write, remot
 });
 
 test('words taken out of this chat on the Mac stay out when the server copy is loaded again', async () => {
-  const fn = () => {}, half = 'my card number is 4111 1111';
+  const fn = () => {}, half = 'my card number is 4111 1111', kept = createTakenOut();
+  kept.add([half]);
   const available = { threadId: first, historyRevision: 4, history: [{ role: 'user', text: half }, { role: 'user', text: 'Surviving message' }] };
   const scope = {
     resumed: Promise.resolve(), notePairing: () => 'pair', localSync: { readHistory: async () => available },
     session: { id: 'direct', messages: [], sharedHistory: { pairBinding: 'pair', threadId: first, historyRevision: 3 } },
     needsHistoryRefresh: false, agent: null, ccResume: null, closeSpare: fn, dropLearn: fn, contextChanged: fn,
     liveBlocks: new Map(), foldImages: null, pendingFold: null, lastInput: null, lastRequest: null,
-    freshSession: fn, saveSession: fn, matchesLocalHistory, replaceLocalHistory, takenOut: [half],
+    freshSession: fn, saveSession: fn, matchesLocalHistory, replaceLocalHistory, takenOut: kept,
   };
   await sidekickFunction('async function checkLocalHistory(', '// The low-priority', scope)('pair');
   assert.doesNotMatch(JSON.stringify(scope.session.messages), /4111/);
   assert.match(JSON.stringify(scope.session.messages), /Surviving message/);
+});
+
+test('after a restart the server copy still comes back without the half, and the file holds no words or digits', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'kept-')), file = path.join(dir, 'kept-here.json'), half = 'it starts with 4111 1111';
+  createTakenOut(file).add([half]);
+  const disk = readFileSync(file, 'utf8');
+  assert.doesNotMatch(disk, /4111|starts/);
+  assert.ok(JSON.parse(disk).marks.every((mark) => /^\d+:[0-9a-f]{5}$/.test(mark)), 'length and 20 bits only');
+  const history = [{ role: 'user', content: `book a table\n${half}` }, { role: 'assistant', content: [{ type: 'text', text: 'Got 4111 1111, go on.' }] },
+    { role: 'user', content: 'the year 2026' }, { role: 'assistant', content: [{ type: 'text', text: 'Yes, 2026.' }] }];
+  const back = createTakenOut(file).clean(history);
+  assert.doesNotMatch(JSON.stringify(back), /4111/);
+  assert.match(back[0].content, /^book a table\n/);
+  assert.deepEqual(back.slice(2), history.slice(2));
+  rmSync(dir, { recursive: true });
+});
+
+test('digits said as words are also taken out of the answer that wrote them as numbers', () => {
+  const kept = createTakenOut(), half = 'it starts with four two four two four two four two';
+  kept.add([half]);
+  assert.doesNotMatch(JSON.stringify(kept.clean([{ role: 'user', content: half }, { role: 'assistant', content: 'Got 4242 4242, go on.' }])), /4242|four two/);
 });

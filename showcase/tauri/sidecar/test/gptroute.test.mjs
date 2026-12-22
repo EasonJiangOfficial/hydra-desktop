@@ -40,7 +40,7 @@ import { createHydraPage, createWindowUi } from '../webpage.mjs';
 import { streamFreefall } from '../freefall-transport.mjs';
 import { macTool } from '../usemac.mjs';
 import { quickAnswer } from '../quick.mjs';
-import { KEPT_HERE, createSplitSecrets, secretSaid, withoutSaid } from '../leaves-mac.mjs';
+import { KEPT_HERE, createSplitSecrets, createTakenOut, secretSaid, withoutSaid } from '../leaves-mac.mjs';
 import { matchesLocalHistory, replaceLocalHistory } from '../local-history.mjs';
 import { appendVpsChat, streamVpsChat } from '../vps-chat.mjs';
 import { MAC_QWEN_MODEL, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from '../vps-model.mjs';
@@ -68,7 +68,7 @@ function sidekick(stubs) {
   stubs.streamFreefall ??= streamFreefall;
   stubs.macTool ??= macTool;
   stubs.quickAnswer ??= quickAnswer;
-  Object.assign(stubs, { secretSaid, KEPT_HERE, withoutSaid, splitSecrets: createSplitSecrets(), takenOut: [], takeOutLater: false, liveModel: null });
+  Object.assign(stubs, { secretSaid, KEPT_HERE, withoutSaid, splitSecrets: createSplitSecrets(), takenOut: createTakenOut(), takeOutLater: [], restartWithout: null, liveModel: null });
   stubs.SpeechText ??= SpeechText;
   stubs.voiceRoute ??= async () => null;
   stubs.voiceFloor ??= voiceTurn.createVoiceFloor();
@@ -81,7 +81,7 @@ function sidekick(stubs) {
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
   const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function quickAside', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
-  signatures.push('function resetAgentFromSession', 'function takeOutSaid', 'function screenTool', 'function liveCall', 'function startLiveActions', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
+  signatures.push('function resetAgentFromSession', 'function takeOutSaid', 'function leaveOut', 'function screenTool', 'function liveCall', 'function startLiveActions', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
   const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};'), source('const tracedStream =', '\n};')].join('\n');
@@ -3720,6 +3720,31 @@ test('a card said over two turns never reaches the model whole, and its first ha
   assert.equal(f.st.agent, null, 'the next request starts from the cleaned conversation');
   assert.ok(f.st.session.messages.length);
   assert.doesNotMatch(JSON.stringify(f.st.session.messages), /4242/);
+});
+
+test('a card finished while a request runs stops it at once, and the request goes on without either half', async () => {
+  const said = [], recorded = [];
+  const f = fixture({ script: async function* (run, n) {
+    if (n > 1) return yield* reply('Booked.');
+    f.st.agent.addInput = (text) => { f.st.agent.messages.push({ role: 'user', content: text, added: true }); return true; };
+    f.enqueue('it starts with 4242 4242', { byVoice: true, interrupt: true });
+    assert.equal(run.signal.aborted, false);
+    f.enqueue('4242 4242', { byVoice: true, interrupt: true });
+    assert.equal(run.signal.aborted, true, 'the run that holds the half stops');
+    run.signal.throwIfAborted();
+  } });
+  Object.assign(f.st, { say: (line) => said.push(line), dialogue: { forget: noop, begin: noop, read: () => '' }, forDisk: (m) => m, withoutLive: (m) => m, notePairing: () => 'pair',
+    session: { messages: [] }, saveSession: noop, closeSpare: noop, liveBlocks: new Map(), dropLearn: noop, contextChanged: noop });
+  f.st.localSync = { ...f.st.localSync, record: (turn) => { recorded.push(turn.user); return Promise.resolve({ ok: true }); } };
+  f.enqueue('Book a table for two', { byVoice: true, pairBinding: 'pair' });
+  for (let i = 0; i < 50 && (f.runs.length < 2 || !f.runs[1].finished); i++) await wait(10);
+  assert.equal(f.runs.length, 2);
+  assert.match(f.runs[1].text, /Book a table for two/);
+  assert.match(f.runs[1].text, /never repeat a step/);
+  assert.doesNotMatch(f.runs[1].text, /4242/);
+  await wait(10);
+  assert.doesNotMatch(JSON.stringify([f.st.session.messages, recorded, f.st.turnWords]), /4242/);
+  assert.deepEqual(said, [KEPT_HERE]);
 });
 
 test('a press the planner refused reaches the main agent in the same request, and the next request starts clean', async () => {

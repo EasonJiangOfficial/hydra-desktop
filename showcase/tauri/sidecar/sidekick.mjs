@@ -101,7 +101,7 @@ import { createTurnTrace } from './turntrace.mjs';
 import { createTurnState } from './turnstate.mjs';
 import { createLocalWarm, ollamaTag } from './ollama-live.mjs';
 import { createOpenTurn, leftOverLine } from './openturn.mjs';
-import { KEPT_HERE, createSplitSecrets, secretSaid, withoutSaid } from './leaves-mac.mjs';
+import { KEPT_HERE, createSplitSecrets, createTakenOut, secretSaid, withoutSaid } from './leaves-mac.mjs';
 import { createLiveActions, freefallWorker } from './freefall.mjs';
 
 import { openOwnerFinder } from './owner-finder.mjs';
@@ -275,7 +275,8 @@ const voicedLines = createVoicedLines();
 const voiceFloor = createVoiceFloor();
 const dialogue = callContext();
 const splitSecrets = createSplitSecrets();
-let takenOut = [], takeOutLater = false;
+const takenOut = createTakenOut(path.join(DATA_DIR, 'kept-here.json'));
+let takeOutLater = [], restartWithout = null;
 let plannerRefused = [], turnRefused = [];
 // The turn's opener and progress lines (voiceturn.mjs startProgress), touched by its audio as it comes (ui above).
 let turnProgress = null;
@@ -1811,7 +1812,7 @@ function publishLocalStop() {
   ui({ kind: 'local_turn_stop', id: pendingLocalStop?.id ?? null });
   menu();
 }
-function enqueue(text, { interrupt = false, frontSoon = null, image = null, note = '', byVoice = false, listenAfter = false, news = null, pairBinding = notePairing(), pairingSignal = pairingLife.signal, retry = null, guide = null, submitted = !news && !guide } = {}) {
+function enqueue(text, { interrupt = false, frontSoon = null, image = null, note = '', byVoice = false, listenAfter = false, news = null, pairBinding = notePairing(), pairingSignal = pairingLife.signal, retry = null, guide = null, goesOn = false, submitted = !news && !guide } = {}) {
   if (submitted && !pairingSignal.aborted && interrupt && busy && !frontSoon?.live && !image && addOn(text, pairBinding, byVoice)) return running;
   const stoppable = submitted && !guide && !news && !pairingSignal.aborted;
   const stop = stoppable ? (pendingLocalStop ??= { id: ++localStopSequence, turns: new Set() }) : null;
@@ -1821,7 +1822,7 @@ function enqueue(text, { interrupt = false, frontSoon = null, image = null, note
   if (stop && stop.turns.add(revision).size === 1) publishLocalStop();
   let listeningForChanges = false;
   running = running.then(() => localRequestPair.run({
-    pairBinding, pairingSignal, guide, submitted, frontSoon, byVoice, ownerWords: submitted ? text : null, turnId: retry?.turnId ?? randomUUID(),
+    pairBinding, pairingSignal, guide, submitted, frontSoon, byVoice, ...(goesOn && { goesOn }), ownerWords: submitted ? text : null, turnId: retry?.turnId ?? randomUUID(),
     windowSequence: retry?.windowSequence ?? createWindowSequence(),
   }, () => {
     if (turnSignal.aborted) return;
@@ -1999,11 +2000,11 @@ function resetAgentFromSession() {
 /** The first half of a card said over two turns is already in the conversation: take it out before another request goes. */
 function takeOutSaid(earlier) {
   if (!earlier.length) return;
-  takenOut = [...takenOut, ...earlier];
+  takenOut.add(earlier);
   dialogue.forget(earlier);
   liveModel?.live.close();
   if (!session) return;
-  session.messages = withoutSaid(forDisk(withoutLive(agent?.getMessages() ?? session.messages)), takenOut);
+  session.messages = takenOut.clean(forDisk(withoutLive(agent?.getMessages() ?? session.messages)));
   resetAgentFromSession();
 }
 
@@ -2040,7 +2041,7 @@ async function checkLocalHistory(pairBinding, signal) {
     freshSession();
   }
   replaceLocalHistory(session, history, pairBinding);
-  session.messages = withoutSaid(session.messages, takenOut);
+  session.messages = takenOut.clean(session.messages);
   delete session.needsHistoryRefresh;
   resetAgentFromSession();
   return history;
@@ -2610,7 +2611,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const spokenId = sayAside(message) || null;
     ui({ kind: 'agent', e: { type: 'error', message, speech: spokenId, listen: { turn, speech: spokenId, continuous: true } } });
   };
-  if (takeOutLater) { takeOutLater = false; takeOutSaid(takenOut.splice(0)); }
+  if (takeOutLater.length) takeOutSaid(takeOutLater.splice(0));
   const heldBack = news ? null : retrying ? { secret: secretSaid(text, { typed: !byVoice }), earlier: [] } : splitSecrets.check(text, { typed: !byVoice });
   if (heldBack && !retrying) splitSecrets.note(text, { kept: heldBack.secret });
   if (heldBack?.secret) {
@@ -2886,7 +2887,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const asked = handoff ? `${toAgent}\n${handoffNote({ userName, assistant: lookName(), reason: handoff.reason, from: handoff.from, kind: handoff.kind, words: turnWords, untilText: handoff.untilText, because: handoff.because, fix: handoff.fix })}` : toAgent;
     const handled = liveResult?.previous ? '\n(Already performed during speech: ' + liveResult.previous + '. Do not repeat it. Follow the latest correction.)' : '';
     const earlier = spokenBefore.length ? `\n(Said and done earlier in this call, for reference only: ${JSON.stringify(spokenBefore)})` : '';
-    const sent = `${brief ? `${asked}\n(${brief.note})` : asked}${cutNote}${handled}${earlier}`;
+    const goesOn = request?.goesOn ? '\n(You had started on this and were stopped for a moment. What you already did is above: go on from there, and never repeat a step that was done.)' : '';
+    const sent = `${brief ? `${asked}\n(${brief.note})` : asked}${cutNote}${handled}${earlier}${goesOn}`;
     // An area snap rides along as an image in the same message.
     const kept = foldImages?.length ? foldImages : null; foldImages = null;
     const keptNote = kept ? [{ type: 'text', text: '(The newest screenshots from before the earlier turns were summarised, kept so you still see them.)' }, ...kept] : [];
@@ -3044,7 +3046,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     // Only their own requests: a system turn (news, the guide's chat) may end with nothing to say.
     const answered = !turnWords || (how === 'max_turns' ? !!lastReply.trim() : !!lastReply.trim() || launched || learn.ok > 0);
     // Not `note`: that is the snap's note (the parameter), read above for an image turn (audit 06 A3).
-    const ending = endNote({ how, answered, message: stalled ? stallMessage() : '', voice: !!voice });
+    const ending = restartWithout ? { line: '', spoken: false } : endNote({ how, answered, message: stalled ? stallMessage() : '', voice: !!voice });
     if (ending.line && !cutOff) { const n = lastReply.trim() ? `\n${ending.line}` : ending.line; reply.push(n); lastReply += n; logLine('turn_note', { turn, how }); }
     if (localMcpTurn.artifactStarted && how === 'end' && answered && ['end_turn', 'stop_sequence'].includes(providerStopReason)) {
       completedArtifactTurnId = localMcpTurn.receipt.turnId;
@@ -3127,7 +3129,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     }
     // stopped: this ending isn't a finished task (a retry follows), so no 'done' chime. Every other end says why, on
     // screen always and aloud in a voice turn (never after Stop or the sleep word: those mean silence).
-    if (retryNext) { if (!controller.signal.aborted) voice?.end(); ui({ kind: 'agent', e: { type: 'done', stopped: true } }); }
+    if (retryNext || restartWithout) { if (!controller.signal.aborted) voice?.end(); ui({ kind: 'agent', e: { type: 'done', stopped: true } }); }
     else {
       const exhausted = retryEnd && !rvTurn.signal.aborted;
       const how = stalled ? 'stall' : controller.signal.aborted ? (quiet ? 'sleep' : exhausted ? 'retry' : 'stop') : 'error';
@@ -3186,13 +3188,19 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     }
     lastRequest = rateTarget(lastRequest, { req, rated: !!req, theirs: !!turnWords });
     // Legacy sends and unsuccessful turns keep using the background sender.
-    if (!replySaveStarted && !pairingSignal.aborted && drawPair && drawPair === notePairing() && turnWords && !retryNext && !request?.historyInvalidated) {
+    if (!replySaveStarted && !pairingSignal.aborted && drawPair && drawPair === notePairing() && turnWords && !retryNext && !restartWithout && !request?.historyInvalidated) {
       saveReply();
     }
     if (stalled) agent = null; // the next request starts on a fresh connection, from the saved conversation
     // No count from Claude Code (the API route, an older CLI): our estimate of the chat.
     if (!lastInput && session) { const chat = approxTokens(session.messages); lastInput = { session: session.id, chat, fixed: null, total: lastSeen || chat + Math.round(system().length / 3.6), measured: false }; }
     menu();
+  }
+  if (restartWithout) {
+    const { words } = restartWithout; restartWithout = null;
+    takeOutSaid(takeOutLater.splice(0));
+    if (words && !turnSignal.aborted && pairingCurrent()) enqueue(words, { image, note: note || '', byVoice, listenAfter, pairBinding: drawPair, pairingSignal, goesOn: true, guide, submitted: request?.submitted });
+    return;
   }
   if (retryNext) {
     const r = retryNext; retryNext = null;
@@ -5126,13 +5134,24 @@ function quickAside(text) {
   logLine('quick_aside', { chars: line.length });
   return true;
 }
+/** The running request already holds the first half of a card: it stops, and goes on without it. */
+function leaveOut(earlier) {
+  takenOut.add(earlier);
+  const strip = (text) => withoutSaid([{ content: text }], earlier)[0].content.split('\n').filter((line) => line.trim() && line.trim() !== '[kept on this Mac]').join('\n');
+  turnWords = strip(turnWords);
+  turnIntent = strip(turnIntent);
+  takeOutLater.push(...earlier);
+  if (!busy || !controller || vpsNativeInput) return;
+  restartWithout = { words: turnWords };
+  logLine('stopped', { by: 'kept_here' });
+  controller.abort();
+}
 function addOn(text, pairBinding, byVoice = false) {
   if (!turnWords || pairBinding !== notePairing() || pairBinding !== requestPair) return false;
   const heldBack = splitSecrets.check(text, { typed: !byVoice });
   if (heldBack.secret) {
     splitSecrets.note(text, { kept: true });
-    takenOut = [...takenOut, ...heldBack.earlier];
-    takeOutLater ||= heldBack.earlier.length > 0;
+    if (heldBack.earlier.length) leaveOut(heldBack.earlier);
     logLine('kept_here', { chars: text.length, add: true });
     say(KEPT_HERE, 'concerned');
     return true;
