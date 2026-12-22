@@ -52,5 +52,9 @@ export function callContext() {
       turn.interrupted = true;
     }
   }
-  return {clear,bind,interrupt};
+  function forget(texts) {
+    if (texts.includes(pending)) pending = null;
+    turns = turns.filter(({question}) => !texts.some(text => text.startsWith(question)));
+  }
+  return {clear,bind,interrupt,forget};
 }

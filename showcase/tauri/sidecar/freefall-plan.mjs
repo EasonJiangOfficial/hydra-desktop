@@ -208,7 +208,7 @@ function workClock(ms) {
 }
 
 export function createFreefallPlanner({worker,route,screenRoute=route,local,home,allowImages,progress,onScreen,timing,log,warm,launch=spawn,
-  stream=streamFreefall,observe=createFrameStream,dialogue,quick,settleMs=SETTLE_MS,workMs=WORK_MS}) {
+  stream=streamFreefall,observe=createFrameStream,dialogue,quick,maySplitSecret=()=>false,settleMs=SETTLE_MS,workMs=WORK_MS}) {
   let guesses = 0;
   return async function plan({text,signal,current,committed,final,previous=[],execute,within,screen=false}) {
     if (secretSaid(text) || voiceInstruction(text) === 'stop' || isStandaloneApprovalAnswer(text)) return null;
@@ -225,7 +225,7 @@ export function createFreefallPlanner({worker,route,screenRoute=route,local,home
     if (!requestKind && (!dialogue || previous.length)) return null;
     const words = commandWords(text);
     if (!words) return null;
-    const whole = committed() || !maySaySecret(text);
+    const whole = committed() || !maySaySecret(text) && !maySplitSecret();
     if (!whole && (!await final || !current())) return null;
     const guess = whole && !requestKind && !committed() && guesses < MAX_GUESSES && words.split(' ').length >= 3 &&
       await settled(final, signal, settleMs) === 'quiet' && current();

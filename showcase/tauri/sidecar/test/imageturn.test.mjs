@@ -3,7 +3,7 @@
 // `const note` lower in the same try block shadowed it (temporal dead zone).
 // This runs the real prompt() source from sidekick.mjs with every outside name stubbed (no model, no voice, no
 // network, no Mac): a snap turn must log request_done and no error, and its note must reach the model.
-import { secretSaid } from '../leaves-mac.mjs';
+import { createSplitSecrets, secretSaid } from '../leaves-mac.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
@@ -31,7 +31,7 @@ function run({ image, note }) {
     prompt: (content) => { sent.push(content); return 'run'; },
   };
   const stubs = {
-    secretSaid,
+    secretSaid, splitSecrets: createSplitSecrets(), takenOut: [], takeOutLater: false,
     config: { model: 'test', provider: 'test' }, intro: null, retryInfo: null, agent, session: null,
     notePairing: () => null, pairingLife: new AbortController(), localTurnLife: new AbortController(), localRequestPair: { getStore: () => undefined },
     setTimeout: () => ({}), clearTimeout() {},

@@ -40,7 +40,7 @@ import { createHydraPage, createWindowUi } from '../webpage.mjs';
 import { streamFreefall } from '../freefall-transport.mjs';
 import { macTool } from '../usemac.mjs';
 import { quickAnswer } from '../quick.mjs';
-import { KEPT_HERE, secretSaid } from '../leaves-mac.mjs';
+import { KEPT_HERE, createSplitSecrets, secretSaid, withoutSaid } from '../leaves-mac.mjs';
 import { matchesLocalHistory, replaceLocalHistory } from '../local-history.mjs';
 import { appendVpsChat, streamVpsChat } from '../vps-chat.mjs';
 import { MAC_QWEN_MODEL, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from '../vps-model.mjs';
@@ -68,7 +68,7 @@ function sidekick(stubs) {
   stubs.streamFreefall ??= streamFreefall;
   stubs.macTool ??= macTool;
   stubs.quickAnswer ??= quickAnswer;
-  Object.assign(stubs, { secretSaid, KEPT_HERE });
+  Object.assign(stubs, { secretSaid, KEPT_HERE, withoutSaid, splitSecrets: createSplitSecrets(), takenOut: [], takeOutLater: false, liveModel: null });
   stubs.SpeechText ??= SpeechText;
   stubs.voiceRoute ??= async () => null;
   stubs.voiceFloor ??= voiceTurn.createVoiceFloor();
@@ -81,7 +81,7 @@ function sidekick(stubs) {
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
   const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function quickAside', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
-  signatures.push('function screenTool', 'function liveCall', 'function startLiveActions', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
+  signatures.push('function resetAgentFromSession', 'function takeOutSaid', 'function screenTool', 'function liveCall', 'function startLiveActions', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
   const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};'), source('const tracedStream =', '\n};')].join('\n');
@@ -89,7 +89,7 @@ function sidekick(stubs) {
   const power = source('const power = createPower({', '\n});');
   const startPower = new Function('scope', `with (scope) { ${power}; return power; }`);
   real.startPower = () => startPower(scope);
-  real.checkedHistory = new Function('scope', `with (scope) { ${source('async function checkLocalHistory(')}; return checkLocalHistory; }`)(scope);
+  real.checkedHistory = new Function('scope', `with (scope) { ${source('function resetAgentFromSession(')}; ${source('async function checkLocalHistory(')}; return checkLocalHistory; }`)(scope);
   real.routeForTurn = new Function('scope', `with (scope) { ${source('function routeForTurn(')}; return routeForTurn; }`)(scope);
   real.prepareAgent = new Function('scope', `with (scope) { ${source('async function readyAgent(')}; return readyAgent; }`)(scope);
   real.localHydraTools = new Function('scope', `with (scope) { ${source('function localHydraTools(')}; return localHydraTools; }`)(scope);
@@ -3703,4 +3703,19 @@ test('a card number or a key never reaches the full agent, by voice or typed', a
   await f.enqueue('Summarise page 0123456789abcdef0123456789abcdef');
   await f.enqueue('Call 555 123 4567', { byVoice: true });
   assert.equal(f.runs.length, 2);
+});
+
+test('a card said over two turns never reaches the model whole, and its first half leaves the conversation', async () => {
+  const f = fixture({ script: async function* () { yield* reply('Got 4242 4242, go on.'); } });
+  const said = [], saved = [];
+  Object.assign(f.st, { say: (line) => said.push(line), dialogue: { forget: (texts) => saved.push(...texts) }, forDisk: (m) => m, withoutLive: (m) => m,
+    session: { messages: [] }, saveSession: (s) => saved.push(s.messages.length), closeSpare: noop, liveBlocks: new Map(), dropLearn: noop, contextChanged: noop });
+  await f.enqueue('it starts with 4242 4242', { byVoice: true });
+  assert.equal(f.runs.length, 1);
+  await f.enqueue('4242 4242', { byVoice: true });
+  assert.equal(f.runs.length, 1);
+  assert.deepEqual(said, [KEPT_HERE]);
+  assert.equal(f.st.agent, null, 'the next request starts from the cleaned conversation');
+  assert.ok(f.st.session.messages.length);
+  assert.doesNotMatch(JSON.stringify(f.st.session.messages), /4242/);
 });

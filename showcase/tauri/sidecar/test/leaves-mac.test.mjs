@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createFreefallPlanner } from '../freefall-plan.mjs';
-import { maySaySecret, secretSaid } from '../leaves-mac.mjs';
+import * as leaves from '../leaves-mac.mjs';
+const { maySaySecret, secretSaid } = leaves;
 
 const unfinished = ['my card number is 4242 4242', 'is my card 4242 4242 4242', 'can you type 4242 4242 4242', 'put in 4242 4242 4242 42',
   'the code they sent is 482', 'my verification code is 48 21 93', 'my password is hunter', 'log me in with hunter', 'my social is 123 45',
@@ -46,4 +47,56 @@ test('a finished sentence with a whole card number, key or code is kept, however
   assert.ok(!secretSaid('Summarise https://notion.so/0123456789abcdef0123456789abcdef', { typed: true }), 'a typed page id is not a key');
   assert.ok(secretSaid('4242 4242 4242 4242', { typed: true }));
   assert.ok(!maySaySecret('give me one tip'));
+});
+
+const holds = [
+  'my card number is 4242 um 4242 um 4242 4242', 'my card number is 4242 then 4242 then 4242 then 4242', 'the code they texted me is 482913',
+  'the cvv is 123', 'my pin number is 4829', 'my password is sunshine 1987', 'log me in with sunshine1987', 'my social is 123 45 6789',
+  'mi contraseña es gato1234', '验证码是482913', 'my password is hunter', 'my card number is 4242 4242', '482913 is the code',
+  'my pin is four eight two nine', 'change my password to sunshine', 'my bank password is hunter two',
+  'la tarjeta es cuatro dos cuatro dos cuatro dos', 'mi código es 482913', 'mi pin es cuatro ocho dos nueve', 'mon mot de passe est soleil',
+  'le code est 482913', 'ma carte est quarante deux quarante deux', 'mein Passwort ist Katze', 'der Code lautet 482913',
+  'meine Karte ist zweiundvierzig zweiundvierzig', 'la mia password è gatto', 'il codice è 482913', 'la carta è quarantadue quarantadue',
+  'minha senha é gato', 'o código é 482913', 'パスワードは猫です', '認証コードは482913', '暗証番号はよんはちにいきゅう', '비밀번호는 고양이야', '인증번호는 482913', '카드 번호는 사이사이사이', '我的密码是猫咪',
+  '卡号是四二四二四二四二', 'मेरा पासवर्ड बिल्ली है', 'मेरा पिन चार आठ दो नौ है', 'كلمة المرور هي قطة', 'الرمز هو ٤٨٢٩١٣', 'הסיסמה שלי חתול', 'הקוד הוא 482913',
+];
+const passes = [
+  'my card was declined', "what's my pin number for", 'forgot my password', 'I forgot my password', 'reset my password',
+  'what is my password for netflix', 'is my password strong', 'my password is wrong', 'my password is not working',
+  'the wifi password is on the fridge', 'call 555 123 4567', 'add two eggs and six apples', 'what is my bank balance', 'how much is 48 times 12',
+  'my zip code is 94107', 'the area code is 415', 'I got error code 404', 'fix the code on line 482', 'use promo code SAVE20',
+  'what did I spend on the card ending in 4242', 'my card expires in 2027', 'did my card get charged 1500 dollars', 'code review at 330 pm',
+  'pin this tab', 'drop a pin at 500 main street', 'my social media is slow', 'send a birthday card to 300 people', 'set an alarm for 730',
+  'open my password manager', 'change my password', 'log me in with google', 'sign in with apple', 'write code that prints 100 lines',
+  'I have 3 cards', 'mi tarjeta fue rechazada', 'olvidé mi contraseña', 'mi contraseña es incorrecta', 'mon mot de passe est incorrect',
+  'ma carte a été refusée', 'mein Passwort ist falsch', 'パスワードを忘れました', 'カードが使えません', '비밀번호를 잊어버렸어', '카드가 거절됐어', '我忘了密码', '密码错了', 'मेरा पासवर्ड गलत है',
+  'نسيت كلمة المرور', 'שכחתי את הסיסמה', 'הסיסמה שלי לא עובדת', 'remind me at 1530 to call the bank', 'what is 4829 divided by 3',
+  'the meeting code of conduct', 'play the song pin up', 'what was the score 21 to 17', 'tell me about social security',
+];
+
+test('a finished sentence that names a card, a code, a PIN, a password or a social security number and gives it stays on the Mac', () => {
+  assert.deepEqual(holds.filter((text) => !secretSaid(text)), []);
+  assert.ok(secretSaid(`es ${'cuatro um dos '.repeat(8)}`));
+});
+
+test('talking about a card, a code or a password without giving it still goes through', () => {
+  assert.deepEqual(passes.filter((text) => secretSaid(text)), []);
+});
+
+test('unfinished numbers in German, Hindi, Arabic, joined Japanese and joined Korean wait for the whole sentence', () => {
+  assert.deepEqual(['es ist zweiundvierzig zweiundvierzig', 'यह चार दो चार दो', 'هو أربعة اثنان أربعة اثنان', 'よんにいよんにい', '사이사이사이'].filter((text) => !maySaySecret(text)), []);
+});
+
+test('a card said over two turns is caught at the second half, and says which earlier words to take out', () => {
+  let at = 0;
+  const split = leaves.createSplitSecrets({ now: () => at });
+  assert.equal(split.check('it starts with 4242 4242').secret, false);
+  split.note('it starts with 4242 4242');
+  assert.deepEqual(split.check('then 4242 um 4242'), { secret: true, earlier: ['it starts with 4242 4242'] });
+  assert.equal(split.check('add 12 eggs').secret, false);
+  at = 3 * 60_000;
+  assert.equal(split.check('4242 4242').secret, false);
+  split.note('my password is');
+  assert.ok(split.waiting());
+  assert.equal(split.check('sunshine').secret, true);
 });

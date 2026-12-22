@@ -88,3 +88,15 @@ test('with the live or a Mac model picked, talk goes to it and screen steps go t
     assert.deepEqual([screen.provider, screen.cc.executable], ['anthropic', 'claude']);
   }
 });
+
+test('switching the paid model off while it connects opens no connection', async () => {
+  const key = Promise.withResolvers();
+  let opened = 0;
+  class Socket { constructor() { opened++; } close() {} }
+  const live = createLiveModel({ model: LIVE_MODELS[0], key: () => key.promise, system: 's', WebSocketImpl: Socket, openMs: 50 });
+  const opening = live.open();
+  live.close();
+  key.resolve('k');
+  await assert.rejects(opening, { code: 'live_closed' });
+  assert.equal(opened, 0);
+});

@@ -101,7 +101,7 @@ import { createTurnTrace } from './turntrace.mjs';
 import { createTurnState } from './turnstate.mjs';
 import { createLocalWarm, ollamaTag } from './ollama-live.mjs';
 import { createOpenTurn, leftOverLine } from './openturn.mjs';
-import { KEPT_HERE, secretSaid } from './leaves-mac.mjs';
+import { KEPT_HERE, createSplitSecrets, secretSaid, withoutSaid } from './leaves-mac.mjs';
 import { createLiveActions, freefallWorker } from './freefall.mjs';
 
 import { openOwnerFinder } from './owner-finder.mjs';
@@ -274,6 +274,8 @@ const heardTrack = createSpokenTrack();
 const voicedLines = createVoicedLines();
 const voiceFloor = createVoiceFloor();
 const dialogue = callContext();
+const splitSecrets = createSplitSecrets();
+let takenOut = [], takeOutLater = false;
 // The turn's opener and progress lines (voiceturn.mjs startProgress), touched by its audio as it comes (ui above).
 let turnProgress = null;
 // The soft pending sound (the voice helper's loop, cue.swift) and the orb's pending look while a spoken turn works (E4):
@@ -1978,6 +1980,31 @@ let contextRevision = 0;
 let contextModel = null;
 const contextChanged = () => pushWeb({ contextRevision: ++contextRevision });
 
+function resetAgentFromSession() {
+  agent = null;
+  ccResume = null;
+  closeSpare();
+  liveBlocks.clear();
+  foldImages = null;
+  pendingFold = null;
+  lastInput = null;
+  lastRequest = null;
+  dropLearn();
+  saveSession(session);
+  contextChanged();
+}
+
+/** The first half of a card said over two turns is already in the conversation: take it out before another request goes. */
+function takeOutSaid(earlier) {
+  if (!earlier.length) return;
+  takenOut = [...takenOut, ...earlier];
+  dialogue.forget(earlier);
+  liveModel?.live.close();
+  if (!session) return;
+  session.messages = withoutSaid(forDisk(withoutLive(agent?.getMessages() ?? session.messages)), takenOut);
+  resetAgentFromSession();
+}
+
 async function checkLocalHistory(pairBinding, signal) {
   await resumed;
   signal?.throwIfAborted();
@@ -2011,18 +2038,9 @@ async function checkLocalHistory(pairBinding, signal) {
     freshSession();
   }
   replaceLocalHistory(session, history, pairBinding);
+  session.messages = withoutSaid(session.messages, takenOut);
   delete session.needsHistoryRefresh;
-  agent = null;
-  ccResume = null;
-  closeSpare();
-  liveBlocks.clear();
-  foldImages = null;
-  pendingFold = null;
-  lastInput = null;
-  lastRequest = null;
-  dropLearn();
-  saveSession(session);
-  contextChanged();
+  resetAgentFromSession();
   return history;
 }
 
@@ -2590,7 +2608,11 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const spokenId = sayAside(message) || null;
     ui({ kind: 'agent', e: { type: 'error', message, speech: spokenId, listen: { turn, speech: spokenId, continuous: true } } });
   };
-  if (!news && secretSaid(text, { typed: !byVoice })) {
+  if (takeOutLater) { takeOutLater = false; takeOutSaid(takenOut.splice(0)); }
+  const heldBack = news ? null : retrying ? { secret: secretSaid(text, { typed: !byVoice }), earlier: [] } : splitSecrets.check(text, { typed: !byVoice });
+  if (heldBack && !retrying) splitSecrets.note(text, { kept: heldBack.secret });
+  if (heldBack?.secret) {
+    takeOutSaid(heldBack.earlier);
     turnWords = turnIntent = '';
     logLine('kept_here', { chars: text.length });
     return unavailable(KEPT_HERE);
@@ -4223,7 +4245,7 @@ function startLiveActions(take) {
   const plan = typeof freefall.decide === 'function' && createFreefallPlanner({
     worker: freefall, home: HOME, route: voiceRoute, screenRoute,
     stream: tracedStream(config.voiceSubscriptionFallback && config.modelMode === 'shared' ? voiceStream : streamFreefall), local, onScreen, warm:warmWindow,
-    dialogue: take.dialogue,
+    dialogue: take.dialogue, maySplitSecret: splitSecrets.waiting,
     allowImages: () => current() && !voiceBusy && getModel(model)?.supportsImages === true,
     progress: narrate,
     timing: (questions, ms, received) => logLine('voice_decision', { questions, ms, received }),
@@ -5101,12 +5123,21 @@ function quickAside(text) {
 }
 function addOn(text, pairBinding, byVoice = false) {
   if (!turnWords || pairBinding !== notePairing() || pairBinding !== requestPair) return false;
-  if (secretSaid(text, { typed: !byVoice })) { logLine('kept_here', { chars: text.length, add: true }); say(KEPT_HERE, 'concerned'); return true; }
+  const heldBack = splitSecrets.check(text, { typed: !byVoice });
+  if (heldBack.secret) {
+    splitSecrets.note(text, { kept: true });
+    takenOut = [...takenOut, ...heldBack.earlier];
+    takeOutLater ||= heldBack.earlier.length > 0;
+    logLine('kept_here', { chars: text.length, add: true });
+    say(KEPT_HERE, 'concerned');
+    return true;
+  }
   if (byVoice && quickAside(text)) return true;
   const hosted = vpsNativeInput?.(text);
   if (hosted === 'refused') return true;
   const into = hosted ? 'turn' : addOnTo(text, { busy, addInput: (t) => !vpsNativeInput && agent?.addInput?.(t), enqueue });
   if (into === 'turn') {
+    splitSecrets.note(text);
     turnWords = turnWords ? `${turnWords}\n${text}` : text;
     turnIntent += `\n${text}`;
   }

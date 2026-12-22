@@ -15,10 +15,11 @@ export function liveEvent(message) {
 
 /** One warm session: words go in and come out, and Hydra's own voice says them. It has no tools: anything to do goes back to Hydra's own checked path. */
 export function createLiveModel({ model, key, system, WebSocketImpl = globalThis.WebSocket, openMs = OPEN_MS, idleMs = IDLE_MS }) {
-  let socket = null, opening = null, reply = null, idle = null;
+  let socket = null, opening = null, reply = null, idle = null, closes = 0;
   const send = (message) => socket.send(JSON.stringify(message));
   function drop(code) {
     clearTimeout(idle);
+    closes++;
     const old = socket;
     socket = opening = null;
     reply?.push({ kind: 'failed', code });
@@ -30,8 +31,11 @@ export function createLiveModel({ model, key, system, WebSocketImpl = globalThis
     idle.unref?.();
   }
   function open() {
-    return opening ??= (async () => {
+    if (opening) return opening;
+    const from = closes;
+    const mine = opening = (async () => {
       const secret = await key();
+      if (from !== closes) throw failure('live_closed');
       if (!secret) throw failure('live_no_key');
       const ws = socket = new WebSocketImpl(URL_BASE + encodeURIComponent(model), { headers: { Authorization: `Bearer ${secret}` } });
       const ready = Promise.withResolvers();
@@ -55,7 +59,8 @@ export function createLiveModel({ model, key, system, WebSocketImpl = globalThis
       ws.onclose = () => { ready.reject(failure('live_down')); if (ws === socket) drop('live_down'); };
       try { await ready.promise; } catch (error) { if (ws === socket) drop(error.code); throw error; } finally { clearTimeout(timer); }
       rest();
-    })().catch((error) => { opening = null; throw error; });
+    })().catch((error) => { if (opening === mine) opening = null; throw error; });
+    return mine;
   }
   async function* say({ text, signal }) {
     await open();
