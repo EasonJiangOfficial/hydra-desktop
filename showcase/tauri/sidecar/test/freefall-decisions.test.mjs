@@ -190,6 +190,7 @@ test('a task across two pages remembers what each step made appear, and the done
         probability:q.name==='step_done'?Number(at===3 && seen.includes('Socks')):1})});
       return;
     }
+    assert.match(system,/Never press return or space/);
     plans.push(text);
     yield at<3?'press #2\n':'done "Socks are on the list and the theme is dark."\n';
   }

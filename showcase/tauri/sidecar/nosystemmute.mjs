@@ -2,10 +2,11 @@
 // mic on other apps like discord or make it so that I cant hear other audio sources"). Builds before that muted the
 // default output during each take ("Mute Mac while talking", on by default), and a voice helper killed mid-take left
 // the Mac muted for good. Once, on the first start of a build without it: the setting goes off, and if the voice log
-// shows an older build ever muted, the owner is told once how to turn the sound back on. Hydra never unmutes for him: the old log never names the device it muted, and a crash, a restart of the helper or a mute the
-// owner set by hand all look alike in it (audit 2026-11-26, 02 A3). A `done` file next to the config keeps a lost or
-// reset config from running the move (and the notice) again. The caller writes it (`markDone`) only once the config
-// that says the move ran is on disk: written before, a quit in between would skip the move for good.
+// shows an older build ever muted, the owner is told once how to turn the sound back on. Hydra never unmutes it itself:
+// the old log never names the device it muted, and a crash, a restart of the helper or a mute the owner set by hand all
+// look alike in it (audit 2026-11-26, 02 A3). A `done` file next to the config keeps a lost or reset config from running
+// the move (and the notice) again. The caller writes it (`markDone`) only once the config that says the move ran is on
+// disk: written before, a quit in between would skip the move for good.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 

@@ -54,7 +54,7 @@ An answer that only talked ends in `idle`, not `done`.
 | The last sound never reports back | 12 s after it should have ended | `idle`, or what is still running |
 | The Mac slept during a turn | a clock jump over 30 s | the turn ends and says so |
 | The voice helper died | when the new one is ready | `hearing` ends; a held voice goes on |
-| The app restarted during a request | told once, if under 10 minutes old | says the request was cut off |
+| The app crashed or restarted itself during a request | told once, if under 10 minutes old | says the request was cut off; it names the request only when it held no number, code or password. Quitting Hydra on purpose says nothing |
 
 `docs/VoiceState.tla` is the checked model.
 
@@ -94,4 +94,5 @@ Nothing changes on the relay, in a table or in a permission.
 
 - `liveModel` in the Mac app's own config: `''` (off, the default), `'gpt-realtime-2.1-mini'` or `'gpt-realtime-2.1'`. Set
   from the Mac with the menu action `livemodel:<name>`. The web app does not send it, because it spends money.
-- Talk-over (`barge`) is on by default. The switch in the Listening settings still turns it off.
+- Talk-over (`barge`) is on by default on a new install. A Mac where it is off stays off, whoever turned it off: Hydra
+  says once that the switch is "Interrupt by talking" in the Listening settings. Only that switch changes it.
