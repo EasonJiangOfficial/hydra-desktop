@@ -40,7 +40,8 @@ import { createHydraPage, createWindowUi } from '../webpage.mjs';
 import { streamFreefall } from '../freefall-transport.mjs';
 import { macTool } from '../usemac.mjs';
 import { quickAnswer } from '../quick.mjs';
-import { KEPT_HERE, createSplitSecrets, createTakenOut, secretSaid, withoutSaid } from '../leaves-mac.mjs';
+import { changesSomething, cutOffLine } from '../changing.mjs';
+import { KEPT_HERE, STOPPED_HERE, createSplitSecrets, createTakenOut, secretSaid, withoutSaid } from '../leaves-mac.mjs';
 import { matchesLocalHistory, replaceLocalHistory } from '../local-history.mjs';
 import { appendVpsChat, streamVpsChat } from '../vps-chat.mjs';
 import { MAC_QWEN_MODEL, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from '../vps-model.mjs';
@@ -68,7 +69,7 @@ function sidekick(stubs) {
   stubs.streamFreefall ??= streamFreefall;
   stubs.macTool ??= macTool;
   stubs.quickAnswer ??= quickAnswer;
-  Object.assign(stubs, { secretSaid, KEPT_HERE, withoutSaid, splitSecrets: createSplitSecrets(), takenOut: createTakenOut(), takeOutLater: [], restartWithout: null, liveModel: null });
+  Object.assign(stubs, { secretSaid, KEPT_HERE, withoutSaid, splitSecrets: createSplitSecrets(), takenOut: createTakenOut(), takeOutLater: [], restartWithout: false, changing: new Map(), changesSomething, cutOffLine, STOPPED_HERE, liveModel: null });
   stubs.SpeechText ??= SpeechText;
   stubs.voiceRoute ??= async () => null;
   stubs.voiceFloor ??= voiceTurn.createVoiceFloor();
@@ -81,7 +82,7 @@ function sidekick(stubs) {
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
   const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function quickAside', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
-  signatures.push('function resetAgentFromSession', 'function takeOutSaid', 'function leaveOut', 'function screenTool', 'function liveCall', 'function startLiveActions', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
+  signatures.push('function resetAgentFromSession', 'function takeOutSaid', 'function leaveOut', 'function stopForHeld', 'function screenTool', 'function liveCall', 'function startLiveActions', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
   const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};'), source('const tracedStream =', '\n};')].join('\n');
@@ -3781,4 +3782,77 @@ test('a press the planner refused reaches the main agent in the same request, an
   assert.deepEqual(f.st.turnRefused.map((press) => press.label), ['Archive']);
   await f.enqueue('Now open my notes');
   assert.deepEqual(f.st.turnRefused, []);
+});
+
+const SEND = { type: 'tool_call_start', toolCallId: 'c1', name: 'use_connection', args: { server: 'gmail', tool: 'send_message', args: { to: 'ana@example.com' } } };
+const SENT = { type: 'tool_call_end', toolCallId: 'c1', result: 'Sent.', isError: false, durationMs: 5 };
+/** One spoken request that runs `first`, with both halves of a card said while it works; `runs` holds every run after it. */
+async function halvesDuring(first, { request = 'Email Ana that I am late', queue = null, record = null, half = 'it starts with 4242 4242' } = {}) {
+  const said = [];
+  const f = fixture({ script: async function* (run, n) {
+    if (n > 1) return yield* reply('Done.');
+    f.st.agent.addInput = (text) => { f.st.agent.messages.push({ role: 'user', content: text, added: true }); return true; };
+    const halves = () => { if (half) f.enqueue(half, { byVoice: true, interrupt: true, pairBinding: 'pair' }); queue?.(f); f.enqueue('4242 4242', { byVoice: true, interrupt: true, pairBinding: 'pair' }); };
+    yield* first(run, halves, f);
+  } });
+  Object.assign(f.st, { activity: { asked: noop, stopped: () => [], start: noop, end: noop }, say: (line) => said.push(line), dialogue: { forget: noop, begin: noop, read: () => '' }, forDisk: (m) => m, withoutLive: (m) => m, notePairing: () => 'pair',
+    session: { messages: [] }, saveSession: noop, closeSpare: noop, liveBlocks: new Map(), dropLearn: noop, contextChanged: noop });
+  f.st.syncSession = (_upTo, exchange = []) => { f.st.session.messages = [...(f.st.agent?.getMessages() ?? f.st.session.messages), ...exchange]; };
+  if (record) f.st.localSync = { ...f.st.localSync, record: (turn) => { record.push(turn); return Promise.resolve({ ok: true }); } };
+  f.enqueue(request, { byVoice: true, pairBinding: 'pair' });
+  for (let i = 0; i < 30; i++) await wait(5);
+  return { f, said };
+}
+
+test('a send that is running ends before the request stops for a held card, so it is never sent twice', async () => {
+  let during = null;
+  const { f, said } = await halvesDuring(async function* (run, halves) {
+    yield SEND;
+    halves();
+    during = run.signal.aborted;
+    yield SENT;
+    run.signal.throwIfAborted();
+    throw new Error('went on after the send');
+  });
+  assert.equal(during, false, 'the send is left to end');
+  assert.equal(f.runs[0].signal.aborted, true, 'and the request stops right after it');
+  assert.equal(f.runs.length, 2);
+  assert.match(f.runs[1].text, /never repeat a step/);
+  assert.deepEqual(said, [KEPT_HERE]);
+});
+
+test('a send cut off halfway is not started again: Hydra says it may have gone out, and asks', async () => {
+  const { f, said } = await halvesDuring(async function* (_run, halves) { yield SEND; halves(); throw new Error('The connection dropped.'); });
+  assert.equal(f.runs.length, 1);
+  const line = 'I stopped while sending the mail to ana. It may have gone out. Should I check?';
+  assert.deepEqual(said, [KEPT_HERE, line]);
+  assert.equal(f.st.session.messages.at(-1).content, line, 'the next answer knows what was asked');
+});
+
+test('a read stops at once, and a request with nothing left says so', async () => {
+  let during = null;
+  const read = await halvesDuring(async function* (run, halves) { yield { ...SEND, name: 'read_window', args: {} }; halves(); during = run.signal.aborted; run.signal.throwIfAborted(); });
+  assert.equal(during, true);
+  assert.equal(read.f.runs.length, 2);
+  const empty = await halvesDuring(async function* (run, halves) { halves(); run.signal.throwIfAborted(); }, { request: 'it starts with 4242 4242', half: null });
+  assert.equal(empty.f.runs.length, 1);
+  assert.deepEqual(empty.said, [STOPPED_HERE]);
+  const inside = await halvesDuring(async function* (run, halves) { halves(); run.signal.throwIfAborted(); }, { request: 'Email Ana the number 4242 4242', half: null });
+  assert.deepEqual([inside.f.runs.length, inside.said], [1, [STOPPED_HERE]]);
+});
+
+test('Stop right after a held half says it stopped, starts nothing again, and saves no secret', async () => {
+  const record = [];
+  const { f } = await halvesDuring(async function* (run, halves, rig) { halves(); rig.st.localTurnLife.abort('stop'); run.signal.throwIfAborted(); }, { record });
+  assert.equal(f.runs.length, 1);
+  assert.ok(f.ui.some((e) => e.type === 'error' && e.message === 'Okay, stopping.'), JSON.stringify(f.ui));
+  assert.doesNotMatch(JSON.stringify([record, f.st.session.messages]), /4242/);
+});
+
+test('a request stopped for a held half saves no reply of its own to the shared chat, and keeps its place in the queue', async () => {
+  const record = [];
+  const { f } = await halvesDuring(async function* (run, halves) { yield { type: 'text_delta', text: 'Looking.' }; halves(); run.signal.throwIfAborted(); },
+    { record, queue: (rig) => { rig.enqueue('What time is it', { pairBinding: 'pair' }); } });
+  assert.deepEqual(f.runs.map((run) => /late/.test(run.text) ? 'mail' : 'time'), ['mail', 'mail', 'time']);
+  assert.equal(record.filter((turn) => /late/.test(turn.user)).length, 1);
 });

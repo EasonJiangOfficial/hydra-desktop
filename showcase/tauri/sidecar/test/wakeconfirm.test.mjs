@@ -10,7 +10,8 @@ import { callContext } from '../call-context.mjs';
 import { addOnTo, afterHeld, askForTake, bindAskForTake, createEarlyFront, trackAsk, createVoiceApprovalScope, createVoiceFloor, createVoicedLines, spokenAnswer, voiceInstruction, isStandaloneApprovalAnswer } from '../voiceturn.mjs';
 import { createChatVoice } from '../chatvoice.mjs';
 import { createTurnState } from '../turnstate.mjs';
-import { KEPT_HERE, createSplitSecrets, createTakenOut, secretSaid, withoutSaid } from '../leaves-mac.mjs';
+import { changesSomething, cutOffLine } from '../changing.mjs';
+import { KEPT_HERE, STOPPED_HERE, createSplitSecrets, createTakenOut, secretSaid, withoutSaid } from '../leaves-mac.mjs';
 
 function fakeClock() {
   let now = 0;
@@ -79,7 +80,7 @@ const sidekick = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8
 const powerSource = sidekick.match(/^let [^\n]*pendingWake = null,[\s\S]*?^const power = createPower\(\{[\s\S]*?^\}\);/m)[0];
 const voiceSource = sidekick.match(/^const micPick = [^\n]*\n([\s\S]*?^function onVoice\(m\) \{[\s\S]*?^\})/m)[1];
 const spokenSource = sidekick.match(/^async function onSpoken\([\s\S]*?^\}/m)[0];
-const addOnSource = ["quickAside", "leaveOut", "addOn"].map((name) => sidekick.match(new RegExp(`^function ${name}\\([\\s\\S]*?^\\}`, "m"))[0]).join("\n");
+const addOnSource = ["quickAside", "leaveOut", "stopForHeld", "addOn"].map((name) => sidekick.match(new RegExp(`^function ${name}\\([\\s\\S]*?^\\}`, "m"))[0]).join("\n");
 const voiceInputSource = sidekick.match(/^const voiceInputEnabled = [^\n]+/m)?.[0] ?? '';
 const recoverSource = sidekick.match(/^function recoverVoice\([\s\S]*?^\}/m)[0];
 const stopMenu = sidekick.match(/^  else if \(id === 'stop'\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
@@ -119,7 +120,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     panelNote: noop, randomUUID: () => 'reset-old-process', volumeNow: () => 100, via: 'menu',
     resumedAt: -Infinity, talkHowLong: () => 'Try again', VOICE_ON: () => false,
     whileBusy: ({ busy }) => busy ? 'add_on' : 'new', overReply: () => holdReply ? 'hold' : 'stop',
-    quickAnswer: () => null, createBattery: () => ({ now: () => null, refresh() {} }), battery: { now: () => null, refresh() {} }, heldCounts: {}, afterHeld, spokenAnswer, KEPT_HERE, secretSaid, splitSecrets: createSplitSecrets(), takenOut: createTakenOut(), takeOutLater: [], restartWithout: null, withoutSaid, voicedLines: createVoicedLines({ now: clock.now }), heardTrack: { said: () => '', finished: noop },
+    quickAnswer: () => null, createBattery: () => ({ now: () => null, refresh() {} }), battery: { now: () => null, refresh() {} }, heldCounts: {}, afterHeld, spokenAnswer, KEPT_HERE, secretSaid, splitSecrets: createSplitSecrets(), takenOut: createTakenOut(), takeOutLater: [], restartWithout: false, changing: new Map(), changesSomething, cutOffLine, STOPPED_HERE, withoutSaid, voicedLines: createVoicedLines({ now: clock.now }), heardTrack: { said: () => '', finished: noop },
     resumeCut: () => { state.cutTake = false; state.resumedAt = clock.now(); },
     say: (line) => said.push(line), logLine: (kind, meta) => logged.push([kind, { ...meta }]), turnTrace: { begin() {}, mark() {} }, freefall: { brains: { drop() {}, warm() {} } },
     send: (message) => {

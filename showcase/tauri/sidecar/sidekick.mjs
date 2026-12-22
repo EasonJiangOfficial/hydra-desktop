@@ -101,7 +101,8 @@ import { createTurnTrace } from './turntrace.mjs';
 import { createTurnState } from './turnstate.mjs';
 import { createLocalWarm, ollamaTag } from './ollama-live.mjs';
 import { createOpenTurn, leftOverLine } from './openturn.mjs';
-import { KEPT_HERE, createSplitSecrets, createTakenOut, secretSaid, withoutSaid } from './leaves-mac.mjs';
+import { changesSomething, cutOffLine } from './changing.mjs';
+import { KEPT_HERE, STOPPED_HERE, createSplitSecrets, createTakenOut, secretSaid, withoutSaid } from './leaves-mac.mjs';
 import { createLiveActions, freefallWorker } from './freefall.mjs';
 
 import { openOwnerFinder } from './owner-finder.mjs';
@@ -276,7 +277,8 @@ const voiceFloor = createVoiceFloor();
 const dialogue = callContext();
 const splitSecrets = createSplitSecrets();
 const takenOut = createTakenOut(path.join(DATA_DIR, 'kept-here.json'));
-let takeOutLater = [], restartWithout = null;
+let takeOutLater = [], restartWithout = false;
+const changing = new Map();
 let plannerRefused = [], turnRefused = [];
 // The turn's opener and progress lines (voiceturn.mjs startProgress), touched by its audio as it comes (ui above).
 let turnProgress = null;
@@ -1812,7 +1814,7 @@ function publishLocalStop() {
   ui({ kind: 'local_turn_stop', id: pendingLocalStop?.id ?? null });
   menu();
 }
-function enqueue(text, { interrupt = false, frontSoon = null, image = null, note = '', byVoice = false, listenAfter = false, news = null, pairBinding = notePairing(), pairingSignal = pairingLife.signal, retry = null, guide = null, goesOn = false, submitted = !news && !guide } = {}) {
+function enqueue(text, { interrupt = false, frontSoon = null, image = null, note = '', byVoice = false, listenAfter = false, news = null, pairBinding = notePairing(), pairingSignal = pairingLife.signal, retry = null, guide = null, submitted = !news && !guide } = {}) {
   if (submitted && !pairingSignal.aborted && interrupt && busy && !frontSoon?.live && !image && addOn(text, pairBinding, byVoice)) return running;
   const stoppable = submitted && !guide && !news && !pairingSignal.aborted;
   const stop = stoppable ? (pendingLocalStop ??= { id: ++localStopSequence, turns: new Set() }) : null;
@@ -1822,7 +1824,7 @@ function enqueue(text, { interrupt = false, frontSoon = null, image = null, note
   if (stop && stop.turns.add(revision).size === 1) publishLocalStop();
   let listeningForChanges = false;
   running = running.then(() => localRequestPair.run({
-    pairBinding, pairingSignal, guide, submitted, frontSoon, byVoice, ...(goesOn && { goesOn }), ownerWords: submitted ? text : null, turnId: retry?.turnId ?? randomUUID(),
+    pairBinding, pairingSignal, guide, submitted, frontSoon, byVoice, ownerWords: submitted ? text : null, turnId: retry?.turnId ?? randomUUID(),
     windowSequence: retry?.windowSequence ?? createWindowSequence(),
   }, () => {
     if (turnSignal.aborted) return;
@@ -2592,6 +2594,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   if (!byVoice) endConversation();
   requestPair = drawPair;
   turnIntent = String(text ?? '');
+  changing.clear();
+  const goesOnAfter = () => restartWithout && !turnSignal.aborted;
   // What they said, word for word, for the handoffs below (a heavy model, a background agent). System lines aren't theirs.
   const own = ownTurn({ submitted: request?.submitted, news, intro: !!intro });
   turnWords = own ? String(text) : '';
@@ -3008,8 +3012,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         toolNames.set(e.toolCallId, e.name);
         if (process.env.ROAMIES_USAGE) { toolT.set(e.toolCallId, Date.now()); console.error(`[tool] ${e.name} ${JSON.stringify(toolArgs).slice(0, 160)}`); }
         ui({ kind: 'agent', e: { type: 'tool', id: e.toolCallId, anim: anim(e.name, e.args ?? {}) } });
+        if (changesSomething(e.name, e.args)) changing.set(e.toolCallId, cutOffLine(e.name, e.args));
         if (activity.start(e.toolCallId, e.name, e.args ?? {})) panel();
       } else if (e.type === 'tool_call_end') {
+        if (changing.delete(e.toolCallId) && restartWithout) stopForHeld();
         if (toolNames.get(e.toolCallId) === 'send_agent') { if (e.isError) release(); else { launched = true; hold = null; hatching = false; } }
         { const n = toolNames.get(e.toolCallId); if (e.isError) learn.bad++; else if (n !== 'plan_steps' && n !== 'use_skill') learn.ok++; if (n === 'save_skill' && !e.isError) learn.saved = true; }
         activity.end(e.toolCallId, e.isError); panel();
@@ -3046,7 +3052,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     // Only their own requests: a system turn (news, the guide's chat) may end with nothing to say.
     const answered = !turnWords || (how === 'max_turns' ? !!lastReply.trim() : !!lastReply.trim() || launched || learn.ok > 0);
     // Not `note`: that is the snap's note (the parameter), read above for an image turn (audit 06 A3).
-    const ending = restartWithout ? { line: '', spoken: false } : endNote({ how, answered, message: stalled ? stallMessage() : '', voice: !!voice });
+    const ending = goesOnAfter() ? { line: '', spoken: false } : endNote({ how, answered, message: stalled ? stallMessage() : '', voice: !!voice });
     if (ending.line && !cutOff) { const n = lastReply.trim() ? `\n${ending.line}` : ending.line; reply.push(n); lastReply += n; logLine('turn_note', { turn, how }); }
     if (localMcpTurn.artifactStarted && how === 'end' && answered && ['end_turn', 'stop_sequence'].includes(providerStopReason)) {
       completedArtifactTurnId = localMcpTurn.receipt.turnId;
@@ -3129,7 +3135,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     }
     // stopped: this ending isn't a finished task (a retry follows), so no 'done' chime. Every other end says why, on
     // screen always and aloud in a voice turn (never after Stop or the sleep word: those mean silence).
-    if (retryNext || restartWithout) { if (!controller.signal.aborted) voice?.end(); ui({ kind: 'agent', e: { type: 'done', stopped: true } }); }
+    if (retryNext || goesOnAfter()) { if (!controller.signal.aborted) voice?.end(); ui({ kind: 'agent', e: { type: 'done', stopped: true } }); }
     else {
       const exhausted = retryEnd && !rvTurn.signal.aborted;
       const how = stalled ? 'stall' : controller.signal.aborted ? (quiet ? 'sleep' : exhausted ? 'retry' : 'stop') : 'error';
@@ -3188,7 +3194,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     }
     lastRequest = rateTarget(lastRequest, { req, rated: !!req, theirs: !!turnWords });
     // Legacy sends and unsuccessful turns keep using the background sender.
-    if (!replySaveStarted && !pairingSignal.aborted && drawPair && drawPair === notePairing() && turnWords && !retryNext && !restartWithout && !request?.historyInvalidated) {
+    if (!replySaveStarted && !pairingSignal.aborted && drawPair && drawPair === notePairing() && turnWords && !retryNext && !goesOnAfter() && !request?.historyInvalidated) {
       saveReply();
     }
     if (stalled) agent = null; // the next request starts on a fresh connection, from the saved conversation
@@ -3197,10 +3203,15 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     menu();
   }
   if (restartWithout) {
-    const { words } = restartWithout; restartWithout = null;
+    const on = goesOnAfter() && pairingCurrent(), words = turnWords, line = [...changing.values()][0] ?? (words ? '' : STOPPED_HERE);
+    restartWithout = false;
     takeOutSaid(takeOutLater.splice(0));
-    if (words && !turnSignal.aborted && pairingCurrent()) enqueue(words, { image, note: note || '', byVoice, listenAfter, pairBinding: drawPair, pairingSignal, goesOn: true, guide, submitted: request?.submitted });
-    return;
+    if (!on) return;
+    if (line) { syncSession(undefined, [{ role: 'assistant', content: line }]); return say(line, 'concerned'); }
+    voiceTurnStarts();
+    if (request?.submitted) openTurn.begin(words);
+    return localRequestPair.run({ ...request, frontSoon: null, goesOn: true, ownerWords: words, turnId: randomUUID(), windowSequence: createWindowSequence() },
+      () => prompt(words, image, note || '', byVoice, null, listenAfter, drawPair, pairingSignal, turnSignal));
   }
   if (retryNext) {
     const r = retryNext; retryNext = null;
@@ -5134,7 +5145,7 @@ function quickAside(text) {
   logLine('quick_aside', { chars: line.length });
   return true;
 }
-/** The running request already holds the first half of a card: it stops, and goes on without it. */
+/** The running request already holds the first half of a card: it stops, and goes on without it. A step that changes something ends first. */
 function leaveOut(earlier) {
   takenOut.add(earlier);
   const strip = (text) => withoutSaid([{ content: text }], earlier)[0].content.split('\n').filter((line) => line.trim() && line.trim() !== '[kept on this Mac]').join('\n');
@@ -5142,7 +5153,10 @@ function leaveOut(earlier) {
   turnIntent = strip(turnIntent);
   takeOutLater.push(...earlier);
   if (!busy || !controller || vpsNativeInput) return;
-  restartWithout = { words: turnWords };
+  restartWithout = true;
+  if (!changing.size) stopForHeld();
+}
+function stopForHeld() {
   logLine('stopped', { by: 'kept_here' });
   controller.abort();
 }
@@ -5153,7 +5167,7 @@ function addOn(text, pairBinding, byVoice = false) {
     splitSecrets.note(text, { kept: true });
     if (heldBack.earlier.length) leaveOut(heldBack.earlier);
     logLine('kept_here', { chars: text.length, add: true });
-    say(KEPT_HERE, 'concerned');
+    if (turnWords || !restartWithout) say(KEPT_HERE, 'concerned');
     return true;
   }
   if (byVoice && quickAside(text)) return true;

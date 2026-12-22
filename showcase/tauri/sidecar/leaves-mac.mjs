@@ -2,7 +2,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { asciiDigits, cardNumber, credentialLabel, credentialTurn, preciseTyped, signinPage, typedCredential } from './hardlimits-core.mjs';
 
-export const KEPT_HERE = 'I kept that on this Mac.';
+export const KEPT_HERE = 'I kept that on this Mac.', STOPPED_HERE = 'I stopped that and kept the number on this Mac. Ask me again without it.';
 
 const DIGITS = [
   'zero null cero nul nolla sıfır ноль нуль 零 〇 ゼロ 영 공 zéro शून्य ज़ीरो صفر אפס',
@@ -217,7 +217,7 @@ const GIVING = new Set([...PAUSES, ...`the a my it it's its is are was has goes 
   and y e et und で と es son est sont ist sind è sono é são el los la las le les der die das mi mon ma mein meine il lo mio mia o os meu minha primero primera primeros última últimos première premiers dernière derniers erste ersten letzte letzten`.split(/\s+/)]);
 const read = (text) => {
   const sides = String(text).length > LONG ? [''] : readings(text), words = sides[0], said = words.split(' ');
-  return { text, words, sides: sides.map(groupsOf), short: said.length <= 6 || said.every((word) => word.length === 1),
+  return { text, words, sides: sides.map(groupsOf), trailing: /(?<!\d)\d{8,}$/.test(words), short: said.length <= 6 || said.every((word) => word.length === 1),
     giving: CARD.test(words) || words.replace(EXPIRES, ' ').replace(NUMBERED, ' ').split(' ').every((word) => !word || /^\d+$/.test(word) || GIVING.has(word)),
     request: REQUEST.test(words), reply: PLAIN_REPLY.test(words) };
 };
@@ -225,7 +225,7 @@ const CARD_CUTS = { 14: [4, 10], 15: [4, 10], 16: [4, 8, 12] };
 /** Whether the numbers given in neighbouring turns make a card: cut where a card is cut, or with eight digits said in one go. */
 function cardIn(turns) {
   for (const side of [0, 1, 2, 3]) {
-    const groups = turns.flatMap((turn, at) => turn.giving ? (turn.sides[side] ?? turn.sides[0]).map((digits) => ({ digits, at })) : []);
+    const groups = turns.flatMap((turn, at) => { const all = turn.sides[side] ?? turn.sides[0]; return (turn.giving ? all : turn.trailing ? all.slice(-1) : []).map((digits) => ({ digits, at })); });
     for (let from = 0; from < groups.length; from++) {
       const cuts = [];
       let joined = '', long = false;
@@ -256,7 +256,7 @@ export function createSplitSecrets({ now = Date.now } = {}) {
   return {
     check(text, { typed = false } = {}) {
       const before = recent(), here = read(text), last = before.at(-1), number = here.giving && here.sides[0].length > 0;
-      const parts = (at) => before.slice(at).filter((turn) => !turn.kept && turn.giving && turn.sides[0].length).map((turn) => turn.text);
+      const parts = (at) => before.slice(at).filter((turn) => !turn.kept && (turn.giving || turn.trailing) && turn.sides[0].length).map((turn) => turn.text);
       const card = cardIn([...before, here]);
       if (card && card.to === before.length && card.from < before.length) return { secret: true, earlier: parts(card.from) };
       if (last && number && here.sides[0].join('').length === 4 && /(?<![\d.])\d{3}[ -]\d{2}$/.test(asciiDigits(last.text))) return { secret: true, earlier: last.kept ? [] : [last.text] };

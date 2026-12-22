@@ -528,7 +528,7 @@ function fakeClock() {
     });
     sync.rememberThread(threadId, pairBinding);
     runInNewContext([saveReplySource, finalizerSource].join("\n"), {
-      replySaveStarted: false, restartWithout: null, history: null, session: null, request: null,
+      replySaveStarted: false, goesOnAfter: () => false, history: null, session: null, request: null,
       CueFilter, stripEmotes,
       pairingSignal: { aborted: false }, drawPair: pairBinding, notePairing: () => currentPair,
       turnWords: 'Save the draft', lastReply: 'Draft text.', endLine: fixture.endLine, retryNext: false,

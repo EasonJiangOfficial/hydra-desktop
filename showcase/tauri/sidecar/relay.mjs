@@ -225,9 +225,9 @@ export const connectorGroup = (server) => (/gmail/i.test(server) ? 'gmail' : /ca
 // return a secret or fetch a URL (credentials, tokens, variables, env, url, web, fetch) asks too: text in an email must
 // never be able to read secrets out or send them to a link unasked. The Mac and the server brain share this gate.
 const CONNECTOR_READ = /^(?:get|list|search|suggest|read|find|download)_/;
-const CONNECTOR_WRITE = /(?:^|_)(?:send|delete|remove|trash|untrash|create|update|modify|move|reply|forward|share|archive|label|unlabel|mark|spam|cancel|respond|apply|upload|copy|draft)(?:_|$)/;
+export const CONNECTOR_WRITE = /(?:^|_)(?:send|delete|remove|trash|untrash|create|update|modify|move|reply|forward|share|archive|label|unlabel|mark|spam|cancel|respond|apply|upload|copy|draft)(?:_|$)/;
 const CONNECTOR_SENSITIVE = /(?:^|_)(?:credentials?|secrets?|tokens?|passwords?|keys?|apikey|variables?|vars?|envs?|environment|urls?|links?|web|http|https|fetch|webhooks?|access|auth)(?:_|$)/;
-const snakeName = (t) => String(t).replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^A-Za-z0-9]+/g, '_').toLowerCase();
+export const snakeName = (t) => String(t).replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^A-Za-z0-9]+/g, '_').toLowerCase();
 // A plain read of the owner's claude.ai Gmail or Calendar (a mail search, an event) runs unasked (owner, 2026-11-22:
 // "check my email" must just work; the Mac-action rule covers this Mac's files and apps). Every send or change, and
 // any read that can return a secret or fetch a URL, asks. Other connectors and MCP servers ask for every call.
