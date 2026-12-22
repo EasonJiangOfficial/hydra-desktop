@@ -74,7 +74,7 @@ the row holds for both.
   `wake` is `'phrase'`, "Listening" reads Say “Hey Hydra” as today, in the word and in the live line of `idle`. Only `asking` is new:
   it says "Waiting for you" in the card, the pill and the panel, and no Hydra word runs.
 - **From `desktopState` follow, with today's code unchanged:** Stop shows for `thinking` and `speaking`; approvals are fetched, a closed
-  panel opens for a new one, and the home phrases hide for `thinking`; retry and message deletion are off for `thinking` and
+  panel opens for a new one, and the home phrases hide for `thinking` and `speaking` (while Hydra speaks, its words stand there instead); retry and message deletion are off for `thinking` and
   `speaking`. So `asking` has Stop, fetches approvals, opens the panel, and allows neither retry nor deletion.
 - **Which one wins.** The Mac's state wins whenever it is not `idle` or `asleep`. While it is, a typed chat running in the page
   (`turning`, or its reply being spoken by the page) wins and shows as it does today.

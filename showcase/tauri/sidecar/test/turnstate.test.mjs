@@ -304,7 +304,7 @@ test('Stop, approvals, phrases, retry, deletion, word and level follow from desk
   const LABEL = { asleep: 'Asleep', listening: 'Listening', speaking: 'Speaking' }, thread = [{ role: 'user', text: 'Email Ana' }, { role: 'hydra', text: 'On it.' }];
   for (const { voice, deafened, want } of cases) {
     const status = want.desktopState, busy = ['thinking', 'speaking'].includes(status), asks = voice.state === 'asking';
-    assert.deepEqual([want.stop, want.approvals, want.phrases, want.delete, want.retry], [busy, status === 'thinking', status !== 'thinking', !busy, !!retryText({ status, confirm: null, thread })], nameOf(voice));
+    assert.deepEqual([want.stop, want.approvals, want.phrases, want.delete, want.retry], [busy, status === 'thinking', !busy, !busy, !!retryText({ status, confirm: null, thread })], nameOf(voice));
     assert.equal(want.word, asks ? 'Waiting for you' : LABEL[status] ? statusWord({ status, deafened, settings: {} }, LABEL[status]) : '(a thinking word)', nameOf(voice));
     assert.equal(want.level, asks ? (!voice.hearing ? 'output' : deafened ? 'none' : 'mic') : status === 'speaking' ? 'output' : status === 'listening' && !deafened ? 'mic' : 'none', nameOf(voice));
   }
