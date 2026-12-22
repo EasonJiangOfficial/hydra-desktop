@@ -200,8 +200,9 @@ test('done and failed wait for the voice to finish, then show for their whole ti
   assert.equal(late.v.shown, 'idle');
 
   const after = rig();
-  run(after.v, 'turn', { type: 'turn_end', how: 'failed' });
+  run(after.v, 'turn', { type: 'turn_end', how: 'failed', voiced: true });
   after.pass(100, 100);
+  assert.equal(after.v.shown, 'idle', 'the reason is still to be said');
   after.v.send('audio');
   after.pass(3000, 100);
   after.v.send('audio_end');
@@ -218,10 +219,40 @@ test('a request that may hold a code or a password is never saved or said after 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'open-secret-')), file = path.join(dir, 'open-turn.json');
   try {
     const store = createOpenTurn(file);
-    for (const words of ['the code they texted me is 482913', 'my password is sunshine 1987', 'my card number is 4242', '비밀번호는 고양이야']) {
+    for (const words of ['the code they texted me is 482913', 'my password is sunshine 1987', 'my card number is 4242', '비밀번호는 고양이야', 'my pin is forty', 'the first half is 42 42', 'my wifi password', 'it is 555 0143']) {
       store.begin(words);
       assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).said, '', words);
       assert.equal(leftOverLine(store.takeLeftOver()), 'I was restarted before I finished your last request.');
     }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an ending shows once: over the voice it waits, and once shown nothing brings it back', () => {
+  for (const [events, times] of [
+    [['turn', { type: 'turn_end', how: 'failed' }, 'audio', 'audio_end'], 1],
+    [['turn', { type: 'turn_end', how: 'done', acted: true }, 'ask', 'ask_end'], 1],
+    [['turn', { type: 'turn_end', how: 'failed' }, 'take', 'helper_ready'], 1],
+    [['turn', { type: 'turn_end', how: 'failed', voiced: true }, 'audio', 'audio_end'], 1],
+    [['turn', 'audio', 'audio_end', { type: 'turn_end', how: 'done', acted: true, voiced: true }], 1],
+  ]) {
+    const r = rig();
+    for (const event of events) { r.v.send(event); r.pass(200, 100); }
+    r.pass(6000, 100);
+    assert.equal(r.states().filter((state) => ['done', 'failed'].includes(state)).length, times, JSON.stringify(events));
+  }
+  const silent = rig();
+  run(silent.v, 'turn', { type: 'turn_end', how: 'failed', voiced: true });
+  silent.pass(LIMITS_MS.firstSound - 100, 100);
+  assert.equal(silent.v.shown, 'idle');
+  silent.pass(200, 100);
+  assert.equal(silent.v.shown, 'failed', 'the sound never came');
+});
+
+test('a result still waiting for the voice is dropped by Stop, by the next request and by the next words', () => {
+  for (const drop of [['stop'], ['turn', { type: 'turn_end', how: 'ended' }, 'audio_end'], ['take', { type: 'take_end', words: true }], ['sleep', 'wake']]) {
+    const r = rig();
+    run(r.v, 'turn', 'audio', { type: 'turn_end', how: 'done', acted: true }, ...drop);
+    r.pass(6000, 100);
+    assert.ok(!r.states().includes('done'), JSON.stringify(drop));
+  }
 });

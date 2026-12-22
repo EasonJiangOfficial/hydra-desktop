@@ -1,6 +1,6 @@
 export const VOICE_STATES = ['asleep', 'woke', 'idle', 'hearing', 'thinking', 'working', 'speaking', 'interrupted', 'asking', 'done', 'failed'];
 export const FLASH_MS = { woke: 600, interrupted: 400, done: 900, failed: 1600 };
-export const LIMITS_MS = { heldVoice: 4_000, take: 65_000, playback: 12_000, clockJump: 30_000 };
+export const LIMITS_MS = { heldVoice: 4_000, take: 65_000, playback: 12_000, clockJump: 30_000, firstSound: 4_000 };
 
 const START = { asleep: false, take: false, open: false, words: false, asking: false, turn: 'none', tool: false, voice: 'silent', helper: true };
 
@@ -49,17 +49,24 @@ function flashOf(before, e, after) {
 const ENDINGS = new Set(['done', 'failed']);
 
 export function createTurnState({ publish, recover = () => {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
-  let s = START, seq = 0, sent = '', flash = null, result = null, flashTimer = null, lastTick = now();
+  let s = START, seq = 0, sent = '', flash = null, result = null, flashTimer = null, soundTimer = null, spoke = false, lastTick = now();
   const since = { take: 0, voice: 0 };
   let audioUntil = 0;
 
   function show() {
     const face = faceOf(s);
-    if (result && face === 'idle') { const name = result; result = null; setFlash(name); }
+    if (ENDINGS.has(flash) && face !== 'idle') setFlash(null);
+    if (result && !soundTimer && face === 'idle') { const name = result; result = null; setFlash(name); }
     const state = flash && (face === 'idle' || flash === 'woke' && face === 'hearing' || flash === 'interrupted' && face === 'hearing') ? flash : face;
     if (state === sent) return;
     sent = state;
     publish({ state, seq: ++seq, at: now(), ...(FLASH_MS[state] && { ms: FLASH_MS[state] }) });
+  }
+  /** The reason or the result is still to be said: its look waits for that sound to come and end, up to a limit. */
+  function waitForSound(on) {
+    clearTimer(soundTimer);
+    soundTimer = on ? setTimer(() => { soundTimer = null; show(); }, LIMITS_MS.firstSound) : null;
+    soundTimer?.unref?.();
   }
   function setFlash(name) {
     clearTimer(flashTimer);
@@ -77,11 +84,12 @@ export function createTurnState({ publish, recover = () => {}, now = Date.now, s
     if (s.take && (!before.take || e.type === 'words')) since.take = now();
     if (s.voice !== before.voice || e.type === 'audio') since.voice = now();
     const f = flashOf(before, e, s);
-    if (e.type === 'audio' && ENDINGS.has(flash)) result = flash;
-    if (f && ENDINGS.has(f)) result = f;
+    if (e.type === 'turn') spoke = false;
+    if (e.type === 'audio') { spoke = true; if (soundTimer) waitForSound(false); }
+    if (f && ENDINGS.has(f)) { result = f; waitForSound(!!e.voiced && s.voice === 'silent' && (f === 'failed' || !spoke)); }
     else if (f) setFlash(f);
     else if (flash && (s.asleep || ['turn', 'audio', 'stop'].includes(e.type))) setFlash(null);
-    if (s.asleep || ['turn', 'stop'].includes(e.type) || e.type === 'take_end' && e.words) result = null;
+    if (s.asleep || ['turn', 'stop'].includes(e.type) || e.type === 'take_end' && e.words) { result = null; waitForSound(false); }
     show();
     return s;
   }

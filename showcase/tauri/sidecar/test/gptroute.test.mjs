@@ -3747,6 +3747,34 @@ test('a card finished while a request runs stops it at once, and the request goe
   assert.deepEqual(said, [KEPT_HERE]);
 });
 
+test('the paid live session that heard the first half is closed, and early words wait after an open label', async () => {
+  const f = fixture({ script: async function* () { yield* reply('Go on.'); } });
+  let closed = 0;
+  Object.assign(f.st, { say: noop, dialogue: { forget: noop }, forDisk: (m) => m, withoutLive: (m) => m, session: { messages: [] }, saveSession: noop, closeSpare: noop, liveBlocks: new Map(), dropLearn: noop, contextChanged: noop,
+    liveModel: { live: { close: () => { closed++; } } } });
+  await f.enqueue('it starts with 4242 4242', { byVoice: true });
+  assert.equal(closed, 0);
+  await f.enqueue('4242 4242', { byVoice: true });
+  assert.equal(closed, 1);
+  let wait = null;
+  const { f: live } = await liveOpen({ voiceOn: false, planner: (options) => { wait = options.maySplitSecret; return async ({ final }) => { await final; return { reply: 'Fine.', failed: false }; }; } });
+  assert.equal(wait(), false);
+  live.st.splitSecrets.note('the code is');
+  assert.equal(wait(), true);
+});
+
+test('a half added to a request on the owner\'s server leaves this Mac\'s copy before the next request', async () => {
+  const f = fixture({ script: async function* () { yield* reply('Fine.'); } });
+  Object.assign(f.st, { say: noop, dialogue: { forget: noop }, forDisk: (m) => m, withoutLive: (m) => m, session: { messages: [{ role: 'user', content: 'it starts with 4242 4242' }] }, saveSession: noop, closeSpare: noop, liveBlocks: new Map(),
+    dropLearn: noop, contextChanged: noop, agent: null, busy: true, controller: new AbortController(), turnWords: 'Plan my day', requestPair: f.st.notePairing(), vpsNativeInput: () => 'sent' });
+  assert.equal(f.addOn('it starts with 4242 4242', f.st.notePairing(), true), true);
+  assert.equal(f.addOn('4242 4242', f.st.notePairing(), true), true);
+  assert.equal(f.st.controller.signal.aborted, false, 'the server run cannot be started again from here');
+  Object.assign(f.st, { busy: false, vpsNativeInput: null });
+  await f.enqueue('What time is it', { byVoice: true });
+  assert.doesNotMatch(JSON.stringify([f.st.session.messages, f.runs.map((run) => run.text)]), /4242/);
+});
+
 test('a press the planner refused reaches the main agent in the same request, and the next request starts clean', async () => {
   const { f } = await liveOpen({ voiceOn: false, planner: ({ onRefused }) => async ({ final }) => { await final; onRefused({ verb: 'el_press', label: 'Archive' }); return null; } });
   assert.equal(f.runs.length, 1);

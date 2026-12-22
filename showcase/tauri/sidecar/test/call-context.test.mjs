@@ -96,3 +96,14 @@ test('a spoken addition can include an unanswered question, a correction cannot 
   call.clear();
   assert.equal(next.read('Also Spain?'),'');
 });
+
+test('the call forgets the turn that held half a card, and an unfinished one', () => {
+  const session = callContext(), ctx = session.bind('one', new AbortController().signal, 'openai', 'model');
+  ctx.record('it starts with 4242 4242', 'Go on.');
+  ctx.record('What time is it', 'Noon.');
+  session.forget(['it starts with 4242 4242']);
+  assert.deepEqual(JSON.parse(ctx.read()).map((turn) => turn.question), ['What time is it']);
+  ctx.begin('then 4242');
+  session.forget(['then 4242']);
+  assert.doesNotMatch(session.bind('one', new AbortController().signal, 'openai', 'model')?.read('and more') ?? '', /4242/);
+});

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createLiveActions, freefallWorker } from '../freefall.mjs';
-import { createFreefallPlanner } from '../freefall-plan.mjs';
+import { canStart, createFreefallPlanner } from '../freefall-plan.mjs';
 
 function decisions(text,observations) {
   const {questions} = JSON.parse(text);
@@ -268,4 +268,23 @@ test('a press the model scores risky is handed over with its name, and a harmles
   const held = await pressing(t, 'Archive', { risk: 4 }), fine = await pressing(t, 'Overview');
   assert.deepEqual([held.result, held.did.length, held.refused.map((press) => press.label)], [null, 0, ['Archive']]);
   assert.deepEqual([fine.did.length, fine.refused], [1, []]);
+});
+
+test('a link is pressed before the sentence ends only when its name can be read and is harmless', () => {
+  const start = (label) => canStart({ verb: 'el_press', args: { el: 3 } }, { controls: [{ id: 3, label, role: 'AXLink' }] }, `press ${label}`);
+  assert.equal(start('Overview'), true);
+  for (const label of ['ส่ง', 'Wyślij', 'S\u200bend', '']) assert.equal(start(label), false, label);
+});
+
+test('after half a card or an open label nothing leaves until the sentence is finished', async () => {
+  for (const [half, early] of [[false, 1], [true, 0]]) {
+    const final = Promise.withResolvers();
+    let routes = 0;
+    const plan = createFreefallPlanner({ worker: { decide: async () => ({ addressed: false }) }, maySplitSecret: () => half, route: async () => { routes++; return {}; } });
+    const result = plan({ text: 'Get the next page in Preview for me', current: () => true, committed: () => false, final: final.promise });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(routes, early);
+    final.resolve(true);
+    await result;
+  }
 });

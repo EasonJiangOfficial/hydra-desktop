@@ -90,7 +90,7 @@ function computerRequest(text, addressed) {
   return null;
 }
 
-function canStart({verb,args},frame,text) {
+export function canStart({verb,args},frame,text) {
   if (verb === 'scroll' || verb === 'el_focus') return true;
   if (verb === 'open') {
     const target = String(args.text).replace(/^Hydra /i, '');
