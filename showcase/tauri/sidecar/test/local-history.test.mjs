@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { ClaudeCodeAgent } from '../claudecode.mjs';
 import { matchesLocalHistory, replaceLocalHistory } from '../local-history.mjs';
+import { withoutSaid } from '../leaves-mac.mjs';
 import { createVoiceFloor, startProgress } from '../voiceturn.mjs';
 import { createLocalSync } from '../relay.mjs';
 import { hydraApi } from '../hydramcp.mjs';
@@ -116,11 +117,14 @@ test('a stopped turn does not wait for an unrelated outstanding local write', as
 
 
 const sidekick = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
-function sidekickFunction(name, next, scope) {
+function sidekickFunction(name, next, scope, close = '') {
   const start = sidekick.indexOf(name);
   const end = sidekick.indexOf(next, start);
   assert.ok(start >= 0 && end > start);
-  return new Function('scope', `with (scope) { ${sidekick.slice(start, end)}; return ${name.match(/function (\w+)/)[1]}; }`)(scope);
+  scope.withoutSaid ??= withoutSaid;
+  scope.takenOut ??= [];
+  if (!/resetAgentFromSession/.test(name)) scope.resetAgentFromSession ??= sidekickFunction('function resetAgentFromSession(', '\n}\n', scope, '\n}');
+  return new Function('scope', `with (scope) { ${sidekick.slice(start, end)}${close}; return ${name.match(/function (\w+)/)[1]}; }`)(scope);
 }
 
 test('the Mac rebuilds both provider families on a revision advance, clears derived content, and preserves other chats', async () => {
@@ -465,4 +469,19 @@ test('an approval during dictation cannot resume a superseded local write, remot
   ctl.abort();
   floor.speaking(false);
   assert.equal(await value, null);
+});
+
+test('words taken out of this chat on the Mac stay out when the server copy is loaded again', async () => {
+  const fn = () => {}, half = 'my card number is 4111 1111';
+  const available = { threadId: first, historyRevision: 4, history: [{ role: 'user', text: half }, { role: 'user', text: 'Surviving message' }] };
+  const scope = {
+    resumed: Promise.resolve(), notePairing: () => 'pair', localSync: { readHistory: async () => available },
+    session: { id: 'direct', messages: [], sharedHistory: { pairBinding: 'pair', threadId: first, historyRevision: 3 } },
+    needsHistoryRefresh: false, agent: null, ccResume: null, closeSpare: fn, dropLearn: fn, contextChanged: fn,
+    liveBlocks: new Map(), foldImages: null, pendingFold: null, lastInput: null, lastRequest: null,
+    freshSession: fn, saveSession: fn, matchesLocalHistory, replaceLocalHistory, takenOut: [half],
+  };
+  await sidekickFunction('async function checkLocalHistory(', '// The low-priority', scope)('pair');
+  assert.doesNotMatch(JSON.stringify(scope.session.messages), /4111/);
+  assert.match(JSON.stringify(scope.session.messages), /Surviving message/);
 });
