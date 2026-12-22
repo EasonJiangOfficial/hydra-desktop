@@ -76,7 +76,7 @@ const sidekick = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8
 const powerSource = sidekick.match(/^let [^\n]*pendingWake = null,[\s\S]*?^const power = createPower\(\{[\s\S]*?^\}\);/m)[0];
 const voiceSource = sidekick.match(/^const micPick = [^\n]*\n([\s\S]*?^function onVoice\(m\) \{[\s\S]*?^\})/m)[1];
 const spokenSource = sidekick.match(/^async function onSpoken\([\s\S]*?^\}/m)[0];
-const addOnSource = sidekick.match(/^function addOn\([\s\S]*?^\}/m)[0];
+const addOnSource = ["quickAside", "addOn"].map((name) => sidekick.match(new RegExp(`^function ${name}\\([\\s\\S]*?^\\}`, "m"))[0]).join("\n");
 const voiceInputSource = sidekick.match(/^const voiceInputEnabled = [^\n]+/m)?.[0] ?? '';
 const stopMenu = sidekick.match(/^  else if \(id === 'stop'\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
 const sleepWordSource = sidekick.match(/^const sleepWordNow = [^\n]+/m)[0];
