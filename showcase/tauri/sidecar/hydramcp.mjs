@@ -49,7 +49,7 @@ export function hydraApi({ base = HYDRA_ORIGIN, getKey, moviePlayback = false, r
     // tags deletions, as the web contract reads it: x-hydra-capabilities: {"approveAllDeletionTags":1}.
     const headers = { Authorization: `Bearer ${key}`, [CAPABILITIES_HEADER]: capabilitiesNow({ routineModels, phoneMacChoice, ui: path === MCP_PATH && mcpUi === true }) };
     if (relayFiles || modelRoute || moviePlayback || vpsQwen || vpsQwenOnly || ownerFinderOpen || qwenPreload || qwenFreshPreload) headers[CAPABILITIES_HEADER] = JSON.stringify({
-      ...JSON.parse(headers[CAPABILITIES_HEADER]), ...(relayFiles && { attachments: 1 }), ...(modelRoute && { modelRoute: 1 }),
+      ...JSON.parse(headers[CAPABILITIES_HEADER]), ...(relayFiles && { attachments: 1 }), ...(modelRoute && { modelRoute: 1, claude56: 1 }),
       ...(vpsQwen && { vpsQwen: 1 }),
       ...(vpsQwenOnly && { vpsQwenOnly: 1 }),
       ...(qwenPreload && { qwenPreload: 1 }),

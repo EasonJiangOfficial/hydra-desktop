@@ -212,6 +212,7 @@ export const capabilitiesSchema = z.preprocess(
     .object({
       hardTags: z.literal(1).optional().catch(undefined),
       attachments: z.literal(1).optional().catch(undefined),
+      claude56: z.literal(1).optional().catch(undefined),
       modelRoute: z.literal(1).optional().catch(undefined),
       moviePlayback: z.literal(1).optional().catch(undefined),
       routineModels: z.literal(1).optional().catch(undefined),
