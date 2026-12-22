@@ -615,6 +615,20 @@ test('native Sleep and Stop cancel pending model preparation without delaying th
   }
 });
 
+test('Stop with a hands-free listen waiting puts Hydra to sleep and never opens the microphone again', async () => {
+  for (const via of ['web', 'voice']) {
+    const f = localWakeFixture();
+    f.st.ink.stop = noop;
+    f.st.voicePaused = false;
+    f.st.autoTurn = { turn: 7, follow: true };
+    await f.onMenu('stop', via);
+    await wait(0);
+    assert.equal(f.st.autoTurn, null, via);
+    assert.equal(f.st.power.asleep, true, via);
+    assert.equal(f.sent.some((m) => m.type === 'listen' || (m.type === 'voice_turn' && m.on)), false, via);
+  }
+});
+
 test('native Stop removes a submitted Ask behind a stalled warm-up and a new Ask can run', async () => {
   const f = localWakeFixture();
   const prep = Promise.withResolvers(), started = Promise.withResolvers();

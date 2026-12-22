@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createTurnState, faceOf, LIMITS_MS, next, VOICE_STATES } from '../turnstate.mjs';
+import { createTurnState, faceOf, FLASH_MS, LIMITS_MS, next, VOICE_STATES } from '../turnstate.mjs';
 import { createOpenTurn, leftOverLine } from '../openturn.mjs';
 
 function rig() {
@@ -98,7 +98,7 @@ test('every lost ending recovers by itself', () => {
   assert.equal(slept.recovered.length, 1, 'an idle Mac that sleeps says nothing');
 });
 
-test('every reachable state keeps the checked rules (the same rules as docs/voice-state.tla)', () => {
+test('every reachable state keeps the checked rules (the same rules as docs/VoiceState.tla)', () => {
   const events = ['sleep', 'wake', 'take', 'words', { type: 'take_end', words: true }, { type: 'take_end', words: false }, 'turn', 'tool', 'tool_end', 'ask', 'ask_end',
     'audio', 'audio_end', { type: 'turn_end', how: 'done' }, 'stop', 'helper_lost', 'helper_ready'];
   const first = { asleep: false, take: false, words: false, asking: false, turn: 'none', tool: false, voice: 'silent', helper: true };
@@ -141,4 +141,13 @@ test('a request cut off by a restart is told once, and an old or finished one is
     assert.equal(open().takeLeftOver(), null);
     assert.match(leftOverLine('Plan my trip'), /Plan my trip/);
   } finally { fs.rmSync(dir, { recursive: true }); }
+});
+
+test('the contract the web app reads names the same states and flash times, and its example is a legal run', () => {
+  const doc = fs.readFileSync(new URL('../../../../docs/voice-web-contract.md', import.meta.url), 'utf8');
+  const type = doc.match(/type VoiceState = (.+);/)[1].split(' | ').map((s) => s.slice(1, -1));
+  assert.deepEqual(type, VOICE_STATES);
+  for (const [state, ms] of Object.entries(FLASH_MS)) assert.match(doc, new RegExp(`^\\| \`${state}\` \\|[^\n]*\\| ${ms} \\|`, 'm'), state);
+  const sample = JSON.parse(doc.match(/```json\n([^]*?)```/)[1]).map((m) => m.voice);
+  assert.ok(sample.every((v, i) => VOICE_STATES.includes(v.state) && v.seq === i + 1 && v.ms === FLASH_MS[v.state]));
 });

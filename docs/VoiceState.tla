@@ -1,4 +1,4 @@
----- MODULE voice-state ----
+---- MODULE VoiceState ----
 VARIABLES asleep, take, turn, tool, asking, voice, helper, worker, player, micOpen
 vars == <<asleep, take, turn, tool, asking, voice, helper, worker, player, micOpen>>
 \* Left of worker: what Hydra believes. worker, player, micOpen: what is really happening.
