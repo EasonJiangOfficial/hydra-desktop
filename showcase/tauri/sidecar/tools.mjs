@@ -327,7 +327,7 @@ export function stepsText(steps, { clipboard } = {}) {
   const one = (s) => {
     switch (s.do) {
       case 'click_text': return `click ${q(s.text)}${s.near ? ` near ${q(s.near)}` : ''}`;
-      case 'click': return `click control ${s.id}${s.shown ? ` (${q(s.shown)})` : ''}`;
+      case 'click': return s.beside && !s.shown ? `press the button beside ${q(s.beside)}` : `click control ${s.id}${s.shown ? ` (${q(s.shown)})` : ''}${s.beside ? ` beside ${q(s.beside)}` : ''}`;
       case 'fill': return `fill ${q(s.field)} with ${q(s.text)}`;
       case 'set': return `set control ${s.id} to ${q(s.text)}`;
       case 'type': return `type ${q(s.text)}`;
@@ -1468,6 +1468,7 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
             const keyDoes = s.do === 'key' ? riskyKey(s.key) : null;
             if (keyDoes) notes.push(`${s.key} ${keyDoes}.`);
             if (label && ['click', 'focus'].includes(s.do)) s.shown = label; // named in the question; the helper ignores it
+            if (on?.beside) s.beside = on.beside;
             delete s.label;
           }
           // The window the steps start in, checked before the ask and before any step (H5): a password manager, a web
@@ -1563,7 +1564,7 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
           // hover showed, a click's whole text, what a field shows), in what it did and in its errors. The model gets
           // only the approved steps' own words, and errors as their step number alone: a quote inside a field's own text
           // defeats any scrub of the helper's words (R11e-1).
-          const plain = (list) => stepsText(list.map(({ shown, ...st }) => st), { clipboard: false }).replace(/^\d+\. /gm, '').replace(/\n/g, ', ');
+          const plain = (list) => stepsText(list.map(({ shown, beside, ...st }) => st), { clipboard: false }).replace(/^\d+\. /gm, '').replace(/\n/g, ', ');
           const ran = [];
           const told = (before) => (remote() ? plain(ran) : before.join(', '));
           const unq = (t) => actWords(t, inWhat);
@@ -1644,17 +1645,19 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
                 r = await actOnce();
                 continue;
               }
+              const step = plan.steps[r.step], moved = (step.moved ?? 0) + (step.confirmed ? 1 : 0);
+              if (moved > 1) throw new Error(`That button keeps moving, so I didn't press it.${before.length ? ` (done first: ${told(before)})` : ''} Nothing after it ran.`);
               if (!(await confirm(`${r.why || `That step could delete, send or quit.`} Go ahead?`, ctx, { deletion: true, pay: pay || payNow }))) {
                 throw new Error(`${userName} said no, so I stopped before it${before.length ? ` (done first: ${told(before)})` : ''}. Nothing after it ran.`);
               }
-              plan.steps = [{ ...plan.steps[r.step], confirmed: true, confirmedLabel: r.label ?? '', confirmedMark: r.mark }, ...plan.steps.slice(r.step + 1)];
+              plan.steps = [{ ...step, moved, confirmed: true, confirmedLabel: r.label ?? '', confirmedMark: r.mark }, ...plan.steps.slice(r.step + 1)];
               r = await actOnce();
             }
             if (r.needsConfirm) throw new Error(unq(r.why) || 'That step needs a yes first.');
             return before.length && Array.isArray(r.done) ? { ...r, done: [...before, ...r.done] } : r;
           };
           // A retry acts somewhere else (the app just opened, or another window): no yes carries over to it.
-          const unconfirm = () => { plan.steps = plan.steps.map(({ confirmed, confirmedLabel, confirmedMark, ...st }) => st); delete plan.wholeOk; delete plan.planApp; };
+          const unconfirm = () => { plan.steps = plan.steps.map(({ confirmed, confirmedLabel, confirmedMark, moved, ...st }) => st); delete plan.wholeOk; delete plan.planApp; };
           let res;
           try {
             try { res = await act(); }

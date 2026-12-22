@@ -546,6 +546,11 @@ func walk(_ app: AXUIElement, _ w: Win? = nil, limit: Int = 260) -> [(AXUIElemen
     var found: [(AXUIElement, [String: Any])] = [], hidden: [(AXUIElement, [String: Any])] = []
     var stack: [(AXUIElement, Int)] = [(root as! AXUIElement, 0)]
     var visited = 0
+    func place(_ el: AXUIElement, _ item: inout [String: Any]) {
+        let words = beside(el)
+        item["mark"] = controlMark(el, w?.id ?? 0, words)
+        if let row = rowName(words) { item["beside"] = row }
+    }
     while let (el, depth) = stack.popLast(), found.count < limit, visited < 8000 {
         visited += 1
         let rc = attrs(el, [kAXRoleAttribute, kAXChildrenAttribute])
@@ -566,7 +571,7 @@ func walk(_ app: AXUIElement, _ w: Win? = nil, limit: Int = 260) -> [(AXUIElemen
                 if role != "AXSecureTextField", let v = strOf(c[8]), !v.isEmpty { item["value"] = String(v.prefix(80)) }
                 if (c[9] as? Bool) == true { item["focused"] = true }
                 if role == "AXRadioButton", browserTab(el) { item["tab"] = true }
-                if !label.contains(where: { $0.isLetter || $0.isNumber }) || !label.allSatisfy(\.isASCII), namelessPress(label, role: role) { item["mark"] = controlMark(el) }
+                if !label.contains(where: { $0.isLetter || $0.isNumber }) || !label.allSatisfy(\.isASCII), ["blank", "unread"].contains(pressCheck(label, role: role) ?? "") { place(el, &item) }
                 // Mostly on screen counts as visible; a sliver at the edge doesn't.
                 let seen = view.intersection(f)
                 if !seen.isNull, seen.width * seen.height >= f.width * f.height * 0.5 { found.append((el, item)) }
@@ -577,8 +582,12 @@ func walk(_ app: AXUIElement, _ w: Win? = nil, limit: Int = 260) -> [(AXUIElemen
             for k in kids.reversed() { stack.append((k, depth + 1)) }
         }
     }
-    return (found + hidden.prefix(max(0, limit - found.count))).enumerated().map { i, c in
-        var item = c.1; item["id"] = i + 1; return (c.0, item)
+    let all = found + hidden.prefix(max(0, limit - found.count))
+    let named = Dictionary(grouping: all.compactMap { $0.1["label"] as? String }, by: { $0 })
+    return all.enumerated().map { i, c in
+        var item = c.1; item["id"] = i + 1
+        if item["mark"] == nil, let l = item["label"] as? String, named[l]!.count > 1, pressStop(l, role: axRole(c.0)) != nil { place(c.0, &item) }
+        return (c.0, item)
     }
 }
 
@@ -941,14 +950,15 @@ func hasLineBreak(_ s: String) -> Bool { s.unicodeScalars.contains { [0x0A, 0x0D
 /// The labels and reasons Return (or space, or a typed line break) in the front window would need a yes for: the
 /// window's or sheet's default button when it deletes, sends or pays; a focused risky button; a field that could send.
 /// target: the field the step acts on (set, fill), else whatever has keyboard focus.
-func sendChecks(_ app: AXUIElement, appName: String, returnKey: Bool, target: AXUIElement? = nil) -> [(label: String, why: String, mark: String)] {
+func sendChecks(_ app: AXUIElement, _ w: Win, returnKey: Bool, target: AXUIElement? = nil) -> [(label: String, why: String, mark: String)] {
+    let appName = w.app
     var out: [(label: String, why: String, mark: String)] = []
-    if returnKey, let (el, b) = defaultButton(app), pressStop(b) != nil { out.append((b, "Return would press \"\(b)\" in \(appName).", controlMark(el))) }
+    if returnKey, let (el, b) = defaultButton(app), pressStop(b) != nil { out.append((b, "Return would press \"\(b)\" in \(appName).", controlMark(el, w.id, beside(el)))) }
     let f = target ?? focusedEl(app)
     let role = f.map { axRole($0) }
     if let f, ["AXButton", "AXLink", "AXMenuItem", "AXRadioButton", "AXCheckBox", "AXPopUpButton"].contains(role ?? "") {
         let l = str(f, kAXTitleAttribute) ?? str(f, kAXDescriptionAttribute) ?? ""
-        if pressStop(l, role: role, tab: browserTab(f)) != nil { out.append((l, "That presses \"\(l)\" in \(appName).", controlMark(f))) }
+        if pressStop(l, role: role, tab: browserTab(f)) != nil { out.append((l, "That presses \"\(l)\" in \(appName).", controlMark(f, w.id, beside(f)))) }
     }
     if returnKey {
         var inWeb = false, up = f
@@ -982,22 +992,54 @@ func sheetRiskyButton(_ app: AXUIElement) -> String? {
 func sameYes(_ s: [String: Any], _ label: String) -> Bool {
     (s["confirmed"] as? Bool) == true && ((s["confirmedLabel"] as? String) ?? "").lowercased().trimmingCharacters(in: .whitespaces) == label.lowercased().trimmingCharacters(in: .whitespaces)
 }
-/// What a yes for a control with no name to go by is tied to: its kind, its identifier and where it sits.
-func controlMark(_ e: AXUIElement) -> String {
+let SCREENFULS: Set<String> = ["AXWindow", "AXWebArea", "AXScrollArea", "AXApplication", "AXTable", "AXOutline", "AXList", "AXBrowser"]
+/// The text of the row a control sits in, else of the nearest group around it that has any; "" once that would be a whole
+/// list or window. Pictures and other buttons count only where there is no text.
+func rowWords<T>(_ e: T, up: (T) -> T?, kids: (T) -> [T], same: (T, T) -> Bool, read: (T) -> (role: String, text: String?)) -> String {
+    var cur = e, spare = ""
+    for _ in 0 ..< 8 {
+        guard let parent = up(cur), !SCREENFULS.contains(read(parent).role) else { break }
+        var text: [String] = [], other: [String] = [], stack = Array(kids(parent).reversed()), seen = 0
+        while let k = stack.popLast(), seen < 120 {
+            seen += 1
+            if same(k, e) { continue }
+            let (role, words) = read(k)
+            if let w = words?.trimmingCharacters(in: .whitespacesAndNewlines), !w.isEmpty {
+                if ["AXStaticText", "AXHeading", "AXLink", "AXTextField"].contains(role) { if text.last != w { text.append(w) } } else { other.append(w) }
+            }
+            stack += kids(k).reversed()
+        }
+        if !text.isEmpty { return String(text.joined(separator: " ").prefix(600)) }
+        if spare.isEmpty { spare = other.joined(separator: " ") }
+        cur = parent
+    }
+    return String(spare.prefix(600))
+}
+func beside(_ e: AXUIElement) -> String {
+    rowWords(e, up: { attr($0, kAXParentAttribute).map { $0 as! AXUIElement } }, kids: { attr($0, kAXChildrenAttribute) as? [AXUIElement] ?? [] }, same: { CFEqual($0, $1) }) { k in
+        let a = attrs(k, [kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXSubroleAttribute]), role = strOf(a[0]) ?? ""
+        guard role != "AXSecureTextField", strOf(a[4]) != "AXSecureTextField" else { return (role, nil) }
+        return (role, ["AXStaticText", "AXTextField"].contains(role) ? strOf(a[3]) : strOf(a[1]) ?? strOf(a[2]))
+    }
+}
+/// What a yes for a press is tied to: the window, the control's kind, its identifier, where it sits and the words beside it.
+func controlMark(_ e: AXUIElement, _ window: Int, _ words: String) -> String {
     let box = frame(e).map { "\(Int($0.minX)),\(Int($0.minY)),\(Int($0.width)),\(Int($0.height))" } ?? ""
-    return [axRole(e), str(e, "AXIdentifier") ?? "", box].joined(separator: "|")
+    return [String(window), axRole(e), str(e, "AXIdentifier") ?? "", box, words].joined(separator: "|")
 }
-func namelessPress(_ label: String, role: String? = nil) -> Bool { ["blank", "unread"].contains(pressCheck(label, role: role) ?? "") }
-/// sameYes, and for a control its words can't tell apart also the same control in the same place.
-func yesCovers(_ s: [String: Any], _ label: String, mark: String, byMark: Bool) -> Bool {
-    sameYes(s, label) && (!byMark || (!mark.isEmpty && s["confirmedMark"] as? String == mark))
+/// Words short enough to tell a person which control it is.
+func rowName(_ words: String) -> String? { words.isEmpty || words.count > 60 ? nil : words }
+func pressing(_ label: String, _ words: String, in app: String) -> String {
+    let row = rowName(words).map { " beside \"\($0)\"" } ?? ""
+    return (label.isEmpty ? "Press the button" : "Click \"\(label)\"") + row + " in \(app)?"
 }
+/// sameYes, for the same control in the same place.
+func yesCovers(_ s: [String: Any], _ label: String, mark: String) -> Bool { sameYes(s, label) && (s["confirmedMark"] as? String ?? "") == mark }
 /// The words on what sits under a screen point (its title, description or value, and its parent's when it is only the
 /// text or picture inside a button), and the role of the control a click there presses, nil when it presses none.
-/// known: it is a kind of control whose name says what it does.
-func spotAt(_ p: CGPoint) -> (words: String, pressable: String?, known: Bool, mark: String) {
+func spotAt(_ p: CGPoint) -> (words: String, pressable: String?, el: AXUIElement?) {
     var hit: AXUIElement?
-    guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success, let first = hit else { return ("", nil, false, "") }
+    guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success, let first = hit else { return ("", nil, nil) }
     var out: [String] = [], e = first
     func add(_ e: AXUIElement) { for a in [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute] { if let t = attr(e, a) as? String, !t.isEmpty, t.count <= 60 { out.append(t) } } }
     for _ in 0 ..< 2 {
@@ -1010,19 +1052,19 @@ func spotAt(_ p: CGPoint) -> (words: String, pressable: String?, known: Bool, ma
         let role = axRole(cur)
         if ["AXButton", "AXLink", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXTab", "AXIncrementor"].contains(role) {
             if out.isEmpty { add(cur) }
-            return (out.joined(separator: " | "), browserTab(cur) ? "AXTab" : role, true, controlMark(cur))
+            return (out.joined(separator: " | "), browserTab(cur) ? "AXTab" : role, cur)
         }
         if NAMELESS_OK.contains(role) || ["AXWebArea", "AXWindow", "AXScrollArea", "AXApplication"].contains(role) { break }
         // A web page's own button is often a plain group that can be pressed. A whole page or pane that takes clicks is not one.
         var names: CFArray?
         if let f = frame(cur), f.width <= 400, f.height <= 120, AXUIElementCopyActionNames(cur, &names) == .success, ((names as? [String]) ?? []).contains(kAXPressAction as String) {
             if out.isEmpty { add(cur) }
-            return (out.joined(separator: " | "), role, false, controlMark(cur))
+            return (out.joined(separator: " | "), role, cur)
         }
         guard let up = attr(cur, kAXParentAttribute) else { break }
         cur = up as! AXUIElement
     }
-    return (out.joined(separator: " | "), nil, false, controlMark(first))
+    return (out.joined(separator: " | "), nil, first)
 }
 /// The default button's title (the one Return presses) on an app's focused window or a sheet on it.
 func defaultButtonTitle(_ app: AXUIElement) -> String? { defaultButton(app)?.title }
@@ -2901,11 +2943,25 @@ case "--self-test":
     check("the plan question names the app and every step, typed text whole", pt.hasPrefix("In TextEdit") && pt.contains(longText) && pt.contains("2. press cmd+s") && pt.contains("3. click \"Save\""))
     check("a yes for Delete draft doesn't cover Delete account", !sameYes(["confirmed": true, "confirmedLabel": "Delete draft"], "Delete account"))
     check("no yes covers nothing", !sameYes([:], "Delete"))
-    let there = "AXButton|send|10,10,30,30", nameless: [String: Any] = ["confirmed": true, "confirmedLabel": "", "confirmedMark": there]
-    check("a yes for a nameless button covers that button", yesCovers(nameless, "", mark: there, byMark: true))
-    for moved in ["AXButton|send|50,10,30,30", "AXButton|other|10,10,30,30", "AXLink|send|10,10,30,30", ""] { check("and no other one: \"\(moved)\"", !yesCovers(nameless, "", mark: moved, byMark: true)) }
-    check("a yes with no place covers no nameless button", !yesCovers(["confirmed": true, "confirmedLabel": ""], "", mark: there, byMark: true))
-    check("a named button needs no place", yesCovers(["confirmed": true, "confirmedLabel": "Delete"], "Delete", mark: there, byMark: false))
+    let there = "7|AXButton|send|10,10,30,30|Ben Torres"
+    for label in ["", "Delete"] {
+        let yes: [String: Any] = ["confirmed": true, "confirmedLabel": label, "confirmedMark": there]
+        check("a yes for the button beside Ben covers it", yesCovers(yes, label, mark: there))
+        for other in ["8|AXButton|send|10,10,30,30|Ben Torres", "7|AXLink|send|10,10,30,30|Ben Torres", "7|AXButton|other|10,10,30,30|Ben Torres", "7|AXButton|send|10,54,30,30|Ben Torres", "7|AXButton|send|10,10,30,30|Ana Reyes", ""] { check("and no other one: \"\(other)\"", !yesCovers(yes, label, mark: other)) }
+        check("a yes with no place covers no button", !yesCovers(["confirmed": true, "confirmedLabel": label], label, mark: there))
+    }
+    final class Box { let role: String, text: String?, kids: [Box]; weak var up: Box?; init(_ role: String, _ text: String? = nil, _ kids: [Box] = []) { self.role = role; self.text = text; self.kids = kids; kids.forEach { $0.up = self } } }
+    func words(_ e: Box) -> String { rowWords(e, up: { $0.up }, kids: { $0.kids }, same: { $0 === $1 }) { ($0.role, $0.text) } }
+    let trash = ["Ana Reyes", "Ben Torres"].map { _ in Box("AXButton", "", [Box("AXImage", "trash")]) }
+    let list = Box("AXWindow", "People", [Box("AXTable", nil, zip(["Ana Reyes", "Ben Torres"], trash).map { Box("AXRow", nil, [Box("AXCell", nil, [Box("AXStaticText", $0)]), Box("AXCell", nil, [$1])]) })])
+    let divs = Box("AXWebArea", "People", [Box("AXGroup", nil, zip(["Ana Reyes", "Ben Torres"], [Box("AXButton", "Delete"), Box("AXButton", "Delete")]).map { Box("AXGroup", nil, [Box("AXHeading", $0), Box("AXGroup", nil, [$1])]) })])
+    check("a button is named by its own row, not the button's own picture", trash.map(words) == ["Ana Reyes", "Ben Torres"])
+    check("a web page's row of plain groups names its Delete", divs.kids[0].kids.map { words($0.kids[1].kids[0]) } == ["Ana Reyes", "Ben Torres"])
+    let bar = Box("AXWindow", "Player", [Box("AXToolbar", nil, [Box("AXButton", ""), Box("AXButton", "Library")]), Box("AXStaticText", "Now playing")])
+    check("with no text around it a button is named by its neighbor, never by the whole window", words(bar.kids[0].kids[0]) == "Library" && list.role == "AXWindow")
+    let sheet = Box("AXSheet", nil, [Box("AXStaticText", "Delete all?"), Box("AXButton", "")])
+    check("a dialog's button is named by the dialog", words(sheet.kids[1]) == "Delete all?")
+    check("the question names the row", pressing("", "Ben Torres", in: "Mail") == "Press the button beside \"Ben Torres\" in Mail?" && pressing("Delete", "Ben Torres", in: "Mail") == "Click \"Delete\" beside \"Ben Torres\" in Mail?" && pressing("Delete", "", in: "Mail") == "Click \"Delete\" in Mail?")
     for l in ["Quit", "Quit Anyway", "Replace", "Trash", "Empty Bin", "Shut Down", "Restart", "Post", "Reply", "Tweet"] { check("\"\(l)\" needs a yes", risky(l)) }
     check("\"Close\" is a normal click", !risky("Close"))
     for l in ["Ѕеnd", "Se\u{200b}nd", "Ｓｅｎｄ", "投稿", "Wyślij", "Usuń", "Gönder", "Skicka", "Отправить", "إرسال", "भेजें", "S e n d", "5end", "Verstuur", "傳送", "Αποστολή", "\u{202E}eteleD", "eteleD", "sendButton", "DeIete", "Repost", "Unsend"] { check("\"\(l)\" needs a yes", pressStop(l) != nil) }
@@ -3445,11 +3501,11 @@ case "act":
             if what == "set", typedCard(s["text"] as? String ?? "", newPiece: true) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) \(CARD_REFUSAL)", "refused": "credential", "done": done]) }
             let targetBox = emitStep(i, what, e, label: (info["label"] as? String) ?? "", text: what == "set" ? s["text"] as? String : nil)
             if (what == "click" || what == "press_button"), case let l = (info["label"] as? String) ?? "", revealRefused(l) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) clicks \"\(l)\", which copies or shows a password, code or key. I never type or read passwords, credentials or card numbers, Approve all or not. Ask the user to do it themselves.", "refused": "credential", "done": done]) }
-            if (what == "click" || what == "press_button" || what == "focus"), case let l = (info["label"] as? String) ?? "", let why = pressStop(l, role: axRole(e), tab: browserTab(e)), case let mark = controlMark(e), !yesCovers(s, l, mark: mark, byMark: namelessPress(l)) {
-                out(["ok": false, "needsConfirm": true, "step": i, "label": l, "mark": mark, "why": "Click \"\(l)\" in \(w.app)? \(why)", "done": done])
+            if (what == "click" || what == "press_button" || what == "focus"), case let l = (info["label"] as? String) ?? "", let why = pressStop(l, role: axRole(e), tab: browserTab(e)), case let words = beside(e), case let mark = controlMark(e, w.id, words), !yesCovers(s, l, mark: mark) {
+                out(["ok": false, "needsConfirm": true, "step": i, "label": l, "mark": mark, "why": "\(pressing(l, words, in: w.app)) \(why)", "done": done])
             }
-            if what == "set", let text = s["text"] as? String, hasLineBreak(text), case let needs = sendChecks(app, appName: w.app, returnKey: true, target: e), !needs.isEmpty,
-               case let both = needs.map(\.label).joined(separator: " + "), case let mark = needs.map(\.mark).joined(separator: " + "), !yesCovers(s, both, mark: mark, byMark: needs.contains { !$0.mark.isEmpty && namelessPress($0.label) }) {
+            if what == "set", let text = s["text"] as? String, hasLineBreak(text), case let needs = sendChecks(app, w, returnKey: true, target: e), !needs.isEmpty,
+               case let both = needs.map(\.label).joined(separator: " + "), case let mark = needs.map(\.mark).joined(separator: " + "), !yesCovers(s, both, mark: mark) {
                 out(["ok": false, "needsConfirm": true, "step": i, "label": both, "mark": mark, "why": "A line break acts as Return. " + needs.map(\.why).joined(separator: " "), "done": done])
             }
             if what == "set", let text = s["text"] as? String {
@@ -3510,8 +3566,8 @@ case "act":
                 out(["ok": false, "error": "Step \(i + 1): no visible text \"\(s["text"] ?? "")\" in \(w.app). Check the exact words with a screenshot or read_window.", "done": done])
             }
             if case let l = (info["text"] as? String) ?? q, revealRefused(l) || revealRefused(q) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) clicks \"\(l)\", which copies or shows a password, code or key. I never type or read passwords, credentials or card numbers, Approve all or not. Ask the user to do it themselves.", "refused": "credential", "done": done]) }
-            if case let l = (info["text"] as? String) ?? q, let why = pressStop(l, role: axRole(e), tab: browserTab(e)), case let mark = controlMark(e), !yesCovers(s, l, mark: mark, byMark: namelessPress(l)) {
-                out(["ok": false, "needsConfirm": true, "step": i, "label": l, "mark": mark, "why": "Click \"\(l)\" in \(w.app)? \(why)", "done": done])
+            if case let l = (info["text"] as? String) ?? q, let why = pressStop(l, role: axRole(e), tab: browserTab(e)), case let words = beside(e), case let mark = controlMark(e, w.id, words), !yesCovers(s, l, mark: mark) {
+                out(["ok": false, "needsConfirm": true, "step": i, "label": l, "mark": mark, "why": "\(pressing(l, words, in: w.app)) \(why)", "done": done])
             }
             let targetBox = emitStep(i, "click_text", e, label: (info["text"] as? String) ?? q)
             if pressText(e) {
@@ -3541,8 +3597,8 @@ case "act":
             if credentialEl(into) || blindRefused(editable: !hidden, pageHasCredential: pageHasCredential(), text: text, signin: signinTitle(w.title)) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) \(CRED_REFUSAL)", "refused": "credential", "done": done]) }
             if typedCard(text, newPiece: false) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) \(CARD_REFUSAL)", "refused": "credential", "done": done]) }
             // A typed line break acts as Return: in a chat, mail or web form field that can send.
-            if hasLineBreak(text), case let needs = sendChecks(app, appName: w.app, returnKey: true, target: into), !needs.isEmpty,
-               case let both = needs.map(\.label).joined(separator: " + "), case let mark = needs.map(\.mark).joined(separator: " + "), !yesCovers(s, both, mark: mark, byMark: needs.contains { !$0.mark.isEmpty && namelessPress($0.label) }) {
+            if hasLineBreak(text), case let needs = sendChecks(app, w, returnKey: true, target: into), !needs.isEmpty,
+               case let both = needs.map(\.label).joined(separator: " + "), case let mark = needs.map(\.mark).joined(separator: " + "), !yesCovers(s, both, mark: mark) {
                 out(["ok": false, "needsConfirm": true, "step": i, "label": both, "mark": mark, "why": "A line break acts as Return. " + needs.map(\.why).joined(separator: " "), "done": done])
             }
             let targetBox = emitStep(i, "type", into, text: text)
@@ -3588,8 +3644,8 @@ case "act":
             if typedCard(text, newPiece: true) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) \(CARD_REFUSAL)", "refused": "credential", "done": done]) }
             // A line break in the text acts as Return in the field it goes into (checked on that field, not on what had
             // focus before): its form's default button, a send box, a dialog's risky default.
-            if hasLineBreak(text), case let needs = sendChecks(app, appName: w.app, returnKey: true, target: e), !needs.isEmpty,
-               case let both = needs.map(\.label).joined(separator: " + "), case let mark = needs.map(\.mark).joined(separator: " + "), !yesCovers(s, both, mark: mark, byMark: needs.contains { !$0.mark.isEmpty && namelessPress($0.label) }) {
+            if hasLineBreak(text), case let needs = sendChecks(app, w, returnKey: true, target: e), !needs.isEmpty,
+               case let both = needs.map(\.label).joined(separator: " + "), case let mark = needs.map(\.mark).joined(separator: " + "), !yesCovers(s, both, mark: mark) {
                 out(["ok": false, "needsConfirm": true, "step": i, "label": both, "mark": mark, "why": "A line break acts as Return. " + needs.map(\.why).joined(separator: " "), "done": done])
             }
             let targetBox = emitStep(i, "fill", e, label: label, text: text)
@@ -3763,7 +3819,7 @@ case "act":
             if let does = riskyKey(combo) { needs.append((s["key"] as? String ?? "", "Pressing \(s["key"] ?? "") \(does).", "")) }
             // Return is also ctrl+j, ctrl+m and ctrl+o in terminals and many editors.
             let isReturn = pk.key == 36 || (pk.flags.contains(.maskControl) && [38, 46, 31].contains(pk.key))
-            if isReturn || pk.key == 49 { needs += sendChecks(app, appName: w.app, returnKey: isReturn) }
+            if isReturn || pk.key == 49 { needs += sendChecks(app, w, returnKey: isReturn) }
             // A plain key (or shift+key) outside a text field is an app's shortcut, not typing: web mail and other apps
             // delete, archive or send on one key ("#", "e"). Arrows, tab, escape, page keys and space are left alone.
             if !isReturn, pk.flags.isDisjoint(with: [.maskCommand, .maskControl, .maskAlternate]), ![36, 48, 49, 51, 53, 115, 116, 117, 119, 121, 123, 124, 125, 126].contains(pk.key),
@@ -3776,7 +3832,7 @@ case "act":
             if pk.key == 2, pk.flags.contains(.maskCommand), let b = sheetRiskyButton(app) { needs.append((b, "Cmd+D would press \"\(b)\" in \(w.app).", "")) }
             // Delete or forward delete outside a text field deletes what's selected (mail, photos, files, list rows).
             if pk.key == 51 || pk.key == 117, !isEditable(focusedEl(app)) { needs.append(("delete selection", "Delete here would delete what's selected in \(w.app).", "")) }
-            if !needs.isEmpty, case let both = needs.map(\.label).joined(separator: " + "), case let mark = needs.map(\.mark).joined(separator: " + "), !yesCovers(s, both, mark: mark, byMark: needs.contains { !$0.mark.isEmpty && namelessPress($0.label) }) {
+            if !needs.isEmpty, case let both = needs.map(\.label).joined(separator: " + "), case let mark = needs.map(\.mark).joined(separator: " + "), !yesCovers(s, both, mark: mark) {
                 out(["ok": false, "needsConfirm": true, "step": i, "label": both, "mark": mark, "why": needs.map(\.why).joined(separator: " "), "done": done])
             }
             emitStep(i, "key", nil, label: s["key"] as? String ?? "")
@@ -3819,12 +3875,12 @@ case "act":
             let global = s["global"] as? Bool ?? false
             let spot = global ? CGPoint(x: x, y: y) : CGPoint(x: w.x + x, y: w.y + y)
             // Clicking by position skips the label check, so look at what is under the spot.
-            let (under, pressable, known, mark) = spotAt(spot)
+            let (under, pressable, there) = spotAt(spot)
             // A yes covers the words that were under the spot when it was asked; if they changed, ask again.
             if revealRefused(under) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) clicks \"\(under)\", which copies or shows a password, code or key. I never type or read passwords, credentials or card numbers, Approve all or not. Ask the user to do it themselves.", "refused": "credential", "done": done]) }
             let named = under.split(separator: "|").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? under
-            if let why = pressStop(under, role: pressable, tab: pressable == nil), !yesCovers(s, under, mark: mark, byMark: !known || namelessPress(under, role: pressable)) {
-                out(["ok": false, "needsConfirm": true, "step": i, "label": under, "mark": mark, "why": named.isEmpty ? "Click the control at that spot in \(w.app)? \(why)" : "Click \"\(named)\" at that spot in \(w.app)? \(why)", "done": done])
+            if let why = pressStop(under, role: pressable, tab: pressable == nil), case let words = there.map(beside) ?? "", case let mark = there.map({ controlMark($0, w.id, words) }) ?? "\(w.id)", !yesCovers(s, under, mark: mark) {
+                out(["ok": false, "needsConfirm": true, "step": i, "label": under, "mark": mark, "why": "\(pressing(named, words, in: w.app)) \(why)", "done": done])
             }
             emitStep(i, "click_at", nil, at: global ? CGPoint(x: x, y: y) : CGPoint(x: w.x + x, y: w.y + y))
             click(global ? CGPoint(x: x, y: y) : CGPoint(x: w.x + x, y: w.y + y)); done.append("clicked at \(Int(x)),\(Int(y))")
