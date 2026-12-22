@@ -33,6 +33,8 @@ test('an early end tells what is done, what gave an error and what may have happ
   c.start('s', ...mail('send_message', 'ben@example.com')); c.end('s', true, 'timed out');
   c.start('n', 'act_in_app', {}); c.end('n', true, 'Alex said no, so I stopped (done first: clicked "Save"). Nothing after it ran.');
   c.start('x', ...mail('trash_message')); assert.equal(c.running, 1);
+  c.start('q', ...mail('send_message', 'cleo@example.com')); c.end('q', true, "Alex said no, so send_message didn't run.");
+  assert.deepEqual(c.mayHave(), ['Part of it may already be done.', 'The mail to ben may already have gone out.', 'Part of it may already be done.', 'Something may already be deleted.']);
   assert.equal(c.unfinished('Limit.'), "One step is done. Sending the mail to ben gave an error. One step gave an error partway. I stopped while deleting something. It may already be gone. Limit. The rest of your request isn't finished. Should I check what went through?");
   c.clear(); assert.equal(c.started, false); assert.equal(c.cutOff(), null);
 });

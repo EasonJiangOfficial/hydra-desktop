@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { stripTypeScriptTypes } from 'node:module';
 import { createTurnState, errorId, faceOf, FLASH_MS, LIMITS_MS, next, VOICE_STATES } from '../turnstate.mjs';
-import { createOpenTurn, leftOverLine } from '../openturn.mjs';
+import { createOpenTurn, leftOverLine, leftOverMessages } from '../openturn.mjs';
 
 function rig() {
   let clock = 1000, timers = [];
@@ -157,27 +157,65 @@ test('a request cut off by a restart is told once, and an old or finished one is
     const file = path.join(dir, 'open.json'), open = () => createOpenTurn(file, { now: () => clock });
     open().begin('Plan  my trip');
     assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-    assert.equal(open().takeLeftOver(), 'Plan my trip');
+    assert.deepEqual(open().takeLeftOver(), { said: 'Plan my trip', steps: [] });
     assert.equal(open().takeLeftOver(), null);
     open().begin('Plan my trip'); open().end();
     assert.equal(open().takeLeftOver(), null);
     open().begin('Plan my trip'); clock += 11 * 60_000;
     assert.equal(open().takeLeftOver(), null);
-    assert.match(leftOverLine('Plan my trip'), /Plan my trip/);
+    assert.equal(leftOverLine({ said: 'Plan my trip', steps: [] }), 'I was restarted before I finished: “Plan my trip”. Say “try again” and I\'ll pick it up.');
     fs.writeFileSync(file, 'old', { mode: 0o644 });
     open().begin('Plan my trip');
     assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'an older, wider file is replaced');
     for (const secret of ['Pay with 4242 4242 4242 4242', 'my card is four two four two four two four two four two four two four two four two', 'show me my password', `use ${'x '.repeat(110)} and the key sk-ant-REDACTED`]) {
       open().begin(secret);
       assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).said, '', secret);
-      assert.equal(open().takeLeftOver(), '');
+      assert.equal(open().takeLeftOver().said, '');
     }
-    assert.doesNotMatch(leftOverLine(''), /[“”]/);
     const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
     assert.match(side, /m\.type === 'app_quit'\) openTurn\.end\(\);/);
     const shell = fs.readFileSync(new URL('../../src-tauri/src/main.rs', import.meta.url), 'utf8');
     assert.match(shell, /!restarting \{\s*to_sidecar\(app, &json!\(\{ "type": "app_quit" \}\)\);/, 'quitting on purpose is not a cut-off request, a crash or an update is');
   } finally { fs.rmSync(dir, { recursive: true }); }
+});
+
+test('a crash during a step that changes something says it may have happened, and asks before it is done again', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'open-steps-')), file = path.join(dir, 'open.json');
+  try {
+    const store = createOpenTurn(file), risk = 'The mail to ana may already have gone out.';
+    store.steps([risk]);
+    assert.ok(!fs.existsSync(file), 'no request, nothing to save');
+    store.begin('Email Ana that I am late');
+    store.steps([risk]);
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert.equal(store.takeLeftOver(), null, 'the overlay starting again is no restart of a request that still runs');
+    assert.ok(fs.existsSync(file));
+    store.begin('Email Ana that I am late', { goesOn: true });
+    store.steps([]);
+    const left = createOpenTurn(file).takeLeftOver();
+    assert.deepEqual(left, { said: 'Email Ana that I am late', steps: [risk] }, 'a request that goes on keeps what it did');
+    assert.equal(leftOverLine(left), `I was restarted before I finished: “Email Ana that I am late”. ${risk} Should I check first, or do it again?`);
+    store.begin('my pin is forty'); store.steps(['The mail to 4242424242424242 may already have gone out.']);
+    assert.equal(leftOverLine(createOpenTurn(file).takeLeftOver()), 'I was restarted before I finished your last request. Part of it may already be done. Should I check?');
+    const long = 'Tell Ana about the trip, '.repeat(20).trim();
+    store.begin(long);
+    const whole = createOpenTurn(file).takeLeftOver();
+    assert.equal(whole.said, long, 'try again means all of it');
+    assert.ok(leftOverLine(whole).length < 300);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('after a crash the chat gets the request once, and what Hydra said', () => {
+  const said = 'Email Ana that I am late', line = { role: 'assistant', content: 'I was restarted.' }, ask = { role: 'user', content: said };
+  const call = { role: 'assistant', content: [{ type: 'tool_call', id: 'c1', name: 'send', args: {} }] };
+  for (const [name, messages, expected] of [
+    ['an empty chat', [], [ask, line]],
+    ['another request before it', [{ role: 'user', content: 'Email Ben' }, { role: 'assistant', content: 'Sent.' }], [ask, line]],
+    ['the same request, finished earlier', [ask, { role: 'assistant', content: [{ type: 'text', text: 'Sent.' }] }], [ask, line]],
+    ['the run saved partway', [{ role: 'user', content: `[Mail is in front]\nEmail Ana  that I am late` }, call], [line]],
+    ['the run saved after a step', [ask, call, { role: 'tool', content: [{ type: 'tool_result', toolCallId: 'c1', content: 'Sent.' }] }], [line]],
+  ]) assert.deepEqual(leftOverMessages({ said }, 'I was restarted.', messages), expected, name);
+  assert.deepEqual(leftOverMessages({ said: '' }, 'I was restarted.', []), [line]);
 });
 
 const doc = fs.readFileSync(new URL('../../../../docs/voice-web-contract.md', import.meta.url), 'utf8');
@@ -318,7 +356,7 @@ test('a request that may hold a code or a password is never saved or said after 
     for (const words of ['the code they texted me is 482913', 'my password is sunshine 1987', 'my card number is 4242', '비밀번호는 고양이야', 'my pin is forty', 'the first half is 42 42', 'my wifi password', 'it is 555 0143']) {
       store.begin(words);
       assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).said, '', words);
-      assert.equal(leftOverLine(store.takeLeftOver()), 'I was restarted before I finished your last request.');
+      assert.equal(leftOverLine(createOpenTurn(file).takeLeftOver()), 'I was restarted before I finished your last request.');
     }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

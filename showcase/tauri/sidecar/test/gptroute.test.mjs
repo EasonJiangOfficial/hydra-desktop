@@ -41,6 +41,7 @@ import { streamFreefall } from '../freefall-transport.mjs';
 import { macTool } from '../usemac.mjs';
 import { quickAnswer } from '../quick.mjs';
 import { createChanging } from '../changing.mjs';
+import { createOpenTurn, leftOverLine, leftOverMessages } from '../openturn.mjs';
 import { KEPT_HERE, STOPPED_HERE, createSplitSecrets, createTakenOut, secretSaid, withoutSaid } from '../leaves-mac.mjs';
 import { matchesLocalHistory, replaceLocalHistory } from '../local-history.mjs';
 import { appendVpsChat, streamVpsChat } from '../vps-chat.mjs';
@@ -82,7 +83,7 @@ function sidekick(stubs) {
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
   const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function quickAside', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
-  signatures.push('function resetAgentFromSession', 'function takeOutSaid', 'function leaveOut', 'function stopForHeld', 'function screenTool', 'function liveCall', 'function startLiveActions', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
+  signatures.push('function resetAgentFromSession', 'function takeOutSaid', 'function tellLeftOver', 'function leaveOut', 'function stopForHeld', 'function screenTool', 'function liveCall', 'function startLiveActions', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
   const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};'), source('const tracedStream =', '\n};')].join('\n');
@@ -2712,6 +2713,33 @@ for (const [name, events, again, line] of [
   assert.match(shown[0], line);
   assert.equal(f.spoken.at(-1), shown[0]);
   assert.deepEqual(synced, shown, 'the chat keeps it, so "try again" is answered from it');
+});
+
+test('after a crash, "try again" means the request that was cut off, also when a send had started', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'left-over-')), file = path.join(dir, 'open.json');
+  assert.match(fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8'), /m\.type === 'ui_ready'\) \{\n(?: {4}.*\n)*? {4}tellLeftOver\(\);/);
+  try {
+    for (const [pair, sent, offline] of [[null, false], [null, true], ['pair', true], ['pair', true, true]]) {
+      const live = (script) => { const f = fixture({ script }); Object.assign(f.st, { openTurn: createOpenTurn(file), activity: new Proxy({ stopped: () => [] }, { get: (o, k) => o[k] ?? noop }) }); return f; };
+      let crash;
+      const first = live(async function* (_run, round) { if (round > 1) return yield* reply('ok'); if (sent) yield mailTo('ana', 'a'); crash = fs.readFileSync(file, 'utf8'); yield* reply('ok'); });
+      await first.enqueue('Email Ana that I am late', { byVoice: true });
+      assert.ok(!fs.existsSync(file), 'a request that ends leaves nothing');
+      fs.writeFileSync(file, crash);
+      const said = [], posted = [], f = live(async function* () { yield* reply('ok'); }), history = { threadId: 't', historyRevision: 0, history: [] };
+      const before = [{ role: 'user', content: 'Email Ben the invoice' }, { role: 'assistant', content: 'Sent it to Ben.' }];
+      Object.assign(f.st, { say: (line) => said.push(line), leftOverLine, leftOverMessages, resumed: Promise.resolve(), notePairing: () => pair, agent: null, session: { messages: structuredClone(before) }, freshSession: noop,
+        checkLocalHistory: async () => { if (offline) throw new Error('offline'); return pair ? history : undefined; }, toThread: (...args) => posted.push(args),
+        syncSession: (_, extra = []) => { f.st.session.messages.push(...extra); } });
+      f.tellLeftOver();
+      await f.enqueue('try again', { byVoice: true, pairBinding: pair });
+      const seen = f.st.session.messages.slice(0, 4);
+      const line = sent ? 'I was restarted before I finished: “Email Ana that I am late”. The mail to ana may already have gone out. Should I check first, or do it again?' : "I was restarted before I finished: “Email Ana that I am late”. Say “try again” and I'll pick it up.";
+      assert.deepEqual(said, offline ? [line, "offline"] : [line]);
+      assert.deepEqual(seen, [...before, { role: 'user', content: 'Email Ana that I am late' }, { role: 'assistant', content: line }]);
+      assert.deepEqual(posted.map((args) => args.slice(0, 4)), pair && !offline ? [['Email Ana that I am late', line, pair, history]] : pair ? [] : [['Email Ana that I am late', line, null, undefined]]);
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('a backup model retry cannot adopt a replacement device pairing', async () => {

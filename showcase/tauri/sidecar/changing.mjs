@@ -28,6 +28,8 @@ function stepOf(name, args) {
 const CUT = { delete: 'I stopped while deleting something. It may already be gone.', other: 'I stopped partway through a step. It may already be done.' };
 const cutOff = ({ kind, what }) => (kind === 'send' ? `I stopped while sending ${what}. It may have gone out.` : CUT[kind]);
 
+const MAY = { delete: 'Something may already be deleted.', other: 'Part of it may already be done.' };
+
 /** What Hydra says when a step that changes something was cut off: it may have happened. */
 export const cutOffLine = (name, args) => `${cutOff(stepOf(name, args))} Should I check?`;
 
@@ -48,6 +50,7 @@ export function createChanging() {
     get running() { return of('running').length; },
     get started() { return steps.size > 0; },
     cutOff() { const [step] = of('running'); return step ? `${cutOff(step)} Should I check?` : null; },
+    mayHave: () => [...steps.values()].filter((step) => step.state !== 'refused').map(({ kind, what }) => (kind === 'send' ? `${what[0].toUpperCase()}${what.slice(1)} may already have gone out.` : MAY[kind])),
     unfinished(why) {
       const done = of('done'), sent = done.filter((step) => step.sure).map((step) => step.what), deleted = done.some((step) => step.kind === 'delete');
       const others = done.filter((step) => !step.sure && step.kind !== 'delete').length, running = of('running');

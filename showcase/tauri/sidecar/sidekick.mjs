@@ -100,7 +100,7 @@ import { createBattery, quickAnswer } from './quick.mjs';
 import { createTurnTrace } from './turntrace.mjs';
 import { createTurnState } from './turnstate.mjs';
 import { createLocalWarm, ollamaTag } from './ollama-live.mjs';
-import { createOpenTurn, leftOverLine } from './openturn.mjs';
+import { createOpenTurn, leftOverLine, leftOverMessages } from './openturn.mjs';
 import { createChanging } from './changing.mjs';
 import { KEPT_HERE, STOPPED_HERE, createSplitSecrets, createTakenOut, secretSaid, withoutSaid } from './leaves-mac.mjs';
 import { createLiveActions, freefallWorker } from './freefall.mjs';
@@ -1999,6 +1999,23 @@ function resetAgentFromSession() {
   contextChanged();
 }
 
+/** A request that ended with the last run of the app: said, and put into the chat before the next one runs, so "try again" means it. */
+function tellLeftOver() {
+  const left = openTurn.takeLeftOver();
+  if (!left) return;
+  logLine('turn_left_over', { steps: left.steps.length });
+  const line = leftOverLine(left);
+  say(line, 'concerned');
+  running = running.then(async () => {
+    await resumed;
+    const pairBinding = notePairing(), history = pairBinding ? await checkLocalHistory(pairBinding, AbortSignal.timeout(5_000)).catch(() => null) : undefined;
+    if (!session) freshSession();
+    syncSession(undefined, leftOverMessages(left, line, agent?.getMessages() ?? session.messages));
+    agent = null;
+    if (history !== null) toThread(left.said, line, pairBinding, history, randomUUID());
+  }).catch((e) => console.error('left over', e));
+}
+
 /** The first half of a card said over two turns is already in the conversation: take it out before another request goes. */
 function takeOutSaid(earlier) {
   if (!earlier.length) return;
@@ -3013,9 +3030,11 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         if (process.env.ROAMIES_USAGE) { toolT.set(e.toolCallId, Date.now()); console.error(`[tool] ${e.name} ${JSON.stringify(toolArgs).slice(0, 160)}`); }
         ui({ kind: 'agent', e: { type: 'tool', id: e.toolCallId, anim: anim(e.name, e.args ?? {}) } });
         changing.start(e.toolCallId, e.name, e.args);
+        openTurn.steps(changing.mayHave());
         if (activity.start(e.toolCallId, e.name, e.args ?? {})) panel();
       } else if (e.type === 'tool_call_end') {
         if (changing.end(e.toolCallId, e.isError, e.result) && restartWithout && !changing.running) stopForHeld();
+        openTurn.steps(changing.mayHave());
         if (toolNames.get(e.toolCallId) === 'send_agent') { if (e.isError) release(); else { launched = true; hold = null; hatching = false; } }
         { const n = toolNames.get(e.toolCallId); if (e.isError) learn.bad++; else if (n !== 'plan_steps' && n !== 'use_skill') learn.ok++; if (n === 'save_skill' && !e.isError) learn.saved = true; }
         activity.end(e.toolCallId, e.isError); panel();
@@ -3210,7 +3229,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     if (!on) return;
     if (line) { syncSession(undefined, [{ role: 'assistant', content: line }]); return say(line, 'concerned'); }
     voiceTurnStarts();
-    if (request?.submitted) openTurn.begin(words);
+    if (request?.submitted) openTurn.begin(words, { goesOn: true });
     return localRequestPair.run({ ...request, frontSoon: null, goesOn: true, ownerWords: words, turnId: randomUUID(), windowSequence: createWindowSequence() },
       () => prompt(words, image, note || '', byVoice, null, listenAfter, drawPair, pairingSignal, turnSignal));
   }
@@ -5924,8 +5943,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     retired.then((notes) => { if (notes.length) { retired = Promise.resolve([]); say(`${notes.join(' ')} Do it on the Model page in ${PANEL}.`, 'concerned'); } });
     if (talkOverNotice) { talkOverNotice = false; say(TALK_OVER_NOTICE); }
     if (muteNotice) { muteNotice = false; say(MUTE_NOTICE, 'concerned'); }
-    const left = openTurn.takeLeftOver();
-    if (left !== null) { logLine('turn_left_over', {}); say(leftOverLine(left), 'concerned'); }
+    tellLeftOver();
     ui({ kind: 'sound', on: config.sound });
     ui({ kind: 'volume', v: volumeNow() / 100 });
     notchUi();
