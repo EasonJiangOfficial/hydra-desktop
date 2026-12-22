@@ -81,7 +81,7 @@ test('unaddressed, risky or malformed decisions never authorize execution',insta
   for (const opts of [{addressed:false},{risky:true},{malformed:true}]) {
     const f=session(t,opts);
     const result=await f.live.finish('Click the Next link.');
-    assert.equal(result.failed,true);
+    assert.equal(result?.failed ?? null,opts.malformed ? null : true);
     assert.deepEqual(f.progress,[]);
     assert.equal(f.actions.length,0);
   }

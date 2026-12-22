@@ -9,8 +9,8 @@ import { voiceAction, browserCommand, commandWords, matchesBrowserShortcut } fro
 import { voiceInstruction, isStandaloneApprovalAnswer } from './voiceturn.mjs';
 import { confirmed } from './freefall.mjs';
 import { createFrameStream, frameInterval } from './freefall-frames.mjs';
-import { liveReply } from './live-reply.mjs';
-import { streamFreefall } from './freefall-transport.mjs';
+import { liveReply, liveSystem } from './live-reply.mjs';
+import { fastModel, streamFreefall, warmRequest } from './freefall-transport.mjs';
 
 const adapter = fileURLToPath(new URL('./freefall-brain.py', import.meta.url));
 const failed = { failed: true, reply: 'I couldn’t verify the last step. Please check the window.' };
@@ -21,6 +21,24 @@ const conversation = /^(?:yes|no|not|thanks|love|like|i|we|you|they|it|explain|t
 const delegated = /^ask .+? (?:for|about|to) .+/;
 const targeted = /^[\p{L}-]+ (?:me )?(?:this|that|these|those|my|our|the|selected|current|active) .+/u;
 const action = /^(?:find|search|sort|filter|move|copy|paste|rename|edit|get) /;
+
+const SETTLE_MS = 180;
+const MAX_GUESSES = 3;
+
+async function settled(final, signal, ms) {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve(final).then(ok => ok ? 'final' : 'ended'),
+      new Promise(resolve => { timer = setTimeout(resolve,ms,'quiet'); }),
+      new Promise(resolve => signal?.addEventListener('abort',() => resolve('ended'),{once:true})),
+    ]);
+  } finally { clearTimeout(timer); }
+}
+
+export function warmLive(model) {
+  return !!model && warmRequest({...model,model:fastModel(model),system:liveSystem});
+}
 
 function computerRequest(text, addressed) {
   const words = commandWords(text);
@@ -133,25 +151,27 @@ export function startCallCapture({worker, local, current, signal, observe=create
 }
 
 export function createFreefallPlanner({worker,route,local,home,allowImages,progress,onScreen,timing,log,warm,launch=spawn,
-  stream=streamFreefall,observe=createFrameStream,dialogue}) {
-  let anticipated = false;
-  return async function plan({text,signal,current,committed,final,previous,execute,within}) {
+  stream=streamFreefall,observe=createFrameStream,dialogue,settleMs=SETTLE_MS}) {
+  let guesses = 0;
+  return async function plan({text,signal,current,committed,final,previous,execute,within,screen=false}) {
     if (hasCardNumber(text) || voiceInstruction(text) === 'stop' || isStandaloneApprovalAnswer(text)) return null;
-    const decision = await worker.decide(text,signal);
+    const decision = screen ? {addressed:true} : await worker.decide(text,signal);
     if (!decision || decision.stop || decision.risky || !current()) return null;
-    let requestKind = computerRequest(text, decision.addressed);
+    let requestKind = screen ? 'final' : computerRequest(text, decision.addressed);
     if (!requestKind && (!dialogue || previous.length)) return null;
     const words = commandWords(text);
     if (!words) return null;
-    const anticipate = !requestKind && !anticipated && question.test(words) && words.split(' ').length >= 4;
-    if ((requestKind === 'final' || !requestKind && !anticipate) && !committed() && (!await final || !current())) return null;
+    const guess = !requestKind && !committed() && guesses < MAX_GUESSES && words.split(' ').length >= 3 &&
+      await settled(final, signal, settleMs) === 'quiet' && current();
+    if ((requestKind === 'final' || !requestKind && !guess) && !committed() && (!await final || !current())) return null;
     const model = await route();
     if (!current()) return null;
     if (!model.cc && !model.chatgptPlan) return within ? {failed:true,reply:'I couldn’t access the planner for that app.'} : null;
     if (!requestKind) {
-      anticipated = true;
+      if (guess) guesses++;
       log?.('conversation',!committed());
-      const response = await liveReply({model,text,signal,context:dialogue.read(text),stream});
+      const response = await liveReply({model:{...model,model:fastModel(model)},text,signal,context:dialogue.read(text),stream,
+        onUnavailable:why => log?.('handoff',!committed(),why)});
       if (!committed() && !await final) return null;
       if (!current()) return null;
       if (response.kind === 'reply') return {reply:response.reply,failed:false};
@@ -160,7 +180,7 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
         return null;
       }
       if (response.kind === 'subscriptions_unavailable') return {failed:true,reply:'Neither ChatGPT nor Claude is available right now. Check sign-in and usage limits in Settings.'};
-      if (response.kind !== 'screen') return {failed:true,reply:'I couldn’t get an answer. Please try again.'};
+      if (response.kind !== 'screen') return null;
       if (negated.test(words) || /^(?:how|why|what if|explain|tell me how)\b/.test(words)) {
         return {reply:'Do you want an explanation or should I use the screen?',failed:false};
       }
@@ -184,7 +204,7 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
       if (!valid() || child.stdin.destroyed) throw new Error('Retired Freefall session');
       child.stdin.write(JSON.stringify(data) + '\n');
     };
-    let frame, generation, stopFrames, issued = false, count = 0, modelTurns = 0;
+    let frame, generation, stopFrames, issued = false, count = 0, modelTurns = 0, raised = false, why = 'unavailable';
     let narration;
     const seen = new Set();
     const decisions = new Map();
@@ -195,7 +215,7 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
       try {
         const images = request.stamp ? frame.images : [];
         if (images.length && !allowImages()) throw new Error('Image route changed');
-        const fast = model.cc ? 'claude-haiku-5-5' : 'gpt-6-luna';
+        const fast = fastModel(model);
         for await (const delta of stream({...model,model:fast,system:request.system,
           text:request.text,images,signal:bound})) {
           if (bound.aborted) return;
@@ -255,10 +275,10 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
           decisions.set(request.id,controller);
           void decide(request,controller).catch(() => active.abort());
         } else if (request.type === 'intent_denied') {
-          const reply = request.reason === 'unclear' ? 'Were you asking me to do that?' :
-            request.reason === 'risk' ? 'I paused because that action may be irreversible.' :
-            'I couldn’t check that request. Please try again.';
-          return {failed:true,reply};
+          why = request.reason;
+          if (request.reason === 'unclear') return {failed:true,reply:'Were you asking me to do that?'};
+          if (request.reason === 'risk') return {failed:true,reply:'I paused because that action may be irreversible.'};
+          break;
         } else if (request.type === 'cancel_decision') {
           decisions.get(request.id)?.abort();
         } else if (request.type === 'retire_plan') {
@@ -274,7 +294,18 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
           else if (!sample) frame ??= {stamp:randomUUID(),text:'No external window available. Only open is possible. Use open "Hydra Page" for a Hydra page.',app:'Hydra',images:[],elementIds:[],controls:[]};
           if (!frame || sample && frame.stamp !== sample.stamp) break;
           if (within && (frame.app !== within || !frame.target)) {
-            return {failed:true,reply:'I couldn’t verify the active window in ' + within + '. Please bring it forward.'};
+            const forward = {name:'open',args:{target:within}};
+            if (!issued && !raised && committed() && !isPasswordApp(within) && checkOpen(within,home).level === SAFE) {
+              raised = true;
+              if (!confirmed(forward,await execute(forward,text,life)) || !valid()) break;
+              for (let tries = 0; tries < 8 && valid() && (frame?.app !== within || !frame.target); tries++) {
+                frame = await frames.observe({settle:true,visual,pointed}) ?? frame;
+              }
+              sample = frame;
+            }
+            if (frame.app !== within || !frame.target) {
+              return {failed:true,reply:within + ' didn’t come to the front, so I stopped before touching anything.'};
+            }
           }
           send(sample ?? frame);
           if (sample?.target) stopFrames ??= frames.begin?.(refresh);
@@ -297,12 +328,18 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
             send({ok:true});
             continue;
           }
-          if (within && request.verb === 'open') return {failed:true,reply:'I couldn’t find that inside ' + within + '.'};
+          if (within && request.verb === 'open') {
+            if (issued) return {failed:true,reply:'I couldn’t find that inside ' + within + '.'};
+            why = 'not in ' + within;
+            break;
+          }
           const action = await actionFor(request,frame,text,home);
           if (!action || !valid()) break;
           const key = JSON.stringify([frame.stamp,action.name,action.args]);
           if (seen.has(key) || !valid()) break;
           if (frame.target && !await frames.matches(frame.stamp)) {
+            why = 'window changed';
+            if (!issued) break;
             return {failed:true,reply:'The window changed, so I stopped. Please try again.'};
           }
           if (!valid()) break;
@@ -319,13 +356,16 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
           return {failed:false,reply:request.reply?.trim() || 'Done.', ...(dialogue && frame?.target && {app:frame.app})};
         } else break;
       }
-    } catch {
-      log?.('unavailable',!committed());
+    } catch (error) {
+      why = error.message;
+      log?.('unavailable',!committed(),why);
     } finally {
       stopFrames?.();
       active.abort();
       life.removeEventListener('abort',stop);
     }
-    return issued ? failed : dialogue ? {failed:true,reply:'I couldn’t verify that target. Please try again.'} : null;
+    if (issued) return failed;
+    log?.('handoff',!committed(),why);
+    return null;
   };
 }

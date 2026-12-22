@@ -66,14 +66,15 @@ test('a revised question cancels stale speech and makes at most one speculative 
   assert.equal(f.calls.length,2);
 });
 
-test('stop cancels stalled voice and a transport failure never initiates another model turn',async()=>{
+test('stop cancels stalled voice, and a reply that cannot be used hands the words to the full agent',async()=>{
   const f = conversation(()=>new Promise(()=>{}));
   const pending=f.live.finish('What is the weather');
   await f.began;
   f.ctl.abort();
   assert.deepEqual(await pending,{cancelled:true});
   const failure=conversation(()=> 'invalid');
-  assert.equal((await failure.live.finish('How do I bake bread')).failed,true);
+  assert.equal(await failure.live.finish('How do I bake bread'),null);
+  assert.deepEqual(failure.logs.at(-1),['handoff',false,'format']);
   const help=conversation(()=> 'screen');
   assert.match((await help.live.finish('How do I open a folder')).reply,/explanation/);
   const tools=conversation(()=> 'tools');

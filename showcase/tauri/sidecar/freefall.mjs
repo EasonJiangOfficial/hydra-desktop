@@ -267,9 +267,11 @@ export function createLiveActions({ recognize, current, signal, home, hands, exe
       }
     }
   }
+  const spoken = value => value.replace(/[.,!?;:…]+(?=\s|$)/g, '');
+  const unchanged = input => latest === input || !!task && spoken(latest) === spoken(input);
   function feed(text) {
     const input = instruction(text, dialogue?.app?.());
-    if (closed || latest === input || signal.aborted) return pending;
+    if (closed || unchanged(input) || signal.aborted) return pending;
     task?.controller.abort();
     task = null;
     blocked = null;
@@ -281,7 +283,8 @@ export function createLiveActions({ recognize, current, signal, home, hands, exe
     return pending;
   }
   async function finish(text) {
-    const input = instruction(text, dialogue?.app?.());
+    const said = instruction(text, dialogue?.app?.());
+    const input = unchanged(said) ? latest : said;
     const done = feed(text);
     closed = true;
     announce();

@@ -28,6 +28,9 @@ export function callContext() {
         const context = addition ? [...turns, {question:previous, interrupted:true}] : turns;
         return context.length ? JSON.stringify(context) : '';
       },
+      recent() {
+        return owner === active ? turns.map(({question,reply,app,interrupted}) => ({question,reply,...(app && {app}),...(interrupted && {interrupted})})) : [];
+      },
       app() {
         return owner === active ? turns.at(-1)?.app : undefined;
       },

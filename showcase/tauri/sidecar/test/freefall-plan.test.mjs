@@ -204,7 +204,7 @@ test('a Discord follow-up reaches the real Brain with Freefall history, never a 
   assert.deepEqual(calls.map(a=>a.name),['open','act_in_app']);
   assert.deepEqual(calls[1].args,{target:'window:12',steps:[{do:'click',id:3}]});
   website = true;
-  assert.equal((await take().finish('Go to Fish Audio')).failed,true);
+  assert.equal(await take().finish('Go to Fish Audio'),null);
   assert.equal(calls.length,2);
   ctl.abort();
   assert.equal(dialogue.app(),undefined);

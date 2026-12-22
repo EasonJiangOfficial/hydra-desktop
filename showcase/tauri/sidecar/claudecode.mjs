@@ -390,16 +390,22 @@ class Channel {
 // ---------- warm spare ----------
 // Starting Claude Code costs ~0.7 s before the model is even asked (process, config, MCP handshake). A spare is
 // started ahead of the next request with the same options and taken by it; anything that differs (model, system
-// prompt, tools, session to resume) starts cold as before. At most one, let go after SPARE_IDLE_MS unused.
-let spare = null;
+// prompt, tools, session to resume) starts cold as before. One for the chat and two for the voice's own small requests
+// (persistSession false), let go after SPARE_IDLE_MS unused.
+const spares = new Map();
+const SPARES = { chat: 1, side: 2 };
+const slotOf = (o) => o.persistSession === false ? 'side' : 'chat';
 const sha = (x) => crypto.createHash('sha256').update(typeof x === 'string' ? x : JSON.stringify(x)).digest('hex').slice(0, 16);
-const spareKey = (o, resume) => sha([o.executable, o.cwd, o.model, sha(o.system ?? ''), (o.tools ?? []).map((t) => t.name), o.maxTurns ?? 0, o.thinking ?? null, resume ?? null, sha(o.env ?? {}), !!o.connectors]);
-export function closeSpare() {
-  const s = spare; spare = null;
-  if (!s) return;
+const spareKey = (o, resume) => sha([o.executable, o.cwd, o.model, sha(o.system ?? ''), (o.tools ?? []).map((t) => t.name), o.maxTurns ?? 0, o.thinking ?? null, resume ?? null, sha(o.env ?? {}), !!o.connectors, slotOf(o)]);
+function dropSpare(s) {
+  if (spares.get(s.key) === s) spares.delete(s.key);
   clearTimeout(s.timer);
   s.warm.then((w) => w?.close()).catch(() => {});
 }
+export function closeSpare(slot = 'chat') {
+  for (const s of [...spares.values()]) if (s.slot === slot) dropSpare(s);
+}
+export function closeSpares() { for (const slot of Object.keys(SPARES)) closeSpare(slot); }
 // Claude Code cuts each tool's description at 4,096 characters unless told otherwise, and draw's is about twice that:
 // Claude never saw maps, tables, maths or deep explanations. Ours fit in this.
 export const MAX_TOOL_DESCRIPTION = 16_384;
@@ -465,21 +471,21 @@ function sdkOptions(o, resume, link) {
 }
 /** Starts a spare for a next request with these options, unless one is already waiting for exactly that. */
 export function warmSpare(o, resume) {
-  if (o.persistSession === false) return;
-  const key = spareKey(o, resume);
-  if (spare?.key === key) { clearTimeout(spare.timer); spare.timer = setTimeout(closeSpare, SPARE_IDLE_MS); spare.timer.unref?.(); return; }
-  closeSpare();
+  const key = spareKey(o, resume), slot = slotOf(o), waiting = spares.get(key);
+  const idle = (s) => { clearTimeout(s.timer); s.timer = setTimeout(dropSpare, SPARE_IDLE_MS, s); s.timer.unref?.(); };
+  if (waiting) return idle(waiting);
+  const same = [...spares.values()].filter((s) => s.slot === slot);
+  for (const s of same.slice(0, Math.max(0, same.length - SPARES[slot] + 1))) dropSpare(s);
   const link = {}, made = sdkOptions(o, resume, link);
   const warm = Promise.resolve().then(() => (o.startup ?? sdkStartup)({ options: made.options })).catch(() => null);
-  spare = { key, link, ...made, warm, timer: setTimeout(closeSpare, SPARE_IDLE_MS) };
-  spare.timer.unref?.();
+  const s = { key, slot, link, ...made, warm };
+  spares.set(key, s);
+  idle(s);
 }
 function takeSpare(o, resume) {
-  const s = spare;
-  if (!s) return null;
-  spare = null; clearTimeout(s.timer);
-  if (s.key === spareKey(o, resume)) return s;
-  s.warm.then((w) => w?.close()).catch(() => {});
+  const s = spares.get(spareKey(o, resume));
+  if (s) { spares.delete(s.key); clearTimeout(s.timer); return s; }
+  if (slotOf(o) === 'chat') closeSpare('chat');
   return null;
 }
 
@@ -740,7 +746,7 @@ export class ClaudeCodeAgent {
   #add = null; #early = []; #left = []; #leftSaved = []; #answered = false; #last = null;
   constructor(options) {
     const ephemeral = options.persistSession === false;
-    this.options = ephemeral ? { ...options, keepWarm: false } : options;
+    this.options = ephemeral ? { ...options, keepWarm: options.pooled === true } : options;
     this.resume = ephemeral ? null : options.resume ?? null;
     this.messages = [...(options.system ? [{ role: 'system', content: options.system }] : []), ...(options.priorMessages ?? [])];
   }

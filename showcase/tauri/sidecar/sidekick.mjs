@@ -11,7 +11,7 @@ import { noSystemMute, MUTE_NOTICE } from './nosystemmute.mjs';
 import { createNotificationPreviewLedger, createNotificationPull, notificationTestPreview } from './notifypull.mjs';
 import { Agent } from '@kenkaiiii/gg-agent';
 import { loginChatGPTWithLocalCallback } from './chatgpt-login.mjs';
-import { ClaudeCodeAgent, claudeAiEnv, claudeCodeInstaller, closeSpare, connectorTool } from './claudecode.mjs';
+import { ClaudeCodeAgent, claudeAiEnv, claudeCodeInstaller, closeSpare, closeSpares, connectorTool } from './claudecode.mjs';
 import { HYDRA_ORIGIN, createHydraTools, createWindowSequence, hydraApi, isHydraArtifactTool, pairDevice, pairingBinding, relayLayoutUi, relayMcpHooks, setCapabilities, showTool, watchHydraTools } from './hydramcp.mjs';
 import { MOVIE_PROMPT, createMoviePlayerBridge, isHydraPlayerUrl, relayMoviePlayback } from './movieplayback.mjs';
 import { askAsApproval, askSummary, authStale, connectorGroup, connectorLevel, createLocalSync, createRelay, isSubturn, moneyTools, moneyTurn, nativePhoneMacChoice, pinnedRelayModel, relaySession, requestContext, routineCallIdentity, toolFilter, turnPrompt } from './relay.mjs';
@@ -91,7 +91,8 @@ import { createViewGate, guardPhoneMacTool, nativeToolNeedsMac } from './viewgat
 import { createRemoteView } from './remoteview.mjs';
 import { callContext } from './call-context.mjs';
 import { subscriptionStream, subscriptionLimit } from './freefall-transport.mjs';
-import { createFreefallPlanner, startCallCapture } from './freefall-plan.mjs';
+import { createFreefallPlanner, startCallCapture, warmLive } from './freefall-plan.mjs';
+import { macTool } from './usemac.mjs';
 import { createLiveActions, freefallWorker } from './freefall.mjs';
 
 import { openOwnerFinder } from './owner-finder.mjs';
@@ -1615,6 +1616,25 @@ function thinkingFor(slot, provider, model) {
   if (!supported.length) return setting === 'off' ? undefined : (setting || CHAT_THINKING) ?? undefined;
   return resolveEffort(setting, supported, CHAT_THINKING) ?? undefined;
 }
+function screenTool() {
+  const hydraShow = showTool({ onUi: pushWindowUi });
+  return macTool({
+    worker: freefall, home: HOME, route: voiceRoute, local: { hands }, tools: macTools,
+    stream: config.voiceSubscriptionFallback && config.modelMode === 'shared' ? voiceStream : undefined,
+    current: () => busy && !!controller && !controller.signal.aborted && !relayAsk.getStore() && !viewGate.owner() && config.allowActions,
+    allowImages: () => getModel(config.model)?.supportsImages === true,
+    execute: ({ name, args, browserGuard }, ctx) => {
+      const tool = name === 'hydra_show' ? hydraShow : tools.find((t) => t.name === name);
+      if (!tool) throw new Error(`${name} is not available right now.`);
+      return tool.execute(args, { ...ctx, browserGuard });
+    },
+    progress: (line) => turnProgress?.say?.(line),
+    onResult: ({ app }) => { if (app) lastScreenApp = app; },
+    log: (phase, early, why) => logLine('voice_freefall', { phase, early, why, tool: true }),
+    timing: (questions, ms, received) => logLine('voice_decision', { questions, ms, received }),
+  });
+}
+let lastScreenApp = null;
 function makeAgent(cc, plan, freefallOnly = false) {
   const { provider, model } = config;
   controller = new AbortController();
@@ -1627,7 +1647,7 @@ function makeAgent(cc, plan, freefallOnly = false) {
     model: config.model,
     system: system(),
     priorMessages: prior,
-    tools: MAC ? voiceFloor.tools(available, freefallOnly) : available,
+    tools: MAC ? voiceFloor.tools(freefallOnly && !config.lite ? [...available, screenTool()] : available, freefallOnly) : available,
     maxTurns: config.lite ? LITE_TURNS : 24,
     transformContext: async (msgs, o) => {
       const request = localRequestPair.getStore();
@@ -2512,7 +2532,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     logLine('request_done', { turn, calls: 0, tools: 0, live: true, failed: lastFailed });
     return;
   }
-  request?.frontSoon?.dialogue?.begin(null);
+  const call = byVoice && own ? request?.frontSoon?.dialogue : null;
+  call?.begin(null);
+  const spokenBefore = call?.recent?.() ?? [];
+  lastScreenApp = null;
   let settingsUnavailable = !drawPair && config.modelMode === 'shared' && !hydraKeyRead;
   if (own && drawPair && !retrying) {
     const fresh = await agentSettings.refreshForTurn(prepSignal);
@@ -2737,7 +2760,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const toAgent = agentish ? `${stamped}\n(They asked for an agent: call send_agent.)` : nudge ? `${stamped}\n${nudge}` : stamped;
     const asked = handoff ? `${toAgent}\n${handoffNote({ userName, assistant: lookName(), reason: handoff.reason, from: handoff.from, kind: handoff.kind, words: turnWords, untilText: handoff.untilText, because: handoff.because, fix: handoff.fix })}` : toAgent;
     const handled = liveResult?.previous ? '\n(Already performed during speech: ' + liveResult.previous + '. Do not repeat it. Follow the latest correction.)' : '';
-    const sent = `${brief ? `${asked}\n(${brief.note})` : asked}${cutNote}${handled}`;
+    const earlier = spokenBefore.length ? `\n(Said and done earlier in this call, for reference only: ${JSON.stringify(spokenBefore)})` : '';
+    const sent = `${brief ? `${asked}\n(${brief.note})` : asked}${cutNote}${handled}${earlier}`;
     // An area snap rides along as an image in the same message.
     const kept = foldImages?.length ? foldImages : null; foldImages = null;
     const keptNote = kept ? [{ type: 'text', text: '(The newest screenshots from before the earlier turns were summarised, kept so you still see them.)' }, ...kept] : [];
@@ -2932,6 +2956,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     if (ending.line && cutOff) { endLine = ending.line; logLine('turn_note', { turn, how }); }
     ui({ kind: 'agent', e: ending.line && cutOff ? { type: 'error', message: ending.line, speech: (ending.spoken && !voiceInterrupted() && sayAside(ending.line)) || (voice?.id ?? null) } : { type: 'done', speech: voice?.id ?? null, ...(listen ? { listen } : {}), ...(rate ? { rate } : {}) } });
     logUsage({ ...use, ms: Date.now() - use.t });
+    if (call && answered && !cutOff) call.record(text, stripEmotes(lastReply).replace(/\s+/g, ' ').trim(), voice?.id, lastScreenApp);
     learnAfter = !config.lite && shouldLearn({ on: config.learnSkills !== false, okTools: learn.ok, errors: learn.bad, aborted: stalled || controller.signal.aborted, system: !turnWords, saved: learn.saved });
     logLine('request_done', { turn, ms: Date.now() - use.t, calls: use.calls, tools: use.tools, in: use.in, cacheRead: use.cacheRead, cacheWrite: use.cacheWrite, out: use.out });
   } catch (err) {
@@ -4055,6 +4080,7 @@ function startLiveActions(take) {
   local.nextTurn();
   const show = showTool({ onUi: action => current() && pushWindowUi(action) });
   freefall.start();
+  voiceRoute().then(warmLive).catch(() => {});
   take.dialogue = dialogue.bind(take.pairBinding, take.pairingSignal, provider, model);
   function narrate(line, kind = 'progress') {
     if (!line || !current() || voiceBusy || voiceMuted || !VOICE_ON()) return;
@@ -4081,7 +4107,7 @@ function startLiveActions(take) {
     allowImages: () => current() && !voiceBusy && getModel(model)?.supportsImages === true,
     progress: narrate,
     timing: (questions, ms, received) => logLine('voice_decision', { questions, ms, received }),
-    log: (phase, early) => logLine('voice_freefall', { phase, early, provider, model }),
+    log: (phase, early, why) => logLine('voice_freefall', { phase, early, provider, model, ...(why && { why }) }),
   });
   const live = createLiveActions({
     plan, dialogue: take.dialogue,
@@ -5788,7 +5814,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (busy) syncSession();
   agents.stopAll();
   mcp.dispose();
-  closeSpare();
+  closeSpares();
   Promise.race([flushWrites(), new Promise((r) => setTimeout(r, 3000))]).finally(() => process.exit(0));
 });
 if (MAC && process.env.ROAMIES_REMOTE) phoneConsent.restore(phoneViewOnDisk).catch((e) => console.error('phone view restore', e));

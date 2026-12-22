@@ -78,15 +78,26 @@ function promptContent({ provider, model, cc, text, images = [] }) {
   return [{ type: 'text', text }, ...frames];
 }
 
+export const fastModel = route => route.cc || route.provider === 'anthropic' ? 'claude-haiku-5-5' : 'gpt-6-luna';
+
+function sideAgent({ model, system, cwd, signal, query, cc }) {
+  return new ClaudeCodeAgent({
+    model, system, cwd, signal, query, executable: cc.executable, env: claudeAiEnv(cc.env ?? process.env),
+    maxTurns: 1, acceptFinalText: true, tools: [], persistSession: false, connectors: false, pooled: !query,
+  });
+}
+
+export function warmRequest(route) {
+  if (route?.provider !== 'anthropic' || !route.cc?.executable || route.chatgptPlan) return false;
+  sideAgent(route).warm();
+  return true;
+}
+
 function openRequest({ provider, model, cc, cwd, chatgptPlan, system }, content, signal, credentials, query) {
   if (!provider || !model || !system?.trim()) throw unavailable();
   if (cc) {
     if (provider !== 'anthropic' || !cc.executable || chatgptPlan) throw unavailable();
-    const claude = new ClaudeCodeAgent({
-      model, system, cwd, signal, query, executable: cc.executable, env: claudeAiEnv(cc.env ?? process.env),
-      maxTurns: 1, acceptFinalText: true, tools: [], persistSession: false, connectors: false,
-    });
-    return claude.prompt(content);
+    return sideAgent({ model, system, cwd, signal, query, cc }).prompt(content);
   }
   if (!credentials?.accessToken) throw unavailable();
   if (credentials.usageExhaustedUntil > Date.now()) throw unavailable({ code:'mac_chatgpt_limit', resetAt:credentials.usageExhaustedUntil });

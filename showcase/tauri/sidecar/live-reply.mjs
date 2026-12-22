@@ -2,7 +2,7 @@ import { credentialTurn, typedCredential } from './hardlimits-core.mjs';
 
 const maxReply = 160;
 const unavailable = Object.freeze({ kind: 'unavailable' });
-const system = `Hydra voice on Freefall. Return one plain line, then a newline. Use exactly one format:
+export const liveSystem = `Hydra voice on Freefall. Return one plain line, then a newline. Use exactly one format:
 reply <one short spoken answer in the speaker's language, at most ${maxReply} characters>
 screen
 tools
@@ -40,7 +40,9 @@ async function firstLine(chunks, signal) {
   return decision(line);
 }
 
-export async function liveReply({ model, text, signal, context = '', stream }) {
+const FIRST_LINE_MS = 4500;
+
+export async function liveReply({ model, text, signal, context = '', stream, onUnavailable }) {
   const { provider, model: name, chatgptPlan, credsFor, cc, cwd } = model ?? {};
   const plan = provider === 'openai' && chatgptPlan === true && !cc && typeof credsFor === 'function';
   const claude = provider === 'anthropic' && !chatgptPlan && typeof cc?.executable === 'string' && cc.executable.trim();
@@ -50,19 +52,25 @@ export async function liveReply({ model, text, signal, context = '', stream }) {
   if (credentialTurn(text) || typedCredential(text) || typedCredential(prior)) return unavailable;
 
   const stop = new AbortController();
-  const life = AbortSignal.any([stop.signal, AbortSignal.timeout(8000), ...(signal ? [signal] : [])]);
+  const life = AbortSignal.any([stop.signal, AbortSignal.timeout(FIRST_LINE_MS), ...(signal ? [signal] : [])]);
   const cancelled = Promise.withResolvers();
   const onAbort = () => cancelled.resolve(unavailable);
   life.addEventListener('abort', onAbort, { once: true });
   try {
     const chunks = stream({
       provider, model: name, ...(plan ? { chatgptPlan, credsFor } : { cc, cwd }),
-      signal: life, system, text: JSON.stringify({ context: prior, text }),
+      signal: life, system: liveSystem, text: JSON.stringify({ context: prior, text }),
     });
     const result = await Promise.race([firstLine(chunks, life), cancelled.promise]);
-    return life.aborted ? unavailable : result;
+    if (life.aborted) {
+      if (!signal?.aborted) onUnavailable?.('slow');
+      return unavailable;
+    }
+    if (result === unavailable) onUnavailable?.('format');
+    return result;
   } catch (error) {
     if (error?.code === 'voice_subscriptions_unavailable') return { kind:'subscriptions_unavailable' };
+    onUnavailable?.(error?.subscriptionLimit?.kind ?? 'stream');
     return unavailable;
   } finally {
     life.removeEventListener('abort', onAbort);

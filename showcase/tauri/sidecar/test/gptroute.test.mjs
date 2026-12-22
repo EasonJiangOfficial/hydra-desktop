@@ -1,4 +1,6 @@
 import { createLiveActions } from '../freefall.mjs';
+import { createFreefallPlanner } from '../freefall-plan.mjs';
+import { callContext } from '../call-context.mjs';
 import { launchTargets, launchEvents, resolveLaunch, prepareLaunch, voiceAction, actionEvents } from '../voice-launch.mjs';
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -3516,4 +3518,96 @@ test('a local Qwen override of an API selection stays local until the account ch
   settings.model = 'claude-sonnet-5-5';
   await f.st.agentSettings.refresh({ fresh: true });
   assert.equal(f.menuModel().model, settings.model);
+});
+
+test('fourteen spoken turns in one call each get an answer or an action, whatever failed before them', async () => {
+  const { f, partial, finish } = preparingVoice();
+  const opened = [], shown = [], agentAsked = [];
+  const answers = new Map([
+    ['Hey how are you', ['reply Doing well, thanks.\n']],
+    ['Tell me something about whales', ['a line in no known format\n']],
+    ['What is two plus two', ['reply Four.\n']],
+    ['Give me one tip for sleeping', [new Error('ECONNRESET')]],
+    ['Did you get that thing sorted', ['reply Done, I opened it.\n']],
+    ['Think about dinner for me', [new Promise(() => {})]],
+    ['Are you still there', ['reply Still here.\n']],
+    ['Tell me about otters', ['tools\n']],
+    ['Say something nice to me', ['reply You are doing great work.\n']],
+  ]);
+  let sequence = 0;
+  const context = callContext();
+  Object.assign(f.st, {
+    HANDS_OK: true, onboarding: false, langInfo: { online: false }, pending: new Map(),
+    autoListenOn: () => true, phraseOn: () => true, bargeOn: () => true, voiceHelperUp: true,
+    localChatTurn: null, saidPending: false, HOME: os.homedir(), hydraRevoked: false, HOTKEYS_OK: true,
+    notePairing: () => 'fixture', hands: async () => ({ ok: true, app: 'Safari' }), nextTurn: () => ++sequence,
+    dialogue: context, createFreefallPlanner, voiceRoute: async () => ({ provider: 'openai', model: 'fixture', chatgptPlan: true, credsFor: async () => null }),
+    freefall: { start: noop, recognize: async () => null, decide: async () => ({ addressed: true, risky: false, stop: false }) },
+    voiceStream: async function* ({ text }) {
+      const said = JSON.parse(text).text.replace(/[.?!]+$/, '');
+      for (const part of answers.get(said) ?? assert.fail(said)) {
+        const value = await part;
+        if (value instanceof Error) throw value;
+        yield value;
+      }
+    },
+    createTools: () => ({ tools: f.st.tools, hands: f.st.hands, nextTurn: noop }),
+    showTool: () => ({ name: 'hydra_show', execute: async ({ page }) => { shown.push(page); return 'Shown.'; } }),
+    noteTool: noop, anim: noop, panel: noop, redactArgs: (_name, args) => args,
+    activity: { asked: noop, stopped: () => [], start: noop, end: noop },
+  });
+  Object.assign(f.st.config, { allowActions: true, voiceSubscriptionFallback: true, modelMode: 'shared' });
+  f.st.accountModel = () => ({ provider: f.st.config.provider, model: f.st.config.model });
+  f.st.tools.push(f.viewGate.wrap({ name: 'open', execute: async ({ target }) => {
+    if (target === 'Discord') return 'Discord did not open.';
+    opened.push(target);
+    return 'Opened ' + target + '.';
+  } }));
+  const turns = [
+    ['Hey how are you', 'say', /Doing well/],
+    ['Open Finder', 'open', 'Finder'],
+    ['Tell me something about whales', 'agent'],
+    ['Open Discord', 'say', /couldn’t verify/],
+    ['What is two plus two', 'say', /Four/],
+    ['Give me one tip for sleeping', 'agent'],
+    ['Open Safari', 'open', 'Safari'],
+    ['Did you get that thing sorted', 'agent'],
+    ['Think about dinner for me', 'stop'],
+    ['Are you still there', 'say', /Still here/],
+    ['Go to Entertainment', 'show'],
+    ['Tell me about otters', 'agent'],
+    ['Open Finder', 'open', 'Finder'],
+    ['Say something nice to me', 'say', /great work/],
+  ];
+  for (const [index, [words, kind, expected]] of turns.entries()) {
+    const take = `turn-${index}`, runs = f.runs.length, before = f.ui.length, launches = opened.length;
+    f.onVoice({ type: 'voice_take_started', take });
+    f.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: index ? 'conversation' : 'orb', take });
+    partial(take, words);
+    finish(take, words + '.');
+    if (kind === 'stop') {
+      await new Promise(resolve => setImmediate(resolve));
+      for (const turn of f.st.pendingLocalStop.turns) turn.abort();
+      f.st.voiceFloor.takeLife?.abort();
+      await f.st.running;
+      continue;
+    }
+    await f.st.running;
+    const ui = f.ui.slice(before), said = textOf(ui);
+    assert.equal(ui.at(-1)?.type, 'done', `${index} ${words}: ends`);
+    assert.ok(said.trim(), `${index} ${words}: says something`);
+    assert.ok(ui.at(-1).listen, `${index} ${words}: keeps listening`);
+    if (kind === 'agent') {
+      assert.equal(f.runs.length, runs + 1, `${index} ${words}: the full agent takes over`);
+      assert.ok(String(f.runs.at(-1).text).includes(words));
+      agentAsked.push(String(f.runs.at(-1).text));
+    }
+    else assert.equal(f.runs.length, runs, `${index} ${words}: no second model turn`);
+    if (kind === 'say') assert.match(said, expected);
+    if (kind === 'open') assert.deepEqual(opened.slice(launches), [expected]);
+    if (kind === 'show') assert.equal(shown.length, 1);
+    f.st.speech.playbackId = 'previously-finished';
+    f.st.heardTrack.interrupted?.();
+  }
+  assert.match(agentAsked.at(-1), /Four/, 'the full agent knows what was said earlier in the call');
 });

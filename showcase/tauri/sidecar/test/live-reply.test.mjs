@@ -136,7 +136,7 @@ test('the reply deadline aborts an unresponsive stream without stopping the call
   await new Promise(setImmediate);
   deadline.abort();
   assert.deepEqual(await waiting, unavailable);
-  assert.equal(timeout.mock.calls[0].arguments[0], 8000);
+  assert.equal(timeout.mock.calls[0].arguments[0], 4500);
   assert.equal(signal.aborted, true);
   assert.equal(call.signal.aborted, false);
 });
