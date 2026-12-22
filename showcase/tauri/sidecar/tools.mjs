@@ -9,7 +9,8 @@ import path from 'node:path';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
-import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead, movesCaret, checkFetch, checkMcpServer, checkOpen, checkRead, checkTyped, checkWrite, isPasteKey, isRiskyClick, keyChar, riskyKey, isPasswordApp, isYes, emptyDraftPlan, planDeletion, NO_CREDENTIALS, credentialField, codeField, hasCardNumber, isPayClick, riskyWords, parseKey } from './safety.mjs';
+import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead, movesCaret, checkFetch, checkMcpServer, checkOpen, checkRead, checkTyped, checkWrite, isPasteKey, isRiskyClick, keyChar, riskyKey, isPasswordApp, isYes, emptyDraftPlan, planDeletion, NO_CREDENTIALS, credentialField, codeField, hasCardNumber, isPayClick, parseKey } from './safety.mjs';
+import { pressCheck, pressNote, sameName } from './button-names.mjs';
 import { KEY_NAME, SEARCH_FIELD, SECRET_NAME_END, piecesCredential, TERMINALS, checkoutText, confirmWord, inBrowser, membershipPage, payStepPage, moneySurface, ordinaryPage, storePage, passwordLike, passwordPrompt, revealLabel, signinPage, strongSecret, toCheckout, typedCredential } from './hardlimits-core.mjs';
 import { CARDS, DrawArgs, drawModelSchema, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, pickTextMatch, quizNote, readSecs, resolveTargets } from './draw.mjs';
 import { plain } from './intro.mjs';
@@ -348,7 +349,7 @@ let handsStep = null;
 export const setHandsStep = (f) => { handsStep = f; };
 let cursorSequence = 0;
 
-export function createTools({ localOwner = () => false, localCommand = () => null, visualReadback = null, voiceFloor = null, ringCursor = null, onAction = null, allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, pointScale = () => 'pixels', jobs = null, skills = null, readClipboard = defaultClipboard, remote = () => false, onDrawn = () => {} }) {
+export function createTools({ refusedPresses = () => [], localOwner = () => false, localCommand = () => null, visualReadback = null, voiceFloor = null, ringCursor = null, onAction = null, allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, pointScale = () => 'pixels', jobs = null, skills = null, readClipboard = defaultClipboard, remote = () => false, onDrawn = () => {} }) {
   // Relative paths start in workdir: ~/Roamies for the chat, its own folder for an agent.
   const at = (p) => { const s = String(p ?? ''); return /^~(?=$|\/|\\)/.test(s) || path.isAbsolute(s) || /^[a-z]:[\\/]/i.test(s) ? s : path.join(workdir, s); };
   let axNudged = 0;
@@ -1300,7 +1301,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
           if (spec.startsWith('app:')) await bringForward(t, ctx);
           const appName = sameApp && lastRead.app ? lastRead.app : asked;
           const live = steps.slice(0, upTo).some((s) => s.id != null) ? await liveControls(spec) : null;
-          const mapped = [];
+          const mapped = [], pressed = new Map();
           // Owner's hard limit: no password, credential or card number is typed into any field (B1). The field a step
           // types into: its id's control, a control read with that name, the one clicked, focused or tabbed to before it,
           // else the focused one read. Key by key, paste and choose (it types its option into a type-to-search box)
@@ -1356,6 +1357,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
             // After a click the helper re-reads the page, but the id read before is still the best guess at the field.
             else { if (s.id != null) c = read[s.id - 1] ?? page.find((x) => x.id === s.id) ?? null; mapped.push(s); }
             if (s.field != null) c = named(s.field) ?? { label: s.field };
+            if (c && ['click', 'focus'].includes(s.do)) pressed.set(mapped.at(-1), c);
             // Where the cursor is after this step.
             if (['fill', 'set', 'choose'].includes(s.do)) into = c;
             else if (['click', 'focus'].includes(s.do)) into = c && (isField(c) || credentialField(c)) ? c : UNKNOWN;
@@ -1416,7 +1418,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
           const clipboard = mapped.some((s) => s.do === 'key' && isPasteKey(s.key)) ? await Promise.resolve().then(readClipboard).catch(() => null) : undefined;
           // What each step needs said in the question: a click that could delete, pay, send or sign out, a key that quits,
           // deletes or sends, a hidden path typed, a paste of what can't be read.
-          const notes = [];
+          const notes = [], unnamedPresses = [], refused = refusedPresses();
           for (const s of mapped) {
             // What it types is checked first: no file: or other odd links, no secret paths (F2). Key steps type too:
             // characters pressed one by one, and cmd+v pastes the clipboard (V9-6).
@@ -1457,7 +1459,12 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
             const label = s.do === 'click_text' ? s.text : ['click', 'focus'].includes(s.do) ? s.label : s.do === 'choose' ? s.option : null;
             // Named in the question too; the helper still stops at each one and asks again with what it really hits.
             // A money word alone (Short, Trade, a price) is judged as money below, not named as a deletion (round 6).
-            if (label && riskyWords(label)) notes.push(`"${label}" could delete, send, quit or sign out.`);
+            const on = pressed.get(s), unread = !label && !on ? null : pressCheck(label ?? '', { role: on?.role, tab: on?.tab });
+            if (unread) notes.push(pressNote(label, unread));
+            else if (label && refused.some((press) => press.label != null && sameName(press.label, label))) notes.push(pressNote(label, 'risky'));
+            else if (s.do === 'click_at' && refused.some((press) => press.verb === 'click') || s.do === 'key' && refused.some((press) => press.key && parseKey(press.key)?.key === parseKey(s.key)?.key)
+              || typed && refused.some((press) => press.text && press.text.trim() === typed.trim())) notes.push(`Step ${mapped.indexOf(s) + 1} was held back a moment ago because it could send, delete or pay.`);
+            if (unread && unread !== 'risky' && on) unnamedPresses.push([s, label ?? '']);
             const keyDoes = s.do === 'key' ? riskyKey(s.key) : null;
             if (keyDoes) notes.push(`${s.key} ${keyDoes}.`);
             if (label && ['click', 'focus'].includes(s.do)) s.shown = label; // named in the question; the helper ignores it
@@ -1528,7 +1535,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
           // (a price, Long, Short), so the sidecar judges that label with the window it is in by then (B2).
           // money: only a plan in a money surface, next to an amount, heading to checkout or paying: elsewhere a Return on
           // OK, Go or Continue is no stop (round 3 L: every plan said money, so Finder's Go asked twice).
-          const plan = { steps: mapped, wholeOk: ['plan'], planApp: where ?? appName, money: !!(mctx.surface || mctx.amount || mctx.membership || mctx.store || pay || mapped.some((s) => toCheckout(labelOf(s)))), ...(shortcut ? { window: win0.id, browserGuard: located.browserGuard } : t === 'front' ? {} : t.startsWith('window:') ? { window: +t.slice(7) } : { app: t }) };
+          const plan = { steps: mapped, ...(refused.length && { refused: refused.flatMap((press) => press.label ? [press.label] : []) }), wholeOk: ['plan'], planApp: where ?? appName, money: !!(mctx.surface || mctx.amount || mctx.membership || mctx.store || pay || mapped.some((s) => toCheckout(labelOf(s)))), ...(shortcut ? { window: win0.id, browserGuard: located.browserGuard } : t === 'front' ? {} : t.startsWith('window:') ? { window: +t.slice(7) } : { app: t }) };
           let attempts = 0;
           const draftActive = () => started === turn && localOwner() && !remote() && allowActions() && !ctx?.signal?.aborted;
           const draft = tagged && !notes.length && !pay && !plan.money && !signin && !secretForm && !keyNamed &&
@@ -1549,6 +1556,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
             delete plan.app;
           }
           if (!(await confirm(question, ctx, { deletion: tagged, pay, routine: true }))) throw new Error(`${userName} said no, so nothing ran.`);
+          for (const [s, label] of unnamedPresses) Object.assign(s, { confirmed: true, confirmedLabel: label });
           // The helper stops before a risky step it only sees there (a click at a spot on a Delete button, Return on a
           // dialog whose default button sends or deletes): ask, then go on from that step. A no stops the plan.
           // A relay turn, before the window is said yes to (R11c review, F4): the helper's words quote the window (what a
@@ -1631,7 +1639,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
               // A click on a word that is not money here runs on; so does a Return or a typed line break whose default
               // button is only a confirm word (OK, Go, Continue) that is not money here.
               const goesOn = ['click', 'click_at', 'click_text', 'choose', 'focus'].includes(plan.steps[r.step]?.do) || (['key', 'type', 'fill'].includes(plan.steps[r.step]?.do) && confirmWord(r.label));
-              if (goesOn && !riskyWords(r.label) && !payNow && r.label) {
+              if (goesOn && !String(r.label ?? '').split(' | ').some((l) => pressCheck(l) || refused.some((press) => press.label != null && sameName(press.label, l))) && !payNow && r.label) {
                 plan.steps = [{ ...plan.steps[r.step], confirmed: true, confirmedLabel: r.label }, ...plan.steps.slice(r.step + 1)];
                 r = await actOnce();
                 continue;

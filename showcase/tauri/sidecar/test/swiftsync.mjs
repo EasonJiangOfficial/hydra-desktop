@@ -6,6 +6,7 @@
 // node test/swiftsync.mjs --write
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import * as names from '../button-names.mjs';
 
 const CORE = new URL('../hardlimits-core.mjs', import.meta.url);
 export const SWIFT = new URL('../../src-tauri/hands/main.swift', import.meta.url);
@@ -42,19 +43,22 @@ export function swiftPatterns() {
     // Card.has, and its terminal apps for hit.swift's lastLine.
     CARD_RUN: String.raw`\d+(?:(?:${raw('SEP')})\d+)*`,
     TERMINALS: terminals,
+    RISKY_NAME: names.RISKY_NAME, RISKY_FOLDED: names.RISKY_FOLDED, UNREAD: names.UNREAD, MIXED: names.MIXED, INVISIBLE: names.INVISIBLE,
   };
   // NFKC, as the sidecar builds them and as the helper folds a label (Thai SARA AM, Japanese voiced marks).
-  return Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.normalize('NFKC')]));
+  return { ...Object.fromEntries(Object.entries(out).map(([k, v]) => [k, k === 'UNREAD' ? v : v.normalize('NFKC')])),
+    RISKY: names.RISKY_CLICK.source, LOOKALIKE: [...names.LOOKALIKES].map((pair) => pair.join('')).join(' '), NAMELESS_OK: names.NAMELESS_ROLES.map((role) => `"${role}"`).join(', ') };
 }
-const LINE = (name) => (name === 'CARD_BRANDS' ? /^( {4}static let CARD_BRANDS: \[\(String, \[Int\]\)\] = )(.*)()$/m : new RegExp(`^let ${name} = try! NSRegularExpression\\(pattern: #"(.*)"#, options: (.*)\\)$`, 'm'));
-const lineOf = (name) => (name === 'CARD_BRANDS' ? 2 : 1);
+const PLAIN = { LOOKALIKE: /^(let LOOKALIKE = #")(.*)("#)$/m, NAMELESS_OK: /^(let NAMELESS_OK: Set<String> = \[)(.*)(\])$/m };
+const LINE = (name) => (PLAIN[name] ?? (name === 'CARD_BRANDS' ? /^( {4}static let CARD_BRANDS: \[\(String, \[Int\]\)\] = )(.*)()$/m : new RegExp(`^let ${name} = try! NSRegularExpression\\(pattern: #"(.*)"#, options: (.*)\\)$`, 'm')));
+const lineOf = (name) => (name === 'CARD_BRANDS' || PLAIN[name] ? 2 : 1);
 export function swiftHas() {
   return Object.fromEntries(Object.keys(swiftPatterns()).map((k) => [k, fs.readFileSync(fileOf(k), 'utf8').match(LINE(k))?.[lineOf(k)] ?? null]));
 }
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv.includes('--write')) {
   for (const file of [SWIFT, REMOTE, CARD]) {
     let s = fs.readFileSync(file, 'utf8');
-    for (const [k, v] of Object.entries(swiftPatterns())) if (fileOf(k) === file) s = s.replace(LINE(k), (_m, a, b) => (k === 'CARD_BRANDS' ? `${a}${v}` : `let ${k} = try! NSRegularExpression(pattern: #"${v}"#, options: ${b})`));
+    for (const [k, v] of Object.entries(swiftPatterns())) if (fileOf(k) === file) s = s.replace(LINE(k), (_m, a, b, c) => (PLAIN[k] ? `${a}${v}${c}` : k === 'CARD_BRANDS' ? `${a}${v}` : `let ${k} = try! NSRegularExpression(pattern: #"${v}"#, options: ${b})`));
     fs.writeFileSync(file, s);
   }
   console.log('hands/main.swift, remote/hit.swift and remote/card.swift patterns written');

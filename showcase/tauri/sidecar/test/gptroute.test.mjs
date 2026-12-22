@@ -3634,7 +3634,7 @@ test('fourteen spoken turns in one call each get an answer or an action, whateve
   assert.match(agentAsked.at(-1), /4\./, 'the full agent knows what was said earlier in the call');
 });
 
-async function liveOpen({ voiceOn, answer = async (target) => `Opened ${target}.` }) {
+async function liveOpen({ voiceOn, answer = async (target) => `Opened ${target}.`, planner }) {
   const { f, partial, finish } = preparingVoice();
   const opened = [], lines = [];
   let sequence = 0;
@@ -3649,6 +3649,7 @@ async function liveOpen({ voiceOn, answer = async (target) => `Opened ${target}.
     noteTool: noop, anim: noop, panel: noop, redactArgs: (_name, args) => args,
     activity: { asked: noop, stopped: () => [], start: noop, end: noop },
     actionLine: (name) => name === 'open' ? 'Opening that now.' : null, VOICE_ON: () => voiceOn, voiceMuted: false,
+    ...(planner && { createFreefallPlanner: planner, frontWithin: async () => '' }),
   });
   Object.assign(f.st.config, { allowActions: true, modelMode: 'shared' });
   f.st.accountModel = () => ({ provider: f.st.config.provider, model: f.st.config.model });
@@ -3667,11 +3668,12 @@ async function liveOpen({ voiceOn, answer = async (target) => `Opened ${target}.
   const before = f.ui.length, take = 'slow';
   f.onVoice({ type: 'voice_take_started', take });
   f.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'orb', take });
-  partial(take, 'Open Finder');
+  const words = planner ? 'Put this conversation away' : 'Open Finder';
+  partial(take, words);
   await new Promise((resolve) => setTimeout(resolve, 20));
-  finish(take, 'Open Finder.');
+  finish(take, `${words}.`);
   await f.st.running;
-  return { opened, lines, events: f.ui.slice(before) };
+  return { opened, lines, events: f.ui.slice(before), f };
 }
 
 test('an action Hydra narrated still ends with its spoken result and one done event', async () => {
@@ -3718,4 +3720,12 @@ test('a card said over two turns never reaches the model whole, and its first ha
   assert.equal(f.st.agent, null, 'the next request starts from the cleaned conversation');
   assert.ok(f.st.session.messages.length);
   assert.doesNotMatch(JSON.stringify(f.st.session.messages), /4242/);
+});
+
+test('a press the planner refused reaches the main agent in the same request, and the next request starts clean', async () => {
+  const { f } = await liveOpen({ voiceOn: false, planner: ({ onRefused }) => async ({ final }) => { await final; onRefused({ verb: 'el_press', label: 'Archive' }); return null; } });
+  assert.equal(f.runs.length, 1);
+  assert.deepEqual(f.st.turnRefused.map((press) => press.label), ['Archive']);
+  await f.enqueue('Now open my notes');
+  assert.deepEqual(f.st.turnRefused, []);
 });

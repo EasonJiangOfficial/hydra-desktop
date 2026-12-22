@@ -276,6 +276,7 @@ const voiceFloor = createVoiceFloor();
 const dialogue = callContext();
 const splitSecrets = createSplitSecrets();
 let takenOut = [], takeOutLater = false;
+let plannerRefused = [], turnRefused = [];
 // The turn's opener and progress lines (voiceturn.mjs startProgress), touched by its audio as it comes (ui above).
 let turnProgress = null;
 // The soft pending sound (the voice helper's loop, cue.swift) and the orb's pending look while a spoken turn works (E4):
@@ -1360,6 +1361,7 @@ function permitVisualReadback(signal) {
 }
 
 const { tools: macTools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn } = createTools({
+  refusedPresses: () => localRequestPair.getStore()?.byVoice ? turnRefused : [],
   localCommand: () => localRequestPair.getStore()?.ownerWords,
   localOwner: () => {
     const request = localRequestPair.getStore();
@@ -2619,6 +2621,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   }
   const liveResult = byVoice && MAC && own && drawPair && request?.frontSoon?.live
     ? await request.frontSoon.live() : null;
+  if (!retrying) turnRefused = request?.frontSoon?.live ? plannerRefused : [];
   if (liveResult?.cancelled || request?.frontSoon?.liveSignal?.aborted) return;
   if (liveResult?.reply) {
     const receiptSignal = AbortSignal.any([prepSignal, request.frontSoon.liveSignal]);
@@ -4188,6 +4191,7 @@ const tracedStream = (stream) => async function* (route) {
   }
 };
 function startLiveActions(take) {
+  const refused = plannerRefused = [];
   if (MAC) battery.refresh();
   if (!busy && !queued && !agentSettings.routingUnknown && !hydraRevoked) syncSharedModel();
   const selected = accountModel();
@@ -4245,7 +4249,7 @@ function startLiveActions(take) {
   const plan = typeof freefall.decide === 'function' && createFreefallPlanner({
     worker: freefall, home: HOME, route: voiceRoute, screenRoute,
     stream: tracedStream(config.voiceSubscriptionFallback && config.modelMode === 'shared' ? voiceStream : streamFreefall), local, onScreen, warm:warmWindow,
-    dialogue: take.dialogue, maySplitSecret: splitSecrets.waiting,
+    dialogue: take.dialogue, maySplitSecret: splitSecrets.waiting, onRefused: (press) => refused.push(press),
     allowImages: () => current() && !voiceBusy && getModel(model)?.supportsImages === true,
     progress: narrate,
     timing: (questions, ms, received) => logLine('voice_decision', { questions, ms, received }),

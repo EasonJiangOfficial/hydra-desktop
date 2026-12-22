@@ -8,5 +8,5 @@ import { swiftHas, swiftPatterns } from './swiftsync.mjs';
 const want = swiftPatterns(), have = swiftHas();
 for (const k of Object.keys(want)) assert.equal(have[k], want[k], `main.swift ${k} differs from hardlimits-core.mjs: run node test/swiftsync.mjs --write`);
 // The patterns compile as JS regexes too (ICU reads the same syntax for these): a typo shows here first.
-for (const [k, v] of Object.entries(want)) if (k !== 'CARD_BRANDS') assert.doesNotThrow(() => new RegExp(v, 'iu'), k);
+for (const [k, v] of Object.entries(want)) if (!['CARD_BRANDS', 'LOOKALIKE', 'NAMELESS_OK'].includes(k)) assert.doesNotThrow(() => new RegExp(v, 'iu'), k);
 console.log('swift sync: the helper reads the sidecar\'s money and credential words');

@@ -565,6 +565,7 @@ func walk(_ app: AXUIElement, _ w: Win? = nil, limit: Int = 260) -> [(AXUIElemen
                                            "bounds": [Int(f.minX), Int(f.minY), Int(f.width), Int(f.height)]]
                 if role != "AXSecureTextField", let v = strOf(c[8]), !v.isEmpty { item["value"] = String(v.prefix(80)) }
                 if (c[9] as? Bool) == true { item["focused"] = true }
+                if role == "AXRadioButton", browserTab(el) { item["tab"] = true }
                 // Mostly on screen counts as visible; a sliver at the edge doesn't.
                 let seen = view.intersection(f)
                 if !seen.isNull, seen.width * seen.height >= f.width * f.height * 0.5 { found.append((el, item)) }
@@ -656,7 +657,63 @@ func pressText(_ e: AXUIElement) -> Bool {
 // has asked the user ("confirmed").
 // Kept in sync with RISKY_CLICK in sidecar/safety.mjs.
 let RISKY = try! NSRegularExpression(pattern: #"(?:^|[^\p{L}])(delete|remove|erase|destroy|wipe|reset|deactivate|close (my |your )?account|close without saving|quit anyway|quit|replace|trash|empty (the )?bin|shut down|restart|post|reply|tweet|don[’']?t save|do not save|move to (the )?(trash|bin)|force quit|overwrite|submit|cancel (my |your |the )?(subscription|plan|membership|account|order)|unsubscribe|pay|purchase|buy|place (the |your )?order|checkout|check out|confirm (payment|order|purchase|transfer)|confirm|send|transfer|withdraw|uninstall|empty trash|discard|sign out|log out|logout|format|revoke|publish|sell|trade|swap|subscribe|deposit|donate|tip|bid|wire|top up|add funds|redeem|stake|cash out|order now|submit order|complete order|book now|start (?:a )?(?:free )?trial|upgrade now|bestellen|verkaufen|vender|vendre|eliminar|borrar|pagar|comprar|enviar|cerrar sesi[oó]n|supprimer|effacer|payer|acheter|envoyer|se d[eé]connecter|d[eé]connexion|l[oö]schen|entfernen|bezahlen|kaufen|senden|abmelden|excluir|apagar|terminar sess[aã]o|elimina|cancella|paga|acquista|invia|esci|verwijderen|betalen|kopen|verzenden|uitloggen|afmelden|padam|hapus|bayar|beli|hantar|kirim|log keluar|nyahlanggan)(?![\p{L}])|删除|刪除|移除|清空|支付|付款|购买|購買|发送|發送|退出登录|登出|注销|削除|消去|支払|購入|送信|ログアウト|退会|삭제|결제|구매|전송|보내기|로그아웃|转账|轉帳|下单|下單|卖出|賣出|买入|買入|提现|提現|充值|注文|送金|入金|出金|売却|송금|이체|주문|충전|매수|매도|출금"#, options: .caseInsensitive)
-func risky(_ s: String) -> Bool { RISKY.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
+// The name check of sidecar/button-names.mjs, written from it by test/swiftsync.mjs --write.
+let RISKY_NAME = try! NSRegularExpression(pattern: #"(?:^|[^\p{L}\p{M}])(?:ال|وال|ה|ו)?(?:abschicken|absenden|versenden|verschicken|veröffentlichen|posten|antworten|kündigen|zurücksetzen|beenden|ersetzen|überschreiben|verwerfen|einreichen|überweisen|zahlen|bestätigen|abbestellen|deinstallieren|neustarten|ausschalten|abonnieren|leeren|nicht sichern|nicht speichern|papierkorb entleeren|papierkorb leeren|in den papierkorb|in den papierkorb legen|neu starten|quitar|publicar|responder|descartar|vaciar|restablecer|reemplazar|sobrescribir|transferir|confirmar|desinstalar|reiniciar|apagar|salir|suscribirse|retirar|reenviar|no guardar|cancelar suscripción|cancelar la suscripción|darse de baja|mover a la papelera|tirar a la papelera|vaciar papelera|vaciar la papelera|publier|répondre|jeter|vider|réinitialiser|remplacer|écraser|transférer|confirmer|désinstaller|redémarrer|éteindre|quitter|retirer|poster|soumettre|expédier|virer|ne pas enregistrer|se désabonner|s'abonner|mettre à la corbeille|placer dans la corbeille|vider la corbeille|remover|postar|esvaziar|redefinir|substituir|desligar|encerrar|assinar|encaminhar|não salvar|não guardar|cancelar assinatura|mover para o lixo|mover para a lixeira|esvaziar lixo|cancella|rimuovi|pubblica|rispondi|scarta|svuota|ripristina|sostituisci|sovrascrivi|trasferisci|conferma|disinstalla|riavvia|spegni|inoltra|abbonati|non salvare|non registrare|annulla iscrizione|annulla abbonamento|sposta nel cestino|vuota il cestino|wissen|versturen|publiceren|plaatsen|beantwoorden|weggooien|vervangen|overschrijven|overmaken|bevestigen|opzeggen|afsluiten|indienen|abonneren|doorsturen|niet bewaren|niet opslaan|opnieuw opstarten|prullenmand legen|buang|terbitkan|publikasikan|siarkan|balas|kosongkan|ganti|timpa|sahkan|konfirmasi|pindahkan|langgan|berlangganan|keluar|set semula|atur ulang|jangan simpan|but semula|copot pemasangan|mulai ulang|usuń|usunąć|skasuj|wyślij|wysłać|opublikuj|publikuj|odpowiedz|wyczyść|opróżnij|zresetuj|zastąp|nadpisz|zapłać|kup|zamów|przelej|potwierdź|odinstaluj|wyloguj|zakończ|odrzuć|sprzedaj|subskrybuj|prześlij|zatwierdź|wypłać|wpłać|nie zachowuj|nie zapisuj|uruchom ponownie|anuluj subskrypcję|przenieś do kosza|do kosza|gönder|sil|silin|kaldır|yayınla|paylaş|yanıtla|temizle|boşalt|sıfırla|değiştir|öde|onayla|çık|kaydetme|üzerine yaz|satın al|sipariş ver|çıkış yap|oturumu kapat|çöpe at|çöp sepetine taşı|satış yap|aboneliği iptal et|abone ol|yeniden başlat|para gönder|kaydetmeden kapat|skicka|radera|publicera|svara|posta|släng|töm|återställ|ersätt|betala|köp|beställ|bekräfta|avsluta|avinstallera|överför|sälj|prenumerera|kasta|vidarebefordra|ta bort|skriv över|logga ut|spara inte|starta om|stäng av|flytta till papperskorgen|töm papperskorgen|отправить|удалить|стереть|очистить|опубликовать|ответить|заменить|перезаписать|сбросить|оплатить|заплатить|купить|заказать|перевести|подтвердить|выйти|завершить|продать|подписаться|отписаться|перезагрузить|перезапустить|выключить|разместить|запостить|переслать|пополнить|вывести|не сохранять|переместить в корзину|в корзину|очистить корзину|отменить подписку|надіслати|видалити|відправити|опублікувати|відповісти|оплатити|купити|замовити|підтвердити|вийти|ارسال|ارسل|حذف|احذف|ازاله|مسح|نشر|انشر|رد|دفع|ادفع|شراء|اشتر|اشتري|طلب|تاكيد|تحويل|حول|خروج|انهاء|اشتراك|استبدال|تقديم|بيع|سحب|ايداع|افراغ|تسجيل الخروج|الغاء الاشتراك|عدم الحفظ|لا تحفظ|اعاده تعيين|اعاده تشغيل|ايقاف التشغيل|الغاء التثبيت|نقل الي سله المهملات|سله المهملات|भेजें|भेजो|भेजिए|भेजे|हटाएं|हटाएँ|हटाए|हटाओ|मिटाएं|मिटाएँ|मिटाओ|डिलीट|पोस्ट|प्रकाशित|जवाब|उत्तर|भुगतान|खरीदें|ख़रीदें|ऑर्डर|पुष्टि|कन्फर्म|सब्सक्राइब|अनसब्सक्राइब|सबमिट|रीसेट|बदलें|ट्रांसफर|बेचें|अनइंस्टॉल|निकालें|सेंड|लॉग आउट|लॉगआउट|साइन आउट|जमा करें|सेव न करें|खाली करें|पे करें|שלח|שליחה|שלחו|מחק|מחיקה|הסר|הסרה|פרסם|פרסום|השב|תגובה|שלם|תשלום|קנה|רכישה|הזמן|אישור|אשר|העבר|העברה|התנתק|יציאה|אפס|החלף|הירשם|מכור|אל תשמור|בטל מנוי|רוקן אשפה|odeslat|smazat|odstranit|zveřejnit|zaplatit|koupit|potvrdit|slet|slett|svar|besvar|udgiv|publiser|betal|køb|kjøp|bekræft|bekreft|lähetä|poista|julkaise|maksa|osta|vahvista|küldés|küldése|törlés|törlése|közzététel|fizetés|megrendelés|trimite|șterge|ștergeți|publică|plătește|cumpără|gửi|xóa|xoá|đăng|mua|log ud|logg ut|trả lời|thanh toán|xác nhận|đăng xuất)(?![\p{L}\p{M}])|投稿(?!一覧|者|日|を見|を表示|を検索)|返信|公開|申し込|申込|登録解除|初期化|上書き|置き換え|ゴミ箱|保存しない|購読|转发|轉發|发布|發佈|發布|发表|發表|提交|回复|回覆|重置|清除|替换|替換|覆盖|覆蓋|不保存|不儲存|退订|退訂|取消订阅|取消訂閱|卸载|解除安裝|关机|關機|重新启动|重新啟動|重启|退出|订阅|訂閱|废纸篓|垃圾桶|게시(?!물|판|글)|제출|답장|답글|발행|초기화|구독|탈퇴|비우기|덮어쓰기|저장 안 함|재시동|시스템 종료|발송|제거|지우기|바꾸기|전달하기|^(?:确认|確認|確認する|確定|終了|종료|재시작)$"#, options: [.caseInsensitive])
+let RISKY_FOLDED = try! NSRegularExpression(pattern: #"(?:^|[^\p{L}\p{M}])(?:ال|وال|ה|ו)?(?:veroffentlichen|kundigen|zurucksetzen|uberschreiben|uberweisen|bestatigen|cancelar suscripcion|cancelar la suscripcion|repondre|reinitialiser|ecraser|transferer|desinstaller|redemarrer|eteindre|expedier|se desabonner|mettre a la corbeille|nao salvar|nao guardar|usun|usunac|wyslij|wyslac|wyczysc|oproznij|zastap|zaplac|zamow|potwierdz|zakoncz|odrzuc|przeslij|zatwierdz|wyplac|wplac|anuluj subskrypcje|przenies do kosza|gonder|kaldir|yayinla|paylas|yanitla|bosalt|sifirla|degistir|uzerine yaz|satin al|siparis ver|cikis yap|cope at|cop sepetine tasi|satis yap|aboneligi iptal et|yeniden baslat|para gonder|slang|aterstall|ersatt|bestall|bekrafta|overfor|salj|skriv over|stang av|tom papperskorgen|zverejnit|kjop|laheta|kuldes|kuldese|torles|torlese|kozzetetel|fizetes|megrendeles|sterge|stergeti|publica|plateste|cumpara|dang|tra loi|thanh toan|xac nhan|dang xuat)(?![\p{L}\p{M}])"#, options: [.caseInsensitive])
+let UNREAD = try! NSRegularExpression(pattern: #"[^\P{L}\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Arabic}\p{Script=Devanagari}\p{Script=Hebrew}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー々〆ʼʻʹ]|[ѓєѕіїјљњћќўџґғҕҗҙқҝҟҡңҥҧҩҫҭүұҳҷҹһҽҿӀ-ӿԀ-ԯ]|[پچژگڈٹڑںھہۂۃےۓکیەۆۇۋېڭټډړږښڼ]"#, options: [.caseInsensitive])
+let MIXED = try! NSRegularExpression(pattern: #"\p{Script=Latin}[\p{M}\p{N}]*[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}\p{Script=Cherokee}]|[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}\p{Script=Cherokee}][\p{M}\p{N}]*\p{Script=Latin}"#, options: [])
+let INVISIBLE = try! NSRegularExpression(pattern: #"[\p{Cf}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2800\u3164\uFE00-\uFE0F\uFFA0]"#, options: [])
+let LOOKALIKE = #"АA аa ВB вb СC сc ԁd ЕE еe ЁE ёe Ғf ԌG НH һh ІI іi ЇI їi ЈJ јj КK кk ӏl МM мm ОO оo РP рp ԚQ ԛq гr ЅS ѕs ТT тt УY уy ѴV ѵv ԜW ԝw ХX хx ΑA αa ΒB ϹC ϲc ΕE εe ΗH ΙI ιi ΚK κk ΜM ΝN νv ΟO οo ΡP ρp ΤT τt υu ΥY ΧX χx ΖZ γy օo սu հh ոn ᴀa ʙb ᴄc ᴅd ᴇe ꜰf ɢg ɡg ʜh ɪi ᴊj ᴋk ʟl ᴍm ɴn ᴏo ᴘp ʀr ꜱs ᴛt ᴜu ᴠv ᴡw ʏy ᴢz ıi łl øo đd"#
+let NAMELESS_OK: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXSecureTextField", "AXComboBox", "AXDateField", "AXTimeField", "AXDateTimeArea", "AXTab", "AXSlider", "AXDisclosureTriangle"]
+let LOOKALIKES: [Character: Character] = Dictionary(LOOKALIKE.split(separator: " ").compactMap { $0.count == 2 ? ($0.first!, $0.last!) : nil }, uniquingKeysWith: { a, _ in a })
+let LEET: [Character: Character] = ["0": "o", "1": "l", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s"]
+func hits(_ r: NSRegularExpression, _ s: String) -> Bool { r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
+func cleanName(_ s: String) -> String {
+    var t = s.precomposedStringWithCompatibilityMapping
+    t = INVISIBLE.stringByReplacingMatches(in: t, range: NSRange(t.startIndex..., in: t), withTemplate: "")
+    t = t.replacingOccurrences(of: "[\\u064B-\\u0652\\u0670\\u0640]", with: "", options: .regularExpression)
+    t = t.replacingOccurrences(of: "[أإآٱ]", with: "ا", options: .regularExpression).replacingOccurrences(of: "ى", with: "ي").replacingOccurrences(of: "ة", with: "ه")
+    return t.replacingOccurrences(of: "[’‘`´]", with: "'", options: .regularExpression).replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+}
+/// The ways a name can be read: as written, look-alikes and marks folded, spaced letters joined, digits as letters.
+func nameForms(_ s: String) -> [String] {
+    let written = cleanName(s)
+    let folded = String(written.map { LOOKALIKES[$0] ?? $0 }).decomposedStringWithCanonicalMapping
+        .replacingOccurrences(of: "(\\p{Script=Latin})\\p{Mn}+", with: "$1", options: .regularExpression).precomposedStringWithCanonicalMapping.lowercased()
+    var forms = [written.lowercased(), folded]
+    if folded.range(of: "^\\p{L}(?:[\\s._·-]+\\p{L}){2,}$", options: .regularExpression) != nil { forms.append(folded.replacingOccurrences(of: "[\\s._·-]+", with: "", options: .regularExpression)) }
+    var leet = "", word = ""
+    func close() {
+        let mixed = word.contains { $0.isASCII && $0.isLetter } && word.contains { LEET[$0] != nil }
+        leet += mixed ? String(word.map { LEET[$0] ?? $0 }) : word
+        word = ""
+    }
+    for c in folded { if ("a" ... "z").contains(c) || LEET[c] != nil { word.append(c) } else { close(); leet.append(c) } }
+    close()
+    return forms + [leet]
+}
+func risky(_ s: String) -> Bool { hits(RISKY, s) || nameForms(s).contains { hits(RISKY, $0) || hits(RISKY_NAME, $0) || hits(RISKY_FOLDED, $0) } }
+/// "risky", "blank" (nothing to read) or "unread" (letters no list covers, two alphabets in one word); nil: harmless.
+func pressCheck(_ s: String, role: String? = nil, tab: Bool = false) -> String? {
+    if labelParts(s).contains(where: risky) { return "risky" }
+    if tab || NAMELESS_OK.contains(role ?? "") { return nil }
+    let written = cleanName(s)
+    if written.range(of: "[\\p{L}\\p{N}]", options: .regularExpression) == nil { return "blank" }
+    return hits(UNREAD, written) || hits(MIXED, written) ? "unread" : nil
+}
+/// Presses the planner refused in this request: the same name asks whoever presses it.
+var refusedNames: Set<String> = []
+func refusedName(_ s: String) -> Bool { !refusedNames.isEmpty && labelParts(s).contains { refusedNames.contains(nameForms($0)[1]) } }
+/// Whether this press waits for a yes, and what the question says about it. nil: go on.
+func pressStop(_ s: String, role: String? = nil, tab: Bool = false) -> String? {
+    if stopsAt(s) || refusedName(s) { return "It could delete, send, quit or sign out." }
+    switch pressCheck(s, role: role, tab: tab) {
+    case "blank": return "It has no name I can read, so I can't tell what it does."
+    case "unread": return "I can't read its name, so it could send, post or delete."
+    default: return nil
+    }
+}
+func browserTab(_ e: AXUIElement) -> Bool { str(e, kAXSubroleAttribute) == "AXTabButton" }
 /// Owner's hard limit 2 (B2): money words stop a click by a spot or an id, so the sidecar asks with the label and
 /// judges it with the window the plan is in by then: a clear pay label in many languages (Pay now, Place order, Kopen,
 /// Оплатить, 提交订单), a money word (Trade, Short, Long, Rent, Order, Open position) or a price button ($4.99, Rent
@@ -873,12 +930,12 @@ func hasLineBreak(_ s: String) -> Bool { s.unicodeScalars.contains { [0x0A, 0x0D
 /// target: the field the step acts on (set, fill), else whatever has keyboard focus.
 func sendChecks(_ app: AXUIElement, appName: String, returnKey: Bool, target: AXUIElement? = nil) -> [(label: String, why: String)] {
     var out: [(label: String, why: String)] = []
-    if returnKey, let b = defaultButtonTitle(app), stopsAt(b) { out.append((b, "Return would press \"\(b)\" in \(appName).")) }
+    if returnKey, let b = defaultButtonTitle(app), pressStop(b) != nil { out.append((b, "Return would press \"\(b)\" in \(appName).")) }
     let f = target ?? focusedEl(app)
     let role = f.map { axRole($0) }
     if let f, ["AXButton", "AXLink", "AXMenuItem", "AXRadioButton", "AXCheckBox", "AXPopUpButton"].contains(role ?? "") {
         let l = str(f, kAXTitleAttribute) ?? str(f, kAXDescriptionAttribute) ?? ""
-        if stopsAt(l) { out.append((l, "That presses \"\(l)\" in \(appName).")) }
+        if pressStop(l, role: role, tab: browserTab(f)) != nil { out.append((l, "That presses \"\(l)\" in \(appName).")) }
     }
     if returnKey {
         var inWeb = false, up = f
@@ -912,18 +969,30 @@ func sheetRiskyButton(_ app: AXUIElement) -> String? {
 func sameYes(_ s: [String: Any], _ label: String) -> Bool {
     (s["confirmed"] as? Bool) == true && ((s["confirmedLabel"] as? String) ?? "").lowercased().trimmingCharacters(in: .whitespaces) == label.lowercased().trimmingCharacters(in: .whitespaces)
 }
-/// The words on what sits under a screen point: its title, description or value, and its parent's when it is only the
-/// text or picture inside a button.
-func wordsAt(_ p: CGPoint) -> String {
+/// The words on what sits under a screen point (its title, description or value, and its parent's when it is only the
+/// text or picture inside a button), and the role of the control a click there presses, nil when it presses none.
+func spotAt(_ p: CGPoint) -> (words: String, pressable: String?) {
     var hit: AXUIElement?
-    guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success, var e = hit else { return "" }
-    var out: [String] = []
+    guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success, let first = hit else { return ("", nil) }
+    var out: [String] = [], e = first
+    func add(_ e: AXUIElement) { for a in [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute] { if let t = attr(e, a) as? String, !t.isEmpty, t.count <= 60 { out.append(t) } } }
     for _ in 0 ..< 2 {
-        for a in [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute] { if let t = attr(e, a) as? String, !t.isEmpty, t.count <= 60 { out.append(t) } }
+        add(e)
         guard ["AXStaticText", "AXImage", "AXUnknown"].contains(str(e, kAXRoleAttribute) ?? ""), let up = attr(e, kAXParentAttribute) else { break }
         e = up as! AXUIElement
     }
-    return out.joined(separator: " | ")
+    var cur = first
+    for _ in 0 ..< 5 {
+        let role = axRole(cur)
+        if ["AXButton", "AXLink", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXTab", "AXIncrementor"].contains(role) {
+            if out.isEmpty { add(cur) }
+            return (out.joined(separator: " | "), browserTab(cur) ? "AXTab" : role)
+        }
+        if NAMELESS_OK.contains(role) || ["AXWebArea", "AXWindow", "AXScrollArea", "AXApplication"].contains(role) { break }
+        guard let up = attr(cur, kAXParentAttribute) else { break }
+        cur = up as! AXUIElement
+    }
+    return (out.joined(separator: " | "), nil)
 }
 /// The default button's title (the one Return presses) on an app's focused window or a sheet on it.
 func defaultButtonTitle(_ app: AXUIElement) -> String? {
@@ -931,7 +1000,7 @@ func defaultButtonTitle(_ app: AXUIElement) -> String? {
     let win = f as! AXUIElement
     let sheets = (attr(win, kAXChildrenAttribute) as? [AXUIElement] ?? []).filter { str($0, kAXRoleAttribute) == "AXSheet" }
     for w in sheets + [win] {
-        if let b = attr(w, kAXDefaultButtonAttribute) { let el = b as! AXUIElement; return str(el, kAXTitleAttribute) ?? str(el, kAXDescriptionAttribute) }
+        if let b = attr(w, kAXDefaultButtonAttribute) { let el = b as! AXUIElement; return str(el, kAXTitleAttribute) ?? str(el, kAXDescriptionAttribute) ?? "" }
     }
     return nil
 }
@@ -2541,6 +2610,10 @@ guard let cmd = args.first else { fail("no command") }
 
 switch cmd {
 // --self-test checks which of an app's windows is used and when typing may go ahead, with made-up cases; exits 1 on a failure.
+// Names on stdin as [[name, role]], what each press needs on stdout: test/buttonnames.test.mjs compares it with the sidecar.
+case "--press-check":
+    let rows = (try? JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile())) as? [[String]] ?? []
+    out(["checks": rows.map { pressCheck($0[0], role: $0.count > 1 ? $0[1] : nil) ?? "ok" }])
 case "--self-test":
     var bad = 0
     func check(_ name: String, _ ok: Bool) { print("\(ok ? "ok" : "FAIL") \(name)"); if !ok { bad += 1 } }
@@ -2799,6 +2872,10 @@ case "--self-test":
     check("no yes covers nothing", !sameYes([:], "Delete"))
     for l in ["Quit", "Quit Anyway", "Replace", "Trash", "Empty Bin", "Shut Down", "Restart", "Post", "Reply", "Tweet"] { check("\"\(l)\" needs a yes", risky(l)) }
     check("\"Close\" is a normal click", !risky("Close"))
+    for l in ["Ѕеnd", "Se\u{200b}nd", "Ｓｅｎｄ", "投稿", "Wyślij", "Usuń", "Gönder", "Skicka", "Отправить", "إرسال", "भेजें", "S e n d", "5end"] { check("\"\(l)\" needs a yes", pressStop(l) != nil) }
+    check("a button with no name needs a yes", pressStop("", role: "AXButton") != nil && pressStop("\u{3164}", role: "AXButton") != nil && pressStop("🗑", role: "AXButton") != nil)
+    check("a name in letters no list covers needs a yes", pressStop("ส่ง", role: "AXButton") != nil)
+    check("a tab, a search field and a plain name do not", pressStop("", role: "AXSearchField") == nil && pressStop("ส่ง", role: "AXRadioButton", tab: true) == nil && pressStop("Overview", role: "AXButton") == nil)
     check("quit asks when no windows are listed", quitUnproved(name: "Notes", bundle: nil, listed: 0, unlisted: 0, editedCount: 0) != nil)
     check("quit asks when windows sit on another Space", quitUnproved(name: "Notes", bundle: nil, listed: 1, unlisted: 1, editedCount: 0) != nil)
     check("quit asks for a browser", quitUnproved(name: "Google Chrome", bundle: nil, listed: 2, unlisted: 0, editedCount: 0) != nil)
@@ -3177,6 +3254,7 @@ case "act":
           let steps = plan["steps"] as? [[String: Any]] else { fail("bad plan") }
     let target = (plan["window"] as? Int).map { "window:\($0)" } ?? (plan["app"] as? String).map { "app:\($0)" } ?? "front"
     moneyPlan = (plan["money"] as? Bool) == true
+    refusedNames = Set((plan["refused"] as? [String] ?? []).map { nameForms($0)[1] })
     guard var w = resolve(target) else { fail("No matching window is open.") }
     let original = w
     var switched = false
@@ -3331,8 +3409,8 @@ case "act":
             if what == "set", typedCard(s["text"] as? String ?? "", newPiece: true) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) \(CARD_REFUSAL)", "refused": "credential", "done": done]) }
             let targetBox = emitStep(i, what, e, label: (info["label"] as? String) ?? "", text: what == "set" ? s["text"] as? String : nil)
             if (what == "click" || what == "press_button"), case let l = (info["label"] as? String) ?? "", revealRefused(l) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) clicks \"\(l)\", which copies or shows a password, code or key. I never type or read passwords, credentials or card numbers, Approve all or not. Ask the user to do it themselves.", "refused": "credential", "done": done]) }
-            if (what == "click" || what == "press_button"), case let l = (info["label"] as? String) ?? "", stopsAt(l), !sameYes(s, l) {
-                out(["ok": false, "needsConfirm": true, "step": i, "label": l, "why": "Click \"\(l)\" in \(w.app)? It could delete, send, quit or sign out.", "done": done])
+            if (what == "click" || what == "press_button" || what == "focus"), case let l = (info["label"] as? String) ?? "", let why = pressStop(l, role: axRole(e), tab: browserTab(e)), !sameYes(s, l) {
+                out(["ok": false, "needsConfirm": true, "step": i, "label": l, "why": "Click \"\(l)\" in \(w.app)? \(why)", "done": done])
             }
             if what == "set", let text = s["text"] as? String, hasLineBreak(text), case let needs = sendChecks(app, appName: w.app, returnKey: true, target: e), !needs.isEmpty,
                case let both = needs.map(\.label).joined(separator: " + "), !sameYes(s, both) {
@@ -3396,8 +3474,8 @@ case "act":
                 out(["ok": false, "error": "Step \(i + 1): no visible text \"\(s["text"] ?? "")\" in \(w.app). Check the exact words with a screenshot or read_window.", "done": done])
             }
             if case let l = (info["text"] as? String) ?? q, revealRefused(l) || revealRefused(q) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) clicks \"\(l)\", which copies or shows a password, code or key. I never type or read passwords, credentials or card numbers, Approve all or not. Ask the user to do it themselves.", "refused": "credential", "done": done]) }
-            if case let l = (info["text"] as? String) ?? q, stopsAt(l), !sameYes(s, l) {
-                out(["ok": false, "needsConfirm": true, "step": i, "label": l, "why": "Click \"\(l)\" in \(w.app)? It could delete, send, quit or sign out.", "done": done])
+            if case let l = (info["text"] as? String) ?? q, let why = pressStop(l, role: axRole(e), tab: browserTab(e)), !sameYes(s, l) {
+                out(["ok": false, "needsConfirm": true, "step": i, "label": l, "why": "Click \"\(l)\" in \(w.app)? \(why)", "done": done])
             }
             let targetBox = emitStep(i, "click_text", e, label: (info["text"] as? String) ?? q)
             if pressText(e) {
@@ -3536,8 +3614,8 @@ case "act":
             if credentialEl(e, label: label) || credentialLabel(name) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) \(CRED_REFUSAL)", "refused": "credential", "done": done]) }
             let targetBox = emitStep(i, "choose", e, label: label, text: option)
             if revealRefused(option) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) clicks \"\(option)\", which copies or shows a password, code or key. I never type or read passwords, credentials or card numbers, Approve all or not. Ask the user to do it themselves.", "refused": "credential", "done": done]) }
-            if stopsAt(option), !sameYes(s, option) {
-                out(["ok": false, "needsConfirm": true, "step": i, "label": option, "why": "Choose \"\(option)\" in \(w.app)? It could delete, send, quit or sign out.", "done": done])
+            if let why = pressStop(option), !sameYes(s, option) {
+                out(["ok": false, "needsConfirm": true, "step": i, "label": option, "why": "Choose \"\(option)\" in \(w.app)? \(why)", "done": done])
             }
             activate(e)
             Thread.sleep(forTimeInterval: 0.35)
@@ -3705,11 +3783,12 @@ case "act":
             let global = s["global"] as? Bool ?? false
             let spot = global ? CGPoint(x: x, y: y) : CGPoint(x: w.x + x, y: w.y + y)
             // Clicking by position skips the label check, so look at what is under the spot.
-            let under = wordsAt(spot)
+            let (under, pressable) = spotAt(spot)
             // A yes covers the words that were under the spot when it was asked; if they changed, ask again.
             if revealRefused(under) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) clicks \"\(under)\", which copies or shows a password, code or key. I never type or read passwords, credentials or card numbers, Approve all or not. Ask the user to do it themselves.", "refused": "credential", "done": done]) }
-            if stopsAt(under), !sameYes(s, under) {
-                out(["ok": false, "needsConfirm": true, "step": i, "label": under, "why": "That spot is \"\(under.split(separator: "|").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? under)\" in \(w.app): it could delete, send, quit or sign out.", "done": done])
+            let named = under.split(separator: "|").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? under
+            if let why = pressStop(under, role: pressable, tab: pressable == nil), !sameYes(s, under) {
+                out(["ok": false, "needsConfirm": true, "step": i, "label": under, "why": named.isEmpty ? "Click the control at that spot in \(w.app)? \(why)" : "Click \"\(named)\" at that spot in \(w.app)? \(why)", "done": done])
             }
             emitStep(i, "click_at", nil, at: global ? CGPoint(x: x, y: y) : CGPoint(x: w.x + x, y: w.y + y))
             click(global ? CGPoint(x: x, y: y) : CGPoint(x: w.x + x, y: w.y + y)); done.append("clicked at \(Int(x)),\(Int(y))")

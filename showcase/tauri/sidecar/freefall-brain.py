@@ -121,6 +121,17 @@ class Decisions(StructuredDecider):
             raise MalformedDecision("invalid decision") from error
 
 
+class AskingGate(SafetyGate):
+    async def finalize(self, cmd, verdict):
+        final = await super().finalize(cmd, verdict)
+        if final.action == "deny" and final.reason != "repeated action":
+            args = cmd.args
+            keys = args.get("keys")
+            send("refused", verb=cmd.verb, el=args.get("el"),
+                 key="+".join(keys) if isinstance(keys, (list, tuple)) else keys, text=args.get("text"))
+        return final
+
+
 class LiveBrain(Brain):
     def interrupt(self, reason="user input", **kwargs):
         super().interrupt(reason, **kwargs)
@@ -363,7 +374,7 @@ async def operate(wire, clock, frames):
             provider=planner, decider=decider, clock=clock, tasks=tasks,
             cursor=frames.cursor, ax_chain=frames.ax_chain,
             ring=frames, elements=frames.elements, executor=Dispatcher(frames, planner, intent, request.get("trusted") is True),
-            gate=SafetyGate(decider=decider, live=True, platform="macos", timeout_s=RISK_SECONDS + 1),
+            gate=AskingGate(decider=decider, live=True, platform="macos", timeout_s=RISK_SECONDS + 1),
             config=BrainConfig(platform="macos", app_client=True, dry_run=False, draw=False,
                                max_turns=12, replan_check=True, verify_done=True),
             printer=lambda message: None,

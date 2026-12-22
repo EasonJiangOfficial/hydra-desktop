@@ -241,3 +241,31 @@ test('the live model and the Mac model talk, but screen work always gets a plann
     }
   }
 });
+
+function pressing(t, label, { risk = 0, role = 'AXButton', command = 'press #2' } = {}) {
+  const worker = freefallWorker(process.env.FREEFALL_TEST_HOME), stop = new AbortController(), did = [], refused = [];
+  t.after(() => { stop.abort(); worker.close(); });
+  worker.decide = async () => ({ addressed: true, risky: false, stop: false });
+  const observe = () => ({ matches: async () => true, observe: async () => ({ stamp: String(did.length), app: 'Messages', changed: true, target: 'window:42', text: `Page ${did.length}`, images: [], elementIds: [2], controls: [{ id: 2, label, role }] }) });
+  const stream = async function* ({ system, text }) {
+    if (!system.includes('Evaluate each question')) { yield did.length ? 'done "Finished."\n' : `${command}\n`; return; }
+    const { questions } = JSON.parse(text), only = questions.length === 1 && questions[0].name === 'risk';
+    yield JSON.stringify({ answers: questions.map((q) => q.type === 'score' ? { name: q.name, score: only ? risk : 0 } : { name: q.name, probability: q.name === 'step_done' ? Number(did.length > 0) : q.name === 'needs_replan' ? 0 : 1 }) });
+  };
+  const plan = createFreefallPlanner({ worker, local: { hands: async () => null }, home: '/fixture', allowImages: () => false, observe, stream, route: async () => ({ chatgptPlan: true }), onRefused: (press) => refused.push(press) });
+  return plan({ text: 'Do the task', screen: true, signal: stop.signal, current: () => true, committed: () => true, final: Promise.resolve(true), execute: async (action) => { did.push(action); return 'In Messages: Clicked.'; } })
+    .then((result) => ({ result, did, refused }));
+}
+
+test('the planner never presses a nameless, disguised or foreign Send itself, however low the model scores it', installed, async (t) => {
+  for (const label of ['', 'Wyślij', '投稿', 'Ѕеnd', 'ส่ง']) {
+    const { result, did, refused } = await pressing(t, label);
+    assert.deepEqual([label, result, did.length, refused.map((press) => press.label)], [label, null, 0, [label]]);
+  }
+});
+
+test('a press the model scores risky is handed over with its name, and a harmless one is pressed', installed, async (t) => {
+  const held = await pressing(t, 'Archive', { risk: 4 }), fine = await pressing(t, 'Overview');
+  assert.deepEqual([held.result, held.did.length, held.refused.map((press) => press.label)], [null, 0, ['Archive']]);
+  assert.deepEqual([fine.did.length, fine.refused], [1, []]);
+});

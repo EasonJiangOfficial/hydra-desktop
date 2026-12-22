@@ -1,0 +1,77 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as safety from '../safety.mjs';
+
+const disguised = ['Ѕеnd', 'Se\u200bnd', 'Ｓｅｎｄ', 'S e n d', '5end', 'Séñd', 'ꜱᴇɴᴅ', '投稿', '发布', '게시', 'Wyślij', 'Usuń', 'usun\u0301', 'Gönder', 'Kaldır', 'KALDIR', 'Skicka', 'Ta bort', 'Отправить', 'Удалить', 'إرسال', 'الحذف', 'भेजें', 'मिटाएं', 'Надіслати', 'Publicar', 'Veröffentlichen', 'Répondre', 'Rimuovi', 'Versturen'];
+const nameless = ['', ' ', '\u3164', '\u2800', '\u200b', '…', '🗑', '×'];
+const unread = ['ส่ง', 'Αποστολή', 'ᏚᎬᎾᎠ', 'Гoogle', 'پاسخ', 'გაგზავნა'];
+const harmless = ['Back', 'Scroll', 'Play', 'Pause', 'Overview', 'Packing', 'Appearance', 'Add to list', 'Use dark theme', 'Tom', 'Sat', 'GUI', 'Save', 'Cancel', 'OK', 'Next', 'Weiter', 'Atrás', 'Suivant', '次へ', '戻る', '设置', '확인', 'Настройки', 'Назад', 'رجوع', 'वापस', 'Wstecz', 'Geri', 'Tillbaka', '5', '12:30', '3D View', 'iPhone用', '投稿一覧', 'Größe', 'Łódź', 'Inbox'];
+
+test('a disguised or foreign Send, Post or Delete is read as one', () => {
+  assert.deepEqual(disguised.filter((label) => !safety.riskyWords(label)), []);
+  assert.deepEqual(harmless.filter((label) => safety.riskyWords(label)), []);
+});
+
+test('a control with no readable name, or letters no list covers, needs a yes; tabs, fields and plain names do not', async () => {
+  const { pressCheck } = await import('../button-names.mjs');
+  assert.deepEqual(nameless.map((label) => pressCheck(label)), nameless.map(() => 'blank'));
+  assert.deepEqual(unread.map((label) => pressCheck(label)), unread.map(() => 'unread'));
+  assert.deepEqual(harmless.filter((label) => pressCheck(label)), []);
+  assert.deepEqual([pressCheck('', { role: 'search field' }), pressCheck('ส่ง', { role: 'radio', tab: true }), pressCheck('', { role: 'text field' })], [null, null, null]);
+});
+
+const built = fileURLToPath(new URL('../../src-tauri/binaries/roamies-hands-aarch64-apple-darwin', import.meta.url));
+test('the hands helper reads every name the way the sidecar does', { skip: process.platform !== 'darwin' || !fs.existsSync(built) }, async () => {
+  const { pressCheck } = await import('../button-names.mjs');
+  const rows = [...disguised, ...nameless, ...unread, ...harmless].map((label) => [label, 'AXButton']).concat([['', 'AXSearchField'], ['ส่ง', 'AXTab'], ['', 'AXLink']]);
+  const { checks } = JSON.parse(execFileSync(built, ['--press-check'], { input: JSON.stringify(rows), timeout: 20_000 }));
+  assert.deepEqual(rows.map(([label], i) => [label, checks[i]]), rows.map(([label, role]) => [label, pressCheck(label, { role }) ?? 'ok']));
+});
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'button-names-')), fake = path.join(dir, 'hands.mjs'), shown = path.join(dir, 'control.json'), acts = path.join(dir, 'acts');
+fs.writeFileSync(fake, `import fs from 'node:fs'; const a = process.argv.slice(2); const control = JSON.parse(fs.readFileSync(${JSON.stringify(shown)}, 'utf8'));
+const win = { id: 7, app: 'Messages', title: 'Ana', bounds: [0, 0, 800, 600] }; let o = { ok: true, window: win };
+if (a[0] === 'ui') o = { ok: true, window: win, controls: [{ id: 1, bounds: [10, 10, 30, 30], ...control }], texts: ['Ana'], note: '' };
+if (a[0] === 'act') { fs.appendFileSync(${JSON.stringify(acts)}, a[1] + '\\n'); const p = JSON.parse(a[1]); o = { ok: true, done: p.steps.map((s) => s.do), window: win }; }
+if (a[0] === 'front') o = { ok: true, app: win.app, title: win.title };
+console.log(JSON.stringify(o));`);
+process.env.ROAMIES_HANDS = fake;
+test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+async function press(control, { answer = "Don't allow", refused = [], step = { do: 'click', id: 1 } } = {}) {
+  const { createTools } = await import('../tools.mjs'), asks = [], noop = () => {};
+  fs.writeFileSync(shown, JSON.stringify({ role: 'button', ...control }));
+  fs.rmSync(acts, { force: true });
+  const { tools } = createTools({ localOwner: () => true, allowActions: () => true, refusedPresses: () => refused, ui: noop, ask: async (o) => { asks.push(o); return answer; }, openUrl: noop, onCommitments: noop, showList: noop, fmtWhen: String, commitmentsText: () => '', userName: 'Test', workdir: dir });
+  const tool = (name) => tools.find((t) => t.name === name);
+  await tool('read_window').execute({ target: 'front' }, { toolCallId: 'r' });
+  await tool('act_in_app').execute({ target: 'front', steps: [step] }, { toolCallId: 'a', signal: new AbortController().signal }).catch(() => {});
+  return { asks: asks.length, ran: fs.existsSync(acts) ? fs.readFileSync(acts, 'utf8').trim().split('\n').map(JSON.parse) : [] };
+}
+
+test('the main agent asks before a press on a disguised, foreign or nameless button, and a no presses nothing', async () => {
+  for (const label of ['Send', '', 'Ѕеnd', 'Se\u200bnd', 'Ｓｅｎｄ', '投稿', 'Wyślij', 'Usuń', 'Gönder', 'Skicka', 'Отправить', 'إرسال', 'भेजें', 'ส่ง']) {
+    const { asks, ran } = await press({ label });
+    assert.deepEqual([label, asks, ran.length], [label, 1, 0]);
+  }
+  for (const control of [{ label: 'Overview' }, { label: '', role: 'search field' }, { label: 'ส่ง', role: 'radio', tab: true }]) assert.equal((await press(control)).asks, 0, JSON.stringify(control));
+});
+
+test('one yes covers a nameless button: the helper is told what was asked, so it does not ask again', async () => {
+  const { ran } = await press({ label: '' }, { answer: 'Allow' });
+  assert.deepEqual(ran.map((plan) => [plan.steps[0].confirmed, plan.steps[0].confirmedLabel]), [[true, '']]);
+});
+
+test('a press the planner refused asks again in the main agent, whatever its name', async () => {
+  const refused = [{ verb: 'el_press', label: 'Archive' }];
+  assert.equal((await press({ label: 'Archive' })).asks, 0);
+  assert.equal((await press({ label: 'Archive' }, { refused })).asks, 1);
+  assert.equal((await press({ label: 'Overview' }, { refused })).asks, 0);
+  assert.deepEqual((await press({ label: 'Overview' }, { refused })).ran[0].refused, ['Archive'], 'the helper stops at it by a spot or by its words too');
+  assert.equal((await press({ label: 'Overview' }, { refused: [{ verb: 'press', key: 'cmd+shift+d' }], step: { do: 'key', key: 'cmd+shift+d' } })).asks, 1);
+});

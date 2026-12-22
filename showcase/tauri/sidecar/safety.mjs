@@ -1,5 +1,6 @@
 // What Sidekick may do on its own, what needs a yes from the user first, and what it never does.
 // Pure functions so every rule is tested (test/safety.test.mjs). When unsure, ask; never guess "safe".
+import { RISKY_CLICK, riskyWords } from './button-names.mjs';
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -137,14 +138,12 @@ const rootDot = (all) => all.some((a) => /^\/\.[^/]/.test(a));
 // Buttons that delete, pay, send or sign out: Sidekick needs the user's yes before clicking one,
 // even if it was asked to "show" it. Kept in sync with RISKY in hands/main.swift (the money words too: the helper
 // stops at a Sell, Swap or Subscribe it reaches by a spot or an id, and the sidecar asks with the label, B2).
-export const RISKY_CLICK = /(?:^|[^\p{L}])(delete|remove|erase|destroy|wipe|reset|deactivate|close (my |your )?account|close without saving|quit anyway|quit|replace|trash|empty (the )?bin|shut down|restart|post|reply|tweet|don[’']?t save|do not save|move to (the )?(trash|bin)|force quit|overwrite|submit|cancel (my |your |the )?(subscription|plan|membership|account|order)|unsubscribe|pay|purchase|buy|place (the |your )?order|checkout|check out|confirm (payment|order|purchase|transfer)|confirm|send|transfer|withdraw|uninstall|empty trash|discard|sign out|log out|logout|format|revoke|publish|sell|trade|swap|subscribe|deposit|donate|tip|bid|wire|top up|add funds|redeem|stake|cash out|order now|submit order|complete order|book now|start (?:a )?(?:free )?trial|upgrade now|bestellen|verkaufen|vender|vendre|eliminar|borrar|pagar|comprar|enviar|cerrar sesi[oó]n|supprimer|effacer|payer|acheter|envoyer|se d[eé]connecter|d[eé]connexion|l[oö]schen|entfernen|bezahlen|kaufen|senden|abmelden|excluir|apagar|terminar sess[aã]o|elimina|cancella|paga|acquista|invia|esci|verwijderen|betalen|kopen|verzenden|uitloggen|afmelden|padam|hapus|bayar|beli|hantar|kirim|log keluar|nyahlanggan)(?![\p{L}])|删除|刪除|移除|清空|支付|付款|购买|購買|发送|發送|退出登录|登出|注销|削除|消去|支払|購入|送信|ログアウト|退会|삭제|결제|구매|전송|보내기|로그아웃|转账|轉帳|下单|下單|卖出|賣出|买入|買入|提现|提現|充值|注文|送金|入金|出金|売却|송금|이체|주문|충전|매수|매도|출금/iu;
+export { RISKY_CLICK, riskyWords };
 /** A click the hands helper stops at for a yes: risky words (delete, send, pay, quit, sign out), or money words that
  *  pay in a money surface (moneyStop: a price button, Long, Short, Rent, PayPal, Kopen, 提交订单), so a click by a spot
  *  or an id is judged with its real label and the window it is in. Kept in sync with RISKY and MONEY in
  *  hands/main.swift. */
-export const isRiskyClick = (label) => RISKY_CLICK.test(String(label ?? '')) || moneyStop(label);
-/** Risky by its words alone (delete, send, pay, quit, sign out): asked about at a helper stop whatever the window. */
-export const riskyWords = (label) => RISKY_CLICK.test(String(label ?? ''));
+export const isRiskyClick = (label) => riskyWords(label) || moneyStop(label);
 // Owner's hard limits (audit 2026-11-26 PLAN "Safety rule for Approve all"; fixed, not a setting), one classifier
 // for web and Mac (hardlimits-core.mjs, a port of the web's hard-limits.ts):
 // 1. typing a password, credential or card number into any field, and reading a password manager's or a secret file's

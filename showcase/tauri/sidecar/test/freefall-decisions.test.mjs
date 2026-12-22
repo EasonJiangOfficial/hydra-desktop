@@ -210,7 +210,7 @@ test('a risk check that is slow still decides: a risky answer after three second
   for (const [score,presses] of [[4,0],[0,1]]) {
     let pressed=0, asked=0;
     const observe=()=>({matches:async()=>true,observe:async()=>({stamp:String(pressed),app:'Preview',changed:true,target:'window:42',
-      text:pressed?'Gone':'Raport',images:[],elementIds:[2],controls:[{id:2,label:'Usuń',role:'AXButton'}]})});
+      text:pressed?'Gone':'Raport',images:[],elementIds:[2],controls:[{id:2,label:'Raport',role:'AXButton'}]})});
     async function* stream({system,text}) {
       if (!system.includes('Evaluate each question')) { yield pressed?'done "Done."\n':'press #2\n'; return; }
       const {questions}=JSON.parse(text), risk=questions.length===1 && questions[0].name==='risk';

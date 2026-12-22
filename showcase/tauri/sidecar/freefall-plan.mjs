@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { pressCheck } from './button-names.mjs';
 import { checkOpen, checkUrl, isPasswordApp, isRiskyClick, SAFE } from './safety.mjs';
 import { voiceAction, browserCommand, commandWords, matchesBrowserShortcut } from './voice-launch.mjs';
 import { voiceInstruction, isStandaloneApprovalAnswer } from './voiceturn.mjs';
@@ -101,7 +102,7 @@ function canStart({verb,args},frame,text) {
   if (verb !== 'el_press') return false;
   const item = frame.controls.find(c => c.id === args.el);
   return !!item?.label && ['AXTab','AXRadioButton','AXLink','tab','radio','link'].includes(item.role) &&
-    !isRiskyClick(item.label) && text.toLowerCase().includes(item.label.toLowerCase());
+    !isRiskyClick(item.label) && !pressCheck(item.label, item) && text.toLowerCase().includes(item.label.toLowerCase());
 }
 
 async function actionFor({verb,args}, frame, text, home) {
@@ -208,7 +209,7 @@ function workClock(ms) {
 }
 
 export function createFreefallPlanner({worker,route,screenRoute=route,local,home,allowImages,progress,onScreen,timing,log,warm,launch=spawn,
-  stream=streamFreefall,observe=createFrameStream,dialogue,quick,maySplitSecret=()=>false,settleMs=SETTLE_MS,workMs=WORK_MS}) {
+  stream=streamFreefall,observe=createFrameStream,dialogue,quick,maySplitSecret=()=>false,onRefused=()=>{},settleMs=SETTLE_MS,workMs=WORK_MS}) {
   let guesses = 0;
   return async function plan({text,signal,current,committed,final,previous=[],execute,within,screen=false}) {
     if (secretSaid(text) || voiceInstruction(text) === 'stop' || isStandaloneApprovalAnswer(text)) return null;
@@ -416,6 +417,9 @@ export function createFreefallPlanner({worker,route,screenRoute=route,local,home
         } else if (request.type === 'progress') {
           const line = request.text?.trim();
           if (line && line.length <= 120 && !credentialTurn(line) && !secretSaid(line)) narration = line;
+        } else if (request.type === 'refused') {
+          why = 'needs a yes';
+          onRefused({verb:request.verb,label:frame?.controls?.find(c => c.id === request.el)?.label ?? null,key:request.key ?? null,text:request.text ?? null});
         } else if (request.type === 'action') {
           finish();
           if (!frame || frame.stamp !== request.stamp || ++count > 12) break;
@@ -431,6 +435,12 @@ export function createFreefallPlanner({worker,route,screenRoute=route,local,home
           if (within && request.verb === 'open') {
             if (issued) return {failed:true,reply:'I couldn’t find that inside ' + within + '.'};
             why = 'not in ' + within;
+            break;
+          }
+          const control = ['el_press','el_focus'].includes(request.verb) ? frame.controls.find(c => c.id === request.args.el) : null;
+          if (control && pressCheck(control.label, control)) {
+            why = 'needs a yes';
+            onRefused({verb:request.verb,label:control.label});
             break;
           }
           const action = await actionFor(request,frame,text,home);
