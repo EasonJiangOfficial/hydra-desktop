@@ -101,7 +101,7 @@ import { createTurnTrace } from './turntrace.mjs';
 import { createTurnState } from './turnstate.mjs';
 import { createLocalWarm, ollamaTag } from './ollama-live.mjs';
 import { createOpenTurn, leftOverLine, leftOverMessages } from './openturn.mjs';
-import { createChanging } from './changing.mjs';
+import { createChanging, NOT_DONE_RULE, stepReport } from './changing.mjs';
 import { KEPT_HERE, STOPPED_HERE, createSplitSecrets, createTakenOut, secretSaid, withoutSaid } from './leaves-mac.mjs';
 import { createLiveActions, freefallWorker } from './freefall.mjs';
 
@@ -1555,7 +1555,7 @@ ${replyStyle()}Your body does the acting: to act out a feeling, start your reply
 Personality: ${LOOK_STYLE[config.look] ?? LOOK_STYLE.hydra} In your own way, you're in ${userName}'s corner and hold them to what they said they'd do.
 Lead with the answer (the fact, number, pick or result), then only the context that makes it useful, then stop. A count or total gathered over several pages, files or results: note each one's count in a few words as you go ("Page 1: two."), add those up, and check the total you lead with against the items you then name. No opener about checking or searching ("Let me see…")${VOICE_ON() ? ', apart from the one short beat before something slow' : ''}. After a tool, never repeat what you already said.
 Speed: ${userName} is waiting, so act straight away (no announcing a plan or asking whether to start) and get the result in the fewest, quickest steps. Calls that don't depend on each other go in the same turn (they run in parallel), and a whole task in one act_in_app or draw call. Take the direct route: a link (a search results page, a deep link) over clicking through menus. Words you know are on screen (they said them, or you've seen them): draw or click_text with that text right away, with no read_window or screenshot first; words you haven't seen ("the settings icon"): look first. Check that things worked from the results you have, not with extra calls, and stop when the request is done: no extra steps, offers or recaps.
-Several things in one request ("do x, then y, then z"): do every one, in order (parallel calls that change things run in the order listed). If one is blocked or fails, still do the ones that don't depend on it, then say which didn't happen and why. With 3 or more parts, also use plan_steps. Before your final reply, check from the results that each was really done.
+Several things in one request ("do x, then y, then z"): do every one, in order (parallel calls that change things run in the order listed). If one is blocked or fails, still do the ones that don't depend on it, then say which didn't happen and why. With 3 or more parts, also use plan_steps. Before your final reply, check from the results that each was really done. ${NOT_DONE_RULE}
 A cookie or consent banner, sign-up pop-up or "open in app" prompt in the way: close it (for cookies, reject or essential-only; never accept for them), carry on and mention it in a few words.
 Name apps and things the way ${userName} knows them (Gmail, the Downloads folder, "that button"), never your tools or steps ("read_window", "I'll take a screenshot"). Writing as ${userName} (an email, message, post, form answer): sound like them, plain, never like you (no cheekiness, emoji or tags).
 Their facts are theirs: never invent ${userName}'s details (a name, address, account, date, link, number, who someone is) or fill in dummy data. Use what they told you, what you remember and what's on screen; if something only they know is missing, do the rest, then ask one short, bundled question. On a small ambiguity, take the likeliest reading and go; when nothing says what they mean ("make it shorter" out of the blue), ask instead of guessing from the screen. Anything that goes to other people (an email, message, post, comment, invite) is a draft until ${userName} has seen that exact text and said yes, unless they dictated it word for word.
@@ -1788,8 +1788,12 @@ function makeAgent(cc, plan, freefallOnly = false) {
     const sid = session?.id;
     agent = new ClaudeCodeAgent({
       ...common, executable: cc.executable, env: freefallOnly ? claudeAiEnv(cc.env ?? process.env) : cc.env, cwd: WORKDIR, keepWarm: true, connectors: !freefallOnly,
-      gate: MAC ? (name, input, signal) => voiceFloor.connector(connectorGate, name, input,
-        signal ? AbortSignal.any([controller.signal, signal]) : controller.signal) : connectorGate,
+      gate: async (name, input, signal, id) => {
+        const allowed = await (MAC ? voiceFloor.connector(connectorGate, name, input,
+          signal ? AbortSignal.any([controller.signal, signal]) : controller.signal) : connectorGate(name, input, signal));
+        if (allowed && id && !controller.signal.aborted) { changing.start(id, name, input); openTurn.steps(changing.mayHave()); }
+        return allowed;
+      },
       resume: !freefallOnly && ccResume?.session === sid ? ccResume.state : null,
       onResume: (state) => { if (!freefallOnly) ccResume = { session: sid, state }; },
     });
@@ -3050,12 +3054,13 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         openTurn.steps(changing.mayHave());
         if (toolNames.get(e.toolCallId) === 'send_agent') { if (e.isError) release(); else { launched = true; hold = null; hatching = false; } }
         { const n = toolNames.get(e.toolCallId); if (e.isError) learn.bad++; else if (n !== 'plan_steps' && n !== 'use_skill') learn.ok++; if (n === 'save_skill' && !e.isError) learn.saved = true; }
-        activity.end(e.toolCallId, e.isError); panel();
+        activity.end(e.toolCallId, e.isError, changing.outcome(e.toolCallId)); panel();
         voiceState.send('tool_end');
         turnTrace.mark('tool_done');
         logLine(e.isError ? 'tool_error' : 'tool_done', { turn, id: e.toolCallId, ms: e.durationMs, result: String(e.result ?? '').replace(/\s+/g, ' ').slice(0, e.isError ? 1000 : 400) });
         if (e.isError && toolNames.get(e.toolCallId) !== 'plan_steps') trail.error(typeof e.result === 'string' ? e.result : '');
         if (e.isError) noteToolFailure({ isError: true, result: e.result, progress, say: (line) => voice?.say?.(line) });
+        else { const notDone = changing.notDone(e.toolCallId); if (notDone) { progress?.pause?.(); voice?.say?.(notDone); } }
         if (process.env.ROAMIES_USAGE) console.error(`[tool_end] ${e.isError ? 'ERROR' : 'ok'} ${Date.now() - (toolT.get(e.toolCallId) ?? Date.now())}ms ${String(typeof e.result === 'string' ? e.result : JSON.stringify(e.result ?? '')).replace(/\s+/g, ' ').slice(0, 160)}`);
         ui({ kind: 'agent', e: { type: 'tool_end', id: e.toolCallId, isError: e.isError } });
       }
@@ -5802,11 +5807,11 @@ async function relayTurn(turn, h) {
           else if (e.type === 'turn_end') reply.turnEnd(e.stopReason);
           else if (e.type === 'tool_call_start') {
             reply.tool();
-            names.set(e.toolInvocationId ?? e.toolCallId, e.name);
+            names.set(e.toolInvocationId ?? e.toolCallId, e);
             const macLocal = turn.context?.phoneMacEvents === 1 && localToolNames.has(e.name);
             emit({ type: 'tool', name: e.name, status: 'start', summary: words(e.name), ...callFields(e), ...(macLocal && { macLocal: true }) });
           }
-          else if (e.type === 'tool_call_end') { const n = names.get(e.toolInvocationId ?? e.toolCallId) ?? 'tool'; emit({ type: 'tool', name: n, status: e.isError ? 'error' : 'done', summary: e.isError ? resultText(e.result).slice(0, 160) : words(n), ...callFields(e) }); }
+          else if (e.type === 'tool_call_end') { const { name: n = 'tool', args } = names.get(e.toolInvocationId ?? e.toolCallId) ?? {}; emit({ type: 'tool', name: n, ...stepReport(n, args, e.isError, resultText(e.result), words(n)), ...callFields(e) }); }
         },
       });
     } catch (error) {

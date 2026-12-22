@@ -18,7 +18,7 @@ import { agentEvents, stallWatch } from '../agentstream.mjs';
 import { brainFor, createSettingsWatch, gptRoute, hostedLiveModel, OPENAI_ORG_PROVIDER, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel } from '../agentsettings.mjs';
 import { oneShot } from '../brain.mjs';
 import { resolveEffort } from '../effort.mjs';
-import { createBrainTurn } from '../brain-server.mjs';
+import { BRAIN_SYSTEM, createBrainTurn } from '../brain-server.mjs';
 import { createHydraTools, createWindowSequence, isHydraArtifactTool, relayLayoutUi, relayMcpHooks, showTool } from '../hydramcp.mjs';
 import { createMoviePlayerBridge, relayMoviePlayback } from '../movieplayback.mjs';
 import { ClaudeCodeAgent, connectorTool } from '../claudecode.mjs';
@@ -40,7 +40,7 @@ import { createHydraPage, createWindowUi } from '../webpage.mjs';
 import { streamFreefall } from '../freefall-transport.mjs';
 import { macTool } from '../usemac.mjs';
 import { quickAnswer } from '../quick.mjs';
-import { createChanging } from '../changing.mjs';
+import { createChanging, NOT_DONE_RULE, stepReport } from '../changing.mjs';
 import { createOpenTurn, leftOverLine, leftOverMessages } from '../openturn.mjs';
 import { KEPT_HERE, STOPPED_HERE, createSplitSecrets, createTakenOut, secretSaid, withoutSaid } from '../leaves-mac.mjs';
 import { matchesLocalHistory, replaceLocalHistory } from '../local-history.mjs';
@@ -70,7 +70,7 @@ function sidekick(stubs) {
   stubs.streamFreefall ??= streamFreefall;
   stubs.macTool ??= macTool;
   stubs.quickAnswer ??= quickAnswer;
-  Object.assign(stubs, { secretSaid, KEPT_HERE, withoutSaid, splitSecrets: createSplitSecrets(), takenOut: createTakenOut(), takeOutLater: [], restartWithout: false, changing: createChanging(), STOPPED_HERE, liveModel: null });
+  Object.assign(stubs, { secretSaid, KEPT_HERE, withoutSaid, splitSecrets: createSplitSecrets(), takenOut: createTakenOut(), takeOutLater: [], restartWithout: false, changing: createChanging(), NOT_DONE_RULE, stepReport, STOPPED_HERE, liveModel: null });
   stubs.runningStep ??= new AsyncLocalStorage();
   stubs.SpeechText ??= SpeechText;
   stubs.voiceRoute ??= async () => null;
@@ -87,7 +87,7 @@ function sidekick(stubs) {
   signatures.push('function resetAgentFromSession', 'function takeOutSaid', 'function tellLeftOver', 'function knowsItsStep', 'function stepAsks', 'function leaveOut', 'function stopForHeld', 'function screenTool', 'function liveCall', 'function startLiveActions', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
-  const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};'), source('const tracedStream =', '\n};')].join('\n');
+  const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};'), source('const resultText =', '\n};'), source('const tracedStream =', '\n};')].join('\n');
   const real = new Function('scope', `with (scope) { ${body}; return { ${names.join(', ')}, emitUi: ui, localChatLimit: LOCAL_CHAT_LIMIT_MS }; }`)(scope);
   const power = source('const power = createPower({', '\n});');
   const startPower = new Function('scope', `with (scope) { ${power}; return power; }`);
@@ -2717,6 +2717,72 @@ for (const [name, events, again, line] of [
   assert.match(shown[0], line);
   assert.equal(f.spoken.at(-1), shown[0]);
   assert.deepEqual(synced, shown, 'the chat keeps it, so "try again" is answered from it');
+});
+
+const OUTCOMES = [
+  ['done', '{"status":"sent"}', null, 'done', 'use connection'],
+  ['waiting', '{"status":"pending_approval"}', 'The mail to ana is waiting for a yes.', 'done'],
+  ['declined', '{"status":"declined"}', "The mail to ana was declined, so it didn't go out.", 'error'],
+  ['failed', '{"successful":false,"error":"No such address"}', null, 'error', '{"successful":false,"error":"No such address"}'],
+  ['unknown', '{"status":"queued"}', "I can't tell if the mail to ana went out.", 'done'],
+];
+for (const [kind, result, line] of OUTCOMES) test(`a mail that comes back ${kind} is said and listed as that`, async () => {
+  const ends = [], f = fixture({ script: async function* () { yield mailTo('ana', 'a'); yield ended('a', result); yield* reply('Okay.'); } });
+  Object.assign(f.st, { changing: createChanging(), activity: new Proxy({ stopped: () => [], end: (...args) => ends.push(args) }, { get: (o, k) => o[k] ?? noop }) });
+  await f.prompt(request, null, '', true);
+  assert.deepEqual(f.spoken.filter((said) => /mail to ana/.test(said)), line ? [line] : []);
+  assert.deepEqual(ends, [['a', false, kind]]);
+});
+
+for (const runtime of ['mac', 'brain']) test(`the web and phone see what really came of each mail (${runtime})`, async () => {
+  for (const [kind, result, line, status, summary = line] of OUTCOMES) {
+    const query = ({ prompt }) => Object.assign((async function* () {
+      await prompt[Symbol.asyncIterator]().next();
+      yield { type: 'assistant', parent_tool_use_id: null, message: { id: 'm', content: [{ type: 'tool_use', id: 't', name: 'mcp__claude_ai_Gmail__send_message', input: { to: 'ana@example.com' } }] } };
+      yield { type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: [{ type: 'text', text: result }] }] } };
+      yield { type: 'result', subtype: 'success', is_error: false, result: 'ok' };
+    })(), { interrupt: async () => {}, close: () => {} });
+    const f = fixture({ provider: 'anthropic', chatgpt: false, Claude: class extends ClaudeCodeAgent { constructor(options) { super({ ...options, keepWarm: false, query }); } } });
+    f.st.agentSettings.current.model = 'claude-opus-5-5';
+    const { events } = await relayRun(f, { runTurn: runtime === 'brain' ? createBrainTurn({ hydraTools: f.st.hydraTools, cwd: os.tmpdir(), query }) : f.relayTurn });
+    const shown = events.filter((e) => e.type === 'tool').at(-1);
+    assert.deepEqual([shown.status, shown.summary], [status, kind === 'done' ? 'mcp  claude ai Gmail  send message' : summary], `${runtime}: ${kind}`);
+  }
+});
+
+test('both brains are told what a result that is not done yet means', () => {
+  assert.match(BRAIN_SYSTEM, /pending approval[^.]*isn't done/);
+  assert.match(fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8'), /check from the results that each was really done\. \$\{NOT_DONE_RULE\}/);
+});
+
+test('a crash during a connected app\'s send says it may have gone out from the yes on, and not before or after a no', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'connector-')), file = path.join(dir, 'open.json');
+  try {
+    for (const answer of ['yes', 'no']) {
+      const seen = {}, left = () => { const was = fs.readFileSync(file, 'utf8'), { steps } = createOpenTurn(file).takeLeftOver(); fs.writeFileSync(file, was); return steps; };
+      let f;
+      const query = ({ options, prompt }) => Object.assign((async function* () {
+        await prompt[Symbol.asyncIterator]().next();
+        const signal = new AbortController().signal, use = { type: 'tool_use', id: 't', name: 'mcp__claude_ai_Gmail__send_message', input: { to: 'ana@example.com' } };
+        yield { type: 'assistant', parent_tool_use_id: null, message: { id: 'm', content: [use] } };
+        f.st.ask = async () => { seen.asked = left(); return answer; };
+        seen.behavior = (await options.canUseTool(use.name, use.input, { signal, toolUseID: use.id })).behavior;
+        seen.sending = left();
+        seen.running = f.st.changing.running;
+        yield { type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', ...(answer === 'no' && { is_error: true }), content: [{ type: 'text', text: answer === 'yes' ? '{"status":"pending_approval"}' : `The owner did not allow ${use.name}, so it was not run.` }] }] } };
+        await wait(1);
+        seen.after = left();
+        yield { type: 'result', subtype: 'success', is_error: false, result: 'ok' };
+      })(), { interrupt: async () => {}, close: () => {} });
+      f = fixture({ provider: 'anthropic', chatgpt: false, Claude: class extends ClaudeCodeAgent { constructor(options) { super({ ...options, keepWarm: false, query }); } } });
+      Object.assign(f.st, { changing: createChanging(), openTurn: createOpenTurn(file), isYes: (said) => said === 'yes', askSummary: () => 'Send it', moneyCall: () => false, deletesCall: () => false,
+        activity: new Proxy({ stopped: () => [] }, { get: (o, k) => o[k] ?? noop }) });
+      await f.enqueue('Email Ana that I am late', { byVoice: true });
+      const may = ['The mail to ana may already have gone out.'];
+      assert.deepEqual(seen, answer === 'yes' ? { asked: [], behavior: 'allow', sending: may, running: 1, after: ['The mail to ana is waiting for a yes.'] } : { asked: [], behavior: 'deny', sending: [], running: 0, after: [] });
+      assert.ok(!fs.existsSync(file));
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('after a crash, "try again" means the request that was cut off, also when a send had started', async () => {

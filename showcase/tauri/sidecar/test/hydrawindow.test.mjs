@@ -528,3 +528,10 @@ test('an independent refresh continues and legacy hard navigation clears a turnâ
   assert.equal(await known.execute({}), 'Done.');
   assert.deepEqual(shown, [refresh, hard, scope]);
 });
+
+test('a call that still needs a yes after the approval is never called done', async () => {
+  const { tools } = fixture(() => ({ content: [], structuredContent: { needsApproval: true, approvalId: CLAIM, summary: 'Send this?', danger: true } }));
+  await tools.refresh();
+  const [edit] = tools.tools({ requestContext: () => ({ turnId: TURN }), onConfirm: () => {}, onWait: () => {}, waitFor: async () => 'approved' });
+  await assert.rejects(edit.execute({}), /^Error: It is still waiting for a yes, so it was not done\.$/);
+});

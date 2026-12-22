@@ -445,7 +445,7 @@ function sdkOptions(o, resume, link) {
       if (name.startsWith(TOOL_PREFIX)) return { behavior: 'allow', updatedInput: toolInput };
       if (o.connectors && name === 'ToolSearch') return { behavior: 'allow', updatedInput: toolInput };
       if (o.connectors && connectorTool(name) && o.gate) {
-        const ok = await Promise.resolve(o.gate(name, toolInput, opts?.signal)).catch(() => false);
+        const ok = await Promise.resolve(o.gate(name, toolInput, opts?.signal, opts?.toolUseID)).catch(() => false);
         return ok ? { behavior: 'allow', updatedInput: toolInput } : { behavior: 'deny', message: `The owner did not allow ${name}, so it was not run.` };
       }
       return { behavior: 'deny', message: `${name} is not available in Hydra.` };

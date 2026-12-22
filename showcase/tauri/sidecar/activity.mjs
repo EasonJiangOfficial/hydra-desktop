@@ -48,6 +48,7 @@ export function describe(name, args = {}) {
   }
 }
 
+const NOT_DONE = { waiting: 'Waiting for a yes', declined: 'Declined', unknown: 'Not sure it went through', failed: "Couldn't finish" };
 // The recent list: newest first, at most `max` lines. A failed tool says so.
 export function createActivity({ max = 12, now = () => Date.now() } = {}) {
   const recent = [];
@@ -64,7 +65,11 @@ export function createActivity({ max = 12, now = () => Date.now() } = {}) {
     noted(fact) { add('did', `Noted: ${short(fact, 60)}`); },
     // Every tool is tracked, even ones with no line, so stopped() can say which never finished.
     start(id, name, args) { const d = describe(name, args); running.set(id, d); return d?.[0] ?? null; },
-    end(id, isError) { const d = running.get(id); running.delete(id); if (d) add(isError ? 'bad' : 'did', isError ? `Couldn't finish: ${d[1].charAt(0).toLowerCase()}${d[1].slice(1)}` : d[1]); },
+    end(id, isError, outcome = null) {
+      const d = running.get(id), not = NOT_DONE[outcome] ?? (isError ? NOT_DONE.failed : null);
+      running.delete(id);
+      if (d) add(not ? 'bad' : 'did', not ? `${not}: ${d[1].charAt(0).toLowerCase()}${d[1].slice(1)}` : d[1]);
+    },
     // What it's doing right now (the newest tool still running), or null.
     doing() { return [...running.values()].filter(Boolean).at(-1)?.[0] ?? null; },
     // The request ended: the ids of tools that never reported back (it was cancelled mid-call).

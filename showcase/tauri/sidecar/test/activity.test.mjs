@@ -60,3 +60,13 @@ console.log('activity tests: passed');
   c.noted('Ken uses Firefox, not Chrome, for everything to do with work and the team calendars');
   assert.equal(c.recent[0].text, 'Noted: Ken uses Firefox, not Chrome, for everything to do with wor…');
 }
+
+for (const [outcome, isError, line] of [
+  ['done', false, 'Used gmail'], [null, false, 'Used gmail'], ['refused', true, "Couldn't finish: used gmail"],
+  ['waiting', false, 'Waiting for a yes: used gmail'], ['declined', false, 'Declined: used gmail'],
+  ['unknown', false, 'Not sure it went through: used gmail'], ['failed', false, "Couldn't finish: used gmail"],
+]) {
+  const c = createActivity();
+  c.start('1', 'use_connection', { server: 'gmail' }); c.end('1', isError, outcome);
+  assert.deepEqual([c.recent[0].kind, c.recent[0].text], [line === 'Used gmail' ? 'did' : 'bad', line]);
+}

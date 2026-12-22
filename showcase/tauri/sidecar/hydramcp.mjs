@@ -332,6 +332,7 @@ export function createHydraTools({ api, log = () => {}, windowUi = false }) {
             if (answer !== 'approved') throw new Error(answer === 'declined' ? 'The owner said no, so it was not done.' : 'The owner did not answer in time, so it was not done.');
             await check();
             res = await call({ ...input, approvalId: gate.approvalId });
+            if (needsApproval(res)) throw new Error('It is still waiting for a yes, so it was not done.');
           }
           if (!layoutCall || sentUi) signal?.throwIfAborted();
           const text = textOf(res);

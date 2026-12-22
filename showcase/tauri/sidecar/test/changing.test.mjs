@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { changesSomething, createChanging, cutOffLine } from '../changing.mjs';
+import { changesSomething, createChanging, cutOffLine, outcomeOf } from '../changing.mjs';
 
 test('a tool that sends, writes, clicks or is not known changes something, and a read does not', () => {
   for (const [name, args] of [['act_in_app'], ['write_file'], ['open'], ['remember_commitment'], ['send_agent'], ['use_connection', { server: 'gmail', tool: 'send_message' }], ['use_connection', {}], ['mcp__claude_ai_Gmail__create_draft'], ['mcp__notes__getAndDelete'], ['something_new']])
@@ -53,4 +53,55 @@ test('an early end tells what is done, what gave an error and what may have happ
   assert.deepEqual(c.mayHave(), ['Part of it may already be done.', 'The mail to ben may already have gone out.', 'Part of it may already be done.', 'Something may already be deleted.']);
   assert.equal(c.unfinished('Limit.'), "One step is done. Sending the mail to ben gave an error. One step gave an error partway. I stopped while deleting something. It may already be gone. Limit. The rest of your request isn't finished. Should I check what went through?");
   c.clear(); assert.equal(c.started, false); assert.equal(c.cutOff(), null);
+});
+
+const connector = (tool, more) => ['use_connection', { server: 'app', tool, args: JSON.stringify({ to: 'ana@example.com', ...more }) }];
+const SEND = connector('send_message'), POST = connector('publish_post'), PAY = ['use_connection', { server: 'bank', tool: 'create_payment', args: '{}' }];
+const DELETE = ['use_connection', { server: 'drive', tool: 'delete_file', args: '{}' }], INVITE = ['mcp__claude_ai_Google_Calendar__create_event', { attendees: ['ana@example.com'] }];
+const block = (value) => JSON.stringify([{ type: 'text', text: JSON.stringify(value) }]);
+for (const [kind, line, results] of [
+  ['waiting', /^The (?:mail|message|post|page) to ana is waiting for a yes\.$|^(?:The delete|One step) is waiting for a yes\.$/, ['{"status":"pending_approval"}', '{"success":true,"data":{"status":"PENDING_APPROVAL"}}', block({ state: 'awaiting approval' }), '{"needsApproval":true,"approvalId":"a"}', '{"approval":"pending","id":7}', 'Result:\n{"status":"needs_approval"}\nEnd', 'This needs approval first.', 'It was not sent. It is waiting for your approval.', '[{"status":"done"},{"status":"approval_required"}]', { structuredContent: { status: 'pending_approval' } }]],
+  ['declined', /declined/, ['{"status":"declined"}', '{"success":false,"status":"rejected"}', block({ result: { status: 'denied' } }), 'The request was declined.']],
+  ['failed', /gave an error/, ['{"status":"failed"}', '{"successful":false}', block({ status: 'error' }), 'Error: no such address', 'It could not be sent.']],
+  ['done', null, ['{"status":"sent","id":"1"}', '{"id":"1","labelIds":["SENT"]}', 'Done.', 'Saved with the note “needs your approval”.', '{"id":"1","attendees":[{"status":"needs_approval"}],"body":"this is pending approval"}']],
+]) test(`a send, a post, a payment, a delete and an invite that come back ${kind} are told apart from done`, () => {
+  for (const [name, args] of [SEND, POST, PAY, DELETE, INVITE]) for (const result of results) {
+    const c = createChanging(), why = `${args.tool ?? name}: ${JSON.stringify(result)}`;
+    c.start('a', name, args); c.end('a', false, result);
+    assert.equal(outcomeOf(name, args, false, result), kind, why);
+    const said = c.unfinished('Stopped.');
+    if (kind === 'done') { assert.match(said, /^(?:I sent |The delete is done|One step is done)/, why); assert.equal(c.notDone('a'), null); continue; }
+    assert.doesNotMatch(said, /\bI sent\b|\bis done\b|\bare done\b/, why);
+    if (kind === 'failed') { assert.match(said, line, why); continue; }
+    assert.match(c.notDone('a'), line, why);
+    assert.ok(said.startsWith(c.notDone('a')), why);
+    assert.ok(c.started, 'no other model does it a second time');
+    assert.deepEqual(c.mayHave(), kind === 'waiting' ? [c.notDone('a')] : [], why);
+  }
+});
+
+test('a send, a post, a payment, a delete and an invite with no clear answer are never called done', () => {
+  for (const [[name, args], results, line] of [
+    [SEND, ['{"status":"queued"}', '{"status":"pending"}', '{"sent":false}', '', '{}', 'Sent to the page, which needs approval.'], "I can't tell if the message to ana went out."],
+    [POST, ['{"status":"processing"}'], "I can't tell if the message to ana went out."],
+    [PAY, ['{"status":"pending"}'], null], [DELETE, ['{"status":"queued"}'], "I can't tell if the delete went through."],
+    [['use_connection', { server: 'cal', tool: 'send_invite', args: '{"to":"ana@example.com"}' }], ['{"status":"unknown"}'], null],
+  ]) for (const result of results) {
+    const c = createChanging();
+    c.start('a', name, args); c.end('a', false, result);
+    assert.equal(outcomeOf(name, args, false, result), 'unknown', `${args.tool}: ${result}`);
+    assert.match(c.notDone('a'), /^I can't tell if .* went (?:out|through)\.$/);
+    if (line) assert.equal(c.notDone('a').replace('mail', 'message'), line);
+    assert.doesNotMatch(c.unfinished('Stopped.'), /\bI sent\b|\bis done\b/);
+    assert.match(c.mayHave()[0], /may already/);
+  }
+});
+
+test('what a read lists, a no to an invitation and a made task keep their own meaning', () => {
+  assert.equal(outcomeOf('use_connection', { server: 'bank', tool: 'get_invoice' }, false, '{"status":"pending_approval"}'), 'done');
+  assert.equal(outcomeOf('mcp__claude_ai_Google_Calendar__respond_to_event', { response: 'declined' }, false, '{"status":"declined"}'), 'done');
+  assert.equal(outcomeOf('use_connection', { server: 'todo', tool: 'create_task' }, false, '{"status":"pending"}'), 'done');
+  assert.equal(outcomeOf('mcp__claude_ai_Google_Calendar__delete_event', {}, false, '{"status":"cancelled"}'), 'done');
+  assert.equal(outcomeOf('act_in_app', {}, true, 'Hydra needs permission to use Accessibility.'), 'failed');
+  assert.equal(outcomeOf(...SEND, true, "Alex said no, so send_message didn't run."), 'refused');
 });
