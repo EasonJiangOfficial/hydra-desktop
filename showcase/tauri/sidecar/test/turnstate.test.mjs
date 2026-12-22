@@ -187,3 +187,41 @@ test('the contract the web app reads names the same states and flash times, and 
   const sample = JSON.parse(doc.match(/```json\n([^]*?)```/)[1]).map((m) => m.voice);
   assert.ok(sample.every((v, i) => VOICE_STATES.includes(v.state) && v.seq === i + 1 && v.ms === FLASH_MS[v.state]));
 });
+
+test('done and failed wait for the voice to finish, then show for their whole time', () => {
+  const late = rig();
+  run(late.v, 'turn', 'tool', 'tool_end', 'audio', { type: 'turn_end', how: 'done', acted: true });
+  late.pass(2500, 100);
+  late.v.send('audio_end');
+  assert.equal(late.v.shown, 'done');
+  late.pass(800, 100);
+  assert.equal(late.v.shown, 'done');
+  late.pass(200, 100);
+  assert.equal(late.v.shown, 'idle');
+
+  const after = rig();
+  run(after.v, 'turn', { type: 'turn_end', how: 'failed' });
+  after.pass(100, 100);
+  after.v.send('audio');
+  after.pass(3000, 100);
+  after.v.send('audio_end');
+  assert.equal(after.v.shown, 'failed');
+  after.pass(1700, 100);
+  assert.equal(after.v.shown, 'idle');
+
+  const next = rig();
+  run(next.v, 'turn', 'audio', { type: 'turn_end', how: 'done', acted: true }, 'take', { type: 'take_end', words: true }, 'turn', { type: 'turn_end', how: 'ended' });
+  assert.equal(next.v.shown, 'idle', 'an old result never shows after the next request');
+});
+
+test('a request that may hold a code or a password is never saved or said after a restart', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'open-secret-')), file = path.join(dir, 'open-turn.json');
+  try {
+    const store = createOpenTurn(file);
+    for (const words of ['the code they texted me is 482913', 'my password is sunshine 1987', 'my card number is 4242', '비밀번호는 고양이야']) {
+      store.begin(words);
+      assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).said, '', words);
+      assert.equal(leftOverLine(store.takeLeftOver()), 'I was restarted before I finished your last request.');
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

@@ -1,6 +1,6 @@
 # Voice: what the Mac app sends and what the web app must do
 
-The Mac app owns the voice state. The web orb, its sounds and the phone follow it. The one list of states is
+The Mac app owns the voice state. The web orb and its sounds in the Mac app's window follow it. The one list of states is
 `VOICE_STATES` in `showcase/tauri/sidecar/turnstate.mjs`; `src-tauri/src/hydra.rs` has the same list, and
 `test/turnstate.test.mjs` fails if they differ. The web copy needs the same kind of test against the fixture below.
 
@@ -13,12 +13,16 @@ type VoiceState = 'asleep' | 'woke' | 'idle' | 'hearing' | 'thinking' | 'working
 voice?: { state: VoiceState; seq: number; at: number; ms?: number } | null;
 ```
 
-- `seq` goes up by one per change. Apply a snapshot only when `seq` differs from the last one applied. A lower `seq`
-  means the Mac app restarted: accept it.
+- `seq` goes up by one per change and starts again at 1 when the Mac app restarts. Skip a snapshot only when both `seq`
+  and `at` equal the last one applied. A lower `seq`, or the same `seq` with another `at`, means the Mac app restarted:
+  accept it.
 - `at` is `Date.now()` on the Mac.
 - `ms` is there only for a short state (a flash). The Mac sends the next state itself when it ends; the web runs no timer.
 - Absent or null (an older app): keep using `state`, `wake`, `woke` as today. An unknown state is ignored.
 - It carries no words.
+- The phone does not receive `voice`. It travels through `window.hydraDesktop`, which exists only in the Mac app's window,
+  and nothing sends it over the relay. A phone or a normal browser has no `voice` (the "absent" case above): its orb keeps
+  following that device's own chat, and work done on the Mac reaches it as messages in the shared thread.
 
 ## States
 
@@ -54,7 +58,7 @@ An answer that only talked ends in `idle`, not `done`.
 | The last sound never reports back | 12 s after it should have ended | `idle`, or what is still running |
 | The Mac slept during a turn | a clock jump over 30 s | the turn ends and says so |
 | The voice helper died | when the new one is ready | `hearing` ends; a held voice goes on |
-| The app crashed or restarted itself during a request | told once, if under 10 minutes old | says the request was cut off; it names the request only when it held no number, code or password. Quitting Hydra on purpose says nothing |
+| The app crashed or restarted itself during a request | told once, if under 10 minutes old | says the request was cut off; "I was restarted before I finished your last request." It repeats the request only when nothing in it could be part of a number, code or password; otherwise no word of it is saved on disk or said. Quitting Hydra on purpose says nothing |
 
 `docs/VoiceState.tla` is the checked model.
 

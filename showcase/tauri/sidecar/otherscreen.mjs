@@ -2,6 +2,8 @@ import { isPasswordApp } from './safety.mjs';
 
 const asked = /\b(?:my |the )?(other|second|left|right|left[- ]hand|right[- ]hand|external) (?:screen|monitor|display)\b(?! (?:side|edge|corner|half))/i;
 
+const correct = /\b(?:(?:is|isn't|was|are|aren't) (?:this|that|it|these)|(?:this|that|it)(?: is|'s| isn't| was| looks like| seems like)|(?:am|are) (?:i|we|you)(?: \w+){0,2}|(?:i'm|we're|you're)(?: \w+){0,2})(?: (?:really|even|not|actually|still))? (?:the )?right (?:screen|monitor|display)\b|\bright (?:screen|monitor|display) (?:to|for|where|if)\b/i;
+
 /** The screen a window sits on, counted from the left, or 0 when it is on none of them. */
 export function screenOf(window, displays) {
   const [x, y, width, height] = window?.bounds ?? [], cx = x + width / 2, cy = y + height / 2;
@@ -11,7 +13,7 @@ const leftToRight = (displays) => [...displays ?? []].sort((a, b) => a[0] - b[0]
 
 /** The top window of the screen the words name. Null: they name none, only one is connected, or it is that screen already. */
 export async function otherScreenWindow(words, hands) {
-  const which = asked.exec(words)?.[1]?.toLowerCase();
+  const which = asked.exec(words.replace(/’/g, "'").replace(correct, ''))?.[1]?.toLowerCase();
   if (!which) return null;
   const [list, front] = await Promise.all([hands('windows', 'all'), hands('locate', 'front').catch(() => null)]);
   const count = list?.displays?.length ?? 0;

@@ -10,7 +10,7 @@ const LOAD_MS = 150_000, SAY_LOADING_MS = 1200;
 export const localError = (code, message) => Object.assign(new Error(message), { code });
 export const OFFLINE_LINE = "Qwen isn't running on this Mac. Open Ollama, then ask me again. I didn't use another model.";
 export const MISSING_LINE = "Qwen isn't downloaded on this Mac any more. Pick another model, or download it in Ollama.";
-export const LOADING_LINE = 'Loading Qwen on this Mac. The first answer takes about a minute.';
+export const LOADING_LINE = 'Loading Qwen on this Mac. The first answer takes about 15 seconds.';
 export const localLine = (error) => error?.code === 'local_missing' ? MISSING_LINE : error?.code === 'local_down' ? OFFLINE_LINE : null;
 
 export const ollamaTag = (model) => {

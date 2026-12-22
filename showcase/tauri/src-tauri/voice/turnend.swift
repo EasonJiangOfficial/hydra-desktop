@@ -30,6 +30,13 @@ enum TurnEnd {
     private static let whole: Set<String> = ["yes", "no", "yeah", "yep", "nope", "stop", "thanks", "okay", "ok", "cancel", "sure", "correct", "wait", "never mind", "thank you", "do it", "go ahead", "go back", "not now"]
     private static let things: Set<String> = ["it", "that", "this", "those", "these"], particles: Set<String> = ["on", "off", "up", "down", "in", "out"]
 
+    private static let endInAnd: Set<String> = ["thousand", "errand", "operand", "ampersand", "quicksand"]
+    private static let andEndings = ["land", "hand", "stand", "band", "mand", "brand", "pand", "grand", "strand"]
+    /// The recogniser sometimes writes a trailing "and" onto the word before it: "Turn on the lightsand".
+    static func gluedAnd(_ word: String) -> Bool {
+        word.hasSuffix("and") && word.count >= 6 && !endInAnd.contains(word) && !andEndings.contains(where: word.hasSuffix)
+    }
+
     static func words(_ text: String) -> [String] {
         text.lowercased().replacingOccurrences(of: "’", with: "'")
             .split { !($0.isLetter || $0.isNumber || $0 == "'") }.map(String.init)
@@ -44,7 +51,7 @@ enum TurnEnd {
         if trimmed.hasSuffix(",") || trimmed.hasSuffix("-") || trimmed.hasSuffix("…") || trimmed.hasSuffix("...") { return hanging }
         let core = Array(all.drop(while: politeOpeners.contains))
         let command = core.first.map(commands.contains) ?? false
-        if hangingWords.contains(last) { return hanging }
+        if hangingWords.contains(last) || gluedAnd(last) { return hanging }
         if particles.contains(last), !(command && (core.count >= 3 || ["go", "scroll"].contains(core[0]))) { return hanging }
         if things.contains(last), !(command || questions.contains(all[0]) && all.count >= 3) { return normal }
         if openers.contains(core.joined(separator: " ")) || openers.contains(all.joined(separator: " ")) || openers.contains(all.suffix(2).joined(separator: " ")) && all.count <= 5 { return hanging }
@@ -91,11 +98,11 @@ enum TurnEndTest {
     static func run() -> Int32 {
         var bad = 0
         func check(_ name: String, _ ok: Bool) { print("\(ok ? "ok" : "FAIL") \(name)"); if !ok { bad += 1 } }
-        for t in ["Open Safari.", "Hey, can you open Discord?", "Yes.", "Thank you.", "Go to Entertainment.", "Turn the lights off.", "Close that tab.", "Minimize it.", "Stop."] {
+        for t in ["Open Safari.", "Hey, can you open Discord?", "Yes.", "Thank you.", "Go to Entertainment.", "Turn the lights off.", "Close that tab.", "Minimize it.", "Stop.", "Go to Thailand.", "Play Thousand Island.", "Open Disneyland."] {
             check("ends soon after: \(t)", TurnEnd.pause(after: t) <= TurnEnd.short)
         }
         for t in ["What time is it?", "How are you doing today", "Can you hear me?"] { check("ends a question soon: \(t)", TurnEnd.pause(after: t) <= TurnEnd.question) }
-        for t in ["Remind me", "Can you", "I want", "Please show me", "What", "Open", "Remind me to", "Can you find the", "I want to go to the store and", "Send a message to", "Open Safari and", "So, um", "What is the", "Tell me about,", "Play", "", "I think I'm", "Turn on"] {
+        for t in ["Remind me", "Can you", "I want", "Please show me", "What", "Open", "Remind me to", "Can you find the", "I want to go to the store and", "Send a message to", "Open Safari and", "So, um", "What is the", "Tell me about,", "Play", "", "I think I'm", "Turn on", "Turn on the lightsand", "Turn on the lights and."] {
             check("waits after: \(t)", TurnEnd.pause(after: t) >= TurnEnd.hanging)
         }
         check("quiet and settled words end it", TurnEnd.ended(text: "Open Safari.", now: 10, heardAt: 9.7, voiceAt: 9.5) == (true, true))

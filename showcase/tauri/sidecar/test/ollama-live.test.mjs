@@ -138,3 +138,7 @@ test('a long answer is cut at the end of a sentence instead of being thrown away
   const { base } = await ollama(t, { reply: ['reply: Otters hold hands. ', 'They also '.repeat(20)] });
   assert.deepEqual(await liveReply({ model: route, text: 'Tell me about otters', stream: (r) => streamOllama(r, { base }) }), { kind: 'reply', reply: 'Otters hold hands.' });
 });
+
+test('the first-load line tells the time it really takes: about 15 seconds, measured at 14.3', () => {
+  assert.match(LOADING_LINE, /about 15 seconds/);
+});

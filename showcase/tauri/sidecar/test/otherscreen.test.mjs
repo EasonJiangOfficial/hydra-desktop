@@ -61,3 +61,10 @@ test('a window that does not come forward, or an empty screen, ends it before an
   const empty = await run(t, { hands: mac({ windows: [notes] }) });
   assert.deepEqual([empty.result.reply, empty.did], ['There’s no window open on that screen.', []]);
 });
+
+test('"the right screen" meaning the correct one is not the right-hand monitor', async () => {
+  const hands = async (kind) => kind === 'windows' ? { displays: [[0, 0, 100, 100], [100, 0, 100, 100]], windows: [{ id: 1, app: 'Notes', bounds: [0, 0, 100, 100] }, { id: 2, app: 'Mail', bounds: [100, 0, 100, 100] }] }
+    : { window: { id: 1, bounds: [0, 0, 100, 100] } };
+  for (const words of ['Is this the right screen for my settings?', 'is this the right screen', 'Am I on the right screen?', 'I think that’s the right monitor', 'find the right screen to change my name']) assert.equal(await otherScreenWindow(words, hands), null, words);
+  for (const words of ['press Archive on the right screen', 'what is this on the right screen', 'close the window on my right monitor', 'what is on the right-hand screen']) assert.deepEqual(await otherScreenWindow(words, hands), { id: 2, app: 'Mail' }, words);
+});

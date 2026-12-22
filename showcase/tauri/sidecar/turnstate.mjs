@@ -46,13 +46,16 @@ function flashOf(before, e, after) {
   return null;
 }
 
+const ENDINGS = new Set(['done', 'failed']);
+
 export function createTurnState({ publish, recover = () => {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
-  let s = START, seq = 0, sent = '', flash = null, flashTimer = null, lastTick = now();
+  let s = START, seq = 0, sent = '', flash = null, result = null, flashTimer = null, lastTick = now();
   const since = { take: 0, voice: 0 };
   let audioUntil = 0;
 
   function show() {
     const face = faceOf(s);
+    if (result && face === 'idle') { const name = result; result = null; setFlash(name); }
     const state = flash && (face === 'idle' || flash === 'woke' && face === 'hearing' || flash === 'interrupted' && face === 'hearing') ? flash : face;
     if (state === sent) return;
     sent = state;
@@ -74,8 +77,11 @@ export function createTurnState({ publish, recover = () => {}, now = Date.now, s
     if (s.take && (!before.take || e.type === 'words')) since.take = now();
     if (s.voice !== before.voice || e.type === 'audio') since.voice = now();
     const f = flashOf(before, e, s);
-    if (f) setFlash(f);
+    if (e.type === 'audio' && ENDINGS.has(flash)) result = flash;
+    if (f && ENDINGS.has(f)) result = f;
+    else if (f) setFlash(f);
     else if (flash && (s.asleep || ['turn', 'audio', 'stop'].includes(e.type))) setFlash(null);
+    if (s.asleep || ['turn', 'stop'].includes(e.type) || e.type === 'take_end' && e.words) result = null;
     show();
     return s;
   }
