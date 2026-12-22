@@ -216,7 +216,7 @@ words (`sidecar/leaves-mac.mjs`). It is a net for slips, not a vault: a secret s
   the sentence gives it ("my pin is", "here's my card"). A question or a complaint ("where is my card") opens nothing.
 - Six digits in one unbroken run with nothing that says what they count. A date is not one.
 - A password after its label, in the same sentence or the next short turn, spelled out or not.
-- A social security number as 3-2-4, or over up to three turns after its label.
+- A social security number as 3-2-4, or over up to three turns after its label. Without a label: nine digits with nothing else in the sentence, or cut 3-2-4 over the turns.
 
 Amounts, dates, times, ranges, counts and phone numbers are not held, and are never joined with another sentence's.
 

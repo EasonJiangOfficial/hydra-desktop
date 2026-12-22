@@ -189,7 +189,7 @@ const PASSWORDS = [
 const TAIL = String.raw`(?:'s| (?:is|are|was|it's|es|est|ist|lautet|è|é|please|again|now|here|um|uh))*`;
 const FOR = String.raw`(?: (?:for|to|on|of|del|de|du|des|für|vom|von|pour|per|do|da)(?: [\p{L}']+){1,3})?`;
 const OPEN_PASSWORD = new RegExp(`(?<!\\p{L})(?:${PASS}|contraseña|clave|mot de passe|passwort|kennwort|senha|hasło|пароль|şifrem?|lösenord|wachtwoord)${FOR}${TAIL}$|(?:パスワード|合言葉)(?:は|が)?$|(?:비밀번호|암호)(?:는|은)?$|(?:密码|密碼|口令)是?$|पासवर्ड(?: है)?$|(?:كلمة (?:المرور|السر)|الباسورد)(?: هي)?$|ה?(?:סיסמה|סיסמא)(?: שלי)?(?: היא)?$`, 'u');
-const OPEN_NUMBER = new RegExp(`(?:${NUMBERED.source})${FOR}${TAIL}(?:は|는|은|是|है|هو|הוא)?$`, 'u');
+const OPEN_NUMBER = new RegExp(`(?:${NUMBERED.source})(?: ?(?:番号|番號|번호|号码|號碼|नंबर))?${FOR}${TAIL}(?: ?(?:は|는|은|是|है|هو|הוא))?$`, 'u');
 const REQUEST = /^(?:(?:hydra|hey|okay|ok|please|now|and|then|so|can you|could you|would you|will you|por favor|bitte|puedes|kannst du|peux tu) )*(?:open|close|quit|launch|start|stop|pause|resume|play|skip|show|hide|find|search|look|google|check|read|write|draft|make|create|add|set|remind|schedule|cancel|move|copy|paste|save|send|text|call|email|message|reply|turn|go|switch|scroll|click|press|tap|type|enter|delete|remove|rename|summari[sz]e|translate|explain|tell|give|help|fix|run|build|deploy|update|change|reset|book|order|buy|list|sort|take|put|bring|mute|unmute|what|what's|whats|when|where|who|why|how|which|is|are|do|does|did|can|could|should|will|abre|abrir|cierra|pon|busca|muestra|ouvre|ferme|mets|cherche|montre|öffne|schließ|schließe|spiel|spiele|such|suche|zeig|zeige|apri|chiudi|metti|cerca|mostra|abra|feche|toque|mostre|otwórz|открой|включи|öppna|spela|aç)(?: |$)|^(?:打开|打開|播放|关闭|關閉|搜索|帮我)|(?:開いて|閉じて|再生して|見せて|探して|열어|틀어|닫아|보여)(?:줘|ください)?(?:요)?$/u;
 const PLAIN_REPLY = /^(?:(?:yes|yeah|yep|no|nope|ok|okay|sure|thanks|thank you|never ?mind|nothing|forget it|cool|great|good|nice|perfect|right|got it|i see|hello|hi|hey|bye|wait|hold on|hydra|please|sorry|not now|all good|looks good|it works|that's all|that's it|gracias|danke|merci|grazie|obrigado|um|uh|sí|si|oui|ja|nein|non|sim|não) ?)+$/;
 
@@ -205,7 +205,7 @@ export function secretSaid(text, { typed = false } = {}) {
   if (typedCredential(text) || SSN_SHAPE.test(asciiDigits(text))) return true;
   const all = readings(text);
   if (/(?:^| )(?:double|triple) /i.test(` ${text}`) && all.some((words) => everyDigit(words) && words.length >= 4)) return true;
-  return loneCode(text) || all.some((words) => !!typedCredential(words) || givesSecret(words)) || !!cardIn([read(text)]);
+  return loneCode(text) || all.some((words) => !!typedCredential(words) || givesSecret(words)) || !!cardIn([read(text)]) || !!socialIn([read(text)]);
 }
 
 /** The numbers in a sentence that could be part of a longer one: not a count ("10 minutes"), not when a card runs out. */
@@ -240,6 +240,23 @@ function cardIn(turns) {
   return null;
 }
 
+const SOCIAL_CUTS = [3, 5], SOCIAL_NUMBER = /^(?!000|666|9|123456789)\d{3}(?!00)\d{2}(?!0000)\d{4}$/;
+const bare = ({ words }) => words.split(' ').every((word) => /^\d+$/.test(word) || PAUSES.has(word));
+/** Nine digits and nothing else, in one turn or cut where a social security number is cut. "612 345 678" is a phone number. */
+function socialIn(turns) {
+  const here = turns.at(-1);
+  if (!here?.giving) return null;
+  for (let from = turns.length - 1, digits = ''; from >= 0 && (from === turns.length - 1 || bare(turns[from]) && bare(here)); from--) {
+    const said = (turns[from].sides[0] ?? []).join('');
+    if (digits && !SOCIAL_CUTS.includes(9 - digits.length)) return null;
+    digits = said + digits;
+    if (digits.length > 9 || !said) return null;
+    const written = asciiDigits(turns.slice(from).map((turn) => turn.text).join(' ')).match(/\d+/g) ?? [];
+    if (SOCIAL_NUMBER.test(digits) && /^(?:1*|9|3?2?4?)$/.test(written.map((group) => group.length).join(''))) return { from };
+  }
+  return null;
+}
+
 const JOIN_MS = 2 * 60_000, LONG = 300;
 const ASKS = /(?:^| )(?:forgot|forget|lost|lose|need|want|declined|stolen|looking|can't|cannot|don't|didn't|wrong|problem|about|olvidé|perdí|oublié|perdu|vergessen|verloren)(?: |$)/;
 /** A card, a code or a password said over more than one turn. check() looks at the words with the turns before them;
@@ -259,6 +276,8 @@ export function createSplitSecrets({ now = Date.now } = {}) {
       const parts = (at) => before.slice(at).filter((turn) => !turn.kept && (turn.giving || turn.trailing) && turn.sides[0].length).map((turn) => turn.text);
       const card = cardIn([...before, here]);
       if (card && card.to === before.length && card.from < before.length) return { secret: true, earlier: parts(card.from) };
+      const social = number && !typed ? socialIn([...before, here]) : null;
+      if (social && social.from < before.length) return { secret: true, earlier: parts(social.from) };
       if (last && number && here.sides[0].join('').length === 4 && /(?<![\d.])\d{3}[ -]\d{2}$/.test(asciiDigits(last.text))) return { secret: true, earlier: last.kept ? [] : [last.text] };
       if (secretSaid(text, { typed })) return { secret: true, earlier: [] };
       if (!last || typed) return { secret: false, earlier: [] };

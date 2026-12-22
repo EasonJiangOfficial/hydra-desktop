@@ -100,3 +100,31 @@ test('a card said over two turns is caught at the second half, and says which ea
   assert.ok(split.waiting());
   assert.equal(split.check('sunshine').secret, true);
 });
+
+const overTurns = (row) => {
+  const split = leaves.createSplitSecrets(), out = [], back = [];
+  for (const text of row.split(' / ')) {
+    const { secret, earlier } = split.check(text);
+    split.note(text, { kept: secret });
+    out.push({ text, secret }); back.push(...earlier);
+  }
+  return out.filter(({ text, secret }) => !secret && !back.includes(text)).map(({ text }) => text);
+};
+const gone = (row) => row.split(' / ').filter((text) => /\d|two|nine/.test(text) && overTurns(row).includes(text));
+
+test('a PIN or a code given after its name in any script stays on the Mac, also when the name ends in "number" or "is"', () => {
+  assert.deepEqual(['暗証番号は / 4471', '暗証番号 / 4471', 'मेरा पिन है / 4471', 'कोड है / 4471', '인증번호는 / 4471', '카드번호는 / 4012', 'カード番号は / 4012', 'הקוד הוא / 4471', 'الرمز هو / 4471'].filter((row) => gone(row).length), []);
+  assert.deepEqual(['暗証番号を忘れた / 4471 steps', '电话号码是 / 4471'].filter((row) => !gone(row).length), []);
+});
+
+test('a social security number with no name stays on the Mac, said whole or in parts', () => {
+  assert.deepEqual(['two one nine zero nine nine nine nine nine', "it's two one nine, oh nine, nine nine nine nine", '219099999', 'two nineteen oh nine ninety nine ninety nine',
+    'two one nine / zero nine / nine nine nine nine', 'two one nine zero nine / nine nine nine nine', '219 / 09 / 9999', '219 / 09 9999', 'um two one nine / uh zero nine / nine nine nine nine'].filter((row) => gone(row).length), []);
+  for (const row of ['one two three four five six seven eight nine', 'the population is 219099999', 'tracking 219099999', '612 345 678', '000 / 12 / 3456', '666 / 12 / 3456', '21909 / 9999', '219 / 099 / 999', 'two one nine zero / nine nine nine nine nine', 'the first is 219 / the second is 45 / the last is 1234', '219 people / 45 minutes / 1234 steps', '219 / 45 / play some music'])
+    assert.deepEqual(gone(row), row.split(' / ').filter((text) => /\d|two|nine/.test(text)), row);
+});
+
+test('a card said in three or four turns is caught only where a card is cut', () => {
+  for (const row of ['4012 / 8888 / 8888 / 1881', '3714 / 496353 / 98431', '3056 / 930902 / 5904', 'the first half is 4012 / 8888 / 8888 / 1881']) assert.deepEqual(overTurns(row), [], row);
+  for (const row of ['4012 / 88888 / 8881881', '401 / 28888 / 888 / 81881', '40128 / 8888 / 8881881', '37144 / 96353 / 98431', '371 / 4496353 / 98431', '30569 / 30902 / 5904', '305 / 6930902 / 5904']) assert.deepEqual(overTurns(row), row.split(' / '), row);
+});
