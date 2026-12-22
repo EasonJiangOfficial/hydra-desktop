@@ -148,9 +148,9 @@ const text = (m) => m.message.content.map((c) => c.text).join('');
   const message = caught.match(/^\s*const msg = (.+);$/m)?.[1];
   assert.ok(message, 'the catch path defines the message it shows');
   const ending = { line: 'The request failed.' };
-  for (const historyFailed of [false, true]) {
-    const shown = runInNewContext(message, { historyFailed, ending, unansweredNote, agent });
-    assert.equal(shown, historyFailed ? ending.line : ending.line + unansweredNote(agent.unanswered()));
+  for (const historyFailed of [false, true]) for (const unfinished of ['', 'I sent the mail to ana.']) {
+    const shown = runInNewContext(message, { historyFailed, ending, unfinished, unansweredNote, agent });
+    assert.equal(shown, historyFailed ? ending.line : (unfinished || ending.line) + unansweredNote(agent.unanswered()));
   }
   // build4efix5: from where the run's tag is now (runStart), not an index taken before the run.
   assert.match(caught, /const msgs = agent\?\.getMessages\?\.\(\) \?\? \[\];\n\s+const again = retryText\(\{ messages: msgs, from: runStart\(msgs, runTag, runFrom\), text, unanswered: agent\?\.unanswered\?\.\(\) \?\? \[\] \}\);/, 'carried along with a retry, each once (build4efix4)');
