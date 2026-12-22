@@ -578,7 +578,7 @@ console.log('bundled beats: passed');
 { // What SpeechText is given: VoiceStudio's early first chunk and its spoken cap (short by default); the rest as before.
   const sp = createSpeaker({ emit: () => {}, FishVoiceImpl: FakeVoice, account: async () => ({ ok: true, credit: 1 }), beatPhrases: [], bundled: () => null,
     LocalVoiceImpl: class { open() { return this; } say() {} end() {} abort() {} }, localStatus: async () => ({ ok: true, voices: [] }) });
-  assert.deepEqual(sp.localOpts(), { early: false, cap: 0 }, 'Fish, no key: as before');
+  assert.deepEqual(sp.localOpts(), { early: true, cap: 0 }, 'Fish starts on the first clause, uncapped');
   sp.setProvider('voicestudio'); await tick();
   assert.equal(sp.studioSpeak, 'short');
   assert.deepEqual(sp.localOpts(), { early: true, cap: 160 }, 'short by default');
@@ -586,7 +586,7 @@ console.log('bundled beats: passed');
   sp.setStudioSpeak('full'); assert.deepEqual(sp.localOpts(), { early: true, cap: 0 });
   sp.setStudioSpeak('huge'); assert.equal(sp.studioSpeak, 'full', 'unknown modes are ignored');
   sp.setStudioSpeak('short');
-  sp.setProvider('fish'); assert.deepEqual(sp.localOpts(), { early: false, cap: 0 }, 'back on Fish: as before');
+  sp.setProvider('fish'); assert.deepEqual(sp.localOpts(), { early: true, cap: 0 }, 'back on Fish: the first clause again');
   sp.setProvider('gemini'); assert.deepEqual(sp.localOpts(), { early: false, cap: 0 }, 'Gemini: as before');
   console.log('speaker localOpts tests: passed');
 }

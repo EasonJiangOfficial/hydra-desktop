@@ -514,7 +514,8 @@ export function createSpeaker({ nameEchoRisk = null, emit, onProblem = () => {},
     },
     get provider() { return localOn ? 'voicestudio' : P.id; },
     // How the reply is cut for the SpeechText: VoiceStudio's first chunk is short and its spoken part is capped; others as before.
-    localOpts() { return localOn ? { early: true, cap: STUDIO_CAPS[studioMode] ?? 0 } : { early: false, cap: 0 }; },
+    // Fish starts on the first clause too: every say() ends in a flush, so that clause is synthesized at once.
+    localOpts() { return localOn ? { early: true, cap: STUDIO_CAPS[studioMode] ?? 0 } : { early: P.id === 'fish', cap: 0 }; },
     // How much VoiceStudio speaks of a reply: 'short', 'medium' or 'full' (anything else is ignored).
     setStudioSpeak(m) { if (Object.hasOwn(STUDIO_CAPS, m)) studioMode = m; },
     get studioSpeak() { return studioMode; },

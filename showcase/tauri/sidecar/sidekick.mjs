@@ -91,8 +91,11 @@ import { createViewGate, guardPhoneMacTool, nativeToolNeedsMac } from './viewgat
 import { createRemoteView } from './remoteview.mjs';
 import { callContext } from './call-context.mjs';
 import { subscriptionStream, subscriptionLimit } from './freefall-transport.mjs';
+import { streamFreefall } from './freefall-transport.mjs';
 import { brainPool, createFreefallPlanner, startCallCapture, warmLive } from './freefall-plan.mjs';
 import { macTool } from './usemac.mjs';
+import { quickAnswer } from './quick.mjs';
+import { createTurnTrace } from './turntrace.mjs';
 import { createLiveActions, freefallWorker } from './freefall.mjs';
 
 import { openOwnerFinder } from './owner-finder.mjs';
@@ -108,6 +111,7 @@ const logLine = (kind, data) => {
   fs.mkdir(LOG_DIR, { recursive: true, mode: 0o700 }).then(() => fs.appendFile(path.join(LOG_DIR, `${day}.log`), line, { mode: 0o600 })).catch(() => {});
 };
 
+const turnTrace = createTurnTrace({ write: (turn) => logLine('turn_trace', turn) });
 const viewGate = createViewGate({ onStop: () => onMenu('stop') });
 const remoteView = createRemoteView({ api: { req: (...a) => hydraHttp.req(...a) }, pairing: () => notePairing(), gate: viewGate, home: os.homedir(), macName: os.hostname().replace(/\.local$/, ''),
   enabled: () => process.platform === 'darwin' && !!process.env.ROAMIES_REMOTE && phoneConsent.state().on, onStop: () => viewGate.stop(), agentBusy: () => busy,
@@ -164,6 +168,8 @@ const ui = (msg) => {
       return;
     }
     // How much of the reply has played (voiceturn.mjs): where a barge-in cut it off.
+    if (msg.pcm) turnTrace.mark('first_audio', { filler: !!msg.filler });
+    if (msg.pcm) turnTrace.mark('last_audio', { at: queuedSpeechUntil });
     if (msg.pcm) { heardTrack.audio(msg); if (msg.id === turnVoice?.id) turnProgress?.touch(pcmSecs(msg)); }
     nativeSpeech(msg);
   }
@@ -2521,7 +2527,9 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       if (!voiceBusy && !voiceMuted && VOICE_ON()) {
         heardTrack.start(voice.id);
         heardTrack.line(lastReply);
-        voice.say(lastReply);
+        const lines = new SpeechText((line) => voice.say(line), speech.localOpts?.());
+        lines.push(lastReply);
+        lines.flush();
         speech = voice.id;
       }
       voice.end();
@@ -2823,6 +2831,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       if (e.type === 'text_delta') {
         if (retryWaiting) { retryWaiting = false; progress.resume(); }
         progress.touch();
+        turnTrace.mark('route', { how: 'agent' });
+        turnTrace.mark('first_token');
         const t = echo.push(e.text);
         if (launched) continue;
         if (hold != null) { hold += t; continue; }
@@ -2870,6 +2880,8 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         if (!voiceMuted && !voiceBusy && !answerSaid && !['web_search', 'open', 'act_in_app'].includes(e.name) &&
           !progress.action(e.name, true) && !yesNoOpen.size && !approvalOpen) voice?.beat();
         use.tools++;
+        turnTrace.mark('route', { how: 'agent' });
+        turnTrace.mark('first_tool');
         const artifact = isHydraArtifactTool(e.name);
         if (artifact) localMcpTurn.artifactStarted = true;
         const toolArgs = artifact ? {} : redactArgs(e.name, e.args ?? {});
@@ -2883,6 +2895,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
         if (toolNames.get(e.toolCallId) === 'send_agent') { if (e.isError) release(); else { launched = true; hold = null; hatching = false; } }
         { const n = toolNames.get(e.toolCallId); if (e.isError) learn.bad++; else if (n !== 'plan_steps' && n !== 'use_skill') learn.ok++; if (n === 'save_skill' && !e.isError) learn.saved = true; }
         activity.end(e.toolCallId, e.isError); panel();
+        turnTrace.mark('tool_done');
         logLine(e.isError ? 'tool_error' : 'tool_done', { turn, id: e.toolCallId, ms: e.durationMs, result: String(e.result ?? '').replace(/\s+/g, ' ').slice(0, e.isError ? 1000 : 400) });
         if (e.isError && toolNames.get(e.toolCallId) !== 'plan_steps') trail.error(typeof e.result === 'string' ? e.result : '');
         if (e.isError) noteToolFailure({ isError: true, result: e.result, progress, say: (line) => voice?.say?.(line) });
@@ -4048,6 +4061,24 @@ function setVoiceDeafened(on) {
   });
 }
 
+const heldCounts = {
+  list: () => openCommitments().length,
+  reminders: () => openCommitments().filter((c) => c.kind === 'reminder').length,
+  agents: () => agents.running(),
+};
+function batteryNow() {
+  try {
+    const out = String(execFileSync('/usr/bin/pmset', ['-g', 'batt'], { timeout: 500 }));
+    const percent = Number(out.match(/(\d+)%/)?.[1]);
+    return Number.isInteger(percent) ? { percent, charging: /AC Power/.test(out) } : null;
+  } catch { return null; }
+}
+const tracedStream = (stream) => async function* (route) {
+  for await (const chunk of stream(route)) {
+    turnTrace.mark('first_token');
+    yield chunk;
+  }
+};
 function startLiveActions(take) {
   if (!busy && !queued && !agentSettings.routingUnknown && !hydraRevoked) syncSharedModel();
   const selected = accountModel();
@@ -4104,12 +4135,16 @@ function startLiveActions(take) {
   }
   const plan = typeof freefall.decide === 'function' && createFreefallPlanner({
     worker: freefall, home: HOME, route: voiceRoute,
-    stream:config.voiceSubscriptionFallback && config.modelMode === 'shared' ? voiceStream : undefined, local, onScreen, warm:warmWindow,
+    stream: tracedStream(config.voiceSubscriptionFallback && config.modelMode === 'shared' ? voiceStream : streamFreefall), local, onScreen, warm:warmWindow,
     dialogue: take.dialogue,
     allowImages: () => current() && !voiceBusy && getModel(model)?.supportsImages === true,
     progress: narrate,
     timing: (questions, ms, received) => logLine('voice_decision', { questions, ms, received }),
-    log: (phase, early, why) => logLine('voice_freefall', { phase, early, provider, model, ...(why && { why }) }),
+    quick: (words) => quickAnswer(words, { battery: batteryNow, held: heldCounts }),
+    log: (phase, early, why) => {
+      logLine('voice_freefall', { phase, early, provider, model, ...(why && { why }) });
+      turnTrace.mark('route', { how: phase === 'handoff' ? 'agent' : phase });
+    },
   });
   const live = createLiveActions({
     plan, dialogue: take.dialogue,
@@ -4135,8 +4170,11 @@ function startLiveActions(take) {
         turnProgress?.stop();
       }
       onScreen();
+      turnTrace.mark('route', { how: 'action' });
+      turnTrace.mark('first_tool');
       const tool = name === 'hydra_show' ? show : local.tools.find(t => t.name === name);
       const result = await tool.execute(args, { signal, browserGuard, voiceWindow });
+      turnTrace.mark('tool_done');
       logLine('voice_live_action', { name, early: !take.finalized });
       return result;
     }),
@@ -4174,6 +4212,7 @@ function onVoice(m) {
     voicePairing = { takeID, owner, onboarding: !!m.onboarding, pairBinding: notePairing(), pairingSignal: pairingLife.signal, finalized: false,
       voiceEpoch: voiceTakeEpoch, capturedAt, nativeApproval: m.nativeApproval, hadApproval: yesNoOpen.size > 0,
       approval: MAC ? null : bindAskForTake(yesNoOpen, capturedAt) };
+    turnTrace.begin(String(m.via ?? ''));
     if (m.type === 'voice_take_started') return;
   }
   const take = voicePairing;
@@ -4236,7 +4275,15 @@ function onVoice(m) {
     }
     const final = m.type === 'voice';
     const display = { kind: 'voice', type: final ? 'final' : 'partial', text: m.text ?? null, ...(final && m.area ? { area: m.area } : {}) };
-    if (final) take.finalized = true;
+    if (final) {
+      take.finalized = true;
+      if (Number.isFinite(m.quiet)) turnTrace.mark('voice_end', { at: Date.now() - m.quiet });
+      turnTrace.mark('words_final');
+    } else if (m.text?.trim() && !take.spoke) {
+      take.spoke = true;
+      turnTrace.mark('voice_start');
+      if (VOICE_ON() && !take.onboarding) speech.prewarm?.();
+    }
     if (take.via === 'conversation' && !final && m.text?.trim() && !take.heardWords) {
       take.heardWords = true;
       power.busy();

@@ -186,10 +186,16 @@ export function startCallCapture({worker, local, current, signal, observe=create
 }
 
 export function createFreefallPlanner({worker,route,local,home,allowImages,progress,onScreen,timing,log,warm,launch=spawn,
-  stream=streamFreefall,observe=createFrameStream,dialogue,settleMs=SETTLE_MS}) {
+  stream=streamFreefall,observe=createFrameStream,dialogue,quick,settleMs=SETTLE_MS}) {
   let guesses = 0;
   return async function plan({text,signal,current,committed,final,previous,execute,within,screen=false}) {
     if (hasCardNumber(text) || voiceInstruction(text) === 'stop' || isStandaloneApprovalAnswer(text)) return null;
+    const known = !screen && !previous.length && quick?.(text);
+    if (known) {
+      if (!committed() && !await final || !current()) return null;
+      log?.('quick',false);
+      return {reply:known,failed:false};
+    }
     const heard = await worker.decide(text,signal);
     const decision = screen ? {addressed:true, risky:heard?.risky !== false} : heard;
     if (!decision || decision.stop || decision.risky && !screen || !current()) return null;

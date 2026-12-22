@@ -37,6 +37,9 @@ import * as voiceTurn from '../voiceturn.mjs';
 import { createViewGate } from '../viewgate.mjs';
 import { oneYesNoAtATime } from '../tools.mjs';
 import { createHydraPage, createWindowUi } from '../webpage.mjs';
+import { streamFreefall } from '../freefall-transport.mjs';
+import { macTool } from '../usemac.mjs';
+import { quickAnswer } from '../quick.mjs';
 import { matchesLocalHistory, replaceLocalHistory } from '../local-history.mjs';
 import { appendVpsChat, streamVpsChat } from '../vps-chat.mjs';
 import { MAC_QWEN_MODEL, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from '../vps-model.mjs';
@@ -61,6 +64,11 @@ const outside = new Proxy(function () {}, {
 });
 function sidekick(stubs) {
   stubs.chatVoice ??= null;
+  stubs.streamFreefall ??= streamFreefall;
+  stubs.macTool ??= macTool;
+  stubs.quickAnswer ??= quickAnswer;
+  stubs.SpeechText ??= SpeechText;
+  stubs.voiceRoute ??= async () => null;
   stubs.voiceFloor ??= voiceTurn.createVoiceFloor();
   stubs.checkLocalHistory ??= async () => undefined;
   stubs.canReplayLocal ??= async (_session, signal) => !signal?.aborted;
@@ -71,10 +79,10 @@ function sidekick(stubs) {
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
   const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
-  signatures.push('function liveCall', 'function startLiveActions', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
+  signatures.push('function screenTool', 'function liveCall', 'function startLiveActions', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
-  const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};')].join('\n');
+  const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};'), source('const tracedStream =', '\n};')].join('\n');
   const real = new Function('scope', `with (scope) { ${body}; return { ${names.join(', ')}, emitUi: ui, localChatLimit: LOCAL_CHAT_LIMIT_MS }; }`)(scope);
   const power = source('const power = createPower({', '\n});');
   const startPower = new Function('scope', `with (scope) { ${power}; return power; }`);
@@ -3526,11 +3534,9 @@ test('fourteen spoken turns in one call each get an answer or an action, whateve
   const answers = new Map([
     ['Hey how are you', ['reply Doing well, thanks.\n']],
     ['Tell me something about whales', ['a line in no known format\n']],
-    ['What is two plus two', ['reply Four.\n']],
     ['Give me one tip for sleeping', [new Error('ECONNRESET')]],
     ['Did you get that thing sorted', ['reply Done, I opened it.\n']],
     ['Think about dinner for me', [new Promise(() => {})]],
-    ['Are you still there', ['reply Still here.\n']],
     ['Tell me about otters', ['tools\n']],
     ['Say something nice to me', ['reply You are doing great work.\n']],
   ]);
@@ -3568,12 +3574,12 @@ test('fourteen spoken turns in one call each get an answer or an action, whateve
     ['Open Finder', 'open', 'Finder'],
     ['Tell me something about whales', 'agent'],
     ['Open Discord', 'say', /couldn’t verify/],
-    ['What is two plus two', 'say', /Four/],
+    ['What is two plus two', 'say', /^4\.$/],
     ['Give me one tip for sleeping', 'agent'],
     ['Open Safari', 'open', 'Safari'],
     ['Did you get that thing sorted', 'agent'],
     ['Think about dinner for me', 'stop'],
-    ['Are you still there', 'say', /Still here/],
+    ['Are you still there', 'say', /I’m here/],
     ['Go to Entertainment', 'show'],
     ['Tell me about otters', 'agent'],
     ['Open Finder', 'open', 'Finder'],
@@ -3609,5 +3615,5 @@ test('fourteen spoken turns in one call each get an answer or an action, whateve
     f.st.speech.playbackId = 'previously-finished';
     f.st.heardTrack.interrupted?.();
   }
-  assert.match(agentAsked.at(-1), /Four/, 'the full agent knows what was said earlier in the call');
+  assert.match(agentAsked.at(-1), /4\./, 'the full agent knows what was said earlier in the call');
 });
