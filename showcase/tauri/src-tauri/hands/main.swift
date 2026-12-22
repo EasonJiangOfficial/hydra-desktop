@@ -452,11 +452,19 @@ let ROLE_NAME: [String: String] = ["AXButton": "button", "AXTextField": "text fi
                                    "AXDisclosureTriangle": "disclosure", "AXIncrementor": "stepper",
                                    "AXDateField": "date field", "AXTimeField": "time field", "AXDateTimeArea": "date field"]
 
+let WINDOW_NUMBER = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow").map { unsafeBitCast($0, to: (@convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError).self) }
+func windowNumber(_ e: AXUIElement) -> Int? {
+    var id: CGWindowID = 0
+    guard let get = WINDOW_NUMBER, get(e, &id) == .success, id != 0 else { return nil }
+    return Int(id)
+}
+
 /// The app's accessibility window that is the same window as `w` (by position and size), so apps with
 /// several windows are read from the one that was asked for, not whichever has focus.
 func axWindow(_ app: AXUIElement, _ w: Win?, strict: Bool = false) -> AXUIElement? {
     let all = attr(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
     if let w {
+        if let own = all.first(where: { windowNumber($0) == w.id }) { return own }
         let want = CGRect(x: w.x, y: w.y, width: w.w, height: w.h)
         let same = all.filter { frame($0).map { abs($0.minX - want.minX) <= 2 && abs($0.minY - want.minY) <= 2 && abs($0.width - want.width) <= 2 && abs($0.height - want.height) <= 2 } ?? false }
         // Windows stacked at the same size (Safari's often are): the title tells them apart.
@@ -546,10 +554,10 @@ func walk(_ app: AXUIElement, _ w: Win? = nil, limit: Int = 260) -> [(AXUIElemen
     var found: [(AXUIElement, [String: Any])] = [], hidden: [(AXUIElement, [String: Any])] = []
     var stack: [(AXUIElement, Int)] = [(root as! AXUIElement, 0)]
     var visited = 0
+    let number = windowNumber(root as! AXUIElement) ?? w?.id ?? 0
     func place(_ el: AXUIElement, _ item: inout [String: Any]) {
-        let row = beside(el, AX)
-        item["mark"] = controlMark(el, w?.id ?? 0, AX, row.texts)
-        if let name = rowName(row.words) { item["beside"] = name }
+        item["mark"] = controlMark(el, number, AX)
+        if let name = rowName(beside(el, AX).words) { item["beside"] = name }
     }
     while let (el, depth) = stack.popLast(), found.count < limit, visited < 8000 {
         visited += 1
@@ -951,16 +959,16 @@ func hasLineBreak(_ s: String) -> Bool { s.unicodeScalars.contains { [0x0A, 0x0D
 /// window's or sheet's default button when it deletes, sends or pays; a focused risky button; a field that could send.
 /// target: the field the step acts on (set, fill), else whatever has keyboard focus.
 typealias Need = (label: String, why: String, mark: String, el: AXUIElement?)
-func settledMarks(_ needs: [Need], _ window: Int) -> String { zip(needs, settled(needs.map(\.el), window, AX)).map { $0.el == nil ? $0.mark : $1.mark }.joined(separator: MARK_NEXT) }
+func settledMarks(_ needs: [Need], _ window: Int) -> String { zip(needs, settled(needs.map(\.el), { windowNumber($0) ?? window }, AX)).map { $0.el == nil ? $0.mark : $1.mark }.joined(separator: MARK_NEXT) }
 func sendChecks(_ app: AXUIElement, _ w: Win, returnKey: Bool, target: AXUIElement? = nil) -> [Need] {
     let appName = w.app
     var out: [Need] = []
-    if returnKey, let (el, b) = defaultButton(app), pressStop(b) != nil { out.append((b, "Return would press \"\(b)\" in \(appName).", controlMark(el, w.id, AX), el)) }
+    if returnKey, let (el, b) = defaultButton(app), pressStop(b) != nil { out.append((b, "Return would press \"\(b)\" in \(appName).", markNow(el, w), el)) }
     let f = target ?? focusedEl(app)
     let role = f.map { axRole($0) }
     if let f, ["AXButton", "AXLink", "AXMenuItem", "AXRadioButton", "AXCheckBox", "AXPopUpButton"].contains(role ?? "") {
         let l = str(f, kAXTitleAttribute) ?? str(f, kAXDescriptionAttribute) ?? ""
-        if pressStop(l, role: role, tab: browserTab(f)) != nil { out.append((l, "That presses \"\(l)\" in \(appName).", controlMark(f, w.id, AX), f)) }
+        if pressStop(l, role: role, tab: browserTab(f)) != nil { out.append((l, "That presses \"\(l)\" in \(appName).", markNow(f, w), f)) }
     }
     if returnKey {
         var inWeb = false, up = f
@@ -1004,71 +1012,103 @@ struct Row<T> {
     var words: String { joinedWords(texts) }
 }
 func joinedWords(_ texts: [String]) -> String { String(texts.reduce(into: [String]()) { if $0.last != $1 { $0.append($1) } }.joined(separator: " ").prefix(600)) }
-let MARK_SLOT = "\u{1F}", MARK_CHANGES = "\u{1E}", MARK_NEXT = "\u{1D}"
+let MARK_SLOT = "\u{1F}", MARK_CHANGES = "\u{1E}", MARK_NEXT = "\u{1D}", MARK_ALIKE = "\u{1C}"
 /// How a tree of controls is read: accessibility in the app, made-up boxes in the self-test.
 struct Eyes<T> {
-    var up: (T) -> T?, kids: (T) -> [T], same: (T, T) -> Bool, read: (T) -> (role: String, text: String?), face: (T) -> String
+    var up: (T) -> T?, kids: (T) -> [T], same: (T, T) -> Bool, read: (T) -> (role: String, text: String?, kids: [T]), face: (T) -> String
 }
-func rowTexts<T>(in box: T, not e: T?, most: Int, _ eyes: Eyes<T>) -> (texts: [(el: T, text: String)], other: [(el: T, text: String)]) {
-    var texts: [(el: T, text: String)] = [], other: [(el: T, text: String)] = [], stack = Array(eyes.kids(box).reversed()), seen = 0
-    while let k = stack.popLast(), seen < most {
+typealias Found<T> = (texts: [(el: T, text: String)], other: [(el: T, text: String)], seen: Int, whole: Bool)
+func rowTexts<T>(in box: T, not e: T?, most: Int, _ eyes: Eyes<T>, itself: Bool = false) -> Found<T> {
+    var texts: [(el: T, text: String)] = [], other: [(el: T, text: String)] = [], stack = itself ? [box] : Array(eyes.kids(box).reversed()), seen = 0
+    while seen < most, let k = stack.popLast() {
         seen += 1
         if let e, eyes.same(k, e) { continue }
-        let (role, words) = eyes.read(k)
+        let (role, words, kids) = eyes.read(k)
         if let w = words?.components(separatedBy: .controlCharacters).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines), !w.isEmpty {
             if ["AXStaticText", "AXHeading", "AXLink", "AXTextField"].contains(role) { texts.append((k, w)) } else { other.append((k, w)) }
         }
-        stack += eyes.kids(k).reversed()
+        stack += kids.reversed()
     }
-    return (texts, other)
+    return (texts, other, seen, stack.isEmpty)
 }
 func beside<T>(_ e: T, _ eyes: Eyes<T>) -> Row<T> {
     var cur = e, spare = Row<T>()
     for _ in 0 ..< 8 {
         guard let parent = eyes.up(cur), !SCREENFULS.contains(eyes.read(parent).role) else { break }
-        let (texts, other) = rowTexts(in: parent, not: e, most: 120, eyes)
-        if !texts.isEmpty { return Row(slots: texts, box: parent) }
-        if spare.slots.isEmpty { spare = Row(slots: other, box: parent) }
+        let found = rowTexts(in: parent, not: e, most: 120, eyes)
+        if !found.texts.isEmpty { return Row(slots: found.texts, box: parent) }
+        if spare.slots.isEmpty { spare = Row(slots: found.other, box: parent) }
         cur = parent
     }
     return spare
 }
 let AX = Eyes<AXUIElement>(up: { attr($0, kAXParentAttribute).map { $0 as! AXUIElement } }, kids: { attr($0, kAXChildrenAttribute) as? [AXUIElement] ?? [] }, same: { CFEqual($0, $1) }, read: { e in
-    let a = attrs(e, [kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXSubroleAttribute]), role = strOf(a[0]) ?? ""
-    guard role != "AXSecureTextField", strOf(a[4]) != "AXSecureTextField" else { return (role, nil) }
-    return (role, ["AXStaticText", "AXTextField"].contains(role) ? strOf(a[3]) : strOf(a[1]) ?? strOf(a[2]))
+    let a = attrs(e, [kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXSubroleAttribute, kAXChildrenAttribute]), role = strOf(a[0]) ?? "", kids = a[5] as? [AXUIElement] ?? []
+    guard role != "AXSecureTextField", strOf(a[4]) != "AXSecureTextField" else { return (role, nil, kids) }
+    return (role, ["AXStaticText", "AXTextField"].contains(role) ? strOf(a[3]) : strOf(a[1]) ?? strOf(a[2]), kids)
 }, face: { e in
     let box = frame(e).map { "\(Int($0.minX)),\(Int($0.minY)),\(Int($0.width)),\(Int($0.height))" } ?? ""
     return [axRole(e), str(e, "AXIdentifier") ?? "", box].joined(separator: "|")
 })
-/// The texts of the rows next to this one: what they also hold does not tell this row from them.
-func nextTo<T>(_ row: Row<T>, _ eyes: Eyes<T>) -> [[String]] {
-    guard let box = row.box, let list = eyes.up(box) else { return [] }
-    let all = eyes.kids(list), at = all.firstIndex { eyes.same($0, box) } ?? 0
-    return all[max(0, at - 15) ..< min(all.count, at + 16)].filter { !eyes.same($0, box) }.map { rowTexts(in: $0, not: nil, most: 60, eyes).texts.map(\.text) }
+let LISTS: Set<String> = ["AXTable", "AXOutline", "AXList"]
+func ownRow<T>(_ e: T, _ eyes: Eyes<T>) -> Row<T> {
+    var cur = e
+    for _ in 0 ..< 40 {
+        guard let parent = eyes.up(cur) else { break }
+        let role = eyes.read(parent).role
+        if LISTS.contains(role), !eyes.same(cur, e), case let found = rowTexts(in: cur, not: e, most: 300, eyes), found.whole, !found.texts.isEmpty { return Row(slots: found.texts, box: cur) }
+        if SCREENFULS.contains(role) { break }
+        cur = parent
+    }
+    return beside(e, eyes)
 }
-/// What a yes for a press is tied to: the window, the control's kind, its identifier, where it sits and the texts beside it.
+let MOST_READ = 600
+func alike<T>(_ texts: [String], _ row: Row<T>, _ eyes: Eyes<T>) -> Int? {
+    guard !texts.isEmpty, var cur = row.box else { return 0 }
+    var count = 0, left = MOST_READ
+    for _ in 0 ..< 40 {
+        guard let parent = eyes.up(cur) else { return count }
+        let role = eyes.read(parent).role, kind = eyes.read(cur).role
+        let kids = eyes.kids(parent)
+        if LISTS.contains(role), kids.count * 3 > left { return nil }
+        for k in kids where !eyes.same(k, cur) && (!LISTS.contains(role) || eyes.read(k).role == kind) {
+            let found = rowTexts(in: k, not: nil, most: left, eyes, itself: true)
+            left -= found.seen
+            guard found.whole, left > 0, !(LISTS.contains(role) && found.seen == 1 && found.texts.isEmpty && found.other.isEmpty) else { return nil }
+            if texts.allSatisfy((found.texts + found.other).map(\.text).contains) { count += 1 }
+        }
+        if SCREENFULS.contains(role) { return count }
+        cur = parent
+    }
+    return nil
+}
+/// What a yes for a press is tied to: the window, the control's kind, its identifier, where it sits and its row's texts.
 func controlMark<T>(_ e: T, _ window: Int, _ eyes: Eyes<T>, _ texts: [String]? = nil) -> String {
-    (["\(window)|\(eyes.face(e))"] + (texts ?? beside(e, eyes).texts)).joined(separator: MARK_SLOT)
+    (["\(window)|\(eyes.face(e))"] + (texts ?? ownRow(e, eyes).texts)).joined(separator: MARK_SLOT)
 }
+func markNow(_ e: AXUIElement, _ w: Win) -> String { controlMark(e, windowNumber(e) ?? w.id, AX) }
 func digitless(_ s: String) -> String { s.replacingOccurrences(of: "[0-9][0-9.,:]*", with: "0", options: .regularExpression) }
 /// The row's texts for a mark when some changed between two reads: each of those may only show what it showed then, with
-/// other numbers. nil when nothing changed, or when the texts that stayed do not name this row.
-func changingTexts(_ first: [String], _ now: [String], nextTo rows: [[String]]) -> (mark: [String], words: String)? {
+/// other numbers. nil when nothing changed, or when the texts that stayed do not name this row and no other.
+func changingTexts(_ first: [String], _ now: [String], only: ([String]) -> Bool) -> (mark: [String], stayed: [String])? {
     guard first.count == now.count, first != now else { return nil }
     let stayed = zip(first, now).filter { $0 == $1 }.map(\.1)
-    guard stayed.contains(where: { $0.unicodeScalars.contains { $0.properties.isAlphabetic } }), !rows.contains(where: { row in stayed.allSatisfy(row.contains) }) else { return nil }
-    return (zip(first, now).map { $0 == $1 ? $1 : MARK_CHANGES + digitless($0) + MARK_CHANGES + digitless($1) }, joinedWords(stayed))
+    guard stayed.contains(where: { $0.unicodeScalars.contains { $0.properties.isAlphabetic } }), only(stayed) else { return nil }
+    return (zip(first, now).map { $0 == $1 ? $1 : MARK_CHANGES + digitless($0) + MARK_CHANGES + digitless($1) }, stayed)
 }
-/// Reads the texts beside the controls twice, a second apart, before a person is asked about them.
-func settled<T>(_ els: [T?], _ window: Int, _ eyes: Eyes<T>, wait: () -> Void = { Thread.sleep(forTimeInterval: 1) }) -> [(mark: String, words: String)] {
-    let first = els.map { $0.map { beside($0, eyes) } ?? Row() }
+func alikeSlot(_ count: Int?) -> String { MARK_SLOT + MARK_ALIKE + (count.map(String.init) ?? "?") }
+/// Reads the texts beside the controls twice, a second apart, before a person is asked about them. The question names
+/// the nearest texts, or the whole row when another row has those too.
+func settled<T>(_ els: [T?], _ window: (T) -> Int, _ eyes: Eyes<T>, wait: () -> Void = { Thread.sleep(forTimeInterval: 1) }) -> [(mark: String, words: String)] {
+    let first = els.map { $0.map { ownRow($0, eyes) } ?? Row() }
     if first.contains(where: { !$0.slots.isEmpty }) { wait() }
     return zip(els, first).map { el, was in
         guard let el else { return ("", "") }
-        let now = beside(el, eyes), same = was.slots.count == now.slots.count && zip(was.slots, now.slots).allSatisfy { eyes.same($0.el, $1.el) }
-        if same, was.texts != now.texts, let some = changingTexts(was.texts, now.texts, nextTo: nextTo(now, eyes)) { return (controlMark(el, window, eyes, some.mark), some.words) }
-        return (controlMark(el, window, eyes, now.texts), now.words)
+        let now = ownRow(el, eyes), same = was.slots.count == now.slots.count && zip(was.slots, now.slots).allSatisfy { eyes.same($0.el, $1.el) }
+        let some = same ? changingTexts(was.texts, now.texts, only: { alike($0, now, eyes) == 0 }) : nil, texts = some?.stayed ?? now.texts
+        let near = beside(el, eyes).texts.filter { some == nil || texts.contains($0) }, whole = joinedWords(texts)
+        let words = near.isEmpty || near != texts && alike(near, now, eyes) != 0 && rowName(whole) != nil ? whole : joinedWords(near)
+        return (controlMark(el, window(el), eyes, some?.mark ?? now.texts) + alikeSlot(some == nil ? alike(texts, now, eyes) : 0), words)
     }
 }
 /// Words short enough to tell a person which control it is.
@@ -1077,18 +1117,30 @@ func pressing(_ label: String, _ words: String, in app: String) -> String {
     let row = rowName(words).map { " beside \"\($0)\"" } ?? ""
     return (label.isEmpty ? "Press the button" : "Click \"\(label)\"") + row + " in \(app)?"
 }
-/// sameYes, for the same control in the same place, beside the same words.
-func yesCovers(_ s: [String: Any], _ label: String, mark: String) -> Bool {
-    let said = (s["confirmedMark"] as? String ?? "").components(separatedBy: MARK_NEXT), now = mark.components(separatedBy: MARK_NEXT)
-    return sameYes(s, label) && said.count == now.count && zip(said, now).allSatisfy { said, now in
-        let a = said.components(separatedBy: MARK_SLOT), b = now.components(separatedBy: MARK_SLOT)
-        return a.count == b.count && zip(a, b).allSatisfy { $0 == $1 || $0.hasPrefix(MARK_CHANGES) && $0.components(separatedBy: MARK_CHANGES).dropFirst().contains(digitless($1)) }
+/// sameYes, for the same control in the same place, in a row with the same words, while as many other rows have those
+/// words as when it was asked. again: the mark once more, read after the other rows were.
+func yesCovers(_ s: [String: Any], _ label: String, mark: String, alike: (Int, [String]) -> Int? = { _, _ in 0 }, again: () -> String? = { nil }) -> Bool {
+    let slots = { (marks: String) in marks.components(separatedBy: MARK_NEXT).map { $0.components(separatedBy: MARK_SLOT) } }
+    let asked = slots(s["confirmedMark"] as? String ?? "").map { all in all.last?.hasPrefix(MARK_ALIKE) == true ? (texts: Array(all.dropLast()), count: String(all.last!.dropFirst())) : (texts: all, count: "0") }
+    let fits = { (now: [[String]]) in asked.count == now.count && zip(asked, now).allSatisfy { said, now in
+        said.texts.count == now.count && zip(said.texts, now).allSatisfy { $0 == $1 || $0.hasPrefix(MARK_CHANGES) && $0.components(separatedBy: MARK_CHANGES).dropFirst().contains(digitless($1)) }
+    } }
+    let now = slots(mark)
+    guard sameYes(s, label), fits(now) else { return false }
+    for (at, said) in asked.enumerated() {
+        let stayed = zip(said.texts, now[at]).dropFirst().filter { !$0.0.hasPrefix(MARK_CHANGES) }.map(\.1)
+        guard (alike(at, stayed).map(String.init) ?? "?") == said.count else { return false }
     }
+    return again().map { fits(slots($0)) } ?? true
 }
-/// The yes was for this very control, and only the words beside it differ.
+func yesStands(_ s: [String: Any], _ label: String, _ els: [AXUIElement?], _ w: Win, mark: String) -> Bool {
+    yesCovers(s, label, mark: mark, alike: { at, texts in guard let e = els[at] else { return 0 }; return alike(texts, ownRow(e, AX), AX) },
+              again: { els.contains { $0 != nil } ? zip(els, mark.components(separatedBy: MARK_NEXT)).map { e, had in e.map { markNow($0, w) } ?? had }.joined(separator: MARK_NEXT) : nil })
+}
+/// The yes that no longer stands was for this very control: only the words beside it, or the rows around it, differ.
 func onlyWordsChanged(_ s: [String: Any], _ label: String, mark: String) -> Bool {
     let places = { (mark: String) in mark.components(separatedBy: MARK_NEXT).map { $0.components(separatedBy: MARK_SLOT)[0] } }
-    return sameYes(s, label) && !yesCovers(s, label, mark: mark) && places(s["confirmedMark"] as? String ?? "") == places(mark)
+    return sameYes(s, label) && places(s["confirmedMark"] as? String ?? "") == places(mark)
 }
 /// The words on what sits under a screen point (its title, description or value, and its parent's when it is only the
 /// text or picture inside a button), and the role of the control a click there presses, nil when it presses none.
@@ -3006,8 +3058,8 @@ case "--self-test":
         check("a yes with no place covers no button", !yesCovers(["confirmed": true, "confirmedLabel": label], label, mark: there))
     }
     final class Box { let role: String; var text: String?; var kids: [Box]; weak var up: Box?; init(_ role: String, _ text: String? = nil, _ kids: [Box] = []) { self.role = role; self.text = text; self.kids = kids; kids.forEach { $0.up = self } } }
-    let timer = changingTexts(["Weekly", "0:09", "Ana is typing…"], ["Weekly", "0:10", "Ana was here at 9:41"], nextTo: [["Daily", "0:09"]])
-    check("a question about a row whose clock runs names only what stays", timer?.words == "Weekly")
+    let timer = changingTexts(["Weekly", "0:09", "Ana is typing…"], ["Weekly", "0:10", "Ana was here at 9:41"], only: { _ in true })
+    check("a question about a row whose clock runs names only what stays", timer?.stayed == ["Weekly"])
     let ticking: [String: Any] = ["confirmed": true, "confirmedLabel": "Delete", "confirmedMark": place + MARK_SLOT + (timer?.mark ?? []).joined(separator: MARK_SLOT)]
     for row in [["Weekly", "1:59", "Ana is typing…"], ["Weekly", "0:11", "Ana was here at 10:02"]] { check("and its yes covers \(row)", yesCovers(ticking, "Delete", mark: ([place] + row).joined(separator: MARK_SLOT))) }
     for row in [["Daily", "0:11", "Ana is typing…"], ["Weekly", "Ben", "Ana is typing…"], ["Weekly", "0:11", "Ben is typing…"], ["Weekly", "0:11"], ["0:11", "Weekly", "Ana is typing…"]] {
@@ -3015,28 +3067,62 @@ case "--self-test":
         check("but not \(row)", !yesCovers(ticking, "Delete", mark: mark) && onlyWordsChanged(ticking, "Delete", mark: mark))
     }
     check("a button that moved is not a button whose words changed", !onlyWordsChanged(ticking, "Delete", mark: "7|AXButton|send|10,54,30,30" + MARK_SLOT + "Weekly"))
-    check("with nothing left that names the row the current words are asked about", changingTexts(["Recording 0:09"], ["Recording 0:10"], nextTo: []) == nil && changingTexts(["Song A", "3:12"], ["Song B", "3:12"], nextTo: []) == nil)
-    check("nor does a text the next row has too name it", changingTexts(["BTC", "USD"], ["ETH", "USD"], nextTo: [["BTC", "USD"]]) == nil && changingTexts(["Ana", "9:41"], ["Ana", "9:42"], nextTo: [["Ana", "8:00"]]) == nil)
-    check("a text that comes or goes keeps the strict check", changingTexts(["Weekly", "0:09"], ["Weekly"], nextTo: []) == nil && changingTexts(["Weekly"], ["Weekly"], nextTo: []) == nil)
-    let made = Eyes<Box>(up: { $0.up }, kids: { $0.kids }, same: { $0 === $1 }, read: { ($0.role, $0.text) }, face: { "\($0.role)||10,10,30,30" })
+    check("with nothing left that names the row the current words are asked about", changingTexts(["Recording 0:09"], ["Recording 0:10"], only: { _ in true }) == nil && changingTexts(["Song A", "3:12"], ["Song B", "3:12"], only: { _ in true }) == nil)
+    check("nor does a text the next row has too name it", changingTexts(["Ana", "9:41"], ["Ana", "9:42"], only: { $0 != ["Ana"] }) == nil)
+    check("a text that comes or goes keeps the strict check", changingTexts(["Weekly", "0:09"], ["Weekly"], only: { _ in true }) == nil && changingTexts(["Weekly"], ["Weekly"], only: { _ in true }) == nil)
+    let made = Eyes<Box>(up: { $0.up }, kids: { $0.kids }, same: { $0 === $1 }, read: { ($0.role, $0.text, $0.kids) }, face: { "\($0.role)||10,10,30,30" })
     func words(_ e: Box) -> String { beside(e, made).words }
     let clock = Box("AXStaticText", "0:09"), named = Box("AXStaticText", "Weekly"), bin = Box("AXButton", "Delete")
     let memos = Box("AXList", nil, [Box("AXRow", nil, [named, clock, bin]), Box("AXRow", nil, [Box("AXStaticText", "Daily"), Box("AXStaticText", "0:00"), Box("AXButton", "Delete")])])
     let still = controlMark(bin, 7, made), yesFor = { (mark: String) -> [String: Any] in ["confirmed": true, "confirmedLabel": "Delete", "confirmedMark": mark] }
     check("a real mark holds the row's words and the window", still.contains("Weekly") && !yesCovers(yesFor(still), "Delete", mark: controlMark(memos.kids[1].kids[2], 7, made)) && !yesCovers(yesFor(still), "Delete", mark: controlMark(bin, 8, made)) && yesCovers(yesFor(still), "Delete", mark: controlMark(bin, 7, made)))
-    let asked = settled([bin], 7, made) { clock.text = "0:10" }[0]
+    let asked = settled([bin], { _ in 7 }, made) { clock.text = "0:10" }[0]
     clock.text = "0:12"
     check("a clock beside the button does not undo the yes", asked.words == "Weekly" && yesCovers(yesFor(asked.mark), "Delete", mark: controlMark(bin, 7, made)))
     named.text = "Monthly"
     check("another name does", !yesCovers(yesFor(asked.mark), "Delete", mark: controlMark(bin, 7, made)))
-    let swapped = settled([bin], 7, made) { named.text = "Daily"; clock.text = "0:00" }[0]
+    let swapped = settled([bin], { _ in 7 }, made) { named.text = "Daily"; clock.text = "0:00" }[0]
     check("a row that became another one within that second is asked about as it is now, word for word", swapped.words == "Daily 0:00" && !swapped.mark.contains(MARK_CHANGES))
     var waits = 0
     let alone = Box("AXButton", ""), _ = Box("AXRow", nil, [alone])
-    _ = settled([alone, nil], 7, made) { waits += 1 }
+    _ = settled([alone, nil], { _ in 7 }, made) { waits += 1 }
     check("with no words beside it there is nothing to wait for", waits == 0)
     let forged = Box("AXStaticText", "Weekly" + MARK_SLOT + MARK_CHANGES + "x" + MARK_NEXT), forgedRow = Box("AXRow", nil, [forged, Box("AXButton", "Delete")])
-    check("an app's own text can never write a mark", !words(forgedRow.kids[1]).contains { [MARK_SLOT, MARK_CHANGES, MARK_NEXT].contains(String($0)) })
+    check("an app's own text can never write a mark", !words(forgedRow.kids[1]).contains { [MARK_SLOT, MARK_CHANGES, MARK_NEXT, MARK_ALIKE].contains(String($0)) })
+    func table(_ rows: [[[String]]], _ button: String) -> Box { Box("AXTable", nil, rows.map { cells in Box("AXRow", nil, cells.enumerated().map { at, texts in Box("AXCell", nil, texts.map { Box("AXStaticText", $0) } + (at == cells.count - 1 ? [Box("AXButton", button)] : [])) }) }) }
+    func pressed(_ list: Box, _ row: Int, _ label: String, ticks: () -> Void, then change: () -> Void) -> (words: String, covers: Bool) {
+        let one = { list.kids[row].kids.last!.kids.last! }, yes = settled([one()], { _ in 7 }, made, wait: ticks)[0]
+        change()
+        let now = one()
+        return (yes.words, yesCovers(["confirmed": true, "confirmedLabel": label, "confirmedMark": yes.mark], label, mark: controlMark(now, 7, made), alike: { _, texts in alike(texts, ownRow(now, made), made) }))
+    }
+    func fill(_ list: Box, _ rows: [[[String]]], _ button: String) { list.kids = table(rows, button).kids; list.kids.forEach { $0.up = list } }
+    func show(_ list: Box, _ row: Int, _ cell: Int, _ slot: Int, _ text: String) { list.kids[row].kids[cell].kids[slot].text = text }
+    for clocks in [true, false] {
+        let two = table([[["Timer", "1:15"]], [["Timer", clocks ? "40:00" : "1:15"]], [["Alarm", "9:00"]]], "Delete"), tick = { if clocks { show(two, 0, 0, 1, "1:14"); show(two, 1, 0, 1, "39:59") } }
+        check("the first of two Timer rows leaves: the yes does not go to the second (clocks run: \(clocks))", !pressed(two, 0, "Delete", ticks: tick, then: { two.kids.removeFirst() }).covers)
+        let one = table([[["Timer", "1:15"]], [["Alarm", "9:00"]]], "Delete")
+        check("a new Timer on top does not get the yes for the old one (clocks run: \(clocks))", !pressed(one, 0, "Delete", ticks: { if clocks { show(one, 0, 0, 1, "1:14") } }, then: { fill(one, [[["Timer", clocks ? "10:00" : "1:15"]], [["Timer", clocks ? "1:12" : "1:15"]], [["Alarm", "9:00"]]], "Delete") }).covers)
+    }
+    let calm = table([[["Timer", "1:15"]], [["Timer", "1:15"]]], "Delete")
+    check("two rows with the same words that stay as they were still take a yes", pressed(calm, 0, "Delete", ticks: {}, then: {}).covers)
+    let coins = [[["Bitcoin"], ["USD", "104382.10"]], [["Ethereum"], ["USD", "3911.20"]], [["Solana"], ["USD", "188.30"]]], market = table(coins, "Sell"), dearer = { show(market, 0, 1, 1, "104383.40") }
+    let sale = pressed(market, 0, "Sell", ticks: dearer, then: { show(market, 0, 1, 1, "104399.90") })
+    check("a price in the button's own cell keeps the yes, and the question names the row from its other column", sale.covers && sale.words == "Bitcoin USD")
+    fill(market, coins, "Sell")
+    check("a list that sorted itself anew does not get the yes for the row that was there", !pressed(market, 0, "Sell", ticks: dearer, then: { fill(market, coins.reversed(), "Sell") }).covers)
+    fill(market, coins, "Sell")
+    check("nor with prices that stand still", !pressed(market, 0, "Sell", ticks: {}, then: { fill(market, coins.reversed(), "Sell") }).covers)
+    let run = table([[["Weekly", "0:09"]], [["Daily", "3:00"]]], "Delete")
+    check("a clock in the button's own cell keeps the yes", pressed(run, 0, "Delete", ticks: { show(run, 0, 0, 1, "0:10") }, then: { show(run, 0, 0, 1, "0:14") }).covers)
+    let prices = Box("AXWebArea", nil, [Box("AXGroup", nil, ["Bitcoin", "Solana"].map { Box("AXGroup", nil, [Box("AXStaticText", $0), Box("AXGroup", nil, [Box("AXStaticText", "USD"), Box("AXStaticText", "5.10"), Box("AXButton", "Sell")])]) })]), cell = prices.kids[0].kids[0].kids[1]
+    check("a page of plain groups whose words beside the button fit another row keeps the strict check", !settled([cell.kids[2]], { _ in 7 }, made) { cell.kids[1].text = "5.20" }[0].mark.contains(MARK_CHANGES))
+    for (rows, words) in [(201, 1), (90, 8)] {
+        let long = table((0 ..< rows).map { [["Row \($0)"] + (0 ..< words).map { "word \($0)" }] }, "Delete")
+        check("a list too long to read in full is never taken for one with a single such row (\(rows) rows)", alike(["Row 1"], ownRow(long.kids[1].kids[0].kids.last!, made), made) == nil)
+    }
+    var reads = 0
+    check("a row that changes while the others are read loses the yes", !yesCovers(yesFor("7|x" + MARK_SLOT + "Weekly"), "Delete", mark: "7|x" + MARK_SLOT + "Weekly", alike: { _, _ in reads += 1; return 0 }, again: { "7|x" + MARK_SLOT + "Daily" }) && reads == 1)
     let trash = ["Ana Reyes", "Ben Torres"].map { _ in Box("AXButton", "", [Box("AXImage", "trash")]) }
     let list = Box("AXWindow", "People", [Box("AXTable", nil, zip(["Ana Reyes", "Ben Torres"], trash).map { Box("AXRow", nil, [Box("AXCell", nil, [Box("AXStaticText", $0)]), Box("AXCell", nil, [$1])]) })])
     let divs = Box("AXWebArea", "People", [Box("AXGroup", nil, zip(["Ana Reyes", "Ben Torres"], [Box("AXButton", "Delete"), Box("AXButton", "Delete")]).map { Box("AXGroup", nil, [Box("AXHeading", $0), Box("AXGroup", nil, [$1])]) })])
@@ -3586,12 +3672,12 @@ case "act":
             if what == "set", typedCard(s["text"] as? String ?? "", newPiece: true) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) \(CARD_REFUSAL)", "refused": "credential", "done": done]) }
             let targetBox = emitStep(i, what, e, label: (info["label"] as? String) ?? "", text: what == "set" ? s["text"] as? String : nil)
             if (what == "click" || what == "press_button"), case let l = (info["label"] as? String) ?? "", revealRefused(l) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) clicks \"\(l)\", which copies or shows a password, code or key. I never type or read passwords, credentials or card numbers, Approve all or not. Ask the user to do it themselves.", "refused": "credential", "done": done]) }
-            if (what == "click" || what == "press_button" || what == "focus"), case let l = (info["label"] as? String) ?? "", let why = pressStop(l, role: axRole(e), tab: browserTab(e)), case let mark = controlMark(e, w.id, AX), !yesCovers(s, l, mark: mark) {
-                let ask = settled([e], w.id, AX)[0]
+            if (what == "click" || what == "press_button" || what == "focus"), case let l = (info["label"] as? String) ?? "", let why = pressStop(l, role: axRole(e), tab: browserTab(e)), case let mark = markNow(e, w), !yesStands(s, l, [e], w, mark: mark) {
+                let ask = settled([e], { windowNumber($0) ?? w.id }, AX)[0]
                 out(["ok": false, "needsConfirm": true, "step": i, "label": l, "mark": ask.mark, "wordsChanged": onlyWordsChanged(s, l, mark: mark), "why": "\(pressing(l, ask.words, in: w.app)) \(why)", "done": done])
             }
             if what == "set", let text = s["text"] as? String, hasLineBreak(text), case let needs = sendChecks(app, w, returnKey: true, target: e), !needs.isEmpty,
-               case let both = needs.map(\.label).joined(separator: " + "), case let mark = needs.map(\.mark).joined(separator: MARK_NEXT), !yesCovers(s, both, mark: mark) {
+               case let both = needs.map(\.label).joined(separator: " + "), case let mark = needs.map(\.mark).joined(separator: MARK_NEXT), !yesStands(s, both, needs.map(\.el), w, mark: mark) {
                 out(["ok": false, "needsConfirm": true, "step": i, "label": both, "mark": settledMarks(needs, w.id), "wordsChanged": onlyWordsChanged(s, both, mark: mark), "why": "A line break acts as Return. " + needs.map(\.why).joined(separator: " "), "done": done])
             }
             if what == "set", let text = s["text"] as? String {
@@ -3652,8 +3738,8 @@ case "act":
                 out(["ok": false, "error": "Step \(i + 1): no visible text \"\(s["text"] ?? "")\" in \(w.app). Check the exact words with a screenshot or read_window.", "done": done])
             }
             if case let l = (info["text"] as? String) ?? q, revealRefused(l) || revealRefused(q) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) clicks \"\(l)\", which copies or shows a password, code or key. I never type or read passwords, credentials or card numbers, Approve all or not. Ask the user to do it themselves.", "refused": "credential", "done": done]) }
-            if case let l = (info["text"] as? String) ?? q, let why = pressStop(l, role: axRole(e), tab: browserTab(e)), case let mark = controlMark(e, w.id, AX), !yesCovers(s, l, mark: mark) {
-                let ask = settled([e], w.id, AX)[0]
+            if case let l = (info["text"] as? String) ?? q, let why = pressStop(l, role: axRole(e), tab: browserTab(e)), case let mark = markNow(e, w), !yesStands(s, l, [e], w, mark: mark) {
+                let ask = settled([e], { windowNumber($0) ?? w.id }, AX)[0]
                 out(["ok": false, "needsConfirm": true, "step": i, "label": l, "mark": ask.mark, "wordsChanged": onlyWordsChanged(s, l, mark: mark), "why": "\(pressing(l, ask.words, in: w.app)) \(why)", "done": done])
             }
             let targetBox = emitStep(i, "click_text", e, label: (info["text"] as? String) ?? q)
@@ -3685,7 +3771,7 @@ case "act":
             if typedCard(text, newPiece: false) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) \(CARD_REFUSAL)", "refused": "credential", "done": done]) }
             // A typed line break acts as Return: in a chat, mail or web form field that can send.
             if hasLineBreak(text), case let needs = sendChecks(app, w, returnKey: true, target: into), !needs.isEmpty,
-               case let both = needs.map(\.label).joined(separator: " + "), case let mark = needs.map(\.mark).joined(separator: MARK_NEXT), !yesCovers(s, both, mark: mark) {
+               case let both = needs.map(\.label).joined(separator: " + "), case let mark = needs.map(\.mark).joined(separator: MARK_NEXT), !yesStands(s, both, needs.map(\.el), w, mark: mark) {
                 out(["ok": false, "needsConfirm": true, "step": i, "label": both, "mark": settledMarks(needs, w.id), "wordsChanged": onlyWordsChanged(s, both, mark: mark), "why": "A line break acts as Return. " + needs.map(\.why).joined(separator: " "), "done": done])
             }
             let targetBox = emitStep(i, "type", into, text: text)
@@ -3732,7 +3818,7 @@ case "act":
             // A line break in the text acts as Return in the field it goes into (checked on that field, not on what had
             // focus before): its form's default button, a send box, a dialog's risky default.
             if hasLineBreak(text), case let needs = sendChecks(app, w, returnKey: true, target: e), !needs.isEmpty,
-               case let both = needs.map(\.label).joined(separator: " + "), case let mark = needs.map(\.mark).joined(separator: MARK_NEXT), !yesCovers(s, both, mark: mark) {
+               case let both = needs.map(\.label).joined(separator: " + "), case let mark = needs.map(\.mark).joined(separator: MARK_NEXT), !yesStands(s, both, needs.map(\.el), w, mark: mark) {
                 out(["ok": false, "needsConfirm": true, "step": i, "label": both, "mark": settledMarks(needs, w.id), "wordsChanged": onlyWordsChanged(s, both, mark: mark), "why": "A line break acts as Return. " + needs.map(\.why).joined(separator: " "), "done": done])
             }
             let targetBox = emitStep(i, "fill", e, label: label, text: text)
@@ -3919,7 +4005,7 @@ case "act":
             if pk.key == 2, pk.flags.contains(.maskCommand), let b = sheetRiskyButton(app) { needs.append((b, "Cmd+D would press \"\(b)\" in \(w.app).", "", nil)) }
             // Delete or forward delete outside a text field deletes what's selected (mail, photos, files, list rows).
             if pk.key == 51 || pk.key == 117, !isEditable(focusedEl(app)) { needs.append(("delete selection", "Delete here would delete what's selected in \(w.app).", "", nil)) }
-            if !needs.isEmpty, case let both = needs.map(\.label).joined(separator: " + "), case let mark = needs.map(\.mark).joined(separator: MARK_NEXT), !yesCovers(s, both, mark: mark) {
+            if !needs.isEmpty, case let both = needs.map(\.label).joined(separator: " + "), case let mark = needs.map(\.mark).joined(separator: MARK_NEXT), !yesStands(s, both, needs.map(\.el), w, mark: mark) {
                 out(["ok": false, "needsConfirm": true, "step": i, "label": both, "mark": settledMarks(needs, w.id), "wordsChanged": onlyWordsChanged(s, both, mark: mark), "why": needs.map(\.why).joined(separator: " "), "done": done])
             }
             emitStep(i, "key", nil, label: s["key"] as? String ?? "")
@@ -3966,8 +4052,8 @@ case "act":
             // A yes covers the words that were under the spot when it was asked; if they changed, ask again.
             if revealRefused(under) { out(["ok": false, "error": "Blocked for safety: step \(i + 1) clicks \"\(under)\", which copies or shows a password, code or key. I never type or read passwords, credentials or card numbers, Approve all or not. Ask the user to do it themselves.", "refused": "credential", "done": done]) }
             let named = under.split(separator: "|").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? under
-            if let why = pressStop(under, role: pressable, tab: pressable == nil), case let mark = there.map({ controlMark($0, w.id, AX) }) ?? "\(w.id)", !yesCovers(s, under, mark: mark) {
-                let ask = there == nil ? (mark: mark, words: "") : settled([there], w.id, AX)[0]
+            if let why = pressStop(under, role: pressable, tab: pressable == nil), case let mark = there.map({ markNow($0, w) }) ?? "\(w.id)", !yesStands(s, under, [there], w, mark: mark) {
+                let ask = there == nil ? (mark: mark, words: "") : settled([there], { windowNumber($0) ?? w.id }, AX)[0]
                 out(["ok": false, "needsConfirm": true, "step": i, "label": under, "mark": ask.mark, "wordsChanged": onlyWordsChanged(s, under, mark: mark), "why": "\(pressing(named, ask.words, in: w.app)) \(why)", "done": done])
             }
             emitStep(i, "click_at", nil, at: global ? CGPoint(x: x, y: y) : CGPoint(x: w.x + x, y: w.y + y))

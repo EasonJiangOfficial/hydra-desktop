@@ -73,7 +73,7 @@ test('every question about a press that the Mac helper asks carries the mark of 
   assert.equal(asks.length, 7);
   for (const [line, before] of asks) {
     assert.match(line, /"wordsChanged": onlyWordsChanged\(/);
-    assert.ok(/"mark": settledMarks\(needs, w\.id\)/.test(line) || (/"mark": ask\.mark/.test(line) && /settled\(\[(?:e|there)\], w\.id, AX\)/.test(before)), line.trim().slice(0, 90));
+    assert.ok(/"mark": settledMarks\(needs, w\.id\)/.test(line) || (/"mark": ask\.mark/.test(line) && /settled\(\[(?:e|there)\], \{ windowNumber\(\$0\) \?\? w\.id \}, AX\)/.test(before)), line.trim().slice(0, 90));
   }
 });
 
