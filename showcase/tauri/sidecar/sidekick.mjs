@@ -5981,7 +5981,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'local_chat_speech_stop' && typeof m.listen === 'boolean') chatVoice.stop(m.id, m.listen);
   else if (m.type === 'local_chat_speech_approval' && (m.scope === null || typeof m.scope === 'string' && /^[a-z0-9_.:-]{1,128}$/i.test(m.scope))) chatVoice.setApproval(m.id, m.scope);
   else if (m.type === 'movie_answer') moviePlayer.answer(m);
-  else if (m.type === 'bridge_voice_state') pushWeb({ muted: voiceMuted, deafened: config.voiceDeafened === true, chatSpeech: chatVoice.snapshot() });
+  else if (m.type === 'bridge_voice_state') pushWeb({ muted: voiceMuted, deafened: config.voiceDeafened === true, chatSpeech: chatVoice.snapshot(), voice: voiceState.last });
   else if (m.type === 'bridge_voice') {
     if (typeof m.muted === 'boolean') setVoiceMuted(m.muted);
     if (typeof m.deafened === 'boolean') setVoiceDeafened(m.deafened);

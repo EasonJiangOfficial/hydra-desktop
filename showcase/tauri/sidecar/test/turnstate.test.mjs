@@ -182,25 +182,54 @@ test('a request cut off by a restart is told once, and an old or finished one is
 
 const doc = fs.readFileSync(new URL('../../../../docs/voice-web-contract.md', import.meta.url), 'utf8');
 const table = (heading) => {
-  const lines = doc.slice(doc.indexOf(`## ${heading}`)).split('\n').slice(1), start = lines.findIndex((l) => l.startsWith('|')), body = lines.slice(start);
+  const lines = doc.slice(doc.search(new RegExp(`^##+ ${heading}$`, 'm'))).split('\n').slice(1), start = lines.findIndex((l) => l.startsWith('|')), body = lines.slice(start);
   const [head, , ...rows] = body.slice(0, body.findIndex((l) => !l.startsWith('|'))).map((l) => l.split('|').slice(1, -1).map((c) => c.trim()));
-  return new Map(rows.map((r) => [r[0].replaceAll('`', ''), Object.fromEntries(head.map((h, i) => [h.replaceAll('`', ''), r[i]]))]));
+  return rows.map((r) => Object.fromEntries(head.map((h, i) => [h.replaceAll('`', ''), r[i].replaceAll('`', '')])));
 };
-const fixture = JSON.parse(doc.match(/```json\n([^]*?)```/)[1]);
+const { cases, replay: fixture, errorIds } = JSON.parse(fs.readFileSync(new URL('../../../../docs/voice-web-fixture.json', import.meta.url), 'utf8'));
 
-test('the contract the web app reads names the same states and flash times in both tables', () => {
+const nameOf = (voice) => voice.state + (voice.hearing ? ' + hearing' : '');
+
+test('the contract names the same states and flash times, and its tables say what the fixture’s cases say', () => {
   assert.deepEqual(doc.match(/type VoiceState = (.+);/)[1].split(' | ').map((s) => s.slice(1, -1)), VOICE_STATES);
-  assert.deepEqual([...table('What the page shows').keys()], VOICE_STATES);
   const times = table('When each state comes and goes');
-  assert.deepEqual([...times.keys()], VOICE_STATES);
-  assert.deepEqual(VOICE_STATES.map((s) => Number(times.get(s).ms) || undefined), VOICE_STATES.map((s) => FLASH_MS[s]));
-  assert.match(doc, new RegExp(`\`Hydra could not send the mail\\.\` gives \`${errorId('Hydra could not send the mail.')}\``));
+  assert.deepEqual(times.map((r) => [r['voice.state'], Number(r.ms) || undefined]), VOICE_STATES.map((s) => [s, FLASH_MS[s]]));
+  for (const deafened of [false, true]) assert.deepEqual(cases.filter((c) => c.deafened === deafened).map((c) => nameOf(c.voice)), VOICE_STATES.flatMap((s) => (s === 'asking' ? [s, 'asking + hearing'] : [s])));
+  const yes = (b) => (b ? 'yes' : 'no');
+  assert.deepEqual(table('The page\'s own state'), cases.map(({ voice, deafened, want: w }) => ({ 'voice.state': nameOf(voice), 'Call open': 'either', Muted: 'either', Deafened: yes(deafened),
+    desktopState: w.desktopState, Phase: w.phase, 'Visible word': w.word, 'Live line': w.line })));
+  assert.deepEqual(table('What the orb gets'), cases.map(({ voice, deafened, want: w }) => ({ 'voice.state': nameOf(voice), Deafened: yes(deafened), status: w.orbStatus, takeOpen: yes(w.takeOpen),
+    needsYou: yes(w.needsYou), 'Ring look': w.ring, Level: { none: 'none', mic: 'micLevel', output: 'outputLevel' }[w.level] })));
+  for (const [line, id] of Object.entries(errorIds)) assert.equal(errorId(line), id, line);
+  assert.match(doc, /`Hydra could not send the mail\.` gives `855d12db`/);
+});
+
+test('a question waiting for a yes never reads as listening, whatever the page asks', () => {
+  for (const { voice, want } of cases.filter((c) => c.voice.state === 'asking')) assert.deepEqual([nameOf(voice), want.desktopState, want.ring, want.stop, want.approvals, want.phrases, want.retry, want.delete],
+    [nameOf(voice), 'thinking', 'needs', true, true, false, false, false]);
+  const r = rig();
+  run(r.v, { type: 'take', open: true }, 'words', { type: 'take_end', words: true }, 'turn', 'tool', { type: 'take', open: true }, 'ask', 'audio', { type: 'take_end', words: false }, 'take', { type: 'take_end', words: true }, 'ask_end');
+  const asked = r.shown.filter((m) => m.state === 'asking'), first = r.shown.indexOf(asked[0]);
+  assert.deepEqual(asked.map((m) => m.hearing ?? false), [true, false, true, false]);
+  assert.ok(r.shown.slice(first, first + 4).every((m) => m.state === 'asking'), 'an open call never hides the question');
+  assert.ok(r.shown.every((m) => m.state === 'asking' || !('hearing' in m)));
+});
+
+test('a page that reloads is told the state it missed, with the time it began', () => {
+  const r = rig();
+  assert.deepEqual(r.v.last, { state: 'idle', seq: 1, at: 1000 });
+  run(r.v, 'turn', 'tool');
+  r.pass(5000);
+  assert.deepEqual(r.v.last, r.shown.at(-1));
+  assert.equal(r.v.last.state, 'working');
+  const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
+  assert.match(side, /m\.type === 'bridge_voice_state'\) pushWeb\(\{[^\n]*voice: voiceState\.last \}\);/);
 });
 
 test('the fixture holds every state, both restarts and a state the page does not know', () => {
   const seen = fixture.map((f) => f.voice);
   assert.deepEqual([...new Set(seen.map((v) => v.state))].filter((s) => VOICE_STATES.includes(s)).sort(), [...VOICE_STATES].sort());
-  assert.ok(seen.some((v, i) => i && v.seq < seen[i - 1].seq) && seen.some((v, i) => i && v.seq === seen[i - 1].seq && v.at !== seen[i - 1].at) && seen.some((v) => !VOICE_STATES.includes(v.state)));
+  assert.ok(seen.some((v, i) => i && v.seq < seen[i - 1].seq) && seen.some((v, i) => i && v.seq === seen[i - 1].seq && v.at !== seen[i - 1].at) && seen.some((v) => !VOICE_STATES.includes(v.state)) && seen.some((v, i) => i && JSON.stringify(v) === JSON.stringify(seen[i - 1])) && seen.some((v) => v.hearing));
   for (const v of seen) assert.deepEqual([v.ms, v.error], [FLASH_MS[v.state], v.state === 'failed' ? errorId('Hydra could not send the mail.') : undefined], v.state);
 });
 
@@ -211,33 +240,35 @@ const ringOf = () => {
   const source = (file, name) => { const all = webFile(file), at = all.indexOf(`export function ${name}`); assert.ok(at >= 0, name); return all.slice(at + 7, all.indexOf('\n}\n', at) + 3); };
   return new Function(`${stripTypeScriptTypes(source('orb-forms.ts', 'formOf') + source('rings/engine.ts', 'ringStateOf'))}; return ringStateOf;`)();
 };
-const input = (row) => ({ status: row['state.status'], phase: row.Phase, takeOpen: row.takeOpen === 'yes', needsYou: row.needsYou === 'yes' });
+const ringInput = (w) => ({ status: w.orbStatus, phase: w.phase, takeOpen: w.takeOpen, needsYou: w.needsYou });
 
-test('every row of the contract makes the web’s own ring show what the row says', { skip: noWeb }, () => {
-  const ringStateOf = ringOf(), rows = table('What the page shows');
-  for (const [state, row] of rows) for (const work of [false, true]) {
-    assert.equal(ringStateOf(input(row), { work }), work && state === 'thinking' ? 'working' : row['Ring look'], state);
+test('every case makes the web’s own ring show what it says, and so does the replay', { skip: noWeb }, () => {
+  const ringStateOf = ringOf();
+  for (const { voice, want } of cases) for (const work of [false, true]) {
+    assert.equal(ringStateOf(ringInput(want), { work }), work && voice.state === 'thinking' ? 'working' : want.ring, nameOf(voice));
   }
   const phases = webFile('types.ts').match(/type AgentPhase = (.+);/)[1], statuses = webFile('types.ts').match(/type AgentStatus = (.+);/)[1];
-  for (const [, row] of rows) assert.ok(phases.includes(`"${row.Phase}"`) && statuses.includes(`"${row['state.status']}"`));
+  for (const { want } of cases) assert.ok(phases.includes(`"${want.phase}"`) && statuses.includes(`"${want.desktopState}"`) && statuses.includes(`"${want.orbStatus}"`));
   const latch = { work: false }, OLD = { Asleep: 'asleep', Listening: 'listening', Thinking: 'thinking', Speaking: 'speaking' };
   for (const { voice, state, ring } of fixture) {
-    const row = rows.get(voice.state), old = OLD[state];
-    assert.equal(ringStateOf(row ? input(row) : { status: old, phase: old === 'thinking' ? 'thinking' : 'idle' }, latch), ring, `${voice.state} ${voice.seq}`);
+    const want = cases.find((c) => !c.deafened && nameOf(c.voice) === nameOf(voice))?.want, old = OLD[state];
+    assert.equal(ringStateOf(want ? ringInput(want) : { status: old, phase: old === 'thinking' ? 'thinking' : 'idle' }, latch), ring, `${voice.state} ${voice.seq}`);
   }
 });
 
-test('the level, running, approvals and phrases columns are today’s web code, plus the question that waits', { skip: noWeb }, () => {
+test('Stop, approvals, phrases, retry, deletion, word and level follow from desktopState in today’s web code', { skip: noWeb }, () => {
   assert.match(webFile('agent-panel.tsx'), /const running = state\.status === "thinking" \|\| state\.status === "speaking";/);
-  assert.match(webFile('controller.ts'), /const poll = !!this\.bridge && this\.desktopState === "thinking";/);
+  assert.match(webFile('controller.ts'), /this\.desktopState === "thinking" && approvals\.some/);
+  assert.match(webFile('controller.ts'), /if \(this\.turning \|\| this\.desktopState === "thinking" \|\| this\.desktopState === "speaking"\) return "Wait for Hydra to finish\."/);
   assert.match(webFile('home-stage.tsx'), /state\.status !== "thinking"/);
-  assert.match(webFile('controller.ts'), /status === "speaking" \? this\.levels\.out : status === "listening" && !this\.state\.deafened \? this\.levels\.mic : 0/);
-  for (const [state, row] of table('What the page shows')) {
-    const status = row['state.status'], asks = state === 'asking';
-    assert.deepEqual([state, row['Chat counts it as running'], row['Approvals fetched'], row['Home phrases'], row['Level comes from']], [state,
-      asks || ['thinking', 'speaking'].includes(status) ? 'yes' : 'no', asks || status === 'thinking' ? 'yes' : 'no', asks || status === 'thinking' ? 'hidden' : 'shown',
-      asks ? '`outputLevel` while it is over 0, else `micLevel`' : { speaking: '`outputLevel`', listening: '`micLevel`' }[status] ?? 'none']);
-    assert.ok(row['Screen-reader words'], state);
+  const cut = (name) => { const all = webFile('thread/model.ts'), at = all.indexOf(`export function ${name}`); return all.slice(at + 7, all.indexOf('\n}\n', at) + 3); };
+  const { retryText, statusWord } = new Function(`${stripTypeScriptTypes(cut('retryText') + cut('statusWord'))}; return { retryText, statusWord };`)();
+  const LABEL = { asleep: 'Asleep', listening: 'Listening', speaking: 'Speaking' }, thread = [{ role: 'user', text: 'Email Ana' }, { role: 'hydra', text: 'On it.' }];
+  for (const { voice, deafened, want } of cases) {
+    const status = want.desktopState, busy = ['thinking', 'speaking'].includes(status), asks = voice.state === 'asking';
+    assert.deepEqual([want.stop, want.approvals, want.phrases, want.delete, want.retry], [busy, status === 'thinking', status !== 'thinking', !busy, !!retryText({ status, confirm: null, thread })], nameOf(voice));
+    assert.equal(want.word, asks ? 'Waiting for you' : LABEL[status] ? statusWord({ status, deafened, settings: {} }, LABEL[status]) : '(a thinking word)', nameOf(voice));
+    assert.equal(want.level, asks ? (!voice.hearing ? 'output' : deafened ? 'none' : 'mic') : status === 'speaking' ? 'output' : status === 'listening' && !deafened ? 'mic' : 'none', nameOf(voice));
   }
 });
 

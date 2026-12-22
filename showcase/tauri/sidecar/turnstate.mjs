@@ -6,8 +6,8 @@ const START = { asleep: false, take: false, open: false, words: false, asking: f
 
 export function faceOf(s) {
   if (s.asleep) return 'asleep';
-  if (s.take) return 'hearing';
   if (s.asking) return 'asking';
+  if (s.take) return 'hearing';
   if (s.voice === 'speaking') return 'speaking';
   if (s.turn === 'running') return s.tool ? 'working' : 'thinking';
   return 'idle';
@@ -55,7 +55,7 @@ export function errorId(line) {
 }
 
 export function createTurnState({ publish, recover = () => {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
-  let s = START, seq = 0, sent = '', flash = null, result = null, flashTimer = null, soundTimer = null, spoke = false, failure = '', lastTick = now();
+  let s = START, seq = 0, sent = '', last = null, flash = null, result = null, flashTimer = null, soundTimer = null, spoke = false, failure = '', lastTick = now();
   const since = { take: 0, voice: 0 };
   let audioUntil = 0;
 
@@ -64,9 +64,10 @@ export function createTurnState({ publish, recover = () => {}, now = Date.now, s
     if (ENDINGS.has(flash) && face !== 'idle') setFlash(null);
     if (result && !soundTimer && face === 'idle') { const name = result; result = null; setFlash(name); }
     const state = flash && (face === 'idle' || flash === 'woke' && face === 'hearing' || flash === 'interrupted' && face === 'hearing') ? flash : face;
-    if (state === sent) return;
+    const hearing = state === 'asking' && s.take;
+    if (state === sent && hearing === !!last.hearing) return;
     sent = state;
-    publish({ state, seq: ++seq, at: now(), ...(FLASH_MS[state] && { ms: FLASH_MS[state] }), ...(state === 'failed' && { error: failure }) });
+    publish(last = { state, seq: ++seq, at: now(), ...(hearing && { hearing }), ...(FLASH_MS[state] && { ms: FLASH_MS[state] }), ...(state === 'failed' && { error: failure }) });
   }
   /** The reason or the result is still to be said: its look waits for that sound to come and end, up to a limit. */
   function waitForSound(on) {
@@ -113,5 +114,5 @@ export function createTurnState({ publish, recover = () => {}, now = Date.now, s
     if (s.voice === 'speaking' && t - Math.max(since.voice, audioUntil) > LIMITS_MS.playback) { recover('playback_lost', { ...s }); send('audio_end'); }
     return s;
   }
-  return { send, tick, get state() { return s; }, get shown() { return sent; } };
+  return { send, tick, get last() { if (!last) show(); return last; }, get state() { return s; }, get shown() { return sent; } };
 }

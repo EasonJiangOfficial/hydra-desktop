@@ -2,7 +2,7 @@
 
 The Mac app owns the voice state. The web orb and its sounds in the Mac app's window follow it. The one list of states is
 `VOICE_STATES` in `showcase/tauri/sidecar/turnstate.mjs`; `src-tauri/src/hydra.rs` has the same list, and
-`test/turnstate.test.mjs` fails if they differ. The web copy needs the same kind of test against the fixture below.
+`test/turnstate.test.mjs` fails if they differ. The web copy needs the same kind of test against `docs/voice-web-fixture.json`.
 
 ## New field: `voice`
 
@@ -10,7 +10,7 @@ Added to `HydraDesktopState` (docs/BRIDGE.md). It arrives through the existing `
 
 ```ts
 type VoiceState = 'asleep' | 'woke' | 'idle' | 'hearing' | 'thinking' | 'working' | 'speaking' | 'interrupted' | 'asking' | 'done' | 'failed';
-voice?: { state: VoiceState; seq: number; at: number; ms?: number; error?: string } | null;
+voice?: { state: VoiceState; seq: number; at: number; ms?: number; error?: string; hearing?: true } | null;
 ```
 
 - `seq` goes up by one per change and starts again at 1 when the Mac app restarts. Skip a snapshot only when both `seq`
@@ -21,6 +21,10 @@ voice?: { state: VoiceState; seq: number; at: number; ms?: number; error?: strin
 - `error` is there only with `failed`: eight hex digits, FNV-1a (32 bit) over the UTF-8 bytes of the failure's line, trimmed.
   Work out the same over `state.error`; when they are equal it is the same failure and the orb shakes once.
   `Hydra could not send the mail.` gives `855d12db`. `errorId` in `turnstate.mjs` is the code to match.
+- `hearing: true` is there only with `asking`, while the person is talking. It changes the level the rings follow and nothing else.
+  Each change of it is a new `seq` with the same state.
+- After a page reload the page's `voice-state` call (made by its first `subscribe`) is answered with the current `voice`. `at` is
+  still the time that state began, so the skip rule and the ten-second rule for the wake burst both keep working.
 - Absent, null (an older app) or a state not in the list (a newer app): keep the look the old fields give, `state`, `wake` and `woke`.
 - It carries no words.
 - The phone does not receive `voice`. It travels through `window.hydraDesktop`, which exists only in the Mac app's window,
@@ -29,31 +33,102 @@ voice?: { state: VoiceState; seq: number; at: number; ms?: number; error?: strin
 
 ## What the page shows
 
-No look is added, removed or restyled. The ring look is what `ringStateOf` in `src/components/agent/rings/engine.ts` returns for
-`status`, `phase`, `takeOpen` and `needsYou`. Set all four on every change.
+No look is added, removed or restyled. The page keeps two things apart: its own state, and what it hands the orb. They differ only
+for `asking`. The ring draws "needs" only for the status `listening` or `asleep`, but the rest of the page must treat a waiting
+question as busy, so the page state is `thinking` and the orb alone gets `listening`.
 
-| `voice.state` | Ring look | `state.status` | Phase | `takeOpen` | `needsYou` | Level comes from | Screen-reader words | Chat counts it as running | Approvals fetched | Home phrases | And |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| `asleep` | asleep | asleep | idle | no | no | none | Asleep | no | no | shown | |
-| `woke` | waiting | listening | idle | no | no | `micLevel` | Awake | no | no | shown | `wokeAt: at` (the wake burst) |
-| `idle` | waiting | listening | idle | no | no | `micLevel` | Ready | no | no | shown | |
-| `hearing` | listening | listening | idle | yes | no | `micLevel` | Listening | no | no | shown | |
-| `thinking` | thinking | thinking | thinking | no | no | none | Thinking | yes | yes | hidden | |
-| `working` | working | thinking | checking | no | no | none | Working | yes | yes | hidden | |
-| `speaking` | talking | speaking | speaking | no | no | `outputLevel` | Speaking | yes | no | shown | |
-| `interrupted` | listening | listening | idle | yes | no | `micLevel` | Listening | no | no | shown | |
-| `asking` | needs | listening | idle | no | yes | `outputLevel` while it is over 0, else `micLevel` | Waiting for your yes or no | yes | yes | hidden | |
-| `done` | waiting | listening | idle | no | no | `micLevel` | Done | no | no | shown | `doneAt: at` (the done look) |
-| `failed` | waiting | listening | idle | no | no | `micLevel` | That didn't work | no | no | shown | `getErrorAt` returns `at` (the shake), unless `error` matches a `state.error` already shaken |
+### The page's own state
 
-- **Which one wins.** The Mac's state wins whenever it is not `idle` or `asleep`. While it is `idle` or `asleep`, a typed chat
-  running in the page (`turning`, or its reply being spoken by the page) wins and shows as it does today.
-- **Deafened** (`deafened: true`): with `asleep`, `woke`, `idle`, `hearing` or `interrupted` use the `asleep` row with the words
-  "Microphone off", and play no wake burst. The other states keep their row, with no microphone level.
-- **The ring needs "listening" to ask.** It shows "needs" only with `status: 'listening'` or `'asleep'`, never while the status is
-  still `'thinking'` or `'speaking'`. That is why Chat cannot tell from the status alone that `asking` is running.
-- After a tool the ring stays on working through `thinking` until Hydra speaks or listens: that is the web's own latch, keep it.
-- The words go in one `aria-live="polite"` line, changed only when they differ from what it says.
+`desktopState` and `phase` are the exact values to store in the controller. An open call and a muted voice change nothing here:
+the Mac sends `hearing` for the whole time an open call waits for words, and a muted Hydra never gets to `speaking`. "Either" means
+the row holds for both.
+
+| `voice.state` | Call open | Muted | Deafened | `desktopState` | Phase | Visible word | Live line |
+|---|---|---|---|---|---|---|---|
+| `asleep` | either | either | no | asleep | idle | Asleep | Asleep |
+| `woke` | either | either | no | listening | idle | Listening | Awake |
+| `idle` | either | either | no | listening | idle | Listening | Listening |
+| `hearing` | either | either | no | listening | idle | Listening | Listening |
+| `thinking` | either | either | no | thinking | thinking | (a thinking word) | Thinking |
+| `working` | either | either | no | thinking | checking | (a thinking word) | Working |
+| `speaking` | either | either | no | speaking | speaking | Speaking | Speaking |
+| `interrupted` | either | either | no | listening | idle | Listening | Listening |
+| `asking` | either | either | no | thinking | idle | Waiting for you | Waiting for you |
+| `asking` + `hearing` | either | either | no | thinking | idle | Waiting for you | Waiting for you |
+| `done` | either | either | no | listening | idle | Listening | Done |
+| `failed` | either | either | no | listening | idle | Listening | That didn't work |
+| `asleep` | either | either | yes | asleep | idle | Asleep | Asleep |
+| `woke` | either | either | yes | listening | idle | Deafened | Deafened |
+| `idle` | either | either | yes | listening | idle | Deafened | Deafened |
+| `hearing` | either | either | yes | listening | idle | Deafened | Deafened |
+| `thinking` | either | either | yes | thinking | thinking | (a thinking word) | Thinking |
+| `working` | either | either | yes | thinking | checking | (a thinking word) | Working |
+| `speaking` | either | either | yes | speaking | speaking | Speaking | Speaking |
+| `interrupted` | either | either | yes | listening | idle | Deafened | Deafened |
+| `asking` | either | either | yes | thinking | idle | Waiting for you | Waiting for you |
+| `asking` + `hearing` | either | either | yes | thinking | idle | Waiting for you | Waiting for you |
+| `done` | either | either | yes | listening | idle | Deafened | Deafened |
+| `failed` | either | either | yes | listening | idle | Deafened | Deafened |
+
+- **Visible word** is today's: `statusWord` for `asleep`, `listening` and `speaking`, and the changing Hydra word for `thinking`. While
+  `wake` is `'phrase'`, "Listening" reads Say “Hey Hydra” as today, in the word and in the live line of `idle`. Only `asking` is new:
+  it says "Waiting for you" in the card, the pill and the panel, and no Hydra word runs.
+- **From `desktopState` follow, with today's code unchanged:** Stop shows for `thinking` and `speaking`; approvals are fetched, a closed
+  panel opens for a new one, and the home phrases hide for `thinking`; retry and message deletion are off for `thinking` and
+  `speaking`. So `asking` has Stop, fetches approvals, opens the panel, and allows neither retry nor deletion.
+- **Which one wins.** The Mac's state wins whenever it is not `idle` or `asleep`. While it is, a typed chat running in the page
+  (`turning`, or its reply being spoken by the page) wins and shows as it does today.
+- **Deafened** (`deafened: true`) keeps today's look and today's word: the plain waiting ring and "Deafened" where the page would say
+  "Listening", no wake burst, no microphone level. Work, speech and questions show as usual.
+
+### What the orb gets
+
+| `voice.state` | Deafened | `status` | `takeOpen` | `needsYou` | Ring look | Level |
+|---|---|---|---|---|---|---|
+| `asleep` | no | asleep | no | no | asleep | none |
+| `woke` | no | listening | no | no | waiting | `micLevel` |
+| `idle` | no | listening | no | no | waiting | `micLevel` |
+| `hearing` | no | listening | yes | no | listening | `micLevel` |
+| `thinking` | no | thinking | no | no | thinking | none |
+| `working` | no | thinking | no | no | working | none |
+| `speaking` | no | speaking | no | no | talking | `outputLevel` |
+| `interrupted` | no | listening | yes | no | listening | `micLevel` |
+| `asking` | no | listening | no | yes | needs | `outputLevel` |
+| `asking` + `hearing` | no | listening | no | yes | needs | `micLevel` |
+| `done` | no | listening | no | no | waiting | `micLevel` |
+| `failed` | no | listening | no | no | waiting | `micLevel` |
+| `asleep` | yes | asleep | no | no | asleep | none |
+| `woke` | yes | listening | no | no | waiting | none |
+| `idle` | yes | listening | no | no | waiting | none |
+| `hearing` | yes | listening | no | no | waiting | none |
+| `thinking` | yes | thinking | no | no | thinking | none |
+| `working` | yes | thinking | no | no | working | none |
+| `speaking` | yes | speaking | no | no | talking | `outputLevel` |
+| `interrupted` | yes | listening | no | no | waiting | none |
+| `asking` | yes | listening | no | yes | needs | `outputLevel` |
+| `asking` + `hearing` | yes | listening | no | yes | needs | none |
+| `done` | yes | listening | no | no | waiting | none |
+| `failed` | yes | listening | no | no | waiting | none |
+
+- `phase` is the one from the first table. Set all of them on every change. The ring look is what `ringStateOf` in
+  `src/components/agent/rings/engine.ts` returns for them.
+- After a tool the ring stays on working through `thinking` until Hydra speaks, listens or asks: that is the web's own latch, keep it.
+- **Wake burst.** `woke` sets `wokeAt` to `at`, under today's rules (not deafened, not older than ten seconds, never in the future);
+  `asleep` clears it. The old `woke` field is ignored whenever `voice` is present. The Mac still sends it, for older pages. One wake, one burst.
+- **Done.** `done` sets `doneAt` to `at`. The page's own `doneAt` (a fresh activity row in `refresh`) stays exactly as today for a chat typed in the
+  page. It is left out only in the three refreshes that work on the Mac starts: the two in `onSnapshot` and the approval poll. Those still
+  add their rows to `activitySeen`, so a later refresh does not take them for new.
+- **Failed.** The orb shakes at `at`. The page keeps the id of the last failure it shook for, `voice.error` or the id of `state.error`,
+  whichever came first, and does not shake for the same id again. It forgets the id at the next `heard` or the next request, whichever is
+  first: a new non-empty `heard`, `voice.state` `hearing` or `thinking`, or a chat sent from the page. On a Mac the `heard` field is always
+  null (the Mac prints no words), so there it is `hearing` that ends it.
+
+### One live region
+
+The live line is a new, visually hidden `<p aria-live="polite" data-testid="agent-voice-line">`, there only while `voice` is. Change
+its text only when it differs. While it is there nothing else announces the voice: the state word (`status-word.tsx:28`, `role="status"`, which is
+live by itself) gets `aria-live="off"`, and `Live` in `agent-card.tsx:32` loses its `aria-live`, because Hydra says that reply aloud.
+Without `voice` both stay as today. A Mac issue or "Connecting…" is not a voice state: while one shows, the state word is live and the line is empty.
 
 ## When each state comes and goes
 
@@ -71,8 +146,8 @@ No look is added, removed or restyled. The ring look is what `ringStateOf` in `s
 | `done` | a request that did something ends well | after its time | 900 | the spoken result; no extra sound |
 | `failed` | a request ends with a reason | after its time | 1600 | the spoken reason |
 
-When two apply, the first in this order wins: asleep, hearing, asking, speaking, working, thinking, idle. `woke` and
-`interrupted` also show over `hearing`. `done` and `failed` wait until the voice has finished and show only over `idle`.
+When two apply, the first in this order wins: asleep, asking, hearing, speaking, working, thinking, idle. `woke` and
+`interrupted` also show over `hearing`, never over `asking`: talking over the question only adds `hearing: true`. `done` and `failed` wait until the voice has finished and show only over `idle`.
 
 An answer that only talked ends in `idle`, not `done`.
 
@@ -92,57 +167,38 @@ An answer that only talked ends in `idle`, not `done`.
 
 ### Fixture
 
-Every state, the working latch, both kinds of restart and a state from a newer app. `ring` is what the orb shows after that
-snapshot. The web parser test replays it in order, and so does `test/turnstate.test.mjs` here, with the web's real `ringStateOf`.
+`docs/voice-web-fixture.json` is the shared test data. Copy the file as it is and test the web code against it; do not retype it.
 
-```json
-[
-  {"voice": {"state": "woke", "seq": 1, "at": 1766300000000, "ms": 600}, "ring": "waiting"},
-  {"voice": {"state": "hearing", "seq": 2, "at": 1766300000600}, "ring": "listening"},
-  {"voice": {"state": "thinking", "seq": 3, "at": 1766300002100}, "ring": "thinking"},
-  {"voice": {"state": "working", "seq": 4, "at": 1766300002700}, "ring": "working"},
-  {"voice": {"state": "thinking", "seq": 5, "at": 1766300003000}, "ring": "working", "why": "the web keeps its working look until Hydra speaks or listens"},
-  {"voice": {"state": "asking", "seq": 6, "at": 1766300003400}, "ring": "needs"},
-  {"voice": {"state": "working", "seq": 7, "at": 1766300005000}, "ring": "working"},
-  {"voice": {"state": "speaking", "seq": 8, "at": 1766300006200}, "ring": "talking"},
-  {"voice": {"state": "interrupted", "seq": 9, "at": 1766300007000, "ms": 400}, "ring": "listening"},
-  {"voice": {"state": "hearing", "seq": 10, "at": 1766300007400}, "ring": "listening"},
-  {"voice": {"state": "thinking", "seq": 11, "at": 1766300009000}, "ring": "thinking"},
-  {"voice": {"state": "speaking", "seq": 12, "at": 1766300009900}, "ring": "talking"},
-  {"voice": {"state": "done", "seq": 13, "at": 1766300011000, "ms": 900}, "ring": "waiting"},
-  {"voice": {"state": "idle", "seq": 14, "at": 1766300011900}, "ring": "waiting"},
-  {"voice": {"state": "thinking", "seq": 15, "at": 1766300020000}, "ring": "thinking"},
-  {"voice": {"state": "failed", "seq": 16, "at": 1766300022000, "ms": 1600, "error": "855d12db"}, "ring": "waiting"},
-  {"voice": {"state": "idle", "seq": 17, "at": 1766300023600}, "ring": "waiting"},
-  {"voice": {"state": "asleep", "seq": 18, "at": 1766300090000}, "ring": "asleep"},
-  {"voice": {"state": "hearing", "seq": 1, "at": 1766300100000}, "ring": "listening", "why": "the Mac app restarted: a lower seq"},
-  {"voice": {"state": "idle", "seq": 1, "at": 1766300200000}, "ring": "waiting", "why": "it restarted again: the same seq, another at"},
-  {"state": "Thinking", "voice": {"state": "dancing", "seq": 2, "at": 1766300201000}, "ring": "thinking", "why": "a state this page does not know: the old fields decide"},
-  {"voice": {"state": "idle", "seq": 3, "at": 1766300202000}, "ring": "waiting"}
-]
-```
+- `cases`: one per table row. Give the page `voice` and `deafened`, once for each value of `muted`, and compare `want`: `desktopState`, `phase`, what the orb
+  gets (`orbStatus`, `takeOpen`, `needsYou`), the `ring` it draws, the `level` it follows, the visible `word`, the live `line`, and whether Stop shows
+  (`stop`), approvals are fetched, home phrases show, retry and `delete` are allowed.
+- `replay`: snapshots in order, with the `ring` after each. Every state, the working latch, `hearing` going on and off during a question, both kinds of
+  restart, a reload and a state from a newer app.
+- `errorIds`: failure lines and their ids.
+
+`test/turnstate.test.mjs` here checks the tables above against `cases`, and runs both lists through the web's real functions.
 
 ## Changes for the web app
 
-1. **Follow `voice`.** In `components/agent/controller.ts`, where the desktop snapshot is merged, map `voice` as in the
-   table. In `components/agent/desktop.ts`, parse it with the exact state list and safe integers. While `voice` is there it
-   is the only source of these values, and eight places in today's code set them another way:
-   - `syncOrbSignals` recomputes `takeOpen` from `desktopState` after every change, so it overwrites the table's value.
-     With `voice` it takes `takeOpen` from the table.
-   - `phaseOf` returns only idle, thinking or speaking for work the Mac runs, never `'checking'`. With `voice` the phase
-     comes from the table, so a tool on the Mac shows as working.
-   - The orb gets no `errorAt`: `agent-card.tsx` gives it `getErrorAt`, the time `state.error` last changed. For `failed`,
-     `getErrorAt` returns `voice.at`, and a `state.error` whose id is `voice.error` does not shake it again, whichever came first.
-   - `needsYou` is `!!state.confirm`. It becomes `!!state.confirm || voice.state === 'asking'`, with the row's status.
-   - `poll` runs only while `desktopState` is `'thinking'`, so nothing is fetched while Hydra waits for a yes. With `voice` it follows
-     the "Approvals fetched" column.
-   - `running` in `agent-panel.tsx` (the Stop button) is `thinking` or `speaking`; it also counts `voice.state === 'asking'`.
-     `shown` in `home-stage.tsx` hides the phrases only for `thinking`; it also hides them for `asking`.
-   - `level` reads the microphone whenever the status is `listening`. For `asking` it reads `outputLevel` first, as in the table.
-   - `refresh` sets its own `doneAt` when a fresh activity row arrives. With `voice` it does not, or "done" shows twice.
+1. **Follow `voice`.** Parse it in `components/agent/desktop.ts` with the exact state list, safe integers, and `hearing` only as `true` with `asking`. In
+   `components/agent/controller.ts`, `onSnapshot` takes `desktopState` from the first table instead of `state`. While `voice` is there it is the only
+   source, and these places set the same things another way today:
+   - `syncOrbSignals` works out `takeOpen` from `desktopState`; with `voice` it comes from the second table.
+   - `phaseOf` never returns `'checking'` for Mac work and returns `'thinking'` for any busy Mac; with `voice` the phase comes from the first table.
+   - `sync` lets a typed chat win over a Mac that is thinking; see "Which one wins".
+   - `level` gives 0 for `thinking`; for `asking` it is `outputLevel`, or `micLevel` while `hearing`.
+   - `Orb` in `agent-card.tsx:161` gets `status` straight from `state.status`, `needsYou` from `state.confirm`, and `getErrorAt` from `state.error` alone. It takes
+     the second table's `status` and `needsYou` (or a `state.confirm`, as today), and the failure rule above.
+   - `useHydraWord(state.status === "thinking")` in `agent-card.tsx:356` and `orb-pill.tsx:45` must not run for `asking`.
+   - `refresh` sets `doneAt`, and `onSnapshot` sets `wokeAt` from the old `woke`; see "Done" and "Wake burst".
 2. **Do not print the person's words.** `Live` in `components/agent/agent-card.tsx` shows `state.heard` under the orb.
-   Remove that paragraph. Keep `heard` in the state: Chat still uses it. The `aria-live` line says the words in the table.
-3. **Phone: the logo must not open the keyboard. Done in the web code** (`claude/hydra-elevate` at 7737661c): holding or
+   Remove that paragraph, with or without `voice`. Keep `heard` in the state: Chat still uses it.
+3. **Two tests change**, because they expect those words in the card:
+   - `e2e/desktop-bridge.spec.ts:75` expects `agent-heard` to read "Open planning". It should push `voice: { state: "speaking", seq: 1, at: Date.now() }` with the same
+     message, and expect `agent-heard` to have count 0, `agent-reply` to contain "Opening Planning." and `agent-voice-line` to read "Speaking".
+   - `e2e/agent.spec.ts:479` expects `agent-heard` to read "What did I spend on food this week?". It should expect count 0, and keep the next line, `agent-reply` with
+     "You spent $212 on food this week.". Its preset has no `voice`, so it should also expect `agent-voice-line` to have count 0: this is the older-app case.
+4. **Phone: the logo must not open the keyboard. Done in the web code** (`claude/hydra-elevate` at 7737661c): holding or
    pulling the orb opens the panel without focus (`components/agent/use-chat-pull.ts`). Keep it that way. Check on a real phone; this was read from the code, not reproduced.
 
 The rings orb and the cursor visual stay exactly as they are.
