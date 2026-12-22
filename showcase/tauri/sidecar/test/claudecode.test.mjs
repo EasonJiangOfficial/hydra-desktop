@@ -335,11 +335,15 @@ for (const model of ['claude-opus-5-5', 'claude-opus-5-6']) {
     yield ev({ type: 'message_start', message: { model: 'claude-opus-5-6' } });
     yield ev({ type: 'message_delta', delta: { stop_reason: 'refusal' } });
     yield ev({ type: 'message_stop' });
-    yield { type: 'result', subtype: 'success', is_error: false, result: '' };
+    yield { type: 'assistant', message: { stop_reason: 'refusal', content: [{ type: 'text', text: 'Late draft' }] } };
+    yield { type: 'result', subtype: 'success', is_error: true, result: 'raw error' };
   });
   const agent = new ClaudeCodeAgent({ model: 'claude-opus-5-6', system: 's', tools: [], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
-  await assert.rejects(async () => { for await (const _ of agentEvents(agent.prompt('hi'))); },
-    { message: 'Opus 5.6 declined this one. Pick another model or say it another way.' });
+  const output = [];
+  for await (const e of agentEvents(agent.prompt('hi'))) if (e.type === 'text_delta') output.push(e.text);
+  assert.deepEqual(output, ["I can't help with that one."]);
+  assert.equal(agent.getMessages().at(-1).content[0].text, output[0]);
+  assert.doesNotMatch(JSON.stringify(agent.getMessages()), /Late draft/);
 }
 
 for (const words of [0, 1, 200]) {
@@ -386,4 +390,24 @@ for (const words of [0, 1, 200]) {
     assert.doesNotMatch(JSON.stringify(agent.getMessages()), /Draft/);
     assert.equal(agent.getMessages().filter(m => m.role === 'assistant').length, ending === 'answer' ? 1 : 0);
   }
+}
+
+for (const model of ['claude-opus-5-5', 'claude-opus-5-6']) {
+  const sdk = fakeQuery(async function* (ctx) {
+    await ctx.nextInput();
+    for (const text of ['Half', 'Answer']) {
+      yield ev({ type: 'message_start', message: { model } });
+      yield ev({ type: 'content_block_delta', delta: { type: 'text_delta', text } });
+      if (text === 'Answer') yield ev({ type: 'message_delta', delta: { stop_reason: 'end_turn' } });
+      yield ev({ type: 'message_stop' });
+    }
+    yield { type: 'result', subtype: 'success', is_error: false, result: 'Answer' };
+  });
+  const agent = new ClaudeCodeAgent({ model, system: 's', tools: [], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
+  const deltas = [];
+  for await (const e of agentEvents(agent.prompt('hi'))) {
+    if (e.type === 'text_delta') deltas.push(e.text);
+    if (e.type === 'withdraw_text') deltas.push(-e.length);
+  }
+  assert.deepEqual(deltas, ['Half', -4, 'Answer']);
 }

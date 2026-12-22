@@ -8,7 +8,7 @@ import { recordClaudeCodeRateLimit } from '@kenkaiiii/gg-core';
 import { ZodError, prettifyError } from 'zod';
 import crypto from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { claudeName, isOpusRetention, retentionMessage } from './errors.mjs';
+import { isOpusRetention, retentionMessage } from './errors.mjs';
 import { isClaude56 } from './models';
 import { contextUsageSchema } from './relayschema.mjs';
 
@@ -166,18 +166,30 @@ class SdkMessageMapper {
     }
     return [];
   }
+  #unfinished = false;
+  #withdraw() {
+    const length = this.#sentLength;
+    this.#sentLength = 0;
+    if (this.#current && this.o.messages.at(-1) === this.#current.message) {
+      this.o.messages.pop();
+      this.#current = this.lastAssistant = undefined;
+    }
+    return length ? [{ type: 'withdraw_text', length }] : [];
+  }
   #stream(e) {
     switch (e.type) {
       case 'message_start': {
+        const prior = this.#unfinished ? this.#withdraw() : [];
+        this.#unfinished = true;
         this.#startedAt ??= Date.now();
         this.#stopReason = 'end_turn';
         this.#usage = toUsage(e.message?.usage);
         this.#current = undefined;
         this.#sentLength = 0;
         const model = e.message?.model;
-        if (!/^claude-(opus|sonnet|haiku|fable)-[0-9.-]+$/.test(model) || model === this.answerModel) return [];
+        if (!/^claude-(opus|sonnet|haiku|fable)-[0-9.-]+$/.test(model) || model === this.answerModel) return prior;
         this.#answer = model;
-        return [{ type: 'model', model }];
+        return [...prior, { type: 'model', model }];
       }
       case 'content_block_delta': {
         const d = e.delta ?? {};
@@ -191,23 +203,22 @@ class SdkMessageMapper {
         return [];
       }
       case 'message_delta': {
-        this.#stopReason = toStopReason(e.delta?.stop_reason);
+        if (e.delta?.stop_reason) {
+          this.#unfinished = false;
+          this.#stopReason = toStopReason(e.delta.stop_reason);
+        }
         this.#usage = toUsage(e.usage);
         if (this.#stopReason !== 'refusal') return [];
-        const length = this.#sentLength;
-        this.#sentLength = 0;
-        if (this.#current && this.o.messages.at(-1) === this.#current.message) {
-          this.o.messages.pop();
-          this.#current = this.lastAssistant = undefined;
-        }
-        return length ? [{ type: 'withdraw_text', length }] : [];
+        return this.#withdraw();
       }
       case 'message_stop': {
         this.turn++;
         const completedAt = Date.now(), startedAt = this.#startedAt ?? completedAt, usage = this.#usage;
         addUsage(this.totalUsage, usage);
         this.#startedAt = undefined;
-        const out = [{ type: 'turn_end', turn: this.turn, stopReason: this.#stopReason, usage, timing: { startedAt, completedAt, providerDurationMs: completedAt - startedAt } }];
+        const out = this.#unfinished ? this.#withdraw() : [];
+        this.#unfinished = false;
+        out.push({ type: 'turn_end', turn: this.turn, stopReason: this.#stopReason, usage, timing: { startedAt, completedAt, providerDurationMs: completedAt - startedAt } });
         if (this.#stopReason === 'max_tokens' || this.#stopReason === 'refusal') out.push({ type: 'truncated', reason: this.#stopReason, continued: false });
         return out;
       }
@@ -701,6 +712,15 @@ async function* claudeCodeLoop(messages, o) {
       }
       // Read before an error throws or max turns breaks: an error result names what its turn took too (R11f-1).
       const own = tookOf(message), took = own ?? turnTook;
+      if (lastStop === 'refusal') {
+        const text = "I can't help with that one.";
+        messages.push({ role: 'assistant', content: [{ type: 'text', text }] });
+        yield { type: 'text_delta', text };
+        yield { type: 'turn_end', stopReason: 'end_turn', usage: {} };
+        settle(took, true);
+        headDone = true;
+        break;
+      }
       if (message.subtype !== 'success' || message.is_error) settle(took, false, !own);
       if (message.subtype === 'error_max_turns') { hitMaxTurns = cut = true; o.takeInput?.(null); usage = await contextUsage(q, o.model, compactions.size); break; }
       if (message.subtype !== 'success') {
@@ -708,7 +728,6 @@ async function* claudeCodeLoop(messages, o) {
         throw new Error(detail || `Claude Code stopped: ${message.subtype}`);
       }
       if (message.is_error) throw new Error(message.result || mapper.syntheticError || 'Claude Code request failed.');
-      if (lastStop === 'refusal') throw new Error(`${claudeName(mapper.answerModel)} declined this one. Pick another model or say it another way.`);
       if (!streamed && !sawDelta && !mapper.turn && !mapper.syntheticError && typeof finalText === 'string' && finalText.trim() && finalText === message.result) {
         yield { type: 'final_text', text: finalText };
       }
