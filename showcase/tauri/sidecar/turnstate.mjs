@@ -2,7 +2,7 @@ export const VOICE_STATES = ['asleep', 'woke', 'idle', 'hearing', 'thinking', 'w
 export const FLASH_MS = { woke: 600, interrupted: 400, done: 900, failed: 1600 };
 export const LIMITS_MS = { heldVoice: 4_000, take: 65_000, playback: 12_000, clockJump: 30_000 };
 
-const START = { asleep: false, take: false, words: false, asking: false, turn: 'none', tool: false, voice: 'silent', helper: true };
+const START = { asleep: false, take: false, open: false, words: false, asking: false, turn: 'none', tool: false, voice: 'silent', helper: true };
 
 export function faceOf(s) {
   if (s.asleep) return 'asleep';
@@ -17,14 +17,14 @@ export function next(s, e) {
   switch (e.type) {
     case 'sleep': return { ...START, asleep: true, helper: s.helper };
     case 'wake': return s.asleep ? { ...s, asleep: false } : s;
-    case 'helper_lost': return { ...s, helper: false, take: false, words: false, voice: s.voice === 'held' ? 'speaking' : s.voice };
-    case 'helper_ready': return { ...s, helper: true };
+    case 'helper_lost':
+    case 'helper_ready': return { ...s, helper: e.type === 'helper_ready', take: false, open: false, words: false, voice: s.voice === 'held' ? 'speaking' : s.voice };
   }
   if (s.asleep) return s;
   switch (e.type) {
-    case 'take': return s.helper ? { ...s, take: true, words: false, voice: s.voice === 'speaking' ? 'held' : s.voice } : s;
+    case 'take': return s.helper ? { ...s, take: true, open: !!e.open, words: false, voice: s.voice === 'speaking' ? 'held' : s.voice } : s;
     case 'words': return s.take ? { ...s, words: true } : s;
-    case 'take_end': return s.take ? { ...s, take: false, words: false, voice: s.voice === 'held' ? (e.words && s.turn === 'none' ? 'silent' : 'speaking') : s.voice } : s;
+    case 'take_end': return s.take ? { ...s, take: false, open: false, words: false, voice: s.voice === 'held' ? (e.words && s.turn === 'none' ? 'silent' : 'speaking') : s.voice } : s;
     case 'turn': return { ...s, turn: 'running', tool: false };
     case 'tool': return s.turn === 'running' ? { ...s, tool: true } : s;
     case 'tool_end': return s.tool ? { ...s, tool: false } : s;
@@ -33,7 +33,7 @@ export function next(s, e) {
     case 'audio': return { ...s, voice: s.take ? 'held' : 'speaking' };
     case 'audio_end': return s.voice === 'silent' ? s : { ...s, voice: 'silent' };
     case 'turn_end': return s.turn === 'none' ? s : { ...s, turn: 'none', tool: false, asking: false };
-    case 'stop': return { ...s, take: false, words: false, turn: 'none', tool: false, asking: false, voice: 'silent' };
+    case 'stop': return { ...s, take: false, open: false, words: false, turn: 'none', tool: false, asking: false, voice: 'silent' };
     default: return s;
   }
 }
@@ -86,7 +86,8 @@ export function createTurnState({ publish, recover = () => {}, now = Date.now, s
       recover('mac_slept', { ...s });
       return send('stop');
     }
-    if (s.take && t - since.take > LIMITS_MS.take) { recover('take_lost', { ...s }); send({ type: 'take_end', words: false }); }
+    const quietCall = s.open && !s.words && s.voice !== 'held';
+    if (s.take && !quietCall && t - Math.max(since.take, s.voice === 'held' ? since.voice : 0) > LIMITS_MS.take) { recover('take_lost', { ...s }); send({ type: 'take_end', words: false }); }
     if (s.voice === 'held' && !s.take && t - since.voice > LIMITS_MS.heldVoice) { recover('voice_held', { ...s }); send('audio'); }
     if (s.voice === 'speaking' && t - Math.max(since.voice, audioUntil) > LIMITS_MS.playback) { recover('playback_lost', { ...s }); send('audio_end'); }
     return s;

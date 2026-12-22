@@ -8,6 +8,7 @@ import * as powerModule from '../power.mjs';
 import { callContext } from '../call-context.mjs';
 import { addOnTo, askForTake, bindAskForTake, createEarlyFront, createVoiceApprovalScope, createVoiceFloor, voiceInstruction, isStandaloneApprovalAnswer } from '../voiceturn.mjs';
 import { createChatVoice } from '../chatvoice.mjs';
+import { createTurnState } from '../turnstate.mjs';
 
 function fakeClock() {
   let now = 0;
@@ -78,6 +79,7 @@ const voiceSource = sidekick.match(/^const micPick = [^\n]*\n([\s\S]*?^function 
 const spokenSource = sidekick.match(/^async function onSpoken\([\s\S]*?^\}/m)[0];
 const addOnSource = ["quickAside", "addOn"].map((name) => sidekick.match(new RegExp(`^function ${name}\\([\\s\\S]*?^\\}`, "m"))[0]).join("\n");
 const voiceInputSource = sidekick.match(/^const voiceInputEnabled = [^\n]+/m)?.[0] ?? '';
+const recoverSource = sidekick.match(/^function recoverVoice\([\s\S]*?^\}/m)[0];
 const stopMenu = sidekick.match(/^  else if \(id === 'stop'\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
 const sleepWordSource = sidekick.match(/^const sleepWordNow = [^\n]+/m)[0];
 const voiceConfigSource = sidekick.match(/^let voiceConfigSent = [^\n]*\n[\s\S]*?^const voiceConfig = \(\) => \{[\s\S]*?^\};/m)[0];
@@ -101,7 +103,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     config, HOME: "/fixture", launchTargets, resolveLaunch, prepareLaunch, hands: async () => null, createEarlyFront, hostedLiveModel: () => false, localTurnLife: new AbortController(), voiceFloor: createVoiceFloor(), dialogue: callContext(), voiceInstruction, chatVoice: null, notificationPull: null, vpsNativeInput: null,
     voiceApproval: createVoiceApprovalScope({ token: () => 'approval-' + sent.length, send: (token) => sent.push({ nativeApproval: token }) }),
     agentSettings: { current: {} }, servedNow: (field) => Object.hasOwn(state.agentSettings.current, field),
-    VOICE_OK: true, MAC: mac, NEEDS_MODEL: false, viewGate: { owner: () => false, stop: noop, foregroundSignal: () => new AbortController().signal },
+    VOICE_OK: true, HANDS_OK: false, MAC: mac, NEEDS_MODEL: false, viewGate: { owner: () => false, stop: noop, foregroundSignal: () => new AbortController().signal },
     voiceReady: () => true, speechLangId: () => 'auto', phraseListening: () => false, phraseOn: () => false, wakePhraseNow: () => 'Hey Hydra',
     clapTalkOn: () => false, bargeOn: () => false, clapSensitivity: () => 0.5, notchMode: () => 'off',
     busy, queued: 0, voiceBusy: false, voiceHelperUp: true, saidPending: false, emptyTake: false, addOnTake: false,
@@ -115,9 +117,9 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     panelNote: noop, randomUUID: () => 'reset-old-process', volumeNow: () => 100, via: 'menu',
     resumedAt: -Infinity, talkHowLong: () => 'Try again', VOICE_ON: () => false,
     whileBusy: ({ busy }) => busy ? 'add_on' : 'new', overReply: () => holdReply ? 'hold' : 'stop',
-    afterHeld: () => 'stop', heardTrack: { said: () => '' },
+    afterHeld: () => 'stop', heardTrack: { said: () => '', finished: noop },
     resumeCut: () => { state.cutTake = false; state.resumedAt = clock.now(); },
-    say: (line) => said.push(line), logLine: (kind, meta) => logged.push([kind, { ...meta }]), voiceState: { send() {} }, turnTrace: { begin() {}, mark() {} }, freefall: { brains: { drop() {}, warm() {} } },
+    say: (line) => said.push(line), logLine: (kind, meta) => logged.push([kind, { ...meta }]), turnTrace: { begin() {}, mark() {} }, freefall: { brains: { drop() {}, warm() {} } },
     send: (message) => {
       sent.push({ ...message });
       if (wakeCueDelay && message.type === 'cue' && message.name === 'wake') clock.advance(wakeCueDelay);
@@ -133,10 +135,11 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     speech: { playbackId: null, stopScope: null, stop(scope) { this.stopScope = scope; this.playbackId = null; speechActions.push('stop'); } }, warmUp: noop, hush: (on) => hushed.push(on), whereNow: noop, micPick: noop, askArm: noop,
     problem: () => ({ text: 'Recognition failed' }),
   };
+  state.voiceState = createTurnState({ publish: noop, recover: (what, was) => state.recoverVoice(what, was), now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
   const routeSource = `function route(m) { if (false) {}\n${autoRoute}\n${wakeRoutes}\n${cancelRoute}\n}`;
   const menuSource = `function menuAction(id) { if (false) {}\n${panelWake}\n${stopMenu}\n}`;
   const { power, onVoice, onLocalChat, route, menuAction, voiceConfig, setDeafened, setMuted } = runInNewContext(
-    `${wakeSource}\n${voiceInputSource}\n${powerSource}\n${sleepWordSource}\n${voiceConfigSource}\n${voiceSource}\n${realSpoken ? spokenSource + addOnSource : ""}\n${localChatSource}\n${routeSource}\n${menuSource}\n({ power, onVoice, onLocalChat, route, menuAction, voiceConfig,
+    `${wakeSource}\n${voiceInputSource}\n${powerSource}\n${sleepWordSource}\n${voiceConfigSource}\n${voiceSource}\n${recoverSource}\nthis.recoverVoice = recoverVoice;\n${realSpoken ? spokenSource + addOnSource : ""}\n${localChatSource}\n${routeSource}\n${menuSource}\n({ power, onVoice, onLocalChat, route, menuAction, voiceConfig,
       setDeafened: typeof setVoiceDeafened === 'function' ? setVoiceDeafened : null,
       setMuted: typeof setVoiceMuted === 'function' ? setVoiceMuted : null });`, state);
   const voiceState = (state, mode = 'handsfree') => onVoice({
@@ -265,13 +268,63 @@ test('a local hands-free activation holds the first take, but never a manual or 
   }
 });
 
+function livePast(r, ms) {
+  for (let left = ms; left > 0; left -= 1000) { r.clock.advance(Math.min(1000, left)); r.state.voiceState.tick(); }
+}
+function openCall() {
+  const r = conversation();
+  r.reply(1);
+  r.route({ type: 'auto_listen', turn: 1 });
+  r.onVoice({ type: 'voice_take_started', take: 'quiet' });
+  r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'conversation', take: 'quiet' });
+  r.sent.length = 0;
+  return r;
+}
+
+test('a quiet open call keeps its microphone and hears the next words, past every lost-ending limit', () => {
+  for (const ms of [66_000, 5 * 60_000, 3 * powerModule.SLEEP_AFTER_MS]) {
+    const r = openCall();
+    livePast(r, ms);
+    assert.deepEqual(r.logged.filter(([kind]) => kind === 'voice_recovered'), [], String(ms));
+    assert.equal(r.sent.some((m) => m.type === 'listen_cancel'), false, String(ms));
+    r.onVoice({ type: 'voice', text: 'Next tab', take: 'quiet' });
+    r.onVoice({ type: 'voice_state', state: 'idle', take: 'quiet' });
+    assert.deepEqual(r.requests, ['Open the calendar', 'Next tab'], String(ms));
+  }
+});
+
+test('an open call whose words never finish is still recovered, and so is a plain take that hears nothing', () => {
+  const r = openCall();
+  livePast(r, 120_000);
+  r.onVoice({ type: 'voice_partial', text: 'Next', take: 'quiet' });
+  livePast(r, 70_000);
+  assert.deepEqual(r.logged.filter(([kind]) => kind === 'voice_recovered'), [['voice_recovered', { what: 'take_lost' }]]);
+  const plain = sidecar({ realSpoken: true });
+  plain.power.wake('tap');
+  plain.voiceState('listening');
+  livePast(plain, 70_000);
+  assert.deepEqual(plain.logged.filter(([kind]) => kind === 'voice_recovered'), [['voice_recovered', { what: 'take_lost' }]]);
+});
+
+test('a microphone helper that crashed and came back ends the take it was in', () => {
+  const r = openCall();
+  r.onVoice({ type: 'voice_ready' });
+  assert.equal(r.state.voiceState.state.take, false);
+  assert.equal(r.state.voiceBusy, false);
+  r.onVoice({ type: 'voice_take_started', take: 'after' });
+  r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'conversation', take: 'after' });
+  livePast(r, 40_000);
+  r.onVoice({ type: 'voice', text: 'Next tab', take: 'after' });
+  assert.deepEqual(r.requests, ['Open the calendar', 'Next tab']);
+});
+
 test('quiet conversation stays active across idle deadlines until explicit sleep', () => {
   const r = conversation();
   r.reply(1);
   r.route({ type: 'auto_listen', turn: 1 });
   r.onVoice({ type: 'voice_take_started', take: 'silent' });
   r.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'conversation', take: 'silent' });
-  r.clock.advance(3 * powerModule.SLEEP_AFTER_MS);
+  livePast(r, 3 * powerModule.SLEEP_AFTER_MS);
   assert.equal(r.power.asleep, false);
   r.route({ type: 'agent_power', on: false, from: 'sleep_word' });
   assert.equal(r.power.asleep, true);

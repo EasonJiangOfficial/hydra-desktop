@@ -4409,7 +4409,7 @@ function onVoice(m) {
     voiceBusy = m.state === 'listening' || m.state === 'processing';
     if (m.state === 'listening') { emptyTake = true; takeAt = Date.now(); }
     stir(); pendingNow();
-    if (m.state === 'listening') voiceState.send('take');
+    if (m.state === 'listening') voiceState.send({ type: 'take', open: !!take?.continuous });
     else if (m.state === 'idle') voiceState.send({ type: 'take_end', words: !emptyTake });
   }
   if (m.type === 'voice_state') {
@@ -4499,6 +4499,7 @@ function onVoice(m) {
   else if (m.type === 'voice_state' && m.state === 'idle') { voicePairing = null; addOnTake = false; hush(false); askTake = null; for (const [id, w] of yesNoOpen) if (w.a.voiced && !w.took) askArm(id, w); if (emptyTake) { emptyTake = false; emptyTakeEnded(); } if (snap?.waitingVoice) snap.waitingVoice = false; if (cutTake) resumeCut(); } // the take ended (its words came first)
   else if (m.type === 'voice_ready') {
     if (MAC) send({ type: 'ring_cursor', reset: true });
+    if (voiceBusy || voicePairing) resetLostTake();
     micPick(); voiceHelperUp = true; voiceConfigSent = ''; voiceConfig(); voiceState.send('helper_ready');
     voiceApproval.resend(); chatVoice?.resendApproval();
     ui({ kind: 'volume', v: volumeNow() / 100 });

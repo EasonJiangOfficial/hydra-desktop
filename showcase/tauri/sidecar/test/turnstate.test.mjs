@@ -73,6 +73,28 @@ test('every lost ending recovers by itself', () => {
   assert.deepEqual(take.recovered, ['take_lost']);
   assert.equal(take.v.shown, 'idle');
 
+  const call = rig();
+  call.v.send({ type: 'take', open: true });
+  call.pass(20 * 60_000);
+  assert.deepEqual(call.recovered, [], 'an open call with nobody talking has no limit');
+  call.v.send('words');
+  call.pass(LIMITS_MS.take + 2000);
+  assert.deepEqual(call.recovered, ['take_lost']);
+
+  const holding = rig();
+  holding.v.send({ type: 'take', open: true });
+  holding.pass(10 * 60_000);
+  run(holding.v, 'turn', 'audio');
+  holding.pass(LIMITS_MS.take - 2000);
+  assert.deepEqual(holding.recovered, []);
+  holding.pass(4000);
+  assert.deepEqual(holding.recovered, ['take_lost'], 'a quiet call never holds the voice for good');
+
+  const crashed = rig();
+  run(crashed.v, 'turn', 'audio', 'take', 'helper_ready');
+  assert.equal(crashed.v.state.take, false, 'a new helper has no old take');
+  assert.equal(crashed.v.shown, 'speaking');
+
   const audio = rig();
   audio.v.send({ type: 'audio', until: 1000 + 20_000 });
   audio.pass(20_000 + LIMITS_MS.playback - 1000);
@@ -99,9 +121,9 @@ test('every lost ending recovers by itself', () => {
 });
 
 test('every reachable state keeps the checked rules (the same rules as docs/VoiceState.tla)', () => {
-  const events = ['sleep', 'wake', 'take', 'words', { type: 'take_end', words: true }, { type: 'take_end', words: false }, 'turn', 'tool', 'tool_end', 'ask', 'ask_end',
+  const events = ['sleep', 'wake', 'take', { type: 'take', open: true }, 'words', { type: 'take_end', words: true }, { type: 'take_end', words: false }, 'turn', 'tool', 'tool_end', 'ask', 'ask_end',
     'audio', 'audio_end', { type: 'turn_end', how: 'done' }, 'stop', 'helper_lost', 'helper_ready'];
-  const first = { asleep: false, take: false, words: false, asking: false, turn: 'none', tool: false, voice: 'silent', helper: true };
+  const first = { asleep: false, take: false, open: false, words: false, asking: false, turn: 'none', tool: false, voice: 'silent', helper: true };
   const seen = new Map([[JSON.stringify(first), first]]), queue = [first];
   while (queue.length) {
     const s = queue.shift();
@@ -111,6 +133,7 @@ test('every reachable state keeps the checked rules (the same rules as docs/Voic
       assert.ok(!(n.take && n.voice === 'speaking'), `speaks over the person: ${key}`);
       assert.ok(n.take || n.voice !== 'held', `voice held with nobody talking: ${key}`);
       assert.ok(!n.asleep || (!n.take && n.turn === 'none' && n.voice === 'silent' && !n.asking), `busy while asleep: ${key}`);
+      assert.ok(n.take || !n.open, `an open call with no take: ${key}`);
       assert.ok(n.helper || !n.take, `a take with no microphone: ${key}`);
       assert.ok(n.turn === 'running' || !n.tool, `a tool with no turn: ${key}`);
       if (!seen.has(key)) { seen.set(key, n); queue.push(n); }

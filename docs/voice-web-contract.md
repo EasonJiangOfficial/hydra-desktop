@@ -48,11 +48,12 @@ An answer that only talked ends in `idle`, not `done`.
 
 | What went wrong | Limit | What the Mac does |
 |---|---|---|
-| The microphone take never reports back | 65 s | back to what was running |
+| The microphone take never reports back | 65 s from its start or first words | back to what was running |
+| An open call with nobody talking | no limit | stays `hearing`; the next words need no wake word |
 | The voice stays held after the person stopped talking | 4 s | the voice goes on |
 | The last sound never reports back | 12 s after it should have ended | `idle`, or what is still running |
 | The Mac slept during a turn | a clock jump over 30 s | the turn ends and says so |
-| The voice helper died | at once | `hearing` ends; it restarts |
+| The voice helper died | when the new one is ready | `hearing` ends; a held voice goes on |
 | The app restarted during a request | told once, if under 10 minutes old | says the request was cut off |
 
 `docs/VoiceState.tla` is the checked model.
@@ -84,9 +85,8 @@ One spoken request that uses one tool and is talked over at the end. The web par
    does: `onHold={focusChat}` in `components/agent/agent-card.tsx` and `home-stage.tsx` focuses it inside the touch, so a
    slow tap opens the keyboard. Make the hold open the panel with `ctl.setExpanded(true)` and no focus. The "Chat" button
    and a tap on the text box keep it. Check on a real phone; this was read from the code, not reproduced.
-4. **The rings moving to the place Hydra acts, with a small wave pill under them.** Not in the Mac app yet. The rings
-   look must stay exactly as it is, so this needs its own design pass. `attach`, `detach` and `OrbDockAnchor` are the
-   starting point.
+
+The rings orb and the cursor visual stay exactly as they are.
 
 Nothing changes on the relay, in a table or in a permission.
 
