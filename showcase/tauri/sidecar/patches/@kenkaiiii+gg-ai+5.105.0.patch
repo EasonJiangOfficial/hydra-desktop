@@ -1,6 +1,23 @@
 diff --git a/node_modules/@kenkaiiii/gg-ai/dist/index.js b/node_modules/@kenkaiiii/gg-ai/dist/index.js
 --- a/node_modules/@kenkaiiii/gg-ai/dist/index.js
 +++ b/node_modules/@kenkaiiii/gg-ai/dist/index.js
+@@ -1643,5 +1643,5 @@
+   if (isAdaptiveThinkingModel(model)) {
+     let effort = level;
+-    if (effort === "xhigh" && !/fable-5|mythos-5|opus-5|opus-4-8|opus-4-7|sonnet-5[-.]5|haiku-5[-.]5/.test(model)) {
++    if (effort === "xhigh" && !/fable-5|mythos-5|opus-5|opus-4-8|opus-4-7|sonnet-5[-.][56]|haiku-5[-.]5/.test(model)) {
+       effort = "high";
+     }
+@@ -2109,6 +2109,7 @@
+   let thinking;
+   let outputConfig;
+-  if (options.thinking) {
+-    const t = toAnthropicThinking(options.thinking, maxTokens, options.model);
++  const level = options.thinking || (/^claude-(opus|sonnet)-5-6$/.test(options.model) ? "low" : undefined);
++  if (level) {
++    const t = toAnthropicThinking(level, maxTokens, options.model);
+     thinking = t.thinking;
+     maxTokens = t.maxTokens;
 @@ -3355,24 +3355,22 @@
      if (type === "error") {
        const nested = event.error ?? void 0;
