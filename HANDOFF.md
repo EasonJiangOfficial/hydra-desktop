@@ -4,6 +4,18 @@ Branch `claude/voice-overhaul`, local commits only. Nothing is pushed or install
 
 ## State on 2026-12-22
 
+Round 9 (recheck 8 of `5ba791b`: 2 high, 3 medium, 4 low, one missing rule). See the commit that holds this text:
+
+- One comparison, `covers` on a `Target` in `hands/main.swift`, decides every approved press, Return and `choose`. It replaces the
+  same-place check, `becameOther`, the page-wide text and the digit stripping.
+- The target is: the same element with its role and label, the words and numbers of its own row, card or dialog, the window title
+  and the nearest heading, and for a pay button the nearest amounts. Nothing else on the page counts.
+- The only change it forgives is a clock that moved no further than the time that passed plus 2 seconds.
+- The question now names the heading: "Click "Delete" beside "report.pdf" under "Copies" in Files?".
+- `buttonplace.test.mjs` fails, not skips, when the Mac helper is missing or older than its source.
+
+Proof, old and new: `~/HydraDev/proof/2026-12-22-voice-fix9/`.
+
 Round 7 (review of `680b00e`: 1 high, lows). See the commit that holds this text:
 
 - High: after a yes a button is pressed only when nothing in its window changed and it is the same button in the same place, or
@@ -55,10 +67,13 @@ Proof, old and new: `~/HydraDev/proof/2026-12-22-voice-fix5/`.
 
 ## Decisions
 
-- One yes, one button: doubt always asks again. Two alike rows can be pressed after one yes only while their window stays as it was.
+- One yes, one target: doubt always asks again. Do not add a special case beside `covers`; change the target instead.
 - The same button is known by the number macOS gives it, which stays the same between runs of the helper. A new row with the same
   words has another number, so it asks again.
-- When words beside a button, not just digits, keep changing (a song title) and nothing else names its row, the press asks again.
+- Words or numbers in the button's own row that keep changing (a song title, a live price) ask again. Words elsewhere do not.
+- A background app does not report its cursor, so Return uses the one field in the window that holds it. Without exactly one, Hydra
+  does not press Return and asks the person to.
+- Not compared: words above a button's own small group that are not a heading, not on its line, and not a lookalike's neighbours.
 - "Great, send it" is asked again: two words beside the action break the one-extra-word rule.
 - A risky press takes about one second longer to ask, because the row is read twice.
 - Left as they were, as the brief says: bare six-digit numbers are held, the Chinese, Japanese and Korean refusal parts, and
@@ -67,7 +82,7 @@ Proof, old and new: `~/HydraDev/proof/2026-12-22-voice-fix5/`.
 
 ## Remaining
 
-- Independent recheck of round 7 and of the four commits after `680b00e`.
+- Independent recheck of round 9.
 - The web side of the contract (`claude/hydra-elevate`).
 - A build and an install, only when the owner asks. The Swift hands helper changed, so the build must rebuild it.
 - Try on the installed app: a real crash while a mail is being sent, then "try again".

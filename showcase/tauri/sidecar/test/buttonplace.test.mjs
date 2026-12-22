@@ -72,9 +72,12 @@ test('one place in the Mac helper asks about a press, with the mark of a control
   const asks = main.split('\n').filter((line) => /"needsConfirm": ?true/.test(line) && /"mark"/.test(line));
   assert.equal(asks.length, 1);
   assert.match(asks[0], /"mark": asked\.map\(\\\.mark\)/);
-  assert.match(main, /let words = onlyWordsChanged\(s, label, els, number, AX\), asked = settled\(els, number, AX\)/);
-  assert.match(main, /guard let still = yesFor\(s, label, els, number, AX\) else \{ ask\(\) \}\n\s*lastLook = \{ if !there\(\) \|\| !still\(\) \{ ask\(\) \} \}/);
-  assert.equal(act.filter((line) => line.startsWith('needYes(')).length + act.filter((line) => /\{ needYes\(/.test(line)).length, 7);
+  assert.match(main, /let words = onlyWordsChanged\(s, label, els, number, AX\), asked = settled\(els, number, AX, title: w\.title\)/);
+  assert.match(main, /if there\(\), yesCovers\(s, label, els, number, AX, title: w\.title\) \{ return \}/);
+  assert.deepEqual(act.filter((line) => /\bcheck\(\)|= check$/.test(line)).slice(0, 3), ['func check() {', 'check()', 'lastLook = check']);
+  const sites = act.filter((line) => /(^|\{ )need(Yes|All)\(/.test(line)).map((line) => line.slice(line.search(/need(Yes|All)\(/)).slice(0, 24));
+  assert.deepEqual(sites, ['needYes(needs.map(\\.labe', 'needYes(l, [e]) { "\\(pre', 'needAll(needs, "A line b', 'needYes(l, [e]) { "\\(pre', 'needAll(needs, "A line b', 'needAll(needs, "A line b', 'needYes(option, [e]) { "', 'needAll(needs) }', 'needYes(under, [there], ']);
+  assert.equal(act.filter((line) => /let why = stopsFor\(s, /.test(line)).length, 4);
   const after = act.flatMap((line, i) => line === 'lastLook()' ? [act.slice(i + 1).find((next) => !next.startsWith('//'))] : []);
   assert.deepEqual(after.map((line) => line.replace(/ \{$/, '').slice(0, 44)), [
     'if !typeInto(app, e, text).ok',
@@ -85,6 +88,7 @@ test('one place in the Mac helper asks about a press, with the mark of a control
     'typeText(text)',
     'insertDraft(draft, app, w, e, text)',
     'var r = inBackground && isDate ? withRealCur',
+    'activate(e)',
     'if inBackground, ["cmd+s", "command+s"].cont',
     'click(global ? CGPoint(x: x, y: y) : CGPoint',
   ]);
@@ -105,8 +109,9 @@ test('a yes for one button never runs on into a harmless one that took its place
 });
 
 const helper = new URL('../../src-tauri/binaries/roamies-hands-aarch64-apple-darwin', import.meta.url), built = fs.statSync(helper, { throwIfNoEntry: false });
-const stale = !built || built.mtimeMs < fs.statSync(new URL('../../src-tauri/hands/main.swift', import.meta.url)).mtimeMs;
-test("the Mac helper passes its own checks, the made-up lists that change after a yes among them", { skip: process.platform !== 'darwin' || process.arch !== 'arm64' ? 'not this Mac' : stale && 'the helper is older than its source: build it first' }, () => {
+const stale = () => !built || built.mtimeMs < fs.statSync(new URL('../../src-tauri/hands/main.swift', import.meta.url)).mtimeMs;
+test("the Mac helper passes its own checks, the made-up lists that change after a yes among them", { skip: process.platform !== 'darwin' || process.arch !== 'arm64' ? 'not this Mac' : false }, () => {
+  assert.ok(!stale(), `${built ? 'The Mac helper is older than its source' : 'The Mac helper is not built'}: run cargo check in showcase/tauri/src-tauri, which builds it.`);
   const { status, stdout } = spawnSync(fileURLToPath(helper), ['--self-test'], { encoding: 'utf8', timeout: 60_000 });
   assert.equal(status, 0, stdout.split('\n').filter((line) => !line.startsWith('ok')).join('\n'));
   assert.match(stdout, /ok .*3000 made-up/);
