@@ -386,7 +386,9 @@ export function createHydraTools({ api, log = () => {}, windowUi = false }) {
               }
             }
           }
-          return textOf(res, handled, sequence, delivery && !delivery.isCurrent()) || 'Done.';
+          const content = textOf(res, handled, sequence, delivery && !delivery.isCurrent()) || 'Done.';
+          const writeSummary = res?._meta?.writeSummary;
+          return typeof writeSummary === 'string' ? { content, details: { writeSummary } } : content;
         },
       }));
     },

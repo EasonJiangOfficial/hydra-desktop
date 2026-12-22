@@ -397,7 +397,7 @@ export function createBrainTurn({ hydraTools, api = null, executable, findClaude
             else if (e.type === 'turn_end') reply.turnEnd(e.stopReason);
             else if (e.type === 'tool_call_start') { names.set(e.toolInvocationId ?? e.toolCallId, e.name); emit({ type: 'tool', name: e.name, status: 'start', summary: words(e.name), ...callFields(e) }); reply.tool(); }
             else if (e.type === 'context_usage' && !floorLogged) { floorLogged = true; log('context_floor', { chat: e.chat, fixed: e.fixed, deferred: e.deferred, top: e.top }); }
-            else if (e.type === 'tool_call_end') { const n = names.get(e.toolInvocationId ?? e.toolCallId) ?? 'tool'; emit({ type: 'tool', name: n, status: e.isError ? 'error' : 'done', summary: e.isError ? String(e.result ?? '').slice(0, 160) : words(n), ...callFields(e) }); }
+            else if (e.type === 'tool_call_end') { const n = names.get(e.toolInvocationId ?? e.toolCallId) ?? 'tool'; emit({ type: 'tool', name: n, status: e.isError ? 'error' : 'done', summary: e.isError ? String(e.result ?? '').slice(0, 160) : e.details?.writeSummary || words(n), ...callFields(e) }); }
           },
         });
       } catch (error) {

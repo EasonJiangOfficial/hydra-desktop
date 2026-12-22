@@ -5717,7 +5717,7 @@ async function relayTurn(turn, h) {
             emit({ type: 'tool', name: e.name, status: 'start', summary: words(e.name), ...callFields(e), ...(macLocal && { macLocal: true }) });
             reply.tool();
           }
-          else if (e.type === 'tool_call_end') { const n = names.get(e.toolInvocationId ?? e.toolCallId) ?? 'tool'; emit({ type: 'tool', name: n, status: e.isError ? 'error' : 'done', summary: e.isError ? resultText(e.result).slice(0, 160) : words(n), ...callFields(e) }); }
+          else if (e.type === 'tool_call_end') { const n = names.get(e.toolInvocationId ?? e.toolCallId) ?? 'tool'; emit({ type: 'tool', name: n, status: e.isError ? 'error' : 'done', summary: e.isError ? resultText(e.result).slice(0, 160) : e.details?.writeSummary || words(n), ...callFields(e) }); }
         },
       });
     } catch (error) {

@@ -315,3 +315,8 @@ export const relaySubturnSchema = z.object({
  */
 export const subturnStatusSchema = z.enum(["queued", "claimed", "done", "error", "expired"]);
 export const subturnResultSchema = z.object({ status: subturnStatusSchema, text: z.string() });
+
+export function refusalText(summaries = [""]) {
+  const completed = summaries.map(value => value.trim()).filter(Boolean).slice(-2);
+  return ["I can't help with that one.", ...completed.map(value => /[.!?。！？]$/.test(value) ? value : value + ".")].join(" ");
+}

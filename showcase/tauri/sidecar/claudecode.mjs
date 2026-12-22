@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { isOpusRetention, retentionMessage } from './errors.mjs';
 import { isClaude56 } from './models';
-import { contextUsageSchema } from './relayschema.mjs';
+import { contextUsageSchema, refusalText } from './relayschema.mjs';
 
 export const MCP_SERVER = 'gg';
 const TOOL_PREFIX = `mcp__${MCP_SERVER}__`;
@@ -629,6 +629,7 @@ async function* claudeCodeLoop(messages, o) {
   // additions, so one added before the bridge handed back a result of the round was read before the round ended. The
   // fold is the step of the round's last such hand-back. A round of results Claude Code made itself (a connector's)
   // proves nothing: an addition still on its way then waits for its own turn.
+  const writes = [];
   let roundAt = 0, lastStop = null;
   let finalText = null, sawDelta = false;
   const folds = [], handed = new Map();
@@ -671,7 +672,12 @@ async function* claudeCodeLoop(messages, o) {
   try {
     for await (const item of channel) {
       if (item.kind === 'wake') continue;
-      if (item.kind === 'event') { if (!aborted) yield item.event; continue; }
+      if (item.kind === 'event') {
+        const e = item.event;
+        if (e.type === 'tool_call_end' && !e.isError && typeof e.details?.writeSummary === 'string') writes.push(e.details.writeSummary);
+        if (!aborted) yield e;
+        continue;
+      }
       if (item.kind === 'end') { settle(turnTook, false, true); break; }
       if (item.kind === 'error') {
         // Only a Stop ends quietly: an error that merely says "abort" is an error (R11c-B2), so what was added is named.
@@ -713,10 +719,10 @@ async function* claudeCodeLoop(messages, o) {
       // Read before an error throws or max turns breaks: an error result names what its turn took too (R11f-1).
       const own = tookOf(message), took = own ?? turnTook;
       if (lastStop === 'refusal') {
-        const text = "I can't help with that one.";
+        const text = refusalText(writes);
         messages.push({ role: 'assistant', content: [{ type: 'text', text }] });
         yield { type: 'text_delta', text };
-        yield { type: 'turn_end', stopReason: 'end_turn', usage: {} };
+        yield { type: 'turn_end', stopReason: 'end_turn', usage: {}, refused: refusalText() };
         settle(took, true);
         headDone = true;
         break;
@@ -737,6 +743,7 @@ async function* claudeCodeLoop(messages, o) {
       settle(took, true);
       // The first turn to end well is the head's own: the head is always the first message it takes.
       headDone = true;
+      writes.length = 0;
       turnAt = step; turnTook = null; results.push(step);
       if (took) { if (added.some((a) => !a.done)) continue; }
       else if (addedAt > answeredAt) continue;

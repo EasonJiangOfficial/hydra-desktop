@@ -411,3 +411,23 @@ for (const model of ['claude-opus-5-5', 'claude-opus-5-6']) {
   }
   assert.deepEqual(deltas, ['Half', -4, 'Answer']);
 }
+
+if (process.env.HYDRA_RELAY_SCHEMA) {
+  const { titles, answer } = JSON.parse(readFileSync(new URL('./refusal.fixture.json', 'file://' + process.env.HYDRA_RELAY_SCHEMA)));
+  const sdk = fakeQuery(async function* (ctx) {
+    await ctx.nextInput();
+    for (const [i, path] of [...titles, 'read'].entries()) {
+      await ctx.rpc('tools/call', { name: path === 'read' ? 'read_file' : 'create_task', arguments: { path }, _meta: { 'claudecode/toolUseId': 't' + i } });
+    }
+    yield ev({ type: 'message_start', message: { model: 'claude-opus-5-6' } });
+    yield ev({ type: 'message_delta', delta: { stop_reason: 'refusal' } });
+    yield ev({ type: 'message_stop' });
+    yield { type: 'result', subtype: 'success', is_error: true };
+  });
+  const write = { ...readFile, name: 'create_task', execute: async ({ path }) => ({ content: 'ok', details: { writeSummary: 'Task: ' + path } }) };
+  const agent = new ClaudeCodeAgent({ model: 'claude-opus-5-6', system: 's', tools: [readFile, write], executable: '/bin/claude', cwd: '/', env: {}, query: sdk.query });
+  const output = [];
+  for await (const e of agentEvents(agent.prompt('hi'))) if (e.type === 'text_delta') output.push(e.text);
+  assert.deepEqual(output, [answer]);
+  assert.equal(agent.getMessages().at(-1).content[0].text, answer);
+}

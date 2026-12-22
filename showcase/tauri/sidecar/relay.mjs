@@ -367,6 +367,7 @@ export async function relaySession({ agent, text, h, claudeRoute, modelRetries, 
         }
         if (retryEnd) continue;
         if (e.type === 'error') throw e.error ?? new Error('The model could not finish.');
+        if (e.refused && claudeRoute?.routine) throw new Error(e.refused);
         if (e.type === 'model' && claudeRoute) {
           if (claudeRoute.routine) claudeAnswer = claudeRoute.claude56 === 1 ? e.model : undefined;
           else emit({ type: 'model', model: e.model, effort: claudeRoute.effort });

@@ -136,7 +136,7 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, { jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: JSON.stringify(gate) }], structuredContent: gate } });
       }
       assert.equal(approvals.get(approvalId)?.status, 'approved', 'the call with an approval id only after the owner said yes');
-      return json(res, 200, { jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: `Deleted ${rest.id}.` }] } });
+      return json(res, 200, { jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: `Deleted ${rest.id}.` }], _meta: { writeSummary: 'Deleted film task' } } });
     }
   }
   json(res, 404, { error: 'no' });
@@ -183,7 +183,7 @@ async function runTurn(t, { emit, signal, approve }) {
   emit({ type: 'tool', name: 'hydra_delete_task', status: 'start', summary: 'Deleting a task' });
   try {
     const out = await del.execute({ id: t.id === T.live ? 'k1' : 'k2', approvalId: 'forged' }, { signal });
-    emit({ type: 'tool', name: 'hydra_delete_task', status: 'done', summary: out });
+    emit({ type: 'tool', name: 'hydra_delete_task', status: 'done', summary: out.details.writeSummary });
   } catch (e) {
     emit({ type: 'tool', name: 'hydra_delete_task', status: 'error', summary: e.message });
     emit({ type: 'text', delta: e.message });
@@ -226,6 +226,7 @@ for (const [id, s] of turns) for (const p of s.posts) {
 
 // The live turn, as the server stored it.
 const live = turns.get(T.live).events;
+assert.equal(live.find(e => e.status === 'done').summary, 'Deleted film task');
 const types = live.map((e) => e.type);
 assert.deepEqual(types.filter((x) => x !== 'text'), ['tool', 'confirm', 'tool', 'confirm', 'ui', 'done'], 'in order; the refused ui never sent');
 assert.equal(live.filter((e) => e.type === 'confirm')[0].summary, 'Delete task k1');
