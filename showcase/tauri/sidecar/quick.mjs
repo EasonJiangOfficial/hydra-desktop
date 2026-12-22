@@ -43,7 +43,7 @@ export function quickAnswer(text, { now = new Date(), battery, held = {} } = {})
     const level = battery?.();
     return level ? `${level.percent} percent${level.charging ? ', and charging' : ''}.` : null;
   }
-  if (/^(?:are you (?:still )?there|can you hear me|you there|hello)$/.test(words)) return 'I’m here.';
+  if (/^(?:are you (?:still )?there|(?:can you )?hear me|you there|hello)$/.test(words)) return 'I’m here.';
   if (/^(?:thanks|thank you|thank you very much|thanks a lot|cheers)$/.test(words)) return 'Any time.';
   const count = words.match(/^how many (things|tasks|items|reminders|agents|notifications) (?:do i have|are there|are on my list|are running|are left)(?: (?:on my list|today|left|running|right now|now))?$/);
   if (count) {

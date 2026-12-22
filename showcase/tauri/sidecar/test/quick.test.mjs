@@ -12,7 +12,7 @@ test('the clock, the date, sums, the battery and held counts are answered on the
     ['What’s tomorrow?', /Tomorrow is Tuesday, December 22/], ['What is 12 times 7?', /^84\.$/], ['what’s 15% of 80', /^12\.$/],
     ['how much is twenty five plus nine', /^34\.$/], ['what is 10 divided by 3', /^About 3\.3333\.$/], ['what is 0.1 + 0.2', /^0\.3\.$/], ['what is 1.1 times 3', /^3\.3\.$/], ['what is 0.00001 times 2', /^About 0\.$/], ['what is 4 divided by 0', /zero/],
     ['How much battery do I have left?', /81 percent, and charging/], ['How many things are on my list?', /^3\.$/],
-    ['how many agents are running', /^Just one\.$/], ['How many reminders do I have today', /^None\.$/], ['Are you still there?', /here/],
+    ['how many agents are running', /^Just one\.$/], ['How many reminders do I have today', /^None\.$/], ['Are you still there?', /here/], ['Can you hear me?', /here/], ['Hydra, can you hear me', /here/],
   ]) assert.match(ask(text) ?? '', reply, text);
 });
 
