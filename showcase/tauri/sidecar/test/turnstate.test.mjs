@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { stripTypeScriptTypes } from 'node:module';
 import { createTurnState, faceOf, FLASH_MS, LIMITS_MS, next, VOICE_STATES } from '../turnstate.mjs';
 import { createOpenTurn, leftOverLine } from '../openturn.mjs';
 
@@ -186,6 +187,20 @@ test('the contract the web app reads names the same states and flash times, and 
   for (const [state, ms] of Object.entries(FLASH_MS)) assert.match(doc, new RegExp(`^\\| \`${state}\` \\|[^\n]*\\| ${ms} \\|`, 'm'), state);
   const sample = JSON.parse(doc.match(/```json\n([^]*?)```/)[1]).map((m) => m.voice);
   assert.ok(sample.every((v, i) => VOICE_STATES.includes(v.state) && v.seq === i + 1 && v.ms === FLASH_MS[v.state]));
+});
+
+const web = path.join(process.env.HYDRA_WEB ?? path.join(os.homedir(), 'hydra-elevate'), 'src/components/agent');
+test('every row of the contract makes the web’s own ring show what the row says', { skip: !fs.existsSync(path.join(web, 'rings/engine.ts')) && 'no web code on this Mac' }, () => {
+  const source = (file, name) => { const all = fs.readFileSync(path.join(web, file), 'utf8'), at = all.indexOf(`export function ${name}`); assert.ok(at >= 0, name); return all.slice(at + 7, all.indexOf('\n}\n', at) + 3); };
+  const ringStateOf = new Function(`${stripTypeScriptTypes(source('orb-forms.ts', 'formOf') + source('rings/engine.ts', 'ringStateOf'))}; return ringStateOf;`)();
+  const doc = fs.readFileSync(new URL('../../../../docs/voice-web-contract.md', import.meta.url), 'utf8');
+  const rows = [...doc.matchAll(/^\| `(\w+)` \|(.+)\|$/gm)].map(([, state, rest]) => [state, rest.split('|').map((cell) => cell.trim())]);
+  assert.deepEqual(rows.map(([state]) => state).sort(), [...VOICE_STATES].sort());
+  for (const [state, cells] of rows) for (const work of [false, true]) {
+    assert.equal(ringStateOf(JSON.parse(cells[4].slice(1, -1)), { work }), work && state === 'thinking' ? 'working' : cells[3], state);
+  }
+  const phases = fs.readFileSync(path.join(web, 'types.ts'), 'utf8').match(/type AgentPhase = (.+);/)[1];
+  for (const [, cells] of rows) assert.ok(phases.includes(`"${JSON.parse(cells[4].slice(1, -1)).phase}"`));
 });
 
 test('done and failed wait for the voice to finish, then show for their whole time', () => {

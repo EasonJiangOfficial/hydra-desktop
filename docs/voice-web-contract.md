@@ -29,19 +29,23 @@ voice?: { state: VoiceState; seq: number; at: number; ms?: number } | null;
 No look is added, removed or restyled. Each state picks one of the looks the rings already have in
 `src/components/agent/rings/engine.ts`.
 
-| `voice.state` | Starts when | Ends when | `ms` | Existing ring look | Existing input to set | Sound |
-|---|---|---|---|---|---|---|
-| `asleep` | sleep word, Stop, or 5 quiet minutes | any wake | | asleep | `status: 'asleep'` | none |
-| `woke` | clap, phrase, tap or shortcut while asleep | after its time | 600 | wake burst | `wokeAt: at` | wake chime, played by the Mac |
-| `idle` | awake with nothing running | anything below | | waiting | `status: 'listening'`, `takeOpen: false` | none |
-| `hearing` | the microphone take opens | the sentence ends | | listening, moved by `micLevel` | `status: 'listening'`, `takeOpen: true` | none |
-| `thinking` | a request starts | first tool, first sound, end | | thinking | `status: 'thinking'`, thinking phase | the Mac's soft pending sound |
-| `working` | a tool starts | the tool ends | | working | `status: 'thinking'`, tool phase | the spoken line that says what it is doing |
-| `speaking` | first sound plays | last sound has played | | talking, moved by `outputLevel` | `status: 'speaking'` | Hydra's voice |
-| `interrupted` | the person talks over the voice | after its time, then `hearing` | 400 | listening | same as `hearing` | the voice stops; no extra sound |
-| `asking` | a yes or no is needed | it is answered or withdrawn | | needs | `needsYou: true` | the question, spoken |
-| `done` | a request that did something ends well | after its time | 900 | done | `doneAt: at` | the spoken result; no extra sound |
-| `failed` | a request ends with a reason | after its time | 1600 | error shake | `errorAt: at` | the spoken reason |
+| `voice.state` | Starts when | Ends when | `ms` | Ring state | Set exactly this | And | Sound |
+|---|---|---|---|---|---|---|---|
+| `asleep` | sleep word, Stop, or 5 quiet minutes | any wake | | asleep | `{"status":"asleep","phase":"idle","takeOpen":false,"needsYou":false}` | | none |
+| `woke` | clap, phrase, tap or shortcut while asleep | after its time | 600 | waiting | `{"status":"listening","phase":"idle","takeOpen":false,"needsYou":false}` | `wokeAt: at` (the wake burst) | wake chime, played by the Mac |
+| `idle` | awake with nothing running | anything below | | waiting | `{"status":"listening","phase":"idle","takeOpen":false,"needsYou":false}` | | none |
+| `hearing` | the microphone take opens | the sentence ends | | listening | `{"status":"listening","phase":"idle","takeOpen":true,"needsYou":false}` | level from `micLevel` | none |
+| `thinking` | a request starts | first tool, first sound, end | | thinking | `{"status":"thinking","phase":"thinking","takeOpen":false,"needsYou":false}` | | the Mac's soft pending sound |
+| `working` | a tool starts | the tool ends | | working | `{"status":"thinking","phase":"checking","takeOpen":false,"needsYou":false}` | | the spoken line that says what it is doing |
+| `speaking` | first sound plays | last sound has played | | talking | `{"status":"speaking","phase":"speaking","takeOpen":false,"needsYou":false}` | level from `outputLevel` | Hydra's voice |
+| `interrupted` | the person talks over the voice | after its time, then `hearing` | 400 | listening | `{"status":"listening","phase":"idle","takeOpen":true,"needsYou":false}` | | the voice stops; no extra sound |
+| `asking` | a yes or no is needed | it is answered or withdrawn | | needs | `{"status":"listening","phase":"idle","takeOpen":false,"needsYou":true}` | also while the question is being spoken | the question, spoken |
+| `done` | a request that did something ends well | after its time | 900 | waiting | `{"status":"listening","phase":"idle","takeOpen":false,"needsYou":false}` | `doneAt: at` (the done look) | the spoken result; no extra sound |
+| `failed` | a request ends with a reason | after its time | 1600 | waiting | `{"status":"listening","phase":"idle","takeOpen":false,"needsYou":false}` | an error time of `at` (the shake) | the spoken reason |
+
+Ring state is what `ringStateOf` in `rings/engine.ts` returns for that input. Set all four values on every change: the ring
+shows "needs" only with `status: 'listening'` or `'asleep'`, never while the status is still `'thinking'` or `'speaking'`.
+After a tool the ring stays on working through `thinking` until Hydra speaks or listens: that is the web's own latch, keep it.
 
 When two apply, the first in this order wins: asleep, hearing, asking, speaking, working, thinking, idle. `woke` and
 `interrupted` also show over `hearing`. `done` and `failed` wait until the voice has finished and show only over `idle`.
@@ -81,7 +85,16 @@ One spoken request that uses one tool and is talked over at the end. The web par
 ## Changes for the web app
 
 1. **Follow `voice`.** In `components/agent/controller.ts`, where the desktop snapshot is merged, map `voice` as in the
-   table. In `components/agent/desktop.ts`, parse it with the exact state list and safe integers.
+   table. In `components/agent/desktop.ts`, parse it with the exact state list and safe integers. While `voice` is there it
+   is the only source of these values, and five places in today's code set them another way:
+   - `syncOrbSignals` recomputes `takeOpen` from `desktopState` after every change, so it overwrites the table's value.
+     With `voice` it takes `takeOpen` from the table.
+   - `phaseOf` returns only idle, thinking or speaking for work the Mac runs, never `'checking'`. With `voice` the phase
+     comes from the table, so a tool on the Mac shows as working.
+   - The orb gets no `errorAt`: `agent-card.tsx` gives it `getErrorAt`, the time `state.error` last changed. For `failed`,
+     `getErrorAt` returns `voice.at`, and the same failure arriving as `state.error` does not shake it again.
+   - `needsYou` is `!!state.confirm`. It becomes `!!state.confirm || voice.state === 'asking'`, with the row's status.
+   - `refresh` sets its own `doneAt` when a fresh activity row arrives. With `voice` it does not, or "done" shows twice.
 2. **Do not print the person's words.** `Live` in `components/agent/agent-card.tsx` shows `state.heard` under the orb.
    Remove that paragraph. Keep `heard` in the state: Chat still uses it. Keep an `aria-live` line with the state in
    words ("Listening", "Working") for screen readers.
@@ -91,6 +104,11 @@ One spoken request that uses one tool and is talked over at the end. The web par
 The rings orb and the cursor visual stay exactly as they are.
 
 Nothing changes on the relay, in a table or in a permission.
+
+## What stays on the Mac
+
+Card numbers, codes, PINs, passwords and social security numbers said aloud are kept from the cloud model by a check on the
+words (`sidecar/leaves-mac.mjs`). It is a net for slips, not a vault: a secret said in a way the check does not know goes through.
 
 ## Settings the Mac app reads
 
