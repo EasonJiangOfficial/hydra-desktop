@@ -17,10 +17,26 @@ test('the line says what was cut off and that it may have happened', () => {
 });
 
 test('a read verb in front of a change, a ticked box and a drawing that acts all change something', () => {
-  for (const tool of ['find_and_replace', 'search_and_replace', 'check_off_item', 'check_item', 'check_in', 'checkOut', 'get_then_archive', 'read_or_reset']) assert.ok(changesSomething('use_connection', { server: 'docs', tool }), tool);
+  for (const tool of ['find_and_replace', 'search_and_replace', 'check_off_item', 'check_item', 'check_in', 'checkOut', 'get_then_archive', 'read_or_reset', 'list_unsubscribe', 'search_replace', 'count_reset', 'list_add_item']) assert.ok(changesSomething('use_connection', { server: 'docs', tool }), tool);
   for (const tool of ['check_status', 'check_availability', 'find_rows', 'search_and_list', 'get_message', 'hydra_list_tasks']) assert.ok(!changesSomething('use_connection', { server: 'docs', tool }), tool);
   for (const kind of ['type', 'copy', 'open', 'handoff']) assert.ok(changesSomething('draw', { beats: [{ marks: [{ kind: 'arrow' }] }, { marks: [{ kind }] }] }), kind);
   assert.ok(!changesSomething('draw', { beats: [{ marks: [{ kind: 'arrow' }] }] }));
+});
+
+test('what went out is called what it is, and a move or a transfer is never called a message', () => {
+  const told = (tool, args, result = 'ok') => { const c = createChanging(); c.start('1', 'use_connection', { server: 'app', tool, args }); const may = c.mayHave()[0]; c.end('1', false, result); return [may, c.unfinished('')]; };
+  const rest = " The rest of your request isn't finished.";
+  for (const [tool, args, thing] of [['send_invoice', {}, 'invoice'], ['send_invoice', { to: 'ana@example.com' }, 'invoice to ana'], ['publish_page', {}, 'page'], ['publishVideo', {}, 'video'], ['send_email', {}, 'mail'], ['send_message', { to: 'ana@example.com' }, 'mail to ana'], ['post_message', {}, 'message']])
+    assert.deepEqual(told(tool, args), [`The ${thing} may already have gone out.`, `I sent the ${thing}.${rest}`], tool);
+  for (const [tool, args] of [['move_event', { to: '3 pm' }], ['create_transfer', { to: 'Ben Torres' }]]) assert.deepEqual(told(tool, args), ['Part of it may already be done.', `One step is done.${rest}`], tool);
+  for (const result of ['{"successful":false,"error":"invalid_grant","data":{}}', '{"data":{},"success": false}', { ok: false }]) assert.equal(told('send_message', {}, result)[1], `Sending the message gave an error.${rest}`);
+  for (const result of ['{"successful":true}', '{"body":"{\\"successful\\":false}"}']) assert.equal(told('send_message', {}, result)[1], `I sent the message.${rest}`);
+});
+
+test('only a step that was refused leaves the request free to start again', () => {
+  const c = createChanging();
+  c.start('n', 'act_in_app', {}); c.end('n', true, 'Alex said no, so nothing ran.'); assert.equal(c.started, false);
+  c.start('p', 'act_in_app', {}); c.end('p', true, 'Alex said no, so I stopped (done first: clicked "Save"). Nothing after it ran.'); assert.equal(c.started, true);
 });
 
 test('an early end tells what is done, what gave an error and what may have happened, and never calls a draft sent', () => {

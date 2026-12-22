@@ -740,6 +740,17 @@ const localSync = createLocalSync({ api: hydraHttp, pairing: notePairing, log: (
 // A relay turn's asks (relayTurn below): set while its Mac tools and connector calls run, so ask() turns a yes/no into
 // a server approval the owner answers on any surface, and never shows the local Allow bubble.
 const relayAsk = new AsyncLocalStorage();
+const runningStep = new AsyncLocalStorage();
+function knowsItsStep(tool) {
+  return { ...tool, execute: (args, ctx) => runningStep.run(ctx?.toolCallId, () => tool.execute(args, ctx)) };
+}
+function stepAsks(open, yes = false) {
+  const id = runningStep.getStore();
+  if (!id) return;
+  if (open) changing.asks(id);
+  else changing.answered(id, yes);
+  openTurn.steps(changing.mayHave());
+}
 // Hydra's voice without a Fish Audio key of its own: Hydra's server voice (its Fish key), else the Mac's.
 HydraVoice.server = { api: hydraHttp, paired: () => !!hydraKey };
 // Beats made on this computer (a Gemini voice's, or a Fish voice the app doesn't ship) are kept, so each voice
@@ -1738,7 +1749,7 @@ function makeAgent(cc, plan, freefallOnly = false) {
   const prior = forProvider(sourceSession?.messages ?? [], sourceSession?.provider, config.provider);
   if (session) { session.provider = config.provider; session.model = config.model; }
   agentRoute = cc ? 'claude-code' : 'api';
-  const available = config.lite ? tools.filter((t) => LITE_TOOLS.has(t.name)) : [...tools, ...leanTools(hydraLink.tools()), ...localHydraTools()];
+  const available = (config.lite ? tools.filter((t) => LITE_TOOLS.has(t.name)) : [...tools, ...leanTools(hydraLink.tools()), ...localHydraTools()]).map(knowsItsStep);
   const common = {
     model: config.model,
     system: system(),
@@ -3273,6 +3284,10 @@ function ask(opts, signal) {
   } else {
     askQueued ??= oneYesNoAtATime(showAsk);
     decision = askQueued(opts, signal);
+    if (opts.choices) {
+      stepAsks(true);
+      decision = decision.then((answer) => { stepAsks(false, isYes(answer)); return answer; });
+    }
   }
   if (!signal || !opts.choices || !MAC) return decision;
   return decision.then(async (answer) => {
@@ -5534,7 +5549,7 @@ function localHydraTools() {
       requestContext: () => localMcpTurn?.receipt,
       windowSequence,
       onConfirm: ({ summary }) => say(`That needs your yes in Hydra: ${summary}`, 'concerned'),
-      onWait: (on) => { approvalOpen += on ? 1 : -1; if (approvalOpen < 0) approvalOpen = 0; pendingNow(); },
+      onWait: (on) => { stepAsks(on, true); approvalOpen += on ? 1 : -1; if (approvalOpen < 0) approvalOpen = 0; pendingNow(); },
       localLayout: MAC ? async (ctx) => {
         const request = localRequestPair.getStore();
         const pairBinding = notePairing();

@@ -35,8 +35,9 @@ export function createOpenTurn(file, { now = Date.now } = {}) {
       let left = null;
       try { left = JSON.parse(readFileSync(file, 'utf8')); } catch {}
       drop();
-      if (typeof left?.said !== 'string' || !(now() - left.at >= 0 && now() - left.at < FRESH_MS)) return null;
-      return { said: left.said, steps: Array.isArray(left.steps) ? left.steps.filter((line) => typeof line === 'string') : [] };
+      if (typeof left?.said !== 'string') return null;
+      const steps = Array.isArray(left.steps) ? left.steps.filter((line) => typeof line === 'string') : [];
+      return steps.length || now() - left.at >= 0 && now() - left.at < FRESH_MS ? { said: left.said, steps } : null;
     },
   };
 }

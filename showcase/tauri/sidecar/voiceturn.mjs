@@ -355,7 +355,7 @@ const SAID_YES = {
     да|конечно|oczywiście|jasne|evet|elbette|tabii|visst|javisst|zeker|jazeker`),
   weak: listed(`ok|okay|alright
     vale|d'accord|in ordnung|va bene|好|好的|可以|行|좋아|좋아요|그래|ठीक है|حسنا|حسنًا|تمام|موافق|בסדר|хорошо|ладно|dobrze|tamam|olur|okej|oké|baik|boleh`),
-  phrase: listed(`proceed|go ahead|please go ahead|go ahead and do it|do it|go for it|sounds good|of course|please do|i approve|approve|approved|confirm|confirmed|allow
+  phrase: listed(`proceed|please proceed|go ahead|please go ahead|go ahead and do it|do it|go for it|sounds good|of course|please do|i approve|approve|approved|confirm|confirmed|allow
     hazlo|claro que sí|por supuesto|dale|adelante|bien sûr|vas y|allez y|mach das|procedi|pode sim|claro que sim|com certeza|faça isso|お願い|お願いします|はいお願いします|いいよ|いいですよ|やって
     해줘|해주세요|네해줘|네해주세요|确认|確認|कर दो|אישור|תעשה את זה|да давай|zrób to|yap|gör det|doe maar|graag`),
   whole: listed(`yes do it now|yes right now|yes that's right|yes correct|yes you can|yes i'm sure|of course yes|okay yes|yes okay|please yes|uh yes|oh yes`),

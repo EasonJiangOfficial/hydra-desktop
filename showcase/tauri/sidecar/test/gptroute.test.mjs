@@ -71,6 +71,7 @@ function sidekick(stubs) {
   stubs.macTool ??= macTool;
   stubs.quickAnswer ??= quickAnswer;
   Object.assign(stubs, { secretSaid, KEPT_HERE, withoutSaid, splitSecrets: createSplitSecrets(), takenOut: createTakenOut(), takeOutLater: [], restartWithout: false, changing: createChanging(), STOPPED_HERE, liveModel: null });
+  stubs.runningStep ??= new AsyncLocalStorage();
   stubs.SpeechText ??= SpeechText;
   stubs.voiceRoute ??= async () => null;
   stubs.voiceFloor ??= voiceTurn.createVoiceFloor();
@@ -83,13 +84,14 @@ function sidekick(stubs) {
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
   const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function quickAside', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
-  signatures.push('function resetAgentFromSession', 'function takeOutSaid', 'function tellLeftOver', 'function leaveOut', 'function stopForHeld', 'function screenTool', 'function liveCall', 'function startLiveActions', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
+  signatures.push('function resetAgentFromSession', 'function takeOutSaid', 'function tellLeftOver', 'function knowsItsStep', 'function stepAsks', 'function leaveOut', 'function stopForHeld', 'function screenTool', 'function liveCall', 'function startLiveActions', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
   const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};'), source('const tracedStream =', '\n};')].join('\n');
   const real = new Function('scope', `with (scope) { ${body}; return { ${names.join(', ')}, emitUi: ui, localChatLimit: LOCAL_CHAT_LIMIT_MS }; }`)(scope);
   const power = source('const power = createPower({', '\n});');
   const startPower = new Function('scope', `with (scope) { ${power}; return power; }`);
+  real.ask = new Function('scope', `with (scope) { ${source('function ask(')}; return ask; }`)(scope);
   real.startPower = () => startPower(scope);
   real.checkedHistory = new Function('scope', `with (scope) { ${source('function resetAgentFromSession(')}; ${source('async function checkLocalHistory(')}; return checkLocalHistory; }`)(scope);
   real.routeForTurn = new Function('scope', `with (scope) { ${source('function routeForTurn(')}; return routeForTurn; }`)(scope);
@@ -2694,7 +2696,9 @@ for (const [name, events, again, line] of [
   ['one mail went out', [mailTo('ana', 'a'), ended('a', 'Sent.')], false, /^I sent the mail to ana\. .*The rest of your request isn't finished\.$/],
   ['one mail went out and another has no answer yet', [mailTo('ana', 'a'), mailTo('ben', 'b'), ended('a', 'Sent.')], false, /^I sent the mail to ana\. I stopped while sending the mail to ben\. It may have gone out\. .*Should I check what went through\?$/],
   ['the only mail has no answer yet', [mailTo('ana', 'a')], false, /^I stopped while sending the mail to ana\. It may have gone out\. /],
-  ['they said no to the mail', [mailTo('ana', 'a'), ended('a', "Alex said no, so send_message didn't run.", true)], false, /^Rate limit The rest of your request isn't finished\.$/],
+  ['they said no to the mail', [mailTo('ana', 'a'), ended('a', "Alex said no, so send_message didn't run.", true)], true],
+  ['they did not allow a connected app', [mailTo('ana', 'a'), ended('a', 'The owner did not allow mcp__claude_ai_Gmail__send_message, so it was not run.', true)], true],
+  ['one mail went out and they said no to another', [mailTo('ana', 'a'), ended('a', 'Sent.'), mailTo('ben', 'b'), ended('b', "Alex said no, so send_message didn't run.", true)], false, /^I sent the mail to ana\. Rate limit The rest of your request isn't finished\.$/],
   ['only reads ran', [{ type: 'tool_call_start', toolCallId: 'r', name: 'use_connection', args: { server: 'gmail', tool: 'listMessages' } }, ended('r', '3 mails')], true],
 ]) for (const mode of ['backups', 'hybrid']) test(`the limit hits after ${name}, with ${mode} on: ${again ? 'the next model takes it' : 'no other model starts the request again'}`, async () => {
   const f = fixture({ config: { [mode]: true }, script: async function* (_, round) {
@@ -2740,6 +2744,36 @@ test('after a crash, "try again" means the request that was cut off, also when a
       assert.deepEqual(posted.map((args) => args.slice(0, 4)), pair && !offline ? [['Email Ana that I am late', line, pair, history]] : pair ? [] : [['Email Ana that I am late', line, null, undefined]]);
     }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a crash while the question is open does not say the mail may have gone out; from the yes on it does', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'asked-')), file = path.join(dir, 'open.json');
+  try {
+    const f = fixture({ script: noop }), changing = createChanging(), openTurn = createOpenTurn(file), waiting = [], went = [];
+    Object.assign(f.st, { changing, openTurn, stepAsks: f.stepAsks, relayAsk: new AsyncLocalStorage(), autoYes: () => false, isYes: (answer) => answer === 'yes', MAC: false, askQueued: () => new Promise((answer) => waiting.push(answer)) });
+    const left = () => createOpenTurn(file).takeLeftOver().steps, saved = () => { const was = fs.readFileSync(file, 'utf8'), steps = left(); fs.writeFileSync(file, was); return steps; };
+    const send = f.knowsItsStep({ name: 'use_connection', execute: async ({ to }) => { if (await f.ask({ choices: ['Allow', "Don't allow"] }) !== 'yes') throw new Error('Alex said no, so it did not run.'); went.push([to, saved()]); if (to === 'cleo') await f.ask({ choices: ['Allow', "Don't allow"] }); } });
+    openTurn.begin('Email Ana, Ben and Cleo');
+    const runs = ['ana', 'ben', 'cleo'].map((to) => { const { toolCallId, name, args } = mailTo(to, to); const run = send.execute({ to }, { toolCallId }).catch(noop); changing.start(toolCallId, name, args); openTurn.steps(changing.mayHave()); return run; });
+    await wait(1);
+    assert.deepEqual(saved(), [], 'nobody said yes to any of them');
+    waiting[1]('yes'); await runs[1];
+    assert.deepEqual(went, [['ben', ['The mail to ben may already have gone out.']]], 'on disk before the step goes on');
+    waiting[0]('no'); await runs[0];
+    waiting[2]('yes'); await wait(1);
+    assert.equal(waiting.length, 4);
+    assert.deepEqual(saved(), ['The mail to ben may already have gone out.', 'The mail to cleo may already have gone out.'], 'a second question in a step that had its yes');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the yes of a Hydra tool that waits on the web is told apart by step too', async () => {
+  const f = fixture({ script: noop }), told = [];
+  let hooks;
+  Object.assign(f.st, { hydraKey: 'k', hydraTools: { tools: (given) => { hooks = given; return []; } }, stepAsks: (...args) => told.push(args), pendingNow: noop });
+  f.localHydraTools();
+  hooks.onWait(true); hooks.onWait(false);
+  assert.deepEqual(told, [[true, true], [false, true]]);
+  assert.match(source('function makeAgent('), /const available = \(.*\)\.map\(knowsItsStep\);/);
 });
 
 test('a backup model retry cannot adopt a replacement device pairing', async () => {

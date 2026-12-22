@@ -21,7 +21,7 @@ const fixture = (mac = true) => {
     voiceFloor: createVoiceFloor(), agentSettings: { current: { approveAll: false } },
     oneYesNoAtATime: fn => fn, showAsk: async opts => { prompts.push(opts); return null; },
     menuModel: () => ({ model: 'fixture' }), contextModel: 'fixture', VPS_QWEN_MODEL: 'vps', OPENAI_ORG_PROVIDER: 'openai',
-    getModel: () => null, phoneConsent: { state: () => ({}) }, power: { asleep: false }, config: {}, update: {},
+    stepAsks() {}, getModel: () => null, phoneConsent: { state: () => ({}) }, power: { asleep: false }, config: {}, update: {},
     lookName: () => 'Hydra', busy: false, loggingIn: false, voiceMuted: false, orbDetached: () => false,
     HOTKEYS_OK: false, SNAP_OK: false, phoneViewAvailable: () => false, diagnosing: false,
     send: msg => sent.push(msg), logLine() {}, panel() {}, askDesktopSetting() {},

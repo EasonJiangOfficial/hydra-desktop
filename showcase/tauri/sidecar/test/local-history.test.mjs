@@ -124,6 +124,7 @@ function sidekickFunction(name, next, scope, close = '') {
   const end = sidekick.indexOf(next, start);
   assert.ok(start >= 0 && end > start);
   scope.takenOut ??= createTakenOut();
+  scope.knowsItsStep ??= (tool) => tool;
   if (!/resetAgentFromSession/.test(name)) scope.resetAgentFromSession ??= sidekickFunction('function resetAgentFromSession(', '\n}\n', scope, '\n}');
   return new Function('scope', `with (scope) { ${sidekick.slice(start, end)}${close}; return ${name.match(/function (\w+)/)[1]}; }`)(scope);
 }
@@ -457,7 +458,7 @@ test('an approval during dictation cannot resume a superseded local write, remot
   const ctl = new AbortController();
   const next = Promise.withResolvers();
   const floor = createVoiceFloor();
-  const scope = { relayAsk: { getStore: () => null }, autoYes: () => false, askQueued: () => next.promise, MAC: true,
+  const scope = { relayAsk: { getStore: () => null }, autoYes: () => false, askQueued: () => next.promise, stepAsks() {}, MAC: true,
     voiceFloor: floor, isYes: (answer) => answer === 'yes' };
   const ask = sidekickFunction('function ask(opts, signal)', '// While the orb', scope);
   const opts = { choices: ['Allow', "Don’t allow"] };

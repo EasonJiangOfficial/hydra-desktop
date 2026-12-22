@@ -205,6 +205,20 @@ test('a crash during a step that changes something says it may have happened, an
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a send is told after a crash however long the request ran or the app stayed closed; a request with no step only while it is fresh', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'open-long-')), file = path.join(dir, 'open.json'), risk = 'The mail to ana may already have gone out.', minute = 60_000;
+  let now = 0;
+  const open = () => createOpenTurn(file, { now: () => now });
+  try {
+    for (const [ran, closed] of [[11 * minute, 5000], [minute, 60 * minute], [minute, -2 * minute]]) {
+      const store = open(); store.begin('Email Ana'); now += ran; store.steps([risk]); now += closed;
+      assert.deepEqual(open().takeLeftOver(), { said: 'Email Ana', steps: [risk] });
+    }
+    open().begin('Email Ana'); now += 11 * minute;
+    assert.equal(open().takeLeftOver(), null);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('after a crash the chat gets the request once, and what Hydra said', () => {
   const said = 'Email Ana that I am late', line = { role: 'assistant', content: 'I was restarted.' }, ask = { role: 'user', content: said };
   const call = { role: 'assistant', content: [{ type: 'tool_call', id: 'c1', name: 'send', args: {} }] };

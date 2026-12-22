@@ -152,7 +152,7 @@ function fakeClock() {
   const prompted = [];
   let relayed = null;
   const ask = new Function('relayAsk', 'autoYes', 'logLine', 'oneYesNoAtATime', 'showAsk',
-    `let askQueued; ${side.slice(start, end + 2)}; return ask;`)(
+    `let askQueued; const stepAsks = () => {}, isYes = (answer) => answer === "yes"; ${side.slice(start, end + 2)}; return ask;`)(
     { getStore: () => relayed }, (opts) => approveAllSays(true, opts), () => {}, (show) => show,
     async (opts) => { prompted.push(opts); return null; },
   );
