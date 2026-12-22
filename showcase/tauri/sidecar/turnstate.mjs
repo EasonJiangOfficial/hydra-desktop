@@ -19,7 +19,7 @@ export function next(s, e) {
     case 'sleep': return { ...START, asleep: true, helper: s.helper };
     case 'wake': return s.asleep ? { ...s, asleep: false } : s;
     case 'helper_lost':
-    case 'helper_ready': return { ...s, helper: e.type === 'helper_ready', due: s.due && e.type === 'helper_lost', take: false, open: false, words: false, voice: s.voice === 'held' ? 'speaking' : s.voice };
+    case 'helper_ready': return { ...s, helper: e.type === 'helper_ready', take: false, open: false, words: false, voice: s.voice === 'held' ? 'speaking' : s.voice };
   }
   if (s.asleep) return s;
   switch (e.type) {

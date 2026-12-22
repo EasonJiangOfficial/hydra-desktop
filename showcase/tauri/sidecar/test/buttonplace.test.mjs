@@ -10,7 +10,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'button-place-')), fake = path
 fs.writeFileSync(fake, `import fs from 'node:fs'; const a = process.argv.slice(2), c = JSON.parse(fs.readFileSync(${JSON.stringify(scene)}, 'utf8')), win = { id: c.id ?? 7, bounds: [0, 0, 800, 600], app: 'Mail', title: 'List' };
 const mark = (b) => [win.id, 'AXButton', '', b.frame.join(','), b.row].join('|'), label = c.label ?? '';
 let o = { ok: true, window: win };
-if (a[0] === 'ui') o = { ok: true, window: win, controls: c.buttons.map((b, i) => ({ id: i + 1, role: 'button', label, bounds: b.frame, mark: mark(b), ...(b.row && { beside: b.row }) })), texts: [], note: '' };
+if (a[0] === 'ui') o = { ok: true, window: win, controls: c.buttons.map((b, i) => ({ id: i + 1, role: 'button', label, bounds: b.frame, mark: mark(b), ...(b.row && { beside: b.row }), ...(c.which && { which: c.which[i] }) })), texts: [], note: '' };
 if (a[0] === 'act') { const s = JSON.parse(a[1]).steps[0], b = c.buttons[s.id - 1]; if (c.moving) { b.frame[0] += 1; fs.writeFileSync(${JSON.stringify(scene)}, JSON.stringify(c)); }
   o = s.confirmed && s.confirmedLabel === label && s.confirmedMark === mark(b) ? (fs.appendFileSync(${JSON.stringify(pressed)}, b.row), { ok: true, done: ['clicked'], window: win }) : { ok: false, needsConfirm: true, step: 0, label, mark: mark(b), ...(c.wordsChanged && { wordsChanged: true }), why: (label ? 'Click "' + label + '"' : 'Press the button') + ' beside "' + b.row + '" in Mail?', done: [], window: win }; }
 if (a[0] === 'front') o = { ok: true, app: win.app, title: win.title };
@@ -67,20 +67,48 @@ test('when only the words beside it change, Hydra says that', async () => {
   assert.match(error, /^The text next to that button keeps changing, so I didn't press it\./);
 });
 
-test('every question about a press that the Mac helper asks carries the mark of a control read twice', () => {
-  const main = fs.readFileSync(new URL('../../src-tauri/hands/main.swift', import.meta.url), 'utf8').split('\n');
-  const asks = main.map((line, i) => [line, main[i - 1] ?? '']).filter(([line]) => /"needsConfirm": true/.test(line) && /"mark"/.test(line));
-  assert.equal(asks.length, 7);
-  for (const [line, before] of asks) {
-    assert.match(line, /"wordsChanged": onlyWordsChanged\(/);
-    assert.ok(/"mark": settledMarks\(needs, w\.id\)/.test(line) || (/"mark": ask\.mark/.test(line) && /settled\(\[(?:e|there)\], \{ windowNumber\(\$0\) \?\? w\.id \}, AX\)/.test(before)), line.trim().slice(0, 90));
-  }
+test('one place in the Mac helper asks about a press, with the mark of a control read twice, and every press takes a last look first', () => {
+  const main = fs.readFileSync(new URL('../../src-tauri/hands/main.swift', import.meta.url), 'utf8'), act = main.slice(main.indexOf('var lastLook: () -> Void = {}')).split('\n').map((line) => line.trim());
+  const asks = main.split('\n').filter((line) => /"needsConfirm": ?true/.test(line) && /"mark"/.test(line));
+  assert.equal(asks.length, 1);
+  assert.match(asks[0], /"mark": asked\.map\(\\\.mark\)/);
+  assert.match(main, /let words = onlyWordsChanged\(s, label, els, number, AX\), asked = settled\(els, number, AX\)/);
+  assert.match(main, /guard let still = yesFor\(s, label, els, number, AX\) else \{ ask\(\) \}\n\s*lastLook = \{ if !there\(\) \|\| !still\(\) \{ ask\(\) \} \}/);
+  assert.equal(act.filter((line) => line.startsWith('needYes(')).length + act.filter((line) => /\{ needYes\(/.test(line)).length, 7);
+  const after = act.flatMap((line, i) => line === 'lastLook()' ? [act.slice(i + 1).find((next) => !next.startsWith('//'))] : []);
+  assert.deepEqual(after.map((line) => line.replace(/ \{$/, '').slice(0, 44)), [
+    'if !typeInto(app, e, text).ok',
+    'AXUIElementSetAttributeValue(e, kAXFocusedAt',
+    'AXUIElementSetAttributeValue(e, kAXFocusedAt',
+    'if AXUIElementPerformAction(e, kAXPressActio',
+    'if pressText(e)',
+    'typeText(text)',
+    'insertDraft(draft, app, w, e, text)',
+    'var r = inBackground && isDate ? withRealCur',
+    'if inBackground, ["cmd+s", "command+s"].cont',
+    'click(global ? CGPoint(x: x, y: y) : CGPoint',
+  ]);
+});
+
+test('a button that no words name is asked about by its number, also in the plan', async () => {
+  const { stepsText } = await import('../tools.mjs');
+  assert.match(stepsText([{ do: 'click', id: 4, shown: 'Remove', which: 'the 2nd one' }]), /click control 4 \("Remove"\), the 2nd one/);
+  const { asks, pressed } = await run({ pick: 2, label: 'Remove', which: ['the 1st one', 'the 2nd one'], buttons: rows(['Timer', 'Timer']) });
+  assert.match(asks[0], /\("Remove"\), the 2nd one beside "Timer"/);
+  assert.equal(pressed, 'Timer');
+});
+
+test('a yes for one button never runs on into a harmless one that took its place', async () => {
+  const before = { label: 'Delete', buttons: rows(['Ben Torres']) };
+  const { asks, pressed } = await run(before, { label: 'Groceries', buttons: rows(['Ben Torres']) }, 2);
+  assert.deepEqual([asks.length, pressed], [3, '']);
 });
 
 const helper = new URL('../../src-tauri/binaries/roamies-hands-aarch64-apple-darwin', import.meta.url), built = fs.statSync(helper, { throwIfNoEntry: false });
 const stale = !built || built.mtimeMs < fs.statSync(new URL('../../src-tauri/hands/main.swift', import.meta.url)).mtimeMs;
-test("the Mac helper passes its own checks, the real mark's row words and window number among them", { skip: process.platform !== 'darwin' || process.arch !== 'arm64' ? 'not this Mac' : stale && 'the helper is older than its source: build it first' }, () => {
+test("the Mac helper passes its own checks, the made-up lists that change after a yes among them", { skip: process.platform !== 'darwin' || process.arch !== 'arm64' ? 'not this Mac' : stale && 'the helper is older than its source: build it first' }, () => {
   const { status, stdout } = spawnSync(fileURLToPath(helper), ['--self-test'], { encoding: 'utf8', timeout: 60_000 });
   assert.equal(status, 0, stdout.split('\n').filter((line) => !line.startsWith('ok')).join('\n'));
-  assert.match(stdout, /ok a real mark holds the row's words and the window/);
+  assert.match(stdout, /ok .*3000 made-up/);
+  assert.match(stdout, /ok a yes for the button beside Ben covers it/);
 });

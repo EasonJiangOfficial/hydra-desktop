@@ -367,17 +367,17 @@ test('done and failed wait for the voice to finish, then show for their whole ti
 });
 
 function spokenTurn() {
-  const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8'), sockets = [], r = rig();
+  const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8'), sockets = [], heard = [], r = rig();
   const cut = (start, end) => { const at = side.indexOf(start); return at < 0 ? '' : side.slice(at, side.indexOf(end, at) + end.length); };
   class Voice { constructor(o) { Object.assign(this, o); sockets.push(this); } open() { return this; } say() {} end() {} abort() {} rebind() { return false; } }
-  const speech = createSpeaker({ emit: (m) => app.voiceStateFromUi(m), FishVoiceImpl: Voice, account: async () => ({ ok: true, credit: 5 }), beatPhrases: [] });
+  const speech = createSpeaker({ emit: (m) => { if (m.pcm) heard.push(m.id); app.voiceStateFromUi(m); }, FishVoiceImpl: Voice, account: async () => ({ ok: true, credit: 5 }), beatPhrases: [] });
   const app = new Function('voiceState', 'speech', `let voiceMuted = false, turnActed = false, lastFailed = false, lastReply = '', queuedSpeechUntil = 0; const ui = () => {}, pushWeb = () => {}, menu = () => {}, volumeNow = () => 100;
     ${cut('const stillToSay =', ';\n')}${cut('function voiceStateFromUi(msg) {', '\n}\n')}${cut('function setVoiceMuted(on) {', '\n}\n')} return { voiceStateFromUi, setVoiceMuted };`)(r.v, speech);
   speech.setKey('made-up');
   r.v.send('turn');
   const voice = speech.start(), socket = sockets.at(-1);
-  const ends = (type = 'done') => app.voiceStateFromUi({ kind: 'agent', e: { type, speech: voice.id } });
-  return { ...r, app, speech, voice, socket, lastSocket: () => sockets.at(-1), ends, sound: () => socket.onAudio(new Int16Array(8), 44100) };
+  const ends = (type = 'done', id = voice.id) => app.voiceStateFromUi({ kind: 'agent', e: { type, speech: id } });
+  return { ...r, app, speech, voice, socket, lastSocket: () => sockets.at(-1), ends, sounds: () => heard.length, sound: () => socket.onAudio(new Int16Array(8), 44100) };
 }
 
 test('a first sound that comes after the turn has ended: thinking until it plays, never idle between', () => {
@@ -391,14 +391,12 @@ test('a first sound that comes after the turn has ended: thinking until it plays
   assert.deepEqual(r.states(), ['thinking', 'speaking', 'idle']);
 });
 
-test('thinking never sticks after a turn: Stop, mute, a failed or silent voice, a new voice helper and a time-out each end it', async () => {
+test('thinking never sticks after a turn: Stop, a failed or silent voice and a time-out each end it', async () => {
   const wait = () => new Promise((done) => setImmediate(done));
   for (const [name, end] of Object.entries({
     stop: (r) => r.speech.stop(),
-    mute: (r) => r.app.setVoiceMuted(true),
     'nothing to say': (r) => r.socket.onEnd(),
     'the voice failed': async (r) => { for (let i = 0; i < 6 && r.speech.synthesizing; i++) { r.fail(); await wait(); await wait(); } },
-    'new helper': (r) => r.v.send('helper_ready'),
     'time-out': (r) => r.pass(LIMITS_MS.firstSound + 2000),
   })) {
     const r = spokenTurn();
@@ -408,11 +406,58 @@ test('thinking never sticks after a turn: Stop, mute, a failed or silent voice, 
     await end(r);
     assert.equal(r.v.shown, 'idle', name);
   }
-  for (const before of [(r) => r.voice.abort(), (r) => r.app.setVoiceMuted(true), (r) => r.socket.onEnd()]) {
+  for (const before of [(r) => r.voice.abort(), (r) => r.socket.onEnd()]) {
     const r = spokenTurn();
     before(r); r.ends();
     assert.deepEqual(r.states(), ['thinking', 'idle'], 'no sound can come any more when the turn ends');
   }
+});
+
+test('Stop stays until a late voice is done: mute, unmute and a new voice helper do not end the wait, and Stop still ends the sound', () => {
+  const changes = {
+    mute: (r) => r.app.setVoiceMuted(true),
+    'mute and unmute': (r) => { r.app.setVoiceMuted(true); r.app.setVoiceMuted(false); },
+    'new helper': (r) => { r.v.send('helper_lost'); r.v.send('helper_ready'); },
+  };
+  for (const [name, change] of Object.entries(changes)) for (const when of ['before the turn ends', 'after the turn ends']) for (const stopped of [false, true]) {
+    const r = spokenTurn(), label = `${name} ${when}`;
+    r.voice.say('Your next meeting is at three.'); r.voice.end();
+    if (when.startsWith('before')) change(r);
+    r.ends();
+    if (when.startsWith('after')) change(r);
+    r.pass(1500);
+    assert.equal(r.v.shown, 'thinking', label);
+    if (stopped) {
+      r.speech.stop(); r.sound();
+      assert.deepEqual([r.v.shown, r.sounds()], ['idle', 0], `${label}, then Stop`);
+      continue;
+    }
+    r.sound(); r.socket.onEnd();
+    assert.deepEqual([r.v.shown, r.sounds()], ['speaking', 1], label);
+    r.v.send('audio_end');
+    assert.deepEqual(r.states(), ['thinking', 'speaking', 'idle'], label);
+  }
+});
+
+test('the Mac sleeps while a voice is due: the wait ends, once', () => {
+  const r = spokenTurn();
+  r.voice.say('Your next meeting is at three.'); r.voice.end(); r.ends();
+  r.pass(LIMITS_MS.clockJump + 5000, LIMITS_MS.clockJump + 5000);
+  assert.deepEqual(r.recovered, ['mac_slept']);
+  assert.equal(r.v.shown, 'idle');
+});
+
+test('a turn waits only for the voice of its own reply', () => {
+  const r = spokenTurn(), first = r.voice;
+  first.say('The first answer.'); first.end();
+  r.v.send('turn');
+  const second = r.speech.start();
+  assert.notEqual(second.id, first.id);
+  r.ends('done', first.id);
+  assert.equal(r.v.shown, 'idle', 'the first reply was replaced: nothing of it can still be said');
+  r.v.send('turn');
+  r.ends('done', second.id);
+  assert.equal(r.v.shown, 'thinking', 'the second is still to be said');
 });
 
 test('a request that may hold a code or a password is never saved or said after a restart', () => {

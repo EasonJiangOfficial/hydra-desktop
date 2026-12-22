@@ -4,6 +4,18 @@ Branch `claude/voice-overhaul`, local commits only. Nothing is pushed or install
 
 ## State on 2026-12-22
 
+Round 7 (review of `680b00e`: 1 high, lows). See the commit that holds this text:
+
+- High: after a yes a button is pressed only when nothing in its window changed and it is the same button in the same place, or
+  when its row's words belong to that row alone, both when asked and just before the press. A list too long to read in full: same
+  button, same row words, same row number and count, same neighbours. Anything else, and anything that could not be read, asks again.
+- The question says which one when no words name the row: "Click "Remove", the 2nd one, beside "Timer", in X?".
+- The row is read once more right before every press, typed text and click at a spot.
+- A step with a yes that lands on another button, even a harmless one, asks again.
+- Mute and a restart of the voice helper no longer end the wait for a late voice: Stop stays until the voice is done.
+
+Proof, old and new: `~/HydraDev/proof/2026-12-22-voice-round7/`.
+
 After round 6 (`680b00e`):
 
 | Commit | What it does |
@@ -43,10 +55,11 @@ Proof, old and new: `~/HydraDev/proof/2026-12-22-voice-fix5/`.
 
 ## Decisions
 
-- When rows can't be told apart, or a list has more than about 200 rows, any change beside the button means no press. Two
-  identical "Timer" rows with running clocks are therefore never pressed. Safety over fewer questions, as the brief says.
+- One yes, one button: doubt always asks again. Two alike rows can be pressed after one yes only while their window stays as it was.
+- The same button is known by the number macOS gives it, which stays the same between runs of the helper. A new row with the same
+  words has another number, so it asks again.
+- When words beside a button, not just digits, keep changing (a song title) and nothing else names its row, the press asks again.
 - "Great, send it" is asked again: two words beside the action break the one-extra-word rule.
-- A single changing text beside a button (a song title, "Recording 0:09") is still refused, because nothing else names the row.
 - A risky press takes about one second longer to ask, because the row is read twice.
 - Left as they were, as the brief says: bare six-digit numbers are held, the Chinese, Japanese and Korean refusal parts, and
   the yes that clears on a retry.
@@ -54,7 +67,7 @@ Proof, old and new: `~/HydraDev/proof/2026-12-22-voice-fix5/`.
 
 ## Remaining
 
-- Independent recheck of the round 6 commits and of the four commits after `680b00e`.
+- Independent recheck of round 7 and of the four commits after `680b00e`.
 - The web side of the contract (`claude/hydra-elevate`).
 - A build and an install, only when the owner asks. The Swift hands helper changed, so the build must rebuild it.
 - Try on the installed app: a real crash while a mail is being sent, then "try again".

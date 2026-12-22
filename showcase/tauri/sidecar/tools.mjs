@@ -327,7 +327,7 @@ export function stepsText(steps, { clipboard } = {}) {
   const one = (s) => {
     switch (s.do) {
       case 'click_text': return `click ${q(s.text)}${s.near ? ` near ${q(s.near)}` : ''}`;
-      case 'click': return s.beside && !s.shown ? `press the button beside ${q(s.beside)}` : `click control ${s.id}${s.shown ? ` (${q(s.shown)})` : ''}${s.beside ? ` beside ${q(s.beside)}` : ''}`;
+      case 'click': return (s.beside || s.which) && !s.shown ? `press the button${s.which ? `, ${s.which}` : ''}${s.beside ? ` beside ${q(s.beside)}` : ''}` : `click control ${s.id}${s.shown ? ` (${q(s.shown)})` : ''}${s.which ? `, ${s.which}` : ''}${s.beside ? ` beside ${q(s.beside)}` : ''}`;
       case 'fill': return `fill ${q(s.field)} with ${q(s.text)}`;
       case 'set': return `set control ${s.id} to ${q(s.text)}`;
       case 'type': return `type ${q(s.text)}`;
@@ -1469,6 +1469,7 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
             if (keyDoes) notes.push(`${s.key} ${keyDoes}.`);
             if (label && ['click', 'focus'].includes(s.do)) s.shown = label; // named in the question; the helper ignores it
             if (on?.beside) s.beside = on.beside;
+            if (on?.which) s.which = on.which;
             delete s.label;
           }
           // The window the steps start in, checked before the ask and before any step (H5): a password manager, a web
@@ -1564,7 +1565,7 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
           // hover showed, a click's whole text, what a field shows), in what it did and in its errors. The model gets
           // only the approved steps' own words, and errors as their step number alone: a quote inside a field's own text
           // defeats any scrub of the helper's words (R11e-1).
-          const plain = (list) => stepsText(list.map(({ shown, beside, ...st }) => st), { clipboard: false }).replace(/^\d+\. /gm, '').replace(/\n/g, ', ');
+          const plain = (list) => stepsText(list.map(({ shown, beside, which, ...st }) => st), { clipboard: false }).replace(/^\d+\. /gm, '').replace(/\n/g, ', ');
           const ran = [];
           const told = (before) => (remote() ? plain(ran) : before.join(', '));
           const unq = (t) => actWords(t, inWhat);
@@ -1640,7 +1641,7 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
               // A click on a word that is not money here runs on; so does a Return or a typed line break whose default
               // button is only a confirm word (OK, Go, Continue) that is not money here.
               const goesOn = ['click', 'click_at', 'click_text', 'choose', 'focus'].includes(plan.steps[r.step]?.do) || (['key', 'type', 'fill'].includes(plan.steps[r.step]?.do) && confirmWord(r.label));
-              if (goesOn && !String(r.label ?? '').split(' | ').some((l) => pressCheck(l) || refused.some((press) => press.label != null && sameName(press.label, l))) && !payNow && r.label && plan.steps[r.step].confirmedLabel !== r.label) {
+              if (goesOn && !plan.steps[r.step].confirmed && !String(r.label ?? '').split(' | ').some((l) => pressCheck(l) || refused.some((press) => press.label != null && sameName(press.label, l))) && !payNow && r.label) {
                 plan.steps = [{ ...plan.steps[r.step], confirmed: true, confirmedLabel: r.label, confirmedMark: r.mark }, ...plan.steps.slice(r.step + 1)];
                 r = await actOnce();
                 continue;

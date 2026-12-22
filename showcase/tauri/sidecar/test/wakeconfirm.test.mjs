@@ -1400,12 +1400,22 @@ test("the owner's words over a held reply keep it cut while a question is open, 
   }
 });
 
-test('a new voice helper and mute end the wait for a voice that can no longer come', () => {
+test('a new voice helper and mute keep the wait for a voice that is still coming', () => {
   for (const [name, end] of [['crash', (r) => r.onVoice({ type: 'voice_ready' })], ['mute', (r) => r.setMuted(true)]]) {
     const r = sidecar(), v = r.state.voiceState;
     v.send('turn'); v.send({ type: 'turn_end', how: 'done', voiced: true });
     assert.equal(v.shown, 'thinking', name);
     end(r);
+    assert.equal(v.shown, 'thinking', name);
+    v.send('voice_end');
     assert.equal(v.shown, 'idle', name);
   }
+});
+
+test('the Mac sleeps while a voice is due: the late voice is stopped, so it never speaks after the wait has ended', () => {
+  const r = sidecar(), v = r.state.voiceState;
+  v.send('turn'); v.send({ type: 'turn_end', how: 'done', voiced: true });
+  r.speechActions.length = 0;
+  r.clock.advance(40_000); v.tick();
+  assert.deepEqual([v.shown, r.speechActions.filter((x) => x === 'stop').length], ['idle', 1]);
 });

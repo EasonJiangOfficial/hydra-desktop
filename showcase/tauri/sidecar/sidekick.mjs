@@ -172,7 +172,7 @@ function recoverVoice(what, was) {
     if (working) { const line = 'Your Mac went to sleep while I was on that, so I stopped. Ask me again?'; sayAside(line); say(line, 'concerned'); }
   }
 }
-const stillToSay = (id) => !!id && !voiceMuted && speech.synthesizing && speech.playbackId === id;
+const stillToSay = (id) => !!id && speech.synthesizing && speech.playbackId === id;
 function voiceStateFromUi(msg) {
   if (msg.kind === 'power') return voiceState.send(msg.asleep ? 'sleep' : 'wake');
   if (msg.kind === 'speech' && !msg.guideEpoch) {
@@ -4240,7 +4240,6 @@ function retireVoiceTake() {
 
 function setVoiceMuted(on) {
   voiceMuted = on;
-  if (on) voiceState.send('voice_end');
   ui({ kind: 'volume', v: volumeNow() / 100 });
   pushWeb({ muted: voiceMuted });
   menu();

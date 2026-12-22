@@ -40,8 +40,9 @@ question as busy, so the page state is `thinking` and the orb alone gets `listen
 ### The page's own state
 
 `desktopState` and `phase` are the exact values to store in the controller. An open call and a muted voice change nothing here:
-the Mac sends `hearing` for the whole time an open call waits for words, and a muted Hydra never gets to `speaking`. "Either" means
-the row holds for both.
+the Mac sends `hearing` for the whole time an open call waits for words, and a turn started while muted never gets to `speaking`.
+A voice that was already on its way when Hydra was muted plays without sound, and the states follow it to its end.
+"Either" means the row holds for both.
 
 | `voice.state` | Call open | Muted | Deafened | `desktopState` | Phase | Visible word | Live line |
 |---|---|---|---|---|---|---|---|
@@ -162,7 +163,7 @@ An answer that only talked ends in `idle`, not `done`.
 | The last sound never reports back | 12 s after it should have ended | `idle`, or what is still running |
 | A finished request's voice never comes and never reports back | 45 s after the request, or after its last sound | `thinking` ends |
 | The Mac slept during a turn | a clock jump over 30 s | the turn ends and says so |
-| The voice helper died | when the new one is ready | `hearing` ends, and so does waiting for a voice; a held voice goes on |
+| The voice helper died | when the new one is ready | `hearing` ends; a held voice and a voice still to come go on |
 | The app crashed or restarted itself during a request | told once, if under 10 minutes old | says the request was cut off; "I was restarted before I finished your last request." It repeats the request only when nothing in it could be part of a number, code or password; otherwise no word of it is saved on disk or said. Quitting Hydra on purpose says nothing |
 
 `docs/VoiceState.tla` is the checked model.
