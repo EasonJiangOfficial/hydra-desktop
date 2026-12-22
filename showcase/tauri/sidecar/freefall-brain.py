@@ -89,8 +89,9 @@ class DecisionProvider:
 
 
 ROUTINE = ("open", "scroll", "wait", "el_focus")
-NAMED = re.compile(r'"[^"]*\w[^"]*"')
-COMMITS = re.compile(r"\b(?:confirm|submit|ok|okay|yes|agree|accept|allow|approve|continue|proceed|apply|finish|done|save|replace)\b", re.I)
+HARMLESS = re.compile(r'(?:[a-z]+ )*"(?:back|go back|go forward|next page|previous page|show more|show less|see more|see less|expand|collapse|'
+                      r'zoom in|zoom out|play|pause|mute|unmute|search|home|settings|preferences|help|about|overview|today|'
+                      r'show sidebar|hide sidebar|toggle sidebar|sidebar|menu|new tab)"', re.I)
 ROUTINE_TEXT = ("Proposed action: open ", "Proposed action: scroll ", "Proposed action: focus #")
 
 
@@ -103,7 +104,7 @@ class Decisions(StructuredDecider):
             if text.startswith(ROUTINE_TEXT):
                 return await self.local.decide(questions, text=text)
             target = text.partition("Target element (untrusted app text): ")[2].partition("\n")[0]
-            if text.startswith("Proposed action: press #") and NAMED.search(target) and not COMMITS.search(target):
+            if text.startswith("Proposed action: press #") and HARMLESS.fullmatch(target.strip()):
                 quick = await self.local.decide(questions, text=text)
                 if quick and quick[0].score is not None and quick[0].score < 1:
                     return quick
