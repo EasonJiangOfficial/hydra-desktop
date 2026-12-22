@@ -97,6 +97,7 @@ import { macTool } from './usemac.mjs';
 import { quickAnswer } from './quick.mjs';
 import { createTurnTrace } from './turntrace.mjs';
 import { createTurnState } from './turnstate.mjs';
+import { createLocalWarm, ollamaTag } from './ollama-live.mjs';
 import { createOpenTurn, leftOverLine } from './openturn.mjs';
 import { createLiveActions, freefallWorker } from './freefall.mjs';
 
@@ -562,7 +563,7 @@ const power = createPower({
     // Every wake listens at once (E4, wakeActions): the wake chime and a take, no greeting. Woken by the key phrase, the
     // phrase's own take is already listening (the owner is mid-sentence). A clap or the phrase: the orb's wake burst.
     if (asleep) notificationPull?.pause();
-    else { notificationPull?.wake(); refreshHydraTools(); }
+    else { notificationPull?.wake(); refreshHydraTools(); warmLocalPick(); }
     if (!asleep && voiceInputEnabled()) {
       const notifyWake = () => {
         pushWeb({ woke: { at: Date.now(), from: why } });
@@ -1115,7 +1116,7 @@ function settleNativeModel({ announce = false } = {}) {
   const small = provider === 'local' && !config.lite && isSmallModel(model);
   if (announce) say(`Switched to ${getModel(model)?.name ?? model}.${small ? ' It looks like a small model, so Lite mode may suit it better: switch it on on the Model page.' : ''}`, small ? 'concerned' : 'happy');
   if (small) panelNote('A small model like this works best with Lite mode on (just below).');
-  if (provider === 'local') measureLocal(model).catch(() => {});
+  if (provider === 'local') { warmLocalPick(); measureLocal(model).catch(() => {}); }
 }
 
 // ---------- models: heavy jobs, a model they name, backups and limits ----------
@@ -1138,7 +1139,12 @@ function voiceBackup(provider) {
   return pickOf(next, model, 'voiceSubscription');
 }
 
+const localWarm = createLocalWarm({ log: (what, data) => logLine('local_warm', { what, ...data }) });
+const localPick = () => config.provider === 'local' && ollamaTag(config.model) ? config.model : null;
+function warmLocalPick() { const model = localPick(); if (model) void localWarm.warm(model); }
 async function voiceRoute() {
+  const picked = localPick();
+  if (picked) return { provider: 'local', model: picked, local: true, ready: (options) => localWarm.whenReady(picked, options) };
   const primary = await sideRoute();
   if (primary.cc || primary.chatgptPlan || primary.provider !== 'anthropic') return primary;
   const backup = voiceBackup('anthropic');

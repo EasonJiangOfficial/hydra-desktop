@@ -40,26 +40,27 @@ async function firstLine(chunks, signal) {
   return decision(line);
 }
 
-const FIRST_LINE_MS = 4500;
+const FIRST_LINE_MS = 4500, LOCAL_LINE_MS = 12_000;
 
 export async function liveReply({ model, text, signal, context = '', stream, onUnavailable }) {
-  const { provider, model: name, chatgptPlan, credsFor, cc, cwd } = model ?? {};
+  const { provider, model: name, chatgptPlan, credsFor, cc, cwd, local } = model ?? {};
   const plan = provider === 'openai' && chatgptPlan === true && !cc && typeof credsFor === 'function';
   const claude = provider === 'anthropic' && !chatgptPlan && typeof cc?.executable === 'string' && cc.executable.trim();
-  if ((!plan && !claude) || typeof name !== 'string' || !name.trim() || signal?.aborted ||
+  const mac = provider === 'local' && local === true && !cc && !chatgptPlan;
+  if ((!plan && !claude && !mac) || typeof name !== 'string' || !name.trim() || signal?.aborted ||
       typeof text !== 'string' || !text.trim() || text.length > 4096 || typeof context !== 'string') return unavailable;
   const prior = context.slice(-4096);
   if (credentialTurn(text) || typedCredential(text) || typedCredential(prior)) return unavailable;
 
   const stop = new AbortController();
-  const life = AbortSignal.any([stop.signal, AbortSignal.timeout(FIRST_LINE_MS), ...(signal ? [signal] : [])]);
+  const life = AbortSignal.any([stop.signal, AbortSignal.timeout(mac ? LOCAL_LINE_MS : FIRST_LINE_MS), ...(signal ? [signal] : [])]);
   const cancelled = Promise.withResolvers();
   const onAbort = () => cancelled.resolve(unavailable);
   life.addEventListener('abort', onAbort, { once: true });
   try {
     const chunks = stream({
-      provider, model: name, ...(plan ? { chatgptPlan, credsFor } : { cc, cwd }),
-      signal: life, system: liveSystem, text: JSON.stringify({ context: prior, text }),
+      provider, model: name, ...(plan ? { chatgptPlan, credsFor } : mac ? { local } : { cc, cwd }),
+      signal: life, ...(mac ? { text, context } : { system: liveSystem, text: JSON.stringify({ context: prior, text }) }),
     });
     const result = await Promise.race([firstLine(chunks, life), cancelled.promise]);
     if (life.aborted) {
@@ -70,7 +71,8 @@ export async function liveReply({ model, text, signal, context = '', stream, onU
     return result;
   } catch (error) {
     if (error?.code === 'voice_subscriptions_unavailable') return { kind:'subscriptions_unavailable' };
-    onUnavailable?.(error?.subscriptionLimit?.kind ?? 'stream');
+    onUnavailable?.(error?.subscriptionLimit?.kind ?? error?.code ?? 'stream');
+    if (mac && ['local_down', 'local_missing'].includes(error?.code)) return { kind:'local_unavailable', error };
     return unavailable;
   } finally {
     life.removeEventListener('abort', onAbort);

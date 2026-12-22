@@ -11,6 +11,7 @@ import { confirmed } from './freefall.mjs';
 import { createFrameStream, frameInterval } from './freefall-frames.mjs';
 import { liveReply, liveSystem } from './live-reply.mjs';
 import { fastModel, streamFreefall, warmRequest } from './freefall-transport.mjs';
+import { localLine } from './ollama-live.mjs';
 
 const adapter = fileURLToPath(new URL('./freefall-brain.py', import.meta.url));
 const failed = { failed: true, reply: 'I couldn’t verify the last step. Please check the window.' };
@@ -188,7 +189,7 @@ export function startCallCapture({worker, local, current, signal, observe=create
 export function createFreefallPlanner({worker,route,local,home,allowImages,progress,onScreen,timing,log,warm,launch=spawn,
   stream=streamFreefall,observe=createFrameStream,dialogue,quick,settleMs=SETTLE_MS}) {
   let guesses = 0;
-  return async function plan({text,signal,current,committed,final,previous,execute,within,screen=false}) {
+  return async function plan({text,signal,current,committed,final,previous=[],execute,within,screen=false}) {
     if (hasCardNumber(text) || voiceInstruction(text) === 'stop' || isStandaloneApprovalAnswer(text)) return null;
     const known = !screen && !previous.length && quick?.(text);
     if (known) {
@@ -208,9 +209,18 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
     if ((requestKind === 'final' || !requestKind && !guess) && !committed() && (!await final || !current())) return null;
     const model = await route();
     if (!current()) return null;
-    if (!model.cc && !model.chatgptPlan) return within ? {failed:true,reply:'I couldn’t access the planner for that app.'} : null;
+    if (!model.cc && !model.chatgptPlan && !(model.local && !requestKind && !within)) return within ? {failed:true,reply:'I couldn’t access the planner for that app.'} : null;
     if (!requestKind) {
       if (guess) guesses++;
+      if (model.local) {
+        try { await model.ready?.({signal,onLoading:line => progress?.(line,'action')}); }
+        catch (error) {
+          if (!committed() && !await final || !current()) return null;
+          const line = localLine(error);
+          return line ? {failed:true,reply:line} : null;
+        }
+        if (!current()) return null;
+      }
       log?.('conversation',!committed());
       const response = await liveReply({model:{...model,model:fastModel(model)},text,signal,context:dialogue.read(text),stream,
         onUnavailable:why => log?.('handoff',!committed(),why)});
@@ -221,8 +231,9 @@ export function createFreefallPlanner({worker,route,local,home,allowImages,progr
         log?.('tools',false);
         return null;
       }
+      if (response.kind === 'local_unavailable') return {failed:true,reply:localLine(response.error)};
       if (response.kind === 'subscriptions_unavailable') return {failed:true,reply:'Neither ChatGPT nor Claude is available right now. Check sign-in and usage limits in Settings.'};
-      if (response.kind !== 'screen') return null;
+      if (response.kind !== 'screen' || model.local) return null;
       if (negated.test(words) || /^(?:how|why|what if|explain|tell me how)\b/.test(words)) {
         return {reply:'Do you want an explanation or should I use the screen?',failed:false};
       }
