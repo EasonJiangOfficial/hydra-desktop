@@ -351,15 +351,15 @@ const listed = (text) => text.split(/[|\n]/).map((phrase) => phrase.trim()).filt
 // The only answers that approve a delete, a send, a post or a payment. `unsure` words open or quit an app, and are asked again for those.
 const SAID_YES = {
   strong: listed(`yes|yeah|yea|yep|yup|sure|absolutely|definitely
-    sí|si|claro|oui|ouais|ja|jawohl|klar|natürlich|sì|certo|sim|はい|네|예|응|是|是的|对|對|हाँ|हां|जी|जी हाँ|जी हां|نعم|أيوه|ايوه|أيوة|أجل|حاضر|כן|בטח
-    да|конечно|tak|oczywiście|jasne|evet|elbette|tabii|visst|javisst|zeker|jazeker`),
+    sí|si|claro|oui|ouais|ja|jawohl|klar|natürlich|sì|certo|sim|はい|네|예|응|是|是的|对|對|हाँ|हां|जी|जी हाँ|जी हां|نعم|أيوه|ايوه|أيوة|حاضر|כן|בטח
+    да|конечно|oczywiście|jasne|evet|elbette|tabii|visst|javisst|zeker|jazeker`),
   weak: listed(`ok|okay|alright
     vale|d'accord|in ordnung|va bene|好|好的|可以|行|좋아|좋아요|그래|ठीक है|حسنا|حسنًا|تمام|موافق|בסדר|хорошо|ладно|dobrze|tamam|olur|okej|oké|baik|boleh`),
-  phrase: listed(`go ahead|please go ahead|go ahead and do it|do it|go for it|sounds good|of course|please do|i approve|approve|approved|confirm|confirmed|allow
+  phrase: listed(`proceed|go ahead|please go ahead|go ahead and do it|do it|go for it|sounds good|of course|please do|i approve|approve|approved|confirm|confirmed|allow
     hazlo|claro que sí|por supuesto|dale|adelante|bien sûr|vas y|allez y|mach das|procedi|pode sim|claro que sim|com certeza|faça isso|お願い|お願いします|はいお願いします|いいよ|いいですよ|やって
     해줘|해주세요|네해줘|네해주세요|确认|確認|कर दो|אישור|תעשה את זה|да давай|zrób to|yap|gör det|doe maar|graag`),
   whole: listed(`yes do it now|yes right now|yes that's right|yes correct|yes you can|yes i'm sure|of course yes|okay yes|yes okay|please yes|uh yes|oh yes`),
-  unsure: listed('ええ|うん|対|嗯|pode|fallo|ya|proszę bardzo|давай'),
+  unsure: listed('ええ|うん|対|嗯|pode|fallo|ya|proszę bardzo|давай|tak|أجل'),
 };
 const POLITE = listed(`please|thanks|thank you|ma'am|sir|por favor|gracias|s'il te plaît|s'il vous plaît|merci|bitte|danke|per favore|grazie|obrigado|obrigada|कृपया|من فضلك|בבקשה
   пожалуйста|спасибо|proszę|dziękuję|lütfen|teşekkürler|tack|alsjeblieft|alstublieft|bedankt|dank je`);
@@ -388,7 +388,8 @@ const OWN_VERB = /^(?:can i |ok to )?(delete|send|post|pay|buy|transfer|publish|
 function ownVerb(question) {
   const named = [...question.matchAll(/(?:click|press|choose) "([^"\n]+)"/gi)].map((match) => match[1]);
   if (!named.length) {
-    const first = answerWords(question.split(/[?:\n]/)[0]);
+    const [, call] = /^[^:;?\n]+: ([^:;?\n{]+)/.exec(question) ?? [], first = answerWords((call ?? question.split(/[?:\n]/)[0]).replace(/_/g, ' '));
+    if (/ (?:and|then|or) /.test(first)) return null;
     return first.match(/\b(?:delete|send|post|pay|buy|transfer|publish|empty)\b/g)?.length === 1 ? OWN_VERB.exec(first)?.[1] : null;
   }
   const risky = named.filter(isRiskyClick), notes = question.split('\n\n').slice(1).join('\n').split('\n').filter(Boolean);
@@ -400,9 +401,10 @@ function plainYes(text, question) {
   const said = answerWords(text).replace(/^(?:hey )?hydra | hydra$/g, ''), joined = together(said);
   if (said.split(' ').some((word) => REFUSALS.has(word)) || unspaced.test(said) && REFUSED_JOINED.test(joined)) return false;
   if (/\b(confirm|approv|allow)/.test(said) && answerWords(question).includes(/\b(confirm|approv|allow)/.exec(said)[1])) return false;
+  if (/(?:^| )ja ja(?: |$)/.test(said)) return false;
   if (PLAIN_YES.test(said) || SAID_YES.whole.includes(said) || YES_JOINED.has(joined)) return true;
   const verb = ownVerb(question);
-  return !!verb && new RegExp(`^(?:${STRONG} )*${verb} it$`, 'u').test(said);
+  return !!verb && new RegExp(`^(?:${STRONG} )*(?:please )?${verb} it(?: ${ANY_POLITE})?$`, 'u').test(said);
 }
 const LIGHT_ASK = /^(?:can i )?(?:open|quit|close|hide|minimize|search|read|fetch|bring|start|use|list|connect|remember|create|save)\b[^\n]*$/i;
 const COSTS = new RegExp(`${AMOUNT}|unsaved|lose`, 'i');
