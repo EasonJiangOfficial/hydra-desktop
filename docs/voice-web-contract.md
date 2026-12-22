@@ -81,10 +81,8 @@ One spoken request that uses one tool and is talked over at the end. The web par
 2. **Do not print the person's words.** `Live` in `components/agent/agent-card.tsx` shows `state.heard` under the orb.
    Remove that paragraph. Keep `heard` in the state: Chat still uses it. Keep an `aria-live` line with the state in
    words ("Listening", "Working") for screen readers.
-3. **Phone: the logo must not open the keyboard.** A plain tap (`tapOrb`) does not focus the text box. Holding the orb
-   does: `onHold={focusChat}` in `components/agent/agent-card.tsx` and `home-stage.tsx` focuses it inside the touch, so a
-   slow tap opens the keyboard. Make the hold open the panel with `ctl.setExpanded(true)` and no focus. The "Chat" button
-   and a tap on the text box keep it. Check on a real phone; this was read from the code, not reproduced.
+3. **Phone: the logo must not open the keyboard. Done in the web code** (`claude/hydra-elevate` at 7737661c): holding or
+   pulling the orb opens the panel without focus (`components/agent/use-chat-pull.ts`). Keep it that way. Check on a real phone; this was read from the code, not reproduced.
 
 The rings orb and the cursor visual stay exactly as they are.
 
