@@ -1453,6 +1453,12 @@ func fitBox(_ px: [UInt8], _ w: Int, _ h: Int, _ g: CGRect, join: Int) -> CGRect
     return ratio > 0.04 && ratio < 6 ? p : nil
 }
 
+func displayBounds() -> [[Int]] {
+    var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
+    CGGetActiveDisplayList(16, &ids, &n)
+    return ids.prefix(Int(n)).map { CGDisplayBounds($0) }.map { [Int($0.minX), Int($0.minY), Int($0.width), Int($0.height)] }
+}
+
 /// `r` cut to the display it's on (a capture can't reach past it).
 func onDisplay(_ r: CGRect) -> CGRect {
     var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
@@ -2498,6 +2504,12 @@ func manage(_ spec: [String: Any]) -> Never {
         out(["ok": app.hide(), "done": "hid \(name)"])
     case "activate":
         app.unhide()
+        if let t = target {
+            guard let w = axWindow(ax, t) else { fail("That \(name) window can't be brought forward.") }
+            AXUIElementSetAttributeValue(w, kAXMainAttribute as CFString, kCFBooleanTrue)
+            AXUIElementPerformAction(w, kAXRaiseAction as CFString)
+            out(["ok": app.activate(options: []), "done": "switched to \(name)"])
+        }
         let ok = app.activate(options: [.activateAllWindows])
         out(["ok": ok, "done": "switched to \(name)"])
     case "close":
@@ -2945,7 +2957,7 @@ case "windows":
     // windows all: every one, not the first 30, and says so (R11h-3): the sidecar checks each window on the whole screen
     // before draw reads its words or pixels, and reads none when a list may have left some out.
     let every = args.count >= 2 && args[1] == "all", list = windows()
-    out(["ok": true, "all": every, "windows": (every ? list : Array(list.prefix(30))).map { var i = winShows($0, url: false); if $0.pid == front { i["frontApp"] = true }; return i }])
+    out(["ok": true, "all": every, "displays": displayBounds(), "windows": (every ? list : Array(list.prefix(30))).map { var i = winShows($0, url: false); if $0.pid == front { i["frontApp"] = true }; return i }])
 
 // Where the user is right now, for each message's live state: the app in front (never Roamies), its focused
 // window's title, and for a browser the page's address. Accessibility for the title and address; the window list

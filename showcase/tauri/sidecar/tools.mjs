@@ -1,5 +1,6 @@
 // The agent's tools: screen capture, reading and working other apps (the "hands" helper), files, web pages and
 // memory. Every file, URL and open goes through safety.mjs first. There is no shell: the agent runs no commands.
+import { screenOf } from './otherscreen.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
@@ -1240,7 +1241,7 @@ export function createTools({ localOwner = () => false, localCommand = () => nul
         execute: async (_a, ctx) => {
           if (remote() && !(await confirm('List every open window on your Mac, with each app and window title?', ctx))) throw new Error(`${userName} said no, so I didn't list your windows.`);
           const res = await hands('windows');
-          return res.windows.map((w) => `window:${w.id}  ${w.app}${w.title ? ` — ${w.title}` : ''}${w.frontApp ? '  (frontmost app)' : ''}`).join('\n') || 'No windows open.';
+          return res.windows.map((w) => `window:${w.id}  ${w.app}${w.title ? ` — ${w.title}` : ''}${w.frontApp ? '  (frontmost app)' : ''}${res.displays?.length > 1 ? `  (screen ${screenOf(w, res.displays)} of ${res.displays.length}, from the left)` : ''}`).join('\n') || 'No windows open.';
         },
       },
       {

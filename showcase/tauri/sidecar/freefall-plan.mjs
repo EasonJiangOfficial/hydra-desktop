@@ -8,6 +8,7 @@ import { checkOpen, checkUrl, isPasswordApp, isRiskyClick, SAFE } from './safety
 import { voiceAction, browserCommand, commandWords, matchesBrowserShortcut } from './voice-launch.mjs';
 import { voiceInstruction, isStandaloneApprovalAnswer } from './voiceturn.mjs';
 import { confirmed } from './freefall.mjs';
+import { otherScreenWindow } from './otherscreen.mjs';
 import { maySaySecret, secretSaid } from './leaves-mac.mjs';
 import { createFrameStream, frameInterval } from './freefall-frames.mjs';
 import { liveReply, liveSystem } from './live-reply.mjs';
@@ -268,6 +269,13 @@ export function createFreefallPlanner({worker,route,screenRoute=route,local,home
         if (!plans()) return noPlanner();
       }
     }
+    const aim = within ? null : await otherScreenWindow(text, local.hands).catch(() => null);
+    if (aim?.none) return !committed() && !await final ? null : {failed:true,reply:'There’s no window open on that screen.'};
+    if (aim) {
+      if (!committed() && !await final || !current()) return null;
+      const raise = {name:'manage_app',args:{do:'switch',window:aim.id}};
+      if (!confirmed(raise,await execute(raise,text,signal)) || !current()) return {failed:true,reply:`I couldn’t bring ${aim.app} forward on that screen, so I stopped before touching anything.`};
+    }
     onScreen?.();
     const active = new AbortController();
     const clock = workClock(workMs);
@@ -376,6 +384,11 @@ export function createFreefallPlanner({worker,route,screenRoute=route,local,home
             sample = await frames.observe({settle:true,visual,pointed});
           }
           if (visual && !sample && valid()) sample = await frames.observe({settle:issued,pointed});
+          for (let tries = 0; aim && !issued && sample?.target !== 'window:' + aim.id && tries < 8 && valid(); tries++) {
+            await new Promise(resolve => setTimeout(resolve,100));
+            sample = await frames.observe({settle:true,visual,pointed});
+          }
+          if (aim && !issued && sample?.target !== 'window:' + aim.id) return {failed:true,reply:aim.app + ' didn’t come to the front, so I stopped before touching anything.'};
           if (!sample && frame?.target) break;
           if (sample?.changed) frame = sample;
           else if (!sample) frame ??= {stamp:randomUUID(),text:'No external window available. Only open is possible. Use open "Hydra Page" for a Hydra page.',app:'Hydra',images:[],elementIds:[],controls:[]};
