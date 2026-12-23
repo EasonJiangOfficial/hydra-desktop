@@ -179,7 +179,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       turn.on.step?.(entry);
       const started = performance.now();
       try {
-        const raw = await turn.within(() => tool.execute(args, { ...ctx, signal, outside, strangers, shown, aim: turn.aim, aimed: (to) => { turn.aim = to; }, said: [turn.text, ...recall().map((t) => t.text)].join('\n'), others, calls: [...recall().flatMap((t) => t.steps), ...turn.steps.map((s) => ({ ...s, now: true }))].filter((s) => s.ok), read: [turn, ...recall()].flatMap((t) => [...t.steps.filter((s) => s.outside && s.ok).map((s) => ({ result: t.raw?.get(s.id) ?? s.result, asks: JSON.stringify(s.args) })), ...t.read ?? []]), made: () => turn.made, saw: (screen, left = false) => { if (screen) { turn.next = screen; turn.made = left ? null : screen; } } })), result = cleaned(raw, tool.name);
+        const raw = await turn.within(() => tool.execute(args, { ...ctx, signal, outside, strangers, shown, sight: turn.sight, aim: turn.aim, aimed: (to) => { turn.aim = to; }, said: [turn.text, ...recall().map((t) => t.text)].join('\n'), others, calls: [...recall().flatMap((t) => t.steps), ...turn.steps.map((s) => ({ ...s, now: true }))].filter((s) => s.ok), read: [turn, ...recall()].flatMap((t) => [...t.steps.filter((s) => s.outside && s.ok).map((s) => ({ result: t.raw?.get(s.id) ?? s.result, asks: JSON.stringify(s.args) })), ...t.read ?? []]), made: () => turn.made, saw: (screen, left = false) => { if (screen) { turn.next = screen; turn.made = left ? null : screen; } } })), result = cleaned(raw, tool.name);
         entry.result = textOf(result);
         entry.ok = true;
         entry.acts = tool.acts?.(args) ?? [];
@@ -270,6 +270,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
     const moved = !live && !!was?.window && was.window !== front?.window;
     turn.shown = seen.screen && moved ? { ...seen.screen, moved: was } : seen.screen;
     const screen = moved ? `${seen.text}\nWhen they started to speak, in front was: ${was.app}, window ${was.window}. "This" and "it" can mean that one: use its number.` : seen.text;
+    turn.sight = seen.text;
     const requestFor = (route) => `${route.live || route.provider === 'local' ? screen : forCloud(screen)}\n\nThey said: ${turn.text}`, before = recall().flatMap((t) => messagesOf(t, true));
     for (const [index, route] of open.entries()) {
       for (let tries = 0; tries < 2 && !gone(); tries++) {

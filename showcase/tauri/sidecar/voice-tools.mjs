@@ -142,8 +142,10 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       return null;
     }
     const front = ctx.shown?.front ?? latest()?.front, tabs = inBrowser(front?.app) && front.tabs || [], windows = latest()?.windows ?? [];
+    // A dialog and a window put away tell their words in the screen's lines. Where the page in front is, is no title.
+    const lines = (ctx.sight ?? '').replace(/, at \S+/g, '').split('\n');
     const steps = (ctx.calls ?? []).filter((c) => c.name === 'open').map((c) => c.args.target), now = (ctx.calls ?? []).filter((c) => c.name === 'open' && c.now).map((c) => c.args.target);
-    const found = judgeAddress({ target, said: ctx.said, read, titles: [front?.title, ...tabs.map((t) => t.title), ...windows.map((w) => w.title)].filter(Boolean), urls: [front?.url, ...windows.map((w) => w.url)].filter(Boolean), opened: steps, now });
+    const found = judgeAddress({ target, said: ctx.said, read, titles: [front?.title, ...tabs.map((t) => t.title), ...windows.map((w) => w.title), ...lines].filter(Boolean), urls: [front?.url, ...windows.map((w) => w.url)].filter(Boolean), opened: steps, now });
     const p = partsOf(target), theirs = p && inFull(ctx.said.toLowerCase().replace(/\s+dot\s+/g, '.'), p.host);
     if (p && !p.at.username && !p.at.password && !theirs && p.plain && !in_app && ctx.another !== true) {
       // A tab only tells its title, and that names the whole site: "Google" is google.com and never docs.google.com.
