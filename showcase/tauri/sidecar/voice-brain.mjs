@@ -149,7 +149,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       const acts = tool.acts?.(args), strict = !!acts?.some((a) => a.harm !== 'free'), place = placeFor(turn, args);
       if (strict) {
         const past = turn.steps.filter((s) => s.acts.length), what = `${place} ${like(acts)}`, times = ctx.times && (turn.counts[what] ??= Math.min(ctx.times, MAX_STEPS));
-        const left = stillToDo(acts, { done: past, place, app: appFor(turn, args), round, said: turn.text, asked: past.some((s) => s.place === place && like(s.acts) === like(acts)) ? times : undefined, calls: past.filter((s) => s.ok && s.name === tool.name).length });
+        const left = stillToDo(acts, { done: past, place, app: appFor(turn, args), round, said: turn.text, asked: past.some((s) => like(s.acts) === like(acts)) ? times : undefined, calls: past.filter((s) => s.ok && s.name === tool.name).length });
         if (left.some((n, i) => n !== (acts[i].n ?? 1))) {
           if (!left.some((n, i) => n && acts[i].harm !== 'free')) { turn.repeats = true; return `Already done a moment ago: ${past.at(-1).result} Don't call it again.${acts.some((a) => a.harm === 'again') ? ' Only if they asked for it more than once: call it with times, the number they said.' : ''}`; }
           args = args.steps ? { ...args, steps: args.steps.flatMap((s, i) => (left[i] ? [{ ...s, ...(s.times ? { times: left[i] } : {}) }] : [])) } : { ...args, times: left[0] };

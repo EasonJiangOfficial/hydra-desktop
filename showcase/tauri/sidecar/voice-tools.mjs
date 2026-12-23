@@ -434,7 +434,7 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       sets: () => ['playing'],
       several: true,
       rests: ({ do: what }) => (['play', 'pause'].includes(what) ? ['playing'] : []),
-      acts: ({ do: what, times }) => (['play', 'pause'].includes(what) ? null : plainActs(what, times)),
+      acts: ({ do: what, times }) => (['play', 'pause'].includes(what) ? null : plainActs(what, times, true)),
       parameters: z.object({ do: z.enum(['play', 'pause', 'next', 'previous']), times: z.coerce.number().int().min(1).max(MOST).optional() }),
       execute: async ({ do: what, times = 1 }, ctx) => { act(); if (what === 'play') await theirs('Start playing?', ctx); return often(['play', 'pause'].includes(what) ? 1 : times, async () => `${(await hands('media', what)).done}.`, ctx); },
     },
