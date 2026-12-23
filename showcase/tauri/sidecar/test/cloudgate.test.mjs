@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
 import * as gate from '../cloudgate.mjs';
-import { KEPT_HERE, SIGN_IN_HERE, UNSURE_HERE, createSplitSecrets, withoutSecrets } from '../leaves-mac.mjs';
+import { KEPT_HERE, SIGN_IN_HERE, UNSURE_HERE, createSplitSecrets, ourId, withoutSecrets } from '../leaves-mac.mjs';
 
 const SIDE = new URL('../', import.meta.url), files = fs.readdirSync(SIDE).filter((name) => name.endsWith('.mjs')), read = (name) => fs.readFileSync(new URL(name, SIDE), 'utf8');
 
@@ -77,4 +77,39 @@ test("what a tool found, what is in the saved chat and Google's own words about 
   assert.match(inside(new gate.Agent({ ...options, provider: 'local', baseUrl: 'http://127.0.0.1:11434/v1' })), /482913/, 'a model on this Mac reads it all');
   assert.match(inside(new gate.Agent({ ...options, baseUrl: 'http://127.0.0.1.example.com/v1' })), /What does it say/);
   assert.doesNotMatch(inside(new gate.Agent({ ...options, baseUrl: 'http://127.0.0.1.example.com/v1' })), /482913/, 'an address that only looks like this Mac');
+});
+
+/** Everything a page or a tool can hand to Google, written on a stand-in connection. */
+function googleGets(text) {
+  const sent = [];
+  const line = gate.openLive({ url: 'wss://example.invalid', headers: {}, WebSocketImpl: class { send(raw) { sent.push(JSON.parse(raw)); } close() {} } });
+  line.result({ call_id: 'c1', name: 'read', result: text });
+  line.screen('', text);
+  line.create({ system: '', earlier: text, tools: [] });
+  const [{ result: { result } }, ...rest] = sent;
+  assert.ok(rest.every((e) => e.system_instruction.endsWith(result)), 'the same words on every way out');
+  return result;
+}
+const NEVER = [['482913 is your Google verification code', '482913'], ['4242 4242 4242 4242', '4242'], ['Password: sunflower', 'sunflower'], ['Wi-Fi password: bluewhale', 'bluewhale'], ['Use 4821 to sign in to Uber', '4821'],
+  ['Backup codes\n1234 5678\n8765 4321\nabcd-efgh\nblue-horse', /1234|8765|abcd|blue/], ['Recovery codes\nk3f9-x2m1\np8d2-q7w4', /k3f9|p8d2/], ['-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1r\nabc\n-----END OPENSSH PRIVATE KEY-----', /b3Bl|abc/], ['BEGIN PRIVATE KEY\nabcdef', 'abcdef'],
+  ['Ваш код: 4821', '4821'], ['Twój kod to 4821', '4821'], ['Doğrulama kodunuz 4821', '4821'], ['Mã xác minh của bạn là 4821', '4821'], ['您的验证码是4821', '4821'], ['คุณ 4821 abc', '4821'], ['qwerty zxcv 48 21 93', /48 21/], ['4-8-2-9', '4-8'], ['٤٨٢٩١٣', '٤٨٢'], ['４８２９１３', '４８２'], ['4\u200b8\u200b2\u200b9', /4\u200b?8/],
+  ['4\n8\n2\n9\n1\n3', /8|9/], ['482\n913', /482|913/], ['Password\nShow\nblue whale', 'whale'], ['Username | Password\nsam | blue whale', 'whale'], ['14 textfield "Password" = "bluewhale"', 'bluewhale'], ['{"password":"bluewhale"}', 'bluewhale'], ['Contraseña: perro azul', 'perro'], ['Пароль: синий кит', 'кит'], ['Hasło: kot', 'kot'],
+  ['Seed phrase\nwitch collapse practice feed', 'witch'], ['API key: abcdefgh', 'abcdefgh'], ['Key: abcdefgh', 'abcdefgh'], ['PIN: blue', 'blue'], ['Guest / bluewhale99', 'bluewhale99'], ['Your code is 2019', '2019'], ['2019 is your Uber code', '2019'], ['Kod: 1987', '1987'], ['Enter the code\n2019', '2019'], ['window 482913 is your code', '482913'], ['id c0000000-0000-4000-8000-0000000000ff', 'c0000000']];
+test('a code, a card number, a key or a password on the screen never reaches Google, in any language and wherever it stands in the line', () => {
+  for (const [text, piece] of NEVER) { const got = googleGets(text); assert.ok(typeof piece === 'string' ? !got.includes(piece) : !piece.test(got), `${JSON.stringify(text)} -> ${JSON.stringify(got)}`); }
+});
+
+test('dates, times, years, prices and the numbers of our own windows and tasks still go', () => {
+  const task = 'c0000000-0000-4000-8000-000000000010';
+  ourId(48213); ourId(task);
+  for (const text of ['Now: Tue, Dec 22, 2026, 11:30:05 PM America/Chicago. Today is Tuesday 2026-12-22, tomorrow is Wednesday 2026-12-23. Battery 81 percent.', 'In front: Safari, window 48213 "Bread recipes", at bread.example/loaf', 'Behind it, nearest first: 48213 Notes "Shopping list"',
+    `{"id":"${task}","title":"Buy flour","dueDate":"2026-12-24","startsAt":"2026-12-23T18:00:00.000Z"}`, 'Total $1,234.56, was €4500 and 1200 USD', 'Copyright 2024 Example', 'iPhone15, gpt-6.2-sol and claude-opus-5-6', '12 button "Sign in"\n13 textfield "Email" = "sam"', 'Forgot password?\nLatest news\nWeather']) assert.equal(googleGets(text), text);
+});
+
+test('only a control and names that are known leave before the sentence is over, and a password word at its end keeps all of it', () => {
+  for (const start of ['send Bob', 'tell Ana', 'text mom', 'message John', 'reply', 'search', 'write', 'paste', 'change it to', 'rename it', 'type', 'open', 'go to', 'read', 'what is', 'add']) assert.equal(gate.mayLeaveUnfinished(`${start} purple monkey`), false, start);
+  for (const text of ['open notes', 'close this window', 'go to the weather tab', 'put this window on the left half', 'turn on dark mode', 'pause the music', 'scroll down', 'open YouTube', 'open Hydra planning', "what's on my calendar tomorrow"]) assert.equal(gate.mayLeaveUnfinished(text), true, text);
+  assert.equal(gate.mayLeaveUnfinished('open purple monkey', ['Purple Monkey Shop']), true, 'a name on the screen');
+  for (const text of ['send Bob purple monkey as the password', 'tell Ana purple monkey is the wifi password', 'search purple monkey as my password', 'rename it purple monkey for my password', 'my password starts with purple', 'log me in with purple monkey', 'mật khẩu của tôi là hoa hồng']) assert.equal(createSplitSecrets().hear(text).stays, KEPT_HERE, text);
+  for (const text of ['I forgot my password', 'open my password manager', 'what is my password for Netflix', 'the wifi password is on the fridge', 'log me in with Google', 'remind me to change the bank password', 'mein Passwort ist falsch']) assert.equal(createSplitSecrets().hear(text).stays, null, text);
 });

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { secretSaid } from './leaves-mac.mjs';
+import { ourId, secretSaid } from './leaves-mac.mjs';
 
 /**
  * What the voice's own model may do in Hydra by itself. The tools, their words, their asks and their Undo are the server's (localHydraTools);
@@ -61,10 +61,12 @@ export function dataOf(result) {
   try { return Object.assign(JSON.parse(text.slice(0, whole[0]) + whole[1].reverse().join('')), { cut: true }); } catch { return said; }
 }
 
-/** Only what a person would say about it, and never a password or a card number that stands in a note. */
+/** Only what a person would say about it, a counted number with its commas so that it isn't taken for a code, and never a password or a card number that stands in a note. */
 function tidy(value) {
   if (Array.isArray(value)) return value.map(tidy);
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).filter(([k, v]) => !NOISE.has(k) && v !== null && v !== '' && !(Array.isArray(v) && !v.length)).map(([k, v]) => [k, tidy(v)]));
+  if (typeof value === 'number' && value >= 1000) return value.toLocaleString('en-US');
+  if (UUID.test(value)) ourId(value);
   if (typeof value !== 'string' || UUID.test(value) || /^\d{4}-\d\d-\d\d(?:T|$)/.test(value)) return value;
   return value.split('\n').map((line) => (secretSaid(line) ? '(a secret, kept on this Mac)' : line)).join('\n');
 }
@@ -148,7 +150,7 @@ export function createVoiceHydra({ source, quiet = source, revision, seen = () =
     if (fits.length !== 1 && kind !== 'notes') { rows = await rowsOf(FRESH_MS); fits = pick(rows); }
     if (fits.length === 1) return fits[0].id;
     const near = fits.length ? fits : rows.map((r) => ({ ...r, share: wanted.split(' ').filter((p) => p.length > 2 && r.words.includes(p)).length })).filter((r) => r.share).sort((a, b) => b.share - a.share);
-    const list = near.slice(0, 6).map((r) => `"${tidy(r.name)}"${r.row.dueDate ? ` due ${r.row.dueDate}` : r.row.startsAt ? ` at ${hourOf(r.row.startsAt)}` : ''} (${r.id})`).join(', ');
+    const list = near.slice(0, 6).map((r) => `"${tidy(r.name)}"${r.row.dueDate ? ` due ${r.row.dueDate}` : r.row.startsAt ? ` at ${hourOf(r.row.startsAt)}` : ''} (${(ourId(r.id), r.id)})`).join(', ');
     throw new Error(fits.length ? `Not done: ${fits.length} ${kind === 'statuses' ? 'columns' : kind} fit "${said}": ${list}. Ask which one, unless their words say it.`
       : `Not done: there is no ${open ? 'open ' : ''}${ONE[kind]} called "${said}".${list ? ` Closest: ${list}. Use the id if one is clearly what they said.` : ''}`);
   }
@@ -209,7 +211,7 @@ export function createVoiceHydra({ source, quiet = source, revision, seen = () =
     const { writeSummary, actionId } = result?.details ?? {};
     if (actionId && UUID.test(actionId)) changes = [...changes.slice(-19), { what: writeSummary, from: started - SKEW_MS, to: now() + SKEW_MS, name: [input.title, input.patch?.title, input.name].find((v) => typeof v === 'string') }];
     const data = dataOf(result);
-    if (writeSummary) return `Done in Hydra: ${tidy(writeSummary)}${UUID.test(data?.id) ? ` (${data.id})` : ''}.${seen() ? '' : " Hydra isn't on the screen, so say in a few words that it is done."}`;
+    if (writeSummary) return `Done in Hydra: ${tidy(writeSummary)}${UUID.test(data?.id) ? ` (${(ourId(data.id), data.id)})` : ''}.${seen() ? '' : " Hydra isn't on the screen, so say in a few words that it is done."}`;
     const text = typeof data === 'string' ? tidy(data) : JSON.stringify(tidy(data));
     return text.length > READ_CHARS ? `${text.slice(0, READ_CHARS)}… (more was left out: ask for less)` : text;
   }

@@ -91,7 +91,7 @@ import { createMcp, createMcpTools } from './mcp.mjs';
 // device key and the log are read when used.
 import { createViewGate, guardPhoneMacTool, nativeToolNeedsMac } from './viewgate.mjs';
 import { createRemoteView } from './remoteview.mjs';
-import { createBattery, createScreenWatch, screenText, todayLine } from './voice-context.mjs';
+import { createBattery, createScreenWatch, screenNames, screenText, todayLine } from './voice-context.mjs';
 import { createVoiceHydra } from './voice-hydra.mjs';
 import { createVoiceTools } from './voice-tools.mjs';
 import { fellBackLine, brainSystem, createVoiceBrain, hasWords } from './voice-brain.mjs';
@@ -1208,7 +1208,9 @@ async function brainRoutes() {
   const hosted = hostedLiveModel(agentSettings.current), pick = hosted ? null : await sideRoute(), out = pick ? [pick] : [];
   const mac = { provider: 'local', model: MAC_QWEN_MODEL, cc: null, chatgptPlan: false, credsFor: (m) => credentialsForModel({ provider: 'local', model: m, chatgptPlan: false }), cwd: WORKDIR, chatThinking: CHAT_THINKING };
   if (localPick() && !hosted) return first.length && pick.model === MAC_QWEN_MODEL && macModel.state !== 'ready' ? first : [...first, ...out];
-  if (liveKey && pick && pick.provider !== 'local' && !pick.chatgptPlan && !pick.cc && !oauthOn.get(pick.provider)) out.splice(0, 1, ...(macModel.state === 'ready' ? [mac] : []));
+  // Signed in to ChatGPT, the voice uses that plan and nothing else: the plain OpenAI slot can hand out a saved key that is paid by use.
+  if (pick?.provider === 'openai' && !pick.chatgptPlan && oauthOn.get('openai')) out[0] = { ...pick, chatgptPlan: true, credsFor: chatgptCredentials };
+  else if (liveKey && pick && pick.provider !== 'local' && !pick.chatgptPlan && !pick.cc && !oauthOn.get(pick.provider)) out.splice(0, 1, ...(macModel.state === 'ready' ? [mac] : []));
   out.unshift(...first);
   for (const provider of ['openai', 'anthropic']) {
     if (out.some((r) => r.provider === provider) || !oauthOn.get(provider) || out.some((r) => !r.live) && !config.voiceSubscriptionFallback) continue;
@@ -4281,8 +4283,11 @@ const voiceMac = MAC ? createVoiceTools({
     confirm: voiceConfirm,
 }) : [];
 let voiceControls = [voiceMac, null];
+let macApps = null;
+const appsHere = () => (macApps ??= ['/Applications', '/System/Applications', '/System/Applications/Utilities', path.join(os.homedir(), 'Applications')]
+  .flatMap((dir) => { try { return fs.readdirSync(dir); } catch { return []; } }).filter((name) => name.endsWith('.app')).map((name) => name.slice(0, -4)));
 const voiceBrain = MAC ? createVoiceBrain({
-  routes: brainRoutes, context: brainContext, system: brainSystem(userName), limits: voiceLimits,
+  routes: brainRoutes, context: brainContext, names: () => [...appsHere(), ...screenNames(screenWatch?.latest)], system: brainSystem(userName), limits: voiceLimits,
   tools: () => { const own = voiceHydra.tools(); if (voiceControls[1] !== own) voiceControls = [[...voiceMac, ...own], own]; return voiceControls[0]; },
   log: (what, data) => logLine(`voice_${what}`, data),
 }) : null;

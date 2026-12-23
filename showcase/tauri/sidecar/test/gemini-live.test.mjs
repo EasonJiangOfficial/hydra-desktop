@@ -195,3 +195,17 @@ test("a call with the model's own thinking in it is not done, and its clean repe
   assert.deepEqual(answers.map((a) => a.is_error), [true, false]);
   assert.match(answers[0].result.result, /Nothing was done/);
 });
+
+test('a late step of the last answer is not taken for the next sentence, also after Google restarted in between', async () => {
+  const { side, say, did } = call(async (s, n) => {
+    if (n === 1) { s.emit({ event_type: 'interaction.requires_reconnection' }); s.says('Fine.'); return; }
+    s.calls('window', { do: 'minimize' }); await s.result(); s.idle();
+  });
+  await say('Hello');
+  await tick(10);
+  const link = side.links.at(-1), send = link.send;
+  assert.equal(side.links.length, 2);
+  link.send = function (raw) { if (JSON.parse(raw).event_type === 'input') this.calls('window', { do: 'close' }, 'late'); return send.call(this, raw); };
+  await say('Minimize it');
+  assert.deepEqual(did, [{ do: 'minimize' }]);
+});

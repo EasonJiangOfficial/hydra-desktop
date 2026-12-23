@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { z } from 'zod';
 import { becauseOf, limitFrom } from './limits.mjs';
 import { mayLeaveUnfinished } from './cloudgate.mjs';
-import { withoutSecrets } from './leaves-mac.mjs';
+import { forCloud } from './leaves-mac.mjs';
 import { MISSING_LINE, OFFLINE_LINE, SLOW_LINE } from './ollama-live.mjs';
 import { runTurn, warmModel } from './voice-models.mjs';
 
@@ -48,7 +48,7 @@ const plain = (text) => String(text ?? '').toLowerCase().normalize('NFKC').repla
 export const hasWords = (text) => /[\p{L}\p{N}]/u.test(text);
 const textOf = (result) => (typeof result === 'string' ? result : (Array.isArray(result?.content) ? result.content.map((p) => p.text ?? '').join('\n') : String(result?.content ?? '')));
 
-const cleaned = (result) => (typeof result === 'string' ? withoutSecrets(result) : Array.isArray(result?.content) ? { ...result, content: result.content.map((p) => (typeof p.text === 'string' ? { ...p, text: withoutSecrets(p.text) } : p)) } : typeof result?.content === 'string' ? { ...result, content: withoutSecrets(result.content) } : result);
+const cleaned = (result) => (typeof result === 'string' ? forCloud(result) : Array.isArray(result?.content) ? { ...result, content: result.content.map((p) => (typeof p.text === 'string' ? { ...p, text: forCloud(p.text) } : p)) } : typeof result?.content === 'string' ? { ...result, content: forCloud(result.content) } : result);
 
 const handOff = { name: 'hand_off', description: "Give this request to Hydra's full agent. It hears the same words and answers.", parameters: z.object({ why: z.string().max(200).optional() }) };
 const NAMES = { openai: 'ChatGPT', anthropic: 'Claude', local: 'The model on this Mac', gemini: 'Gemini', 'gemini-live': 'Gemini', xai: 'Grok', openrouter: 'OpenRouter' };
@@ -74,8 +74,9 @@ export const fellBackLine = ({ provider, kind, by }) => `${provider === 'gemini-
  * touches nothing and says nothing until finish() confirms those very words.
  * routes(): the connected models in order. tools: createVoiceTools. context(): the screen now, { text, screen }: what the model reads, and the
  * same look for the tools, so that "it" stays what was there when they spoke. id: which sentence it is.
+ * names(): the apps on this Mac and the names on the screen now, which may be said before the sentence is over.
  */
-export function createVoiceBrain({ routes, tools, context, system, limits, run = runTurn, warm = warmModel, log = () => {}, now = Date.now, settleMs = SETTLE_MS, liveSettleMs = LIVE_SETTLE_MS, firstMs = FIRST_MS, aloneMs = ALONE_MS }) {
+export function createVoiceBrain({ routes, tools, context, names = () => [], system, limits, run = runTurn, warm = warmModel, log = () => {}, now = Date.now, settleMs = SETTLE_MS, liveSettleMs = LIVE_SETTLE_MS, firstMs = FIRST_MS, aloneMs = ALONE_MS }) {
   let turns = [], lastAt = 0, active = null, guess = null, guesses = 0, timer = null, order = null;
   let lead = null, pageRead = false;
   const told = new Map(); // provider -> why it was down when they were told. Said once, until it answers again.
@@ -128,7 +129,7 @@ export function createVoiceBrain({ routes, tools, context, system, limits, run =
         entry.ok = true;
         return result;
       } catch (error) {
-        const why = withoutSecrets(error?.message ?? error);
+        const why = forCloud(error?.message ?? error);
         if (!signal.aborted) entry.result = why;
         throw why === error?.message ? error : new Error(why);
       } finally {
@@ -284,7 +285,7 @@ export function createVoiceBrain({ routes, tools, context, system, limits, run =
       clearTimeout(timer?.at);
       // They went on: what it began about the first half is stopped.
       if (guess) { drop(guess); guess = null; }
-      if (!may || !mayLeaveUnfinished(text)) return;
+      if (!may || !mayLeaveUnfinished(text, names())) return;
       if (!hasWords(text)) return;
       said.seen ??= look();
       said.seen.catch(() => { said.seen = null; });

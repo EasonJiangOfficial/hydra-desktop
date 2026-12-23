@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { asciiDigits, cardNumber, credentialLabel, credentialTurn, preciseTyped, signinPage, typedCredential } from './hardlimits-core.mjs';
+import { onlyAbout, onlyControls } from './plain-words.mjs';
 
 export const KEPT_HERE = 'I kept that on this Mac.', UNSURE_HERE = 'That could be part of a card or a code, so I kept it on this Mac. Say what the number is for, or type it in yourself.',
   SIGN_IN_HERE = "Don't say it out loud. Use your password manager, or type it in yourself.", STOPPED_HERE = 'I stopped that and kept the number on this Mac. Ask me again without it.';
@@ -209,6 +210,14 @@ export function secretSaid(text, { typed = false, lone = true } = {}) {
   return lone && loneCode(text) || all.some((words) => !!typedCredential(words) || givesSecret(words)) || !!cardIn([read(text)]) || !!socialIn([read(text)]);
 }
 
+const PASSWORD_WORD = /(?<!\p{L})(?:pass ?words?|pass ?codes?|pass ?phrases?|pwd|contraseñas?|mots? de passe|\p{L}*passw(?:ort|orte|örter)|\p{L}*kennwort|senhas?|wachtwoord(?:en)?|hasł[oa]|парол(?:ь|я|и|ем)|şifre\p{L}*|parola\p{L}*|lösenord(?:et)?|adgangskoden?|passord(?:et)?|salasana\p{L}*|heslo|jelszó|mật khẩu|kata (?:sandi|laluan)|κωδικ\p{L}+)(?!\p{L})/gu;
+const LETS_IN = /(?<!\p{L})(?:log|sign|get|let) (?:(?:me|us) )?(?:in|into|on)(?: to)?(?: [\p{L}']+){0,3}? (?:with|using) (.+)$/u;
+/** Said aloud, a password word stays with everything around it unless all of that is plain talk about passwords: "I forgot my password". */
+function mayGivePassword(text) {
+  const words = wordsOf(text).join(' '), rest = words.replace(PASSWORD_WORD, ' '), lets = LETS_IN.exec(words)?.[1];
+  return rest !== words && !onlyAbout(rest.split(' ').filter(Boolean)) || !!lets && !onlyAbout(lets.split(' '));
+}
+
 /** The numbers in a sentence that could be part of a longer one: not a count ("10 minutes"), not when a card runs out. */
 const groupsOf = (words) => [...words.replace(EXPIRES, ' ').matchAll(/(?<!\d)\d+(?!\d)/g)].filter((value) => !PLAIN_AFTER.test(value.input.slice(value.index + value[0].length))).map((value) => value[0]);
 // The words around a number while it is being given ("the first half is", "and at the end"). A sentence with any other
@@ -282,7 +291,7 @@ export function createSplitSecrets({ now = Date.now } = {}) {
       const social = number && !typed ? socialIn([...before, here]) : null;
       if (social && social.from < before.length) return { secret: true, earlier: parts(social.from) };
       if (last && number && here.sides[0].join('').length === 4 && /(?<![\d.])\d{3}[ -]\d{2}$/.test(asciiDigits(last.text))) return { secret: true, earlier: last.kept ? [] : [last.text] };
-      if (secretSaid(text, { typed })) return { secret: true, earlier: [] };
+      if (secretSaid(text, { typed }) || !typed && mayGivePassword(text)) return { secret: true, earlier: [] };
       if (!last || typed) return { secret: false, earlier: [] };
       if (!last.kept && AFTERWARDS.test(here.words)) return { secret: true, earlier: [last.text] };
       const more = here.short && !here.request && !here.reply;
@@ -298,7 +307,7 @@ export function createSplitSecrets({ now = Date.now } = {}) {
     waiting: () => { const last = recent().at(-1); return !!last && (last.kept || !!last.open); },
     note(text, { kept = false } = {}) {
       const last = recent().at(-1), here = read(text), still = !here.request && !here.sides[0].length ? last?.open : null;
-      turns = [...turns.slice(-11), { ...here, kept, open: opens(here) === 'password' ? 'password' : kept ? null : opens(here) ?? still, more: kept && PASSWORDS.some((pattern) => pattern.test(here.words)), at: now() }];
+      turns = [...turns.slice(-11), { ...here, kept, open: opens(here) === 'password' ? 'password' : kept ? null : opens(here) ?? still, more: kept && (PASSWORDS.some((pattern) => pattern.test(here.words)) || mayGivePassword(text)), at: now() }];
     },
     /**
      * Each sentence, once, the moment it is said: its turn can come later, or never, and the next words may still go on in it.
@@ -330,24 +339,122 @@ export function maySaySecret(text) {
   });
 }
 
-/** Words of a sentence still being said that may already go to a model. */
-export const startsRequest = (text) => REQUEST.test(wordsOf(text).join(' '));
+/** Words of a sentence still being said that may already go to a cloud model: a control, and names that are known. Whatever else they say waits. */
+export const onlyControlsSaid = (text, names) => mayGoEarly(text) && onlyControls(wordsOf(text), names);
 export const mayGoEarly = (text) => !maySaySecret(text) && !secretSaid(text);
 
-const HIDDEN = '(a secret, kept on this Mac)', PIECE = /(\n| \| )/;
-/** Text read off the screen without the lines that hold a code, a password, a key or a card number. A label and its value are often two lines. */
+const TAKEN_OUT = '[kept on this Mac]';
+const LONG_RUN = /\d(?:[\s-]*\d){3,}/g;
+const PIECE = /(\n|\\n| \| )/;
+/** Where one of our own lines names a window. A page can write "window 482913" too, but then not with a title after it. */
+const OUR_WINDOW = /\bwindow \d+(?=[ ,:]*["“]|[.,:;]|$)/gi, OUR_ID = /^\s*\[?\d{1,3}\]?\s/;
+/** Text without the lines that hold a code, a password, a key or a card number, by what the words say. For files, web pages and mail the full agent reads. */
 export function withoutSecrets(text, options) {
   let before = '';
   return String(text).split(PIECE).map((line) => {
     if (PIECE.test(line) || !line.trim()) return line;
-    const plain = line.replace(/\bwindow \d+/gi, 'window').replace(/^\s*\[?\d+\]?\s/, ''), alone = secretSaid(plain, options), hidden = alone || !!before && plain.length <= 80 && secretSaid(`${before} ${plain}`, options);
+    const plain = line.replace(OUR_WINDOW, 'window').replace(OUR_ID, ''), hidden = secretSaid(plain, options) || !!before && plain.length <= 80 && secretSaid(`${before} ${plain}`, options);
     before = hidden ? '' : plain.slice(-80);
-    return hidden ? HIDDEN : line;
+    return hidden ? TAKEN_OUT : line;
   }).join('');
 }
 
-const TAKEN_OUT = '[kept on this Mac]';
-const LONG_RUN = /\d(?:[\s-]*\d){3,}/g;
+const ours = new Set(), MOST_OURS = 5000;
+/** A number or an id that Hydra itself gave to something: a window, a task. It is needed to name that thing again, and it is no secret. */
+export function ourId(id) {
+  if (id == null) return;
+  ours.delete(String(id)); ours.add(String(id));
+  if (ours.size > MOST_OURS) ours.delete(ours.values().next().value);
+}
+
+const KEY_BLOCK = /-*[ \t]*BEGIN [A-Z0-9 ]*PRIVATE KEY(?:[^]*?END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-*|[^]*$)/g;
+const UUIDS = /(?<![\p{L}\p{N}-])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![\p{L}\p{N}-])/giu;
+const WINDOWS = /(?<=\bwindow(?:"?:)? ?)\d+(?![\p{N}\p{L}-])|(?<=^|[;:] )\d+(?= [^\n;"]{1,60} ")/gmu;
+const MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?', YEAR = '(?:19|20)\\d\\d', NOT_IN = '(?<![\\p{L}\\p{N}_-])(?<!\\p{N}\\s)', ENDS = '(?![\\p{L}\\p{N}_-])(?!\\s\\p{N})';
+const MONEY = '\\d{1,3}(?:[,.]\\d{3})+(?:[.,]\\d\\d)?|\\d{1,7}(?:[.,]\\d\\d)?', CURRENCY = 'USD|EUR|GBP|CAD|AUD|CHF|JPY';
+const CLEAR = [
+  new RegExp(`(?<![\\p{L}\\p{N}_-])${YEAR}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])(?:T(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d{1,6})?)?(?:Z|[+-]\\d\\d:\\d\\d)?)?(?![\\p{L}\\p{N}_-])`, 'gu'),
+  new RegExp(`(?<![\\p{L}\\p{N}])${MONTH} (?:[12]?\\d|3[01])(?:st|nd|rd|th)?,? ${YEAR}(?![\\p{L}\\p{N}_-])`, 'giu'),
+  /(?<![\p{L}\p{N}:.-])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?![\p{N}:-])/gu,
+  new RegExp(`(?<![\\p{L}\\p{N}])(?:[$€£¥₹]|(?:${CURRENCY})) ?(?:${MONEY})(?![\\p{N}\\p{L}])(?![\\s\\p{Pd}]\\p{N})`, 'gu'),
+  new RegExp(`${NOT_IN}(?:${MONEY}) ?(?:[€£¥₹]|(?:${CURRENCY}|dollars?|euros?)(?!\\p{L}))(?![\\s\\p{Pd}]?\\p{N})`, 'gu'),
+];
+const CLEAR_YEAR = new RegExp(`${NOT_IN}${YEAR}${ENDS}`, 'gu');
+
+const SAYS = '(?:[:=：]|is(?!\\p{L})|are(?!\\p{L})|ist(?!\\p{L})|lautet(?!\\p{L}))';
+/** The names a secret goes by. What comes after one stays on the Mac, whatever it looks like. */
+const SECRET_NAME = new RegExp([
+  String.raw`pass[ -]?(?:words?|codes?|phrases?)|passwd|pwd|contrase(?:ñ|n)as?|mots? de passe|passw(?:orte?|örter)|kennw(?:ort|örter)|wachtwoord(?:en)?|lösenord|mật khẩu|парол\p{L}+|şifre\p{L}*|パスワード|暗証番号|合言葉|비밀번호|암호|密码|密碼|口令|पासवर्ड|كلمة (?:المرور|السر)|الباسورد|סיסמ[הא]|รหัสผ่าน|κωδικ\p{L}+`,
+  String.raw`(?<!\p{L})(?:clave|senhas?|hasł[oa]|parola\p{L}*|adgangskoden?|passord|salasana|heslo|jelszó|kata (?:sandi|laluan)|sandi|cv[vc]2?|csc|otp|ssn|mnemonic|пин(?:-?код)?|geheimzahl)(?!\p{L})`,
+  String.raw`(?<!\p{L})pins?(?!\p{L})(?=[ -]?(?:codes?|numbers?|nummer|n[úu]mero)?["”']?\s*(?:${SAYS}|\d|$))`,
+  String.raw`(?:api|secret|private|access|setup|licen[sc]e|product|encryption|recovery|security|master|signing|ssh|activation|session|auth|shared|wep|wpa)[ _-]?(?:keys?|tokens?)(?!\p{L})`,
+  String.raw`(?:seed|recovery|secret|backup|mnemonic)[ -](?:phrases?|words)(?!\p{L})`,
+  String.raw`(?:backup|recovery|security|verification|access|log-?in|sign-?in|one-?time|door|gate|entry|unlock|confirmation|auth\p{L}*|2fa|sms|reset|bestätigungs|sicherheits)[ -]?codes?(?!\p{L})`,
+  String.raw`(?<!\p{L})(?:keys?|secrets?|tokens?|ключ|klucz|clé|schlüssel|llave|chiave|chave|anahtar|sleutel|nyckel|khóa)(?!\p{L})(?=["”']?\s*${SAYS})|(?:密钥|密鑰|秘钥|秘密鍵|キー|키)(?=\s*${SAYS})|(?<=secret)(?==)`,
+  String.raw`(?<!\p{L})(?<!(?:zip|postal|error|status|exit|promo|source|area|country|qr) )(?:codes?|код\p{L}*|kod\p{L}*|c[óo]digo|codice|kode|mã|コード|코드|验证码|驗證碼|رمز|קוד)(?!\p{L})(?=["”']?\s*${SAYS})`,
+].join('|'), 'giu');
+/** A word for a code anywhere in the line: then a year or a time in it is not clear any more. */
+const CODE_NEAR = /code|\bpins?\b|\botp\b|код|kod|código|codice|kode|mã|コード|코드|码|碼|कोड|رمز|كود|קוד|passw|пин/iu;
+/** Words that stand around a sign-in field and are no value. */
+const PLAIN = new Set(`show hide copy copied reveal cancel ok log in sign up out forgot forgotten reset change your the a an my new old confirm confirmation current required optional remember me continue next back submit save saved edit done or and with is not incorrect wrong field button textfield securetextfield text link checkbox image
+  group static focused selected manager managers settings must be at least characters create enter again username email user name account help need use google apple passkey options more on off to for this site verify send resend`.split(/\s+/));
+const plainOnly = (text) => !/\p{N}/u.test(text.replace(OUR_ID, '')) && (text.replace(OUR_ID, '').toLowerCase().match(/\p{L}+/gu) ?? []).every((word) => PLAIN.has(word));
+const LETTER = String.raw`[[\p{L}\p{M}\p{N}]--[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\p{sc=Thai}]]`;
+const TOKEN = new RegExp(`${LETTER}(?:${LETTER}|[_\\-](?=${LETTER}))*`, 'gv');
+const DIGIT_RUN = /\p{N}(?:[\s\p{Pd}·•‧]{0,3}\p{N}){3,}|(?<!\p{N})\p{N}(?:[^\p{L}\p{N}\n]{1,3}\p{N}(?!\p{N})){3,}/gu;
+const DIGIT_LINES = /(?<![^\n|])[ \t]*(\p{N}{1,3})[ \t]*(?:(?:\n| ?\| )[ \t]*\p{N}{1,3}[ \t]*(?=\n| ?\| |$))+/gu;
+/** A string nobody writes by hand: letters and digits mixed, or a long run of letters in no order a word has. */
+function looksMade(token) {
+  const bare = token.replace(/[_-]/g, ''), digits = bare.match(/\p{N}/gu)?.length ?? 0, letters = bare.length - digits;
+  if (!digits) return bare.length >= 16 && bare === bare.toUpperCase() && bare !== bare.toLowerCase() && bare === token || bare.length >= 24 && (bare.match(/\p{Ll}\p{Lu}/gu)?.length ?? 0) >= 4;
+  if (!letters) return false;
+  if (/\p{N}{4}/u.test(token) || /\p{N}(?:[_-]?\p{N}){3}/u.test(token)) return true;
+  const turns = bare.match(/\p{N}(?=\P{N})|\P{N}(?=\p{N})/gu)?.length ?? 0;
+  return bare.length >= 6 && (turns >= 3 || digits >= 3) || bare.length >= 9 && digits >= 2 && bare === token || bare.length >= 24 && turns >= 2;
+}
+
+const HOLD = '\uFDD0', CLEANED = /[\p{Cf}\uFDD0\uFDD1]/gu;
+/**
+ * What the screen shows and what a tool found, for a cloud model. It is closed: a number of four digits or more, a string of letters and digits,
+ * and whatever follows the name of a secret stay here in every language, without anyone having to understand the sentence. Only what is plainly a
+ * date, a time, a year or a price goes, and the numbers Hydra itself gave to its windows and tasks (ourId).
+ */
+export function forCloud(text) {
+  const held = [], hold = (value) => `${HOLD}${String.fromCodePoint(0xF0000 + held.push(value) - 1)}\uFDD1`;
+  const put = /\uFDD0(.)\uFDD1/gu, back = (value) => value.replace(put, (_, at) => held[at.codePointAt(0) - 0xF0000]);
+  let next = 0, table = false, before = '', near = false;
+  const words = String(text ?? '').replace(CLEANED, '').replace(KEY_BLOCK, TAKEN_OUT)
+    .replace(UUIDS, (id) => (ours.has(id) || ours.has(id.toLowerCase()) ? hold(id) : id)).replace(WINDOWS, (id) => (ours.has(id) ? hold(id) : id))
+    .replace(DIGIT_LINES, (run) => { const groups = run.match(/\p{N}+/gu); return groups.join('').length >= 4 && groups.every((group) => group.length === groups[0].length) ? run.replace(/\p{N}+/gu, TAKEN_OUT) : run; });
+  return back(words.split(PIECE).map((piece) => {
+    if (piece === '\n' || piece === '\\n' || piece === ' | ') return piece;
+    if (!piece.trim()) { next = 0; table = false; return piece; }
+    const end = piece.search(/["”]\s*[,}\]]/), own = end < 0 ? piece : piece.slice(0, end), rest = end < 0 ? '' : piece.slice(end);
+    if (next && !plainOnly(own)) { if (!table) next--; before = ''; near = true; if (!rest) return TAKEN_OUT; piece = TAKEN_OUT + rest; }
+    const plain = piece.replace(put, '').replace(OUR_WINDOW, 'window').replace(OUR_ID, '');
+    if (secretSaid(plain) || before && plain.length <= 80 && secretSaid(`${before} ${plain}`)) { before = ''; near = true; return TAKEN_OUT; }
+    before = plain.slice(-80);
+    let out = '', from = 0, named = false;
+    for (const name of piece.matchAll(SECRET_NAME)) {
+      if (name.index < from) continue;
+      named = true;
+      const at = name.index + name[0].length, after = piece.slice(at), skip = /^["”'\s]*(?:(?:[:=：|>→\p{Pd}]|(?:is|are|was|ist|lautet|es|est|to|jest|for|của|là)(?!\p{L})|[はがはを는은是为為])["“”'\s]*)*/u.exec(after)[0].length, value = after.slice(skip);
+      if (!value.trim()) { next = /s$/i.test(name[0]) && !/pass$/i.test(name[0]) ? 30 : 2; table = false; continue; }
+      if (/^[,}\];?!.)]/.test(value)) continue;
+      const stop = value.search(/["”]\s*(?:[,}\]]|$)/), given = stop < 0 ? value : value.slice(0, stop);
+      if (plainOnly(given)) { if (stop < 0 && !/\?\s*$/.test(given)) next = 2; continue; }
+      out += piece.slice(from, at + skip) + TAKEN_OUT;
+      from = at + skip + given.length;
+    }
+    out += piece.slice(from);
+    const code = named || CODE_NEAR.test(piece), doubt = code || near;
+    near = code && piece.length <= 80;
+    if (!doubt) { for (const clear of CLEAR) out = out.replace(clear, hold); if ((out.match(/\p{L}/gu)?.length ?? 0) >= 3) out = out.replace(CLEAR_YEAR, hold); }
+    else out = out.replace(CLEAR[0], hold).replace(CLEAR[2], hold);
+    return out.replace(TOKEN, (token) => (looksMade(token) ? TAKEN_OUT : token)).replace(DIGIT_RUN, TAKEN_OUT);
+  }).join(''));
+}
+
 const mapText = (message, clean) => typeof message.content === 'string' ? { ...message, content: clean(message.content) }
   : Array.isArray(message.content) ? { ...message, content: message.content.map((part) => typeof part.text === 'string' ? { ...part, text: clean(part.text) } : part) } : message;
 /** Messages with these earlier words taken out, and any answer that says their digits back. */

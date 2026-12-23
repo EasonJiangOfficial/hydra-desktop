@@ -3919,6 +3919,17 @@ test("behind Google is this Mac's own model, or a sign-in with a plan, and never
   assert.deepEqual(await routes({ ...paid, liveKey: null }), ['openrouter'], 'without Google, what they picked is what they get');
 });
 
+test('signed in to ChatGPT, the voice behind Google uses the plan and never the saved OpenAI key', async () => {
+  const { f } = preparingVoice();
+  for (const liveState of ['works', 'refused', 'billing']) for (const voiceSubscriptionFallback of [false, true]) {
+    Object.assign(f.st, { SETTINGS_DEFAULTS: { model: 'claude-opus-5-5' }, config: { provider: 'openai', model, modelMode: 'native', voiceSubscriptionFallback }, WORKDIR: '/fixture', localPick: () => null, hostedLiveModel: () => false, macModel: { state: 'ready' },
+      sideRoute: async () => ({ provider: 'openai', model, cc: null, chatgptPlan: false, credsFor: async () => ({ accessToken: 'saved key' }) }), oauthOn: new Map([['openai', true]]), claudeCodeRoute: async () => null, liveKey: 'k', liveState, geminiLive: {}, GEMINI_LIVE: 'gemini-live-1', liveFailed: noop });
+    const open = (await f.brainRoutes()).filter((r) => r.provider === 'openai');
+    assert.equal(open.length, 1);
+    assert.deepEqual([open[0].chatgptPlan, (await open[0].credsFor('gpt-6-luna')).accessToken], [true, 'synthetic-plan']);
+  }
+});
+
 /** Google's end of the wire. It keeps every byte, and it is not kind: sound on the wire is a failure by itself. */
 function wire(answer, { soundIsALeak = true } = {}) {
   const got = [];

@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline';
 import { homedir } from 'node:os';
 import { BLOCK, checkWindow, isPasswordApp } from './safety.mjs';
 import { moneySurface, signinPage } from './hardlimits-core.mjs';
-import { secretSaid, withoutSecrets } from './leaves-mac.mjs';
+import { ourId, secretSaid, withoutSecrets } from './leaves-mac.mjs';
 
 const PRIVATE = '(private window)';
 /** Titles and addresses of vaults, sign-in pages and banks never reach a model; the window itself can still be moved or closed. */
@@ -75,11 +75,20 @@ export function createScreenWatch({ command, launch = spawn, log = () => {}, wai
   return { start, stop, refresh, soon, get latest() { return latest; } };
 }
 
+/** The window numbers are the Mac's own, and the model names a window by them. */
+export const ourWindows = (screen) => { for (const w of [...(screen?.windows ?? []), ...(screen?.minimized ?? [])]) ourId(w.id); ourId(screen?.front?.window); return screen; };
+/** The names the model has read on the screen: apps, windows and tabs, without the private ones. */
+export function screenNames(screen, { home } = {}) {
+  const front = screen?.front, all = [...(front ? [front] : []), ...(screen?.windows ?? []), ...(screen?.minimized ?? [])];
+  return [...all.flatMap((w) => [w.app, shownTitle(w, home)]), ...(front?.tabs ?? []).map((t) => shownTitle({ app: front.app, title: t.title }, home)), ...(screen?.apps ?? []).map((a) => a.app)].filter((name) => name && name !== PRIVATE);
+}
+
 const said = (value) => JSON.stringify(String(value ?? ''));
 /** What "it", "the other one" and "back" can mean, as short lines. */
 export function screenText(screen, { home } = {}) {
   if (!screen) return 'Screen: not known right now. Use read to look.';
   const { front } = screen, lines = [];
+  ourWindows(screen);
   const place = (w) => (screen.displays > 1 ? `, display ${w.screen}` : '');
   if (front) {
     const url = shownTitle(front, home) === PRIVATE ? '' : address(front.url);

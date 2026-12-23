@@ -64,9 +64,9 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
     rest.unref?.();
   }
 
-  function open({ system, tools, earlier = '' }, resume = null) {
+  function open({ system, tools, earlier = '' }, resume = null, idle) {
     if (link) return link.ready.promise.then(() => link);
-    const mine = link = { out: null, ready: Promise.withResolvers(), id: resume, gone: false, level: thinking(), of: new Set() };
+    const mine = link = { out: null, ready: Promise.withResolvers(), id: resume, gone: false, level: thinking(), of: new Set(), idle };
     mine.ready.promise.catch(() => {});
     const started = performance.now();
     const timer = setTimeout(() => { mine.ready.reject(failure('slow', 'no answer yet')); if (link === mine) drop('slow'); }, openMs);
@@ -115,9 +115,9 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
   }
   function again(old) {
     if (link !== old) return;
-    const { setup, id } = old;
+    const { setup, id, idle } = old;
     drop('server restart');
-    open(setup, id).catch(() => {});
+    open(setup, id, idle).catch(() => {});
   }
 
   function forget(id) {

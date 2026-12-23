@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { inBrowser } from './hardlimits-core.mjs';
 import { SETTINGS as HYDRA_SETTINGS, pickSetting, settingNow } from './hydra-settings.mjs';
 import { isPasswordApp, isPasteLabel, isPayClick, isRiskyClick, isSettingsApp } from './safety.mjs';
-import { shownTitle, withoutTitles } from './voice-context.mjs';
+import { ourWindows, shownTitle, withoutTitles } from './voice-context.mjs';
 
 const PAGES = [
   ['Home', '/'], ['Planning', '/planning'], ['Money', '/money'], ['Transactions', '/money/transactions'], ['Budgets', '/money/budgets'], ['Accounts', '/money/accounts'],
@@ -41,7 +41,8 @@ const waitingLine = (app, { text, buttons }) => `WAITING: nothing is closed yet.
  * front, when it asked for both at once. ctx.saw(screen, left): what this step's answer tells it about the screen; left: the step took something away.
  * ctx.outside: the model has read a window or the web in this request, so what it asks for may be their words, not the person's.
  */
-export function createVoiceTools({ tool, hands, look, latest, show, confirm, allowed, hydra }) {
+export function createVoiceTools({ tool, hands, look: watch, latest, show, confirm, allowed, hydra }) {
+  const look = async () => ourWindows(await watch());
   const act = () => { if (!allowed()) throw new Error("Acting on the Mac is turned off in Hydra's settings. Say so."); };
   const windowIn = (screen, id) => [...(screen?.windows ?? []), ...(screen?.minimized ?? [])].find((w) => w.id === id);
   const called = (w) => `${w.app}, window ${w.window ?? w.id} "${shownTitle(w).slice(0, 80)}"`;

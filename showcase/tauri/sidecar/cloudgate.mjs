@@ -1,7 +1,7 @@
 import { Agent as OpenAgent } from '@kenkaiiii/gg-agent';
 import { resolveToolSchema } from '@kenkaiiii/gg-ai';
 import { ClaudeCodeAgent as OpenClaude } from './claudecode.mjs';
-import { mayGoEarly, startsRequest, withoutSecrets } from './leaves-mac.mjs';
+import { forCloud, onlyControlsSaid, withoutSecrets } from './leaves-mac.mjs';
 
 /**
  * The one way out to a model that is not on this Mac. What they said, the screen, what a tool found and the hand-off to the full agent all pass
@@ -11,10 +11,9 @@ import { mayGoEarly, startsRequest, withoutSecrets } from './leaves-mac.mjs';
  * mark in the finished ones, so nobody could prove that a piece of sound holds only what was read.
  */
 
-/** Words of a sentence they are still saying wait here until the whole of it was read, unless they are a plain request with nothing in it that could
- *  turn out to be a secret: no number, no sign-in, and no words they are giving ("type purple monkey", before "as my password"). */
-const GIVES = /(?<!\p{L})(?:type|enter|use|try|say|spell|pick|choose|(?:put|set|make|save|remember|add)(?! (?:it|this|that|these|those|them|the|an?|my|our|both|all|up|me|sure)(?!\p{L})))(?!\p{L})/iu;
-export const mayLeaveUnfinished = (text) => startsRequest(text) && mayGoEarly(text) && !GIVES.test(text);
+/** Words of a sentence they are still saying wait here until the whole of it was read, unless every one of them is a control or a name that is
+ *  known already (names: the apps here and what the screen shows). "Tell Ana purple monkey" waits: it can still end in "is the password". */
+export const mayLeaveUnfinished = onlyControlsSaid;
 /** Words Hydra says through a voice service. */
 export const mayBeSpoken = (text) => withoutSecrets(text, { lone: false });
 
@@ -27,13 +26,13 @@ export function openLive({ url, headers, WebSocketImpl = globalThis.WebSocket })
   return {
     on(handlers) { for (const [name, run] of Object.entries(handlers)) ws[`on${name}`] = run; },
     create: ({ system, earlier = '', tools, declare = resolveToolSchema, ...rest }) => send({
-      event_type: 'interaction.create', ...rest, system_instruction: `${system}${withoutSecrets(earlier)}`,
+      event_type: 'interaction.create', ...rest, system_instruction: `${system}${forCloud(earlier)}`,
       tools: tools.map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: declare(t) })),
     }),
     resume: (id) => send({ event_type: 'interaction.connect', id }),
-    screen: (system, shown) => send({ event_type: 'interaction.update', system_instruction: `${system}\n\nThe screen as they started to speak:\n${withoutSecrets(shown ?? '')}` }),
+    screen: (system, shown) => send({ event_type: 'interaction.update', system_instruction: `${system}\n\nThe screen as they started to speak:\n${forCloud(shown)}` }),
     words: (text) => send({ event_type: 'input', content: [{ type: 'text', text: withoutSecrets(text) }] }),
-    result: ({ call_id, name, is_error = false, result }) => send({ event_type: 'function_result', call_id, name, is_error, result: { result: withoutSecrets(result) } }),
+    result: ({ call_id, name, is_error = false, result }) => send({ event_type: 'function_result', call_id, name, is_error, result: { result: forCloud(result) } }),
     close() { if (over) return; over = true; try { ws.close(); } catch {} },
   };
 }
