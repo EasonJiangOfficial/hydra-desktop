@@ -127,9 +127,12 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       if (made) return `Already done, once is enough: ${made.result} Don't call it again.`;
       const like = (x) => JSON.stringify(x, (k, v) => (k === 'to_end' && !v ? undefined : v));
       if (turn.steps.some((s) => !s.ok && /\bsaid no\b/.test(s.result) && s.name === tool.name && like(s.args) === like(args))) throw new Error('They already said no to this. Never ask it again; leave it.');
-      const same = key === true && turn.steps.findLast((s) => s.name === tool.name), again = same && same.ok && like(same.args) === like(args) && !(asked > alikeDone());
+      const same = key === true && turn.steps.findLast((s) => s.name === tool.name), times = asked ?? 1;
+      // Asked for once and done: the same call again is the model repeating itself, whatever it did in between.
+      const twin = (asked || key === true && !tool.several) && turn.steps.findLast((s) => s.ok && s.name === tool.name && like(s.args) === like(args)), done = turn.steps.filter((s) => s.ok && s.name === tool.name).length;
+      const again = same && same.ok && like(same.args) === like(args) && !(times > alikeDone()) || !!twin && (!asked || done >= times);
       if (again) turn.repeats = true;
-      if (again) return `Already done a moment ago: ${same.result} Don't call it again.`;
+      if (again) return `Already done a moment ago: ${(twin || same).result} Don't call it again.`;
       // A model that does the last step over again has run out of things to do: from there it only finds more to take away.
       if (turn.repeats && args?.do === 'close') throw new Error('Not done: what they asked for is already closed. Close nothing else.');
       // It has seen that what they named is gone and wants another: its own idea.
@@ -146,7 +149,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       turn.on.step?.(entry);
       const started = performance.now();
       try {
-        const raw = await turn.within(() => tool.execute(args, { ...ctx, signal, outside, strangers, shown, made: () => turn.made, saw: (screen, left = false) => { if (screen) { turn.next = screen; turn.made = left ? null : screen; } } })), result = cleaned(raw, tool.name);
+        const raw = await turn.within(() => tool.execute(args, { ...ctx, signal, outside, strangers, shown, said: [turn.text, ...recall().map((t) => t.text)].join('\n'), read: [...turn.steps, ...recall().flatMap((t) => t.steps)].map((s) => s.result).join('\n'), made: () => turn.made, saw: (screen, left = false) => { if (screen) { turn.next = screen; turn.made = left ? null : screen; } } })), result = cleaned(raw, tool.name);
         entry.result = textOf(result);
         entry.ok = true;
         const cut = entry.result !== textOf(raw), kept = cut ? mayLeave(textOf(raw)).kept : null;

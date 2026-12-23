@@ -27,6 +27,31 @@ export function sameTab(read, now, i) {
   if (read.length === now.length && read.every((t, k) => t.title === now[k].title)) return i;
   return at(read).length === 1 && at(now).length === 1 ? at(now)[0] : null;
 }
+const wordsOf = (text) => String(text ?? '').normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+/** The numbers (from 1) of the names that fit best what they were called: the very name, else the ones with all its words, else none. */
+export function named(name, names) {
+  const want = wordsOf(name), at = (fits) => names.flatMap((n, i) => (fits(wordsOf(n)) ? [i + 1] : []));
+  if (!want.length) return [];
+  const same = at((has) => has.join(' ') === want.join(' '));
+  return same.length ? same : at((has) => want.every((w) => has.includes(w)));
+}
+const FRONT = /^(?:|this|it|front|current)$/i, isNumber = (which) => /^\d+$/.test(which);
+const hostOf = (target) => URL.parse(/^[a-z][a-z0-9+.-]*:/i.test(target) ? target : `https://${target}`);
+const isWeb = (target) => /^(?:https?:\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}(?:[/?#:]|$))/i.test(target);
+/** The part of an address people say: "bbc" of news.bbc.co.uk. */
+const siteName = (host) => { const parts = host.replace(/^www\./, '').split('.'), end = parts.length > 2 && parts.at(-1).length === 2 && parts.at(-2).length <= 3 ? 3 : 2; return parts.at(-Math.min(end, parts.length)); };
+/** Did they say this site: its name in one piece ("you tube"), or made of the starts of words said in a row ("New York Times" is nytimes)? */
+export function siteSaid(site, said) {
+  const words = wordsOf(said), name = site.replace(/[^a-z0-9]/g, '');
+  const from = (i, left, whole) => {
+    if (!left) return whole;
+    const word = words[i];
+    if (!word) return false;
+    for (let n = Math.min(word.length, left.length); n > 0; n--) if (left.startsWith(word.slice(0, n)) && from(i + 1, left.slice(n), whole || n === word.length && n > 2)) return true;
+    return false;
+  };
+  return !!name && words.some((_, i) => from(i, name, false));
+}
 const some = (names) => `${names.slice(0, 3).map((n) => `"${n.length > 60 ? `${n.slice(0, 60)}…` : n}"`).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`;
 const LEAVES = new Set(['close', 'minimize', 'hide', 'quit', 'force_quit']);
 
@@ -96,14 +121,42 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
     return { id: w.id, app: w.app, now: front?.window === w.id ? front : null };
   }
 
+  /** An address is theirs, or on the screen, or something Hydra has read. A model that needs one makes one up otherwise. */
+  function addressFor(target, ctx) {
+    const at = hostOf(target), host = at?.hostname.toLowerCase().replace(/^www\./, '');
+    if (!host || ctx?.said === undefined) return null;
+    const said = ctx.said.toLowerCase(), front = ctx.shown?.front ?? latest()?.front, literal = said.replace(/\s+dot\s+/g, '.').includes(host);
+    if (literal) return null;
+    const plain = at.pathname === '/' && !at.search, tabs = inBrowser(front?.app) && front.tabs || [];
+    if (plain && ctx.another !== true) {
+      const site = siteName(host), of = (title) => title.split(/\s[-–—|·:]\s|:\s/).some((part) => wordsOf(part.replace(/\.[a-z]{2,}$/i, '')).join('') === site.replace(/[^a-z0-9]/g, ''));
+      const open = tabs.flatMap((t, i) => (of(t.title) ? [i + 1] : [])), near = named(site, tabs.map((t) => t.title));
+      if (open.length === 1) return { tab: open[0], window: front.window };
+      if (near.length) throw new Error(`Nothing was opened: a tab with that name is open already (${near.map((i) => `"${shownTitle({ app: front.app, title: tabs[i - 1].title }).slice(0, 60)}"`).join(', ')}). Switch to it with tab. Only if they want the site itself, call open again with another: true.`);
+    }
+    const seen = [front?.url, ...(latest()?.windows ?? []).map((w) => w.url)].some((url) => url && hostOf(url)?.hostname.replace(/^www\./, '') === host);
+    if (!/\.(?:example|test|invalid|localhost)$/.test(host) && (seen || siteSaid(siteName(host), said) || (ctx.read ?? '').toLowerCase().includes(host))) return null;
+    throw new Error("Nothing was opened: they didn't say that address and it isn't on the screen. Find the real one with search_web, or say that you don't know it.");
+  }
+  /** The window they mean: the one in front, its number, or the name of its app or its title. */
+  async function windowMeant(which, ctx) {
+    if (which == null || FRONT.test(which)) return (await inFront(ctx)).window;
+    if (isNumber(which)) return Number(which);
+    const screen = await look(), all = [...(screen?.windows ?? []), ...(screen?.minimized ?? [])];
+    const byApp = named(which, all.map((w) => w.app)), fits = byApp.length ? byApp : named(which, all.map((w) => `${w.app} ${shownTitle(w)}`));
+    if (fits.length === 1) return all[fits[0] - 1].id;
+    if (fits.length) throw new Error(`Nothing was done: ${fits.length} windows fit "${which}": ${fits.map((i) => called(all[i - 1])).join('; ')}. Give the number of the one they mean, or ask.`);
+    throw new Error(`Nothing was done: no window called "${which}" is open. Tell them so.`);
+  }
+
   const listed = new Map(); // window -> the tabs the model got when it asked for the list of a window that was not in front
   const tabLine = (app, tabs) => tabs?.map((t, i) => `${i + 1} "${shownTitle({ app, title: t.title }).slice(0, 60)}"${t.selected ? ' (this one)' : ''}`).join(', ');
   const tabsNow = async (at) => (at.now?.tabs?.length && at.now.tabs.length < 40 ? at.now.tabs : (await hands('tab', JSON.stringify({ do: 'list', window: at.id }))).tabs);
   /** The tab they mean, by its place now and its title. Its number only means something in the list the model read. */
-  async function tabMeant(at, i, ctx) {
+  async function tabMeant(at, which, ctx) {
     const seen = ctx?.shown === undefined ? at.now : ctx.shown?.front, read = [seen?.window === at.id ? seen.tabs : null, listed.get(at.id)].filter((list) => list?.length);
     const changed = (now) => { listed.set(at.id, now); return new Error(`The tabs changed, so nothing was done. Tabs now: ${tabLine(at.app, now) || 'one tab'}.`); };
-    if (i == null) {
+    if (which == null || FRONT.test(which)) {
       const was = (ctx?.made?.() ?? ctx?.shown)?.front;
       if (was?.window !== at.id || !was.tabs?.length) return {};
       const now = await tabsNow(at), a = was.tabs.findIndex((t) => t.selected), b = now.findIndex((t) => t.selected);
@@ -112,6 +165,14 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
       if (!same) throw changed(now);
       return { index: b + 1, title: now[b].title };
     }
+    if (!isNumber(which)) {
+      const now = await tabsNow(at) ?? [], fits = named(which, now.map((t) => shownTitle({ app: at.app, title: t.title })));
+      if (fits.length === 1) return { index: fits[0], title: now[fits[0] - 1].title };
+      listed.set(at.id, now);
+      if (fits.length) throw new Error(`Nothing was done: ${fits.length} tabs fit "${which}": ${fits.map((i) => `${i} "${shownTitle({ app: at.app, title: now[i - 1].title }).slice(0, 60)}"`).join(', ')}. Give the number of the one they mean, or ask.`);
+      throw new Error(`Nothing was done: no tab here is called "${which}". The tabs: ${tabLine(at.app, now) || 'one tab'}. If one of them is what they meant, use its title; else tell them there is no such tab, and open nothing instead.`);
+    }
+    const i = Number(which);
     if (!read.length) throw new Error('List the tabs of that window first.');
     const list = read.find((tabs) => tabs[i - 1]);
     if (!list) throw new Error(`There is no tab ${i}. This window has ${read[0].length}.`);
@@ -120,15 +181,26 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
     return { index, title: now[index - 1].title };
   }
 
+  async function moveTab(what, at, one, ctx) {
+    const result = await told(at.app, () => hands('tab', JSON.stringify({ do: what, window: at.id, ...one })));
+    const screen = await look(), tabs = screen?.front?.window === at.id && tabLine(at.app, screen.front.tabs);
+    ctx?.saw?.(screen, what === 'close');
+    if (result.asking) return waitingLine(at.app, result.asking);
+    return `${withoutTitles(result.done, at.app)}.${tabs ? ` Tabs now: ${tabs}.` : ''}`;
+  }
+  const switchTab = async ({ tab, window }, ctx) => { const at = await browser(window, ctx); return moveTab('switch', at, await tabMeant(at, String(tab), ctx), ctx); };
+
   return [
     {
       name: 'open',
       shows: true,
       once: () => true,
-      description: 'Open an app by name, a website, or a file or folder. The way to go to any address or search a site (open its search address). Only an address they said, one on the screen or one you are sure exists, never a guess. in_app: only when a particular browser or app was named.',
-      parameters: z.object({ target: z.string().max(2000), in_app: z.string().max(100).optional() }),
-      execute: async ({ target, in_app }, ctx) => {
+      description: 'Open an app by name, a website, or a file or folder. The way to go to any address or search a site (open its search address). Only an address they said, one on the screen or one from search_web, never a guess. A tab that is open already is for the tab tool. in_app: only when a particular browser or app was named. another: true when they want one more of a site that is open already.',
+      parameters: z.object({ target: z.string().max(2000), in_app: z.string().max(100).optional(), another: z.boolean().optional() }),
+      execute: async ({ target, in_app, another }, ctx) => {
         act();
+        const there = isWeb(target) && !in_app ? addressFor(target, { ...ctx, another }) : null;
+        if (there) return `It was open already. ${await switchTab(there, ctx)}`;
         const result = await tool('open').execute({ target, ...(in_app ? { app: in_app } : {}) }, ctx);
         const name = in_app ?? target, web = /^(?:https?:\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,})/i.test(target), before = latest()?.front;
         const here = ({ front } = {}) => front && (web ? inBrowser(front.app) && (front.url !== before?.url || front.window !== before?.window) : front.app.toLowerCase() === name.toLowerCase().replace(/\.app$/, ''));
@@ -152,10 +224,11 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
       shows: true,
       several: true,
       once: () => true,
-      description: 'One window: close, minimize, restore (a minimized one), focus (bring forward), maximize (fill the screen), full_screen, exit_full_screen, left_half, right_half, top_half, bottom_half, center, next_display, cancel_question (press the Cancel button of a question the app shows). window: its number from the screen lines; leave it out for the window in front.',
-      parameters: z.object({ do: z.enum(['close', 'minimize', 'restore', 'focus', 'full_screen', 'exit_full_screen', 'cancel_question', ...Object.keys(LAYOUTS)]), window: z.number().int().optional() }),
+      description: 'One window: close, minimize, restore (a minimized one), focus (bring forward), maximize (fill the screen), full_screen, exit_full_screen, left_half, right_half, top_half, bottom_half, center, next_display, cancel_question (press the Cancel button of a question the app shows). window: "this" for the one in front, else its app or its title ("Notes"), or its number when two are alike. Several windows: one call for each.',
+      needs: ['window'],
+      parameters: z.object({ do: z.enum(['close', 'minimize', 'restore', 'focus', 'full_screen', 'exit_full_screen', 'cancel_question', ...Object.keys(LAYOUTS)]), window: z.coerce.string().max(200).optional() }),
       execute: async ({ do: what, window }, ctx) => {
-        const id = window ?? (await inFront(ctx)).window;
+        const id = await windowMeant(window, ctx);
         if (LAYOUTS[what]) return manage({ do: 'arrange', layout: LAYOUTS[what], window: id }, ctx);
         return manage({ do: { focus: 'switch', full_screen: 'fullscreen', exit_full_screen: 'exit_fullscreen' }[what] ?? what, window: id }, ctx);
       },
@@ -165,8 +238,9 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
       shows: true,
       several: true,
       once: ({ do: what }) => what === 'close' || what === 'switch',
-      description: 'Browser tabs: list (when the browser is not in front), switch (to tab number `tab`), close, new, reopen (the last closed one), back, forward, reload. tab: its number in the tab list; leave it out for the tab in front. "Go to the ... tab" is switch, with the number of the tab whose title fits best, never open. To go to an address, use open. window: a browser window other than the front one.',
-      parameters: z.object({ do: z.enum(['list', 'switch', 'close', 'new', 'reopen', 'back', 'forward', 'reload']), tab: z.number().int().optional(), window: z.number().int().optional() }),
+      description: 'Browser tabs: switch, close, new, reopen (the last closed one), back, forward, reload, list (when the browser is not in front). tab: "this" for the one in front, else words of its title, copied from the tabs in the screen lines ("Weather"). Several tabs: one call for each, each with its own title. "Go to the ... tab" is switch, never open. To go to an address, use open. window: the number of a browser window other than the front one.',
+      needs: ['tab'],
+      parameters: z.object({ do: z.enum(['list', 'switch', 'close', 'new', 'reopen', 'back', 'forward', 'reload']), tab: z.coerce.string().max(200).optional(), window: z.number().int().optional() }),
       execute: async ({ do: what, tab, window }, ctx) => {
         act();
         const at = await browser(window, ctx);
@@ -177,17 +251,15 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
           await after(ctx, at.now);
           return `Tabs of window ${at.id}: ${tabLine(at.app, tabs) || 'one tab'}.`;
         }
-        if (what === 'switch' && tab == null) throw new Error('Which tab? Give its number.');
+        if (what === 'switch' && (tab == null || FRONT.test(tab))) throw new Error('Which tab? Give the words of its title.');
         const one = ['new', 'reopen'].includes(what) ? {} : await tabMeant(at, tab, ctx);
-        const result = await told(at.app, () => hands('tab', JSON.stringify({ do: what, window: at.id, ...one })));
-        const screen = await look(), tabs = screen?.front?.window === at.id && tabLine(at.app, screen.front.tabs);
-        ctx?.saw?.(screen, what === 'close');
-        if (result.asking) return waitingLine(at.app, result.asking);
-        return `${withoutTitles(result.done, at.app)}.${tabs ? ` Tabs now: ${tabs}.` : ''}`;
+        return moveTab(what, at, one, ctx);
       },
     },
     {
       name: 'menu',
+      several: true,
+      shows: true,
       description: "Choose a menu bar item in an app, by its path, like ['File','New'] or ['View','Show Sidebar']. For anything an app can do that no other tool does. window: leave out for the window in front.",
       parameters: z.object({ path: z.array(z.string().max(80)).min(1).max(5), window: z.number().int().optional(), app: z.string().max(100).optional() }),
       execute: async ({ path, window, app }, ctx) => {
@@ -231,7 +303,7 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
       shows: true,
       several: true,
       once: ({ steps }) => steps.every((s) => s.do === 'scroll'),
-      description: "Work inside a window. Steps run in order: {do:'click_text', text} a button, link or tab by its visible words; {do:'click', id} by an id from read; {do:'fill', field, text} replace a named field's text; {do:'type', text} at the cursor; {do:'key', key} like 'return', 'cmd+a', 'escape'; {do:'scroll', direction, to_end} (needs no click first); {do:'choose', field, option}. near: words beside it when several look alike. Put the whole job in one call. Never pay, send, post or delete unless asked for exactly that.",
+      description: "Work inside a window. Steps run in order: {do:'click_text', text} a button, link or tab by its visible words; {do:'click', id} by an id from read; {do:'fill', field, text} replace a named field's text; {do:'type', text} at the cursor, word for word as they said it, spelled out; {do:'key', key} like 'return', 'cmd+a', 'escape'; {do:'scroll', direction, to_end} (needs no click first); {do:'choose', field, option}. near: words beside it when several look alike. Put the whole job in one call. Never pay, send, post or delete unless asked for exactly that.",
       parameters: z.object({
         app: z.string().max(100).optional(),
         steps: z.array(z.object({

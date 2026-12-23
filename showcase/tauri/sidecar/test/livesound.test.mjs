@@ -274,3 +274,21 @@ test('as many close as they asked for, one after the other, also without a numbe
   assert.deepEqual(did, [{ do: 'close', window: 12 }, { do: 'close', window: 9 }, { do: 'close' }, { do: 'close' }]);
   live.close();
 });
+
+test('Google goes over the same steps again once they are done (seen for real on 2026-12-23): each is done once, or as often as they asked', async () => {
+  const { live, did, awake, ends } = call(), s = await awake(), left = { do: 'left_half', window: 9, asked_for: 2 }, right = { do: 'right_half', window: 12, asked_for: 2 };
+  const say = async (words, id, calls) => { did.length = 0; s.starts(); s.hears(words); s.calls('window', calls[0]); const turn = ends(words, id); await s.result(); for (const args of calls.slice(1)) { s.calls('window', args); await s.result(); } s.says('Done'); s.ends(); await turn; return did.map((d) => d.do); };
+  assert.deepEqual(await say('Put Notes on the left and Safari on the right.', 1, [left, right, left, right, left, right]), ['left_half', 'right_half']);
+  assert.deepEqual(await say('Open a new one.', 2, [{ do: 'new', asked_for: 1 }, { do: 'new', asked_for: 1 }, { do: 'new', asked_for: 1 }]), ['new']);
+  assert.deepEqual(await say('Scroll down twice.', 3, [{ do: 'scroll', asked_for: 2 }, { do: 'scroll', asked_for: 2 }, { do: 'scroll', asked_for: 2 }]), ['scroll', 'scroll']);
+  live.close();
+});
+
+test('Google has to name the tab or window in every call', async () => {
+  const { live, side } = call(), named = { name: 'tab', shows: true, several: true, needs: ['tab'], description: 'Tabs', parameters: z.object({ do: z.string(), tab: z.coerce.string().optional() }), execute: async () => 'ok' };
+  void live.warm({ system: 's', tools: [named] });
+  for (let i = 0; i < 50 && !JSON.stringify(side.links.at(-1)?.got ?? '').includes('asked_for'); i++) await tick(2);
+  const sent = JSON.stringify(side.links.at(-1).got);
+  assert.match(sent, /"required":\["do","tab","asked_for"\]/);
+  live.close();
+});

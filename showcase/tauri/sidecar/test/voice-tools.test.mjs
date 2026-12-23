@@ -18,7 +18,7 @@ function rig({ screen = desk, answers = {}, yes = false, allowed = true } = {}) 
     look: async () => screen, latest: () => screen, show: () => ({ execute: async (args) => { did.push(['show', args]); return 'Shown.'; } }),
     confirm: async (question, _ctx, kind) => { asked.push([question, kind]); return yes; }, allowed: () => allowed,
   });
-  return { did, asked, call: (name, args) => tools.find((t) => t.name === name).execute(args, ctx()) };
+  return { did, asked, call: (name, args, more) => { const t = tools.find((x) => x.name === name); return t.execute(t.parameters.parse(args), { ...ctx(), ...more }); } };
 }
 
 test('a window with no number is the one in front, and the plain words of the Mac come back', async () => {
@@ -45,6 +45,66 @@ test('a tab is named by its number and by the title it had in the list', async (
   await assert.rejects(call('tab', { do: 'switch' }), /Which tab/);
   await assert.rejects(call('tab', { do: 'close', window: 9 }), /not a browser/);
   await assert.rejects(call('tab', { do: 'close', window: 99 }), /isn't open any more/);
+});
+
+const tabbed = (...titles) => ({ ...desk, front: { ...inbox, title: titles[0], tabs: titles.map((title, i) => ({ title, selected: !i })) } });
+
+test('a tab is named by the words of its title, and one that is not there closes and opens nothing', async () => {
+  const screen = tabbed('Bread', 'Weather', 'Train times', 'Weather - Chicago', 'Café menu'), { did, call } = rig({ screen });
+  const picked = async (tab) => { did.length = 0; await call('tab', { do: 'close', tab }, { shown: screen }); return did[0][1].title; };
+  assert.equal(await picked('weather'), 'Weather', 'the very name before one that only has it');
+  assert.equal(await picked('Train'), 'Train times');
+  assert.equal(await picked('cafe'), 'Café menu');
+  assert.equal(await picked('this'), 'Bread');
+  assert.equal(await picked('3'), 'Train times', 'a number still works');
+  did.length = 0;
+  await assert.rejects(call('tab', { do: 'close', tab: 'banana' }), /no tab here is called "banana".*open nothing/);
+  assert.deepEqual(did, []);
+  const two = rig({ screen: tabbed('Bread', 'Mail - Sam', 'Mail - Ben') });
+  await assert.rejects(two.call('tab', { do: 'close', tab: 'mail' }), /2 tabs fit "mail": 2 "Mail - Sam", 3 "Mail - Ben"/);
+  assert.deepEqual(two.did, []);
+});
+
+test('a private tab is not found by its title, and the answer does not tell it', async () => {
+  const { did, call } = rig({ screen: tabbed('Bread', 'Sign in to Chase Bank') });
+  await assert.rejects(call('tab', { do: 'close', tab: 'chase' }), (e) => /no tab here/.test(e.message) && !/Bank/.test(e.message));
+  assert.deepEqual(did, []);
+});
+
+test('a window goes by the name of its app or its title', async () => {
+  const { did, call } = rig();
+  for (const [window, id] of [['Notes', 9], ['this', 7], ['text edit draft', null], ['Draft', 12], ['9', 9]]) {
+    did.length = 0;
+    if (id === null) await assert.rejects(call('window', { do: 'close', window }), /no window called/); else { await call('window', { do: 'close', window }); assert.equal(did[0][1].window, id); }
+  }
+  did.length = 0;
+  await assert.rejects(call('window', { do: 'close', window: 'Photoshop' }), /no window called "Photoshop" is open/);
+  const two = rig({ screen: { ...desk, windows: [...desk.windows, { id: 14, app: 'Notes', title: 'Ideas' }] } });
+  await assert.rejects(two.call('window', { do: 'close', window: 'Notes' }), /2 windows fit/);
+  assert.deepEqual([did, two.did], [[], []]);
+});
+
+test('an address is one they said, one on the screen or one Hydra read, and a tab that is open is used', async () => {
+  const screen = tabbed('Bread', 'Weather', 'Funny cats - YouTube', 'How YouTube works'), tried = async (target, said, more = {}) => {
+    const { did, call } = rig({ screen });
+    try { await call('open', { target, ...more.args }, { said, shown: screen, read: more.read ?? '' }); } catch (error) { assert.match(error.message, /^Nothing was opened/); assert.deepEqual(did, []); return 'no'; }
+    return did[0][0] === 'open' ? 'opened' : `${did[0][1].do} ${did[0][1].title}`;
+  };
+  assert.equal(await tried('https://weather.example', 'Go to the weather tab.'), 'switch Weather');
+  assert.equal(await tried('https://weather.com', 'Go to the weather tab.'), 'switch Weather');
+  assert.equal(await tried('https://weather.com', 'Go to weather dot com.'), 'opened', 'the address itself was said');
+  assert.equal(await tried('https://banana.example', 'Go to the banana tab.'), 'no');
+  assert.equal(await tried('youtube.com', 'Open YouTube.'), 'switch Funny cats - YouTube');
+  assert.equal(await tried('youtube.com', 'Open YouTube once more.', { args: { another: true } }), 'opened');
+  assert.equal(await tried('https://www.youtube.com/results?search_query=bread', 'Search YouTube for bread'), 'opened');
+  assert.equal(await tried('https://www.nytimes.com', 'Open the New York Times.'), 'opened');
+  assert.equal(await tried('https://en.wikipedia.org', 'Go to Wikipedia'), 'opened');
+  assert.equal(await tried('https://news.bbc.co.uk', 'Open BBC News'), 'opened');
+  assert.equal(await tried('https://news.ycombinator.com', 'Open Hacker News.'), 'no');
+  assert.equal(await tried('https://news.ycombinator.com', 'Open Hacker News.', { read: '1. Hacker News https://news.ycombinator.com/' }), 'opened', 'a search found it');
+  assert.equal(await tried('https://example.org/more', 'Open the next page.'), 'opened', 'that site is on the screen');
+  assert.equal(await tried('https://made-up-bakery.com', 'Find me a good bakery.'), 'no');
+  assert.equal(await tried('https://evil.com', 'Go to the devil wears prada page'), 'no', 'a piece inside a word is not the name');
 });
 
 test('the tabs that changed between the look and the press stop it', async () => {

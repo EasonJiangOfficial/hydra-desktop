@@ -45,7 +45,7 @@ function schemaFor(schema) {
 
 function declared(tool) {
   const schema = schemaFor(resolveToolSchema(tool));
-  return tool.shows ? { ...schema, properties: { ...schema.properties, ...(tool.several ? { [TIMES]: { type: 'integer', description: TIMES_ABOUT } } : {}), [SPEAK]: { type: 'boolean', description: SPEAK_ABOUT } }, ...(tool.several ? { required: [...schema.required ?? [], TIMES] } : {}) } : schema;
+  return tool.shows ? { ...schema, properties: { ...schema.properties, ...(tool.several ? { [TIMES]: { type: 'integer', description: TIMES_ABOUT } } : {}), [SPEAK]: { type: 'boolean', description: SPEAK_ABOUT } }, required: [...new Set([...schema.required ?? [], ...tool.needs ?? [], ...(tool.several ? [TIMES] : [])])] } : schema;
 }
 
 /**
