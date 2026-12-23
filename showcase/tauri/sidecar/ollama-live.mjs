@@ -7,6 +7,7 @@ const LOAD_MS = 150_000;
 
 export const localError = (code, message) => Object.assign(new Error(message), { code });
 export const OFFLINE_LINE = "Qwen isn't running on this Mac. Open Ollama, then ask me again. I didn't use another model.";
+export const SLOW_LINE = 'The model on this Mac took too long to answer. Ask me again in a moment.';
 export const MISSING_LINE = "Qwen isn't downloaded on this Mac any more. Pick another model, or download it in Ollama.";
 
 export const ollamaTag = (model) => {

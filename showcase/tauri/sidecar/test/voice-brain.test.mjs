@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { z } from 'zod';
 import { createLimits } from '../limits.mjs';
 import { createVoiceBrain, brainSystem, fellBackLine, unavailableLine } from '../voice-brain.mjs';
-import { OFFLINE_LINE } from '../ollama-live.mjs';
+import { OFFLINE_LINE, SLOW_LINE } from '../ollama-live.mjs';
 import { runTextModel } from '../voice-models.mjs';
 
 const openai = { provider: 'openai', model: 'gpt-6.2-sol' }, claude = { provider: 'anthropic', model: 'claude-opus-5-5' };
@@ -121,6 +121,7 @@ test('with nothing reachable it names each connection and what to do', async () 
   assert.equal(result.signIn, 'openai');
   assert.equal(unavailableLine([]), 'No AI model is connected. Sign in to ChatGPT or Claude in Settings, under Model.');
   assert.equal(unavailableLine([{ provider: 'local', kind: 'down' }]), OFFLINE_LINE);
+  assert.equal(unavailableLine([{ provider: 'local', kind: 'busy' }]), SLOW_LINE, 'slow is not the same as not running');
 });
 
 test('Stop ends a step and the turn, says nothing, and the next sentence works', async () => {

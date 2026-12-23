@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { becauseOf, limitFrom } from './limits.mjs';
 import { mayLeaveUnfinished } from './cloudgate.mjs';
 import { withoutSecrets } from './leaves-mac.mjs';
-import { MISSING_LINE, OFFLINE_LINE } from './ollama-live.mjs';
+import { MISSING_LINE, OFFLINE_LINE, SLOW_LINE } from './ollama-live.mjs';
 import { runTurn, warmModel } from './voice-models.mjs';
 
 export const SETTLE_MS = 80, LIVE_SETTLE_MS = 150, MAX_GUESSES = 4, FIRST_MS = 6000, ALONE_MS = 20_000;
@@ -58,7 +58,7 @@ const kindOf = (error) => (error?.code === 'mac_chatgpt_limit' ? 'limit' : ['mac
 /** Which connection is down and what to do, never a bare "try again". */
 export function unavailableLine(failures) {
   if (!failures.length) return 'No AI model is connected. Sign in to ChatGPT or Claude in Settings, under Model.';
-  if (failures.every((f) => f.provider === 'local')) return failures.some((f) => f.kind === 'missing') ? MISSING_LINE : OFFLINE_LINE;
+  if (failures.every((f) => f.provider === 'local')) return failures.some((f) => f.kind === 'missing') ? MISSING_LINE : failures.every((f) => f.kind === 'busy') ? SLOW_LINE : OFFLINE_LINE;
   const known = failures.map(({ provider, kind }) => `${NAMES[provider] ?? provider}: ${kind ? becauseOf(kind) : 'its answer broke off'}`);
   const kinds = new Set(failures.map((f) => f.kind));
   return `I can't reach a model. ${known.join('. ')}. ${FIX[kinds.size === 1 ? failures[0].kind : failures.find((f) => f.kind === 'auth') ? 'auth' : 'down'] ?? 'Try once more, or pick another model in Settings.'}`;
