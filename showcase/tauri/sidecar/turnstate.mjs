@@ -2,7 +2,7 @@ export const VOICE_STATES = ['asleep', 'woke', 'idle', 'hearing', 'thinking', 'w
 export const FLASH_MS = { woke: 600, interrupted: 400, done: 900, failed: 1600 };
 export const LIMITS_MS = { heldVoice: 4_000, take: 65_000, playback: 12_000, clockJump: 30_000, firstSound: 45_000 };
 
-const START = { asleep: false, take: false, open: false, words: false, asking: false, turn: 'none', tool: false, voice: 'silent', due: false, helper: true };
+const START = { asleep: true, take: false, open: false, words: false, asking: false, turn: 'none', tool: false, voice: 'silent', due: false, helper: true };
 
 export function faceOf(s) {
   if (s.asleep) return 'asleep';
@@ -16,7 +16,7 @@ export function faceOf(s) {
 
 export function next(s, e) {
   switch (e.type) {
-    case 'sleep': return { ...START, asleep: true, helper: s.helper };
+    case 'sleep': return { ...START, helper: s.helper };
     case 'wake': return s.asleep ? { ...s, asleep: false } : s;
     case 'helper_lost':
     case 'helper_ready': return { ...s, helper: e.type === 'helper_ready', take: false, open: false, words: false, voice: s.voice === 'held' ? 'speaking' : s.voice };

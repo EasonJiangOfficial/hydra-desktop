@@ -8,7 +8,7 @@ import { createTurnState, errorId, faceOf, FLASH_MS, LIMITS_MS, next, VOICE_STAT
 import { createSpeaker } from '../speaker.mjs';
 import { createOpenTurn, leftOverLine, leftOverMessages } from '../openturn.mjs';
 
-function rig() {
+function rig({ launched = false } = {}) {
   let clock = 1000, timers = [];
   const shown = [], recovered = [];
   const v = createTurnState({
@@ -23,12 +23,13 @@ function rig() {
       v.tick();
     }
   };
+  if (!launched) { v.send('wake'); pass(700, 100); shown.length = 0; }
   return { v, shown, recovered, pass, jump: (ms) => { clock += ms; v.tick(); }, states: () => shown.map((m) => m.state) };
 }
 const run = (v, ...events) => { for (const e of events) v.send(e); };
 
 test('one spoken request walks through its states in order, each published once', () => {
-  const { v, states, shown, pass } = rig();
+  const { v, states, shown, pass } = rig({ launched: true });
   run(v, 'sleep', 'wake', 'take');
   pass(700, 100);
   run(v, 'words', 'words', { type: 'take_end', words: true }, 'turn', 'tool', 'tool_end', 'audio');
@@ -37,6 +38,16 @@ test('one spoken request walks through its states in order, each published once'
   assert.deepEqual(states(), ['asleep', 'woke', 'hearing', 'idle', 'thinking', 'working', 'thinking', 'speaking', 'done', 'idle']);
   assert.deepEqual(shown.map((m) => m.seq), shown.map((_, i) => i + 1));
   assert.equal(shown.find((m) => m.state === 'done').ms, 900);
+});
+
+test('a launch begins asleep: nothing but a wake changes that', () => {
+  const { v, states, pass } = rig({ launched: true });
+  assert.equal(v.last.state, 'asleep');
+  run(v, 'helper_ready', { type: 'take', open: true }, 'words', 'turn', 'audio', 'ask', 'stop', 'helper_lost', 'helper_ready');
+  pass(60_000);
+  assert.deepEqual(states(), ['asleep']);
+  run(v, 'wake');
+  assert.deepEqual(states(), ['asleep', 'woke']);
 });
 
 test('talking over the reply flashes interrupted and holds the voice, a noise lets it go on, words cut it', () => {
@@ -272,7 +283,7 @@ test('a question waiting for a yes never reads as listening, whatever the page a
 
 test('a page that reloads is told the state it missed, with the time it began', () => {
   const r = rig();
-  assert.deepEqual(r.v.last, { state: 'idle', seq: 1, at: 1000 });
+  assert.deepEqual(r.v.last, { state: 'idle', seq: 2, at: 1600 });
   run(r.v, 'turn', 'tool');
   r.pass(5000);
   assert.deepEqual(r.v.last, r.shown.at(-1));

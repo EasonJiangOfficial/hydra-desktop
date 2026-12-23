@@ -725,6 +725,12 @@ private struct VoiceApprovalScopes {
     var chat: String?
 }
 
+/// The talk keys start a talk when they go down. Keys already down when the helper starts must come up first.
+struct ChordEdge {
+    var was = true
+    func pressed(_ chord: Bool) -> Bool { chord && !was }
+}
+
 final class Voice {
     // wake: listening quietly for "Hey Roamies" (no pill, nothing muted); hearing it turns into a hands-free take.
     // barge: the owner may be talking over Hydra (C7): the recogniser listens quietly while Hydra goes on, and enough words
@@ -737,7 +743,8 @@ final class Voice {
     private var chordAt = 0.0, listenAt = 0.0, heardAt = 0.0, voiceAt = 0.0, levelAt = 0.0, releasedAt: Double?
     // When talking ended and what finished the words (the recogniser, its 2.5 s cap): sent with them, for timing.
     private var finishedAt = 0.0, endedVia = ""
-    private var blocked = false, prevChord = false, authorizing = false, reportEmpty = false, failed = false
+    private var chordEdge = ChordEdge()
+    private var blocked = false, authorizing = false, reportEmpty = false, failed = false
     // The keys already reading down when the chord went down: they can't be part of its shortcut (isShortcut).
     private var heldAtArm = Set<CGKeyCode>()
     // Kept across sessions (same mic, usually), so later takes start at the right boost.
@@ -1424,7 +1431,7 @@ final class Voice {
         let down = held == chordMask // once talking, a stray extra modifier doesn't count as letting go
         let extra = !f.subtracting(chordMask).isEmpty
         let chord = down && !extra
-        defer { prevChord = chord }
+        defer { chordEdge.was = chord }
         if held.isEmpty { blocked = false }
 
         // Debounced release: true only once ⌃⌥ has been up for releaseDebounce.
@@ -1443,10 +1450,10 @@ final class Voice {
 
         switch phase {
         case .idle:
-            if chord && !prevChord && !blocked { arm(now) }
+            if chordEdge.pressed(chord) && !blocked { arm(now) }
             else if wakeAllowed(now) { startWake(now) }
         case .wake:
-            if chord && !prevChord && !blocked { stopWake(); arm(now); return }
+            if chordEdge.pressed(chord) && !blocked { stopWake(); arm(now); return }
             if !wakeOn || speaking { stopWake(); return } // Hydra's own voice playing: the mic stays open but unheard
             if let t = tentative, now - t.at >= 0.35 { heardWhileWaiting(t.text, confirmed: true); if phase != .wake { return } }
             let paused = !wakeText.isEmpty && now - heardAt > Self.wakePause && now - voiceAt > Self.wakePause / 2
@@ -1454,7 +1461,7 @@ final class Voice {
             let quiet = now - voiceAt > Self.wakePause / 2 && now - heardAt > Self.wakePause
             if paused || (now - wakeAt > Self.wakeRecycle && quiet) || now - wakeAt > Self.wakeRecycle * 2 { recycleWake(now) }
         case .barge:
-            if chord && !prevChord && !blocked { endBarge("the talk keys"); arm(now); return }
+            if chordEdge.pressed(chord) && !blocked { endBarge("the talk keys"); arm(now); return }
             if hush.expired(now: now, words: !BargeGate.realWords(best).isEmpty) { unhush("no words") }
             guard let echo = currentBargeEcho(now: now) else { return }
             switch gate.tick(now: now, nameEcho: echo.blocked) {
@@ -1480,7 +1487,7 @@ final class Voice {
             if now - listenAt > Self.maxSession { end("max length"); finish() }
         case .handsFree:
             // Pressing again switches to push-to-talk; letting go then sends.
-            if chord && !prevChord && !blocked { phase = .holding; releasedAt = nil; askTake = false; return }
+            if chordEdge.pressed(chord) && !blocked { phase = .holding; releasedAt = nil; askTake = false; return }
             // Steady sound in the room (a fan, music) keeps the level up, so words that stopped coming end it too.
             let turn = TurnEnd.ended(text: best, now: now, heardAt: heardAt, voiceAt: voiceAt, approving: approvalOpen)
             if turn.ended { end(turn.quiet ? "pause" : "no new words"); finish(alreadyQuiet: turn.quiet) }
@@ -1504,7 +1511,7 @@ final class Voice {
         // Hydra's voice on the output-only engine (no echo reference): the room hears it as it is, so a clap must clear
         // the calibrated or Medium level, whatever the slider says (C6); and while it speaks a clap must stand clear of
         // its voice (C7).
-        claps.setListening(clapEnabled && micAllowed, guarded: clapSpeech && playback?.route != .duplex, speaking: clapSpeech)
+        claps.setListening(clapEnabled && micAllowed && !Cue.inRoom(now: now), guarded: clapSpeech && playback?.route != .duplex, speaking: clapSpeech)
         if clapWanted != hub.has("clap") { if clapWanted { hub.add("clap", claps.feed) } else { hub.remove("clap"); claps.reset() } }
         let take = phase == .armed || phase == .holding || phase == .handsFree || phase == .finishing
         if speaking { spokeAt = now }
@@ -2258,6 +2265,8 @@ if args.contains("--test-gain") {
 }
 // --test-clap checks the double-clap detector on made-up sounds (clap.swift); exits 1 on a failure.
 if args.contains("--test-clap") { exit(ClapTest.run()) }
+// --test-own-sounds <folder>: Hydra's own sounds never wake it (clapsound.swift); exits 1 if one does.
+if let i = args.firstIndex(of: "--test-own-sounds"), i + 1 < args.count { ClapTap.lines = false; exit(OwnSoundTest.run(dir: args[i + 1])) }
 // --test-phrase: how heard words are compared with the phrase's (phrase.swift); exits 1 on a failure.
 if args.contains("--test-phrase") { exit(PhraseTest.run()) }
 // --test-mic: the one mic's consumers (mic.swift), with no mic; exits 1 on a failure.
@@ -2533,6 +2542,12 @@ if args.contains("--test-snap") {
 if args.contains("--test-chord") {
     var bad = 0
     func check(_ name: String, _ ok: Bool) { print("\(ok ? "ok" : "FAIL") \(name)"); if !ok { bad += 1 } }
+    var edge = ChordEdge()
+    check("keys held since before the launch never start a talk", !edge.pressed(true))
+    edge.was = true
+    check("nor while they stay down", !edge.pressed(true))
+    edge.was = false
+    check("let go and pressed again, they do", edge.pressed(true))
     check("the chord alone is a talk", !Voice.isShortcut(extra: false, heldAtArm: [], now: []))
     check("a key pressed with it is a shortcut (⌃⌥S)", Voice.isShortcut(extra: false, heldAtArm: [], now: [0x01]))
     check("an extra ⇧ or ⌘ is a shortcut", Voice.isShortcut(extra: true, heldAtArm: [], now: []))
@@ -2752,6 +2767,7 @@ Thread.detachNewThread {
                     if n == "notify" { voice.playNotificationCue() } else { Cue.play(n) }
                 }
             }
+        case "own_sound": if let on = msg["on"] as? Bool { DispatchQueue.main.async { Cue.shellSound(on, now: uptime()) } }
         case "pending": if let on = msg["on"] as? Bool { DispatchQueue.main.async { Cue.pending(on) } }
         // The sidekick is answering (it appears where the cursor is): the listening pill can go.
         case "handoff": DispatchQueue.main.async { voice.wave.handoff() }

@@ -216,6 +216,38 @@ pub(crate) fn to_voice(app: &AppHandle, msg: &Value) {
     }
 }
 
+/// The app plays one of Hydra's sounds itself: the helper's clap detector must not hear it as claps.
+#[cfg(target_os = "macos")]
+pub(crate) struct OwnSound<'a>(&'a AppHandle);
+#[cfg(target_os = "macos")]
+static OWN_SOUNDS: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(target_os = "macos")]
+impl<'a> OwnSound<'a> {
+    pub(crate) fn start(app: &'a AppHandle) -> Self {
+        OWN_SOUNDS.fetch_add(1, Ordering::SeqCst);
+        to_voice(app, &json!({ "cmd": "own_sound", "on": true }));
+        Self(app)
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for OwnSound<'_> {
+    fn drop(&mut self) {
+        if OWN_SOUNDS.fetch_sub(1, Ordering::SeqCst) == 1 {
+            to_voice(self.0, &json!({ "cmd": "own_sound", "on": false }));
+        }
+    }
+}
+
+/// A helper that starts in the middle of one of those sounds hears about it before it hears the room.
+#[cfg(target_os = "macos")]
+pub(crate) fn tell_own_sound(app: &AppHandle) {
+    if OWN_SOUNDS.load(Ordering::SeqCst) > 0 {
+        to_voice(app, &json!({ "cmd": "own_sound", "on": true }));
+    }
+}
+
 /// Permission checks must use the worker consuming the audio. A separate
 /// utility process can get a different effective macOS privacy identity.
 #[cfg(target_os = "macos")]

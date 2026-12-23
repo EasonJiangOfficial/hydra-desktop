@@ -12,7 +12,7 @@ const models = (s) => s.providers?.flatMap((p) => p.models.map((m) => [`${p.id}:
 
 export const SETTINGS = [
   choice('Model', (s) => s.model && `${s.model.provider}:${s.model.id}`, (s) => [
-    ...models(s), ...(s.macQwen?.connected ? [[`local:${s.macQwen.id}`, `${s.macQwen.name} on this Mac`]] : []), ...(s.vpsModel?.available ? [[`${s.vpsModel.provider}:${s.vpsModel.id}`, `${s.vpsModel.name} on the VPS`]] : [])], (v) => `model:${v}`),
+    ...models(s), ...(s.macQwen ? [[`local:${s.macQwen.id}`, `${s.macQwen.name} on this Mac`]] : []), ...(s.vpsModel?.available ? [[`${s.vpsModel.provider}:${s.vpsModel.id}`, `${s.vpsModel.name} on the VPS`]] : [])], (v) => `model:${v}`),
   choice('Thinking effort', (s) => s.efforts?.default ?? '', (s) => {
     const levels = s.model?.sharedEfforts ?? s.providers?.find((p) => p.id === s.model?.provider)?.models.find((m) => m.id === s.model.id)?.levels ?? [];
     return levels.length ? [...(s.model?.sharedEfforts ? [] : [['', 'automatic']]), ...levels.map((l) => [l, l])] : null;

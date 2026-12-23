@@ -5,7 +5,7 @@ mic == <<take, call, words, old>>
 \* call: an open call, whose microphone waits for the next words. words: some were heard. old: the time limit passed.
 \* due: a finished turn's voice is still to come. synth: the reply's voice is still being made.
 \* Left of worker: what Hydra believes. worker, player, micOpen, synth: what is really happening.
-Init == /\ asleep = FALSE /\ take = FALSE /\ call = FALSE /\ words = FALSE /\ old = FALSE /\ turn = "none" /\ tool = FALSE /\ asking = FALSE /\ voice = "silent"
+Init == /\ asleep = TRUE /\ take = FALSE /\ call = FALSE /\ words = FALSE /\ old = FALSE /\ turn = "none" /\ tool = FALSE /\ asking = FALSE /\ voice = "silent"
         /\ helper = TRUE /\ worker = "idle" /\ player = "off" /\ micOpen = FALSE /\ due = FALSE /\ synth = FALSE
 NoTake == take' = FALSE /\ call' = FALSE /\ words' = FALSE /\ old' = FALSE
 Calm == NoTake /\ turn' = "none" /\ tool' = FALSE /\ asking' = FALSE /\ voice' = "silent" /\ worker' = "idle" /\ player' = "off" /\ micOpen' = FALSE /\ due' = FALSE /\ synth' = FALSE

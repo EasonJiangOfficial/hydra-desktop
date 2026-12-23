@@ -2,7 +2,7 @@
 // add (llama.cpp, vLLM, oMLX…). gg-core finds the models and talks to them; this picks the ones Roamies can use and
 // keeps their context window honest.
 import {
-  DEFAULT_LOCAL_ENDPOINTS, LOCAL_API_KEY_PLACEHOLDER, clearRuntimeModels, localAuthStorageKey, parseLocalModelId, probeEndpoint,
+  DEFAULT_LOCAL_ENDPOINTS, LOCAL_API_KEY_PLACEHOLDER, clearRuntimeModels, getModel, localAuthStorageKey, parseLocalModelId, probeEndpoint,
   registerRuntimeModels, toModelInfo,
 } from '@kenkaiiii/gg-core';
 
@@ -84,18 +84,21 @@ export const forgetLocal = (id) => clearRuntimeModels(onServer(id));
 /**
  * Asks one server what it serves and registers its models that use tools (text-only ones are for subagents), leaving
  * other servers' alone. `save`: also store its `local:<id>` credential, with `apiKey` (only when it answered).
- * → { ok, reason, models, text, all }: `models` can also see images, `text` counts those that can't (subagents only),
- * `all` counts every chat model.
+ * → { ok, reason, slow, models, text, all }: `models` can also see images, `text` counts those that can't (subagents only),
+ * `all` counts every chat model, `slow`: some or all of the answer didn't come in time, so it says nothing about what's missing.
  */
-export async function connectLocal(auth, server, { save = false, apiKey, windows, requiredModel, probe = probeEndpoint } = {}) {
+export async function connectLocal(auth, server, { save = false, apiKey, windows, requiredModel, probe = probeEndpoint, timeoutMs = 1500 } = {}) {
   const key = apiKey || await storedKey(auth, server.id);
-  const p = await probe(key ? { ...server, apiKey: key } : server, { timeoutMs: 1500 });
-  if (!p.reachable) return { ok: false, reason: p.reason ?? 'not running', models: [], all: 0 };
+  const from = performance.now();
+  const p = await probe(key ? { ...server, apiKey: key } : server, { timeoutMs });
+  if (!p.reachable) return { ok: false, reason: p.reason ?? 'not running', slow: /timed out|HTTP 5\d\d/.test(p.reason ?? ''), models: [], all: 0 };
+  const slow = performance.now() - from >= timeoutMs - 5;
   const usable = toolModels([p], windows), models = usable.filter((m) => m.supportsImages);
-  clearRuntimeModels(onServer(server.id));
-  registerRuntimeModels(usable);
+  // gg-core lists a model whose details came too late as one that can't see images: what was known about it stays.
+  if (slow) registerRuntimeModels(usable.filter((m) => m.supportsImages || !getModel(m.id)));
+  else { clearRuntimeModels(onServer(server.id)); registerRuntimeModels(usable); }
   if (save && (!requiredModel || models.some(m => m.id === requiredModel))) await auth.setLocalEndpoint(server.id, server.baseUrl, key);
-  return { ok: true, models, text: usable.length - models.length, all: p.models.length };
+  return { ok: true, slow, models, text: usable.length - models.length, all: p.models.length };
 }
 
 /** Refreshes every connected server at once; the models of servers not connected leave the menu. → Map id → result. */
@@ -120,6 +123,7 @@ export function noModelsNote(server, all, short = false) {
 /** Why a server that's connected isn't answering, in plain words. */
 export const downNote = (server, reason) => (/rejected the API key/.test(reason ?? '')
   ? `${server.label} rejected the key. Remove it and add it again with the right key.`
+  : /timed out|HTTP 5\d\d/.test(reason ?? '') ? `${server.label} is still starting up and hasn't answered yet.`
   : `${server.label} isn't running${server.custom ? ` at ${server.baseUrl}` : ''}.`);
 
 /** What to tell the user when a server serves too small a context, else ''. */

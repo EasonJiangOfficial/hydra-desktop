@@ -189,6 +189,7 @@ fn drain(app: &AppHandle) {
             break;
         };
         let finished = if cue.volume > 0.0 && Instant::now() < cue.expires {
+            let _sound = crate::voice::OwnSound::start(app);
             crate::hydra::notification_sound::play_bundled_one_shot(&cue.file, cue.volume)
         } else {
             false

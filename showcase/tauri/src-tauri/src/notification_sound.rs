@@ -171,7 +171,10 @@ pub(crate) fn play_with_volume(app: &AppHandle, msg: &Value) {
     let worker_app = app.clone();
     if thread::Builder::new()
         .spawn(move || {
-            let status = if play(&wav, level as f64 / 100.0, deadline) {
+            let sound = crate::voice::OwnSound::start(&worker_app);
+            let played = play(&wav, level as f64 / 100.0, deadline);
+            drop(sound);
+            let status = if played {
                 crate::to_sidecar(
                     &worker_app,
                     &json!({ "type": "notification_preview_played", "testId": test_id }),
@@ -198,7 +201,9 @@ pub(crate) fn play_background(app: &AppHandle, volume: u64) {
         monotonic: Instant::now() + Duration::from_secs(3),
         wall: SystemTime::now() + Duration::from_secs(3),
     };
+    let app = app.clone();
     thread::spawn(move || {
+        let _sound = crate::voice::OwnSound::start(&app);
         play(&wav, volume as f64 / 100.0, deadline);
     });
 }

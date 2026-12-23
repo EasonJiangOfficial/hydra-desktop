@@ -92,7 +92,7 @@ const localChatSource = sidekick.match(/^function onLocalChat\(m\) \{[\s\S]*?^\}
 const panelWake = sidekick.match(/^  else if \(id === 'power:wake'\) [^\n]*/m)[0];
 const cancelRoute = sidekick.match(/^  else if \(m\.type === 'listen_cancel'\)[\s\S]*?\} \/\/ Esc while the mic is on/m)[0];
 
-function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken = false, mac = false } = {}) {
+function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken = false, mac = false, launched = false } = {}) {
   const clock = fakeClock();
   const said = [], logged = [], sent = [], spoken = [], hushed = [], refreshed = [], speechActions = [], additions = [], requests = [];
   const noop = () => {};
@@ -139,6 +139,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     problem: () => ({ text: 'Recognition failed' }),
   };
   state.voiceState = createTurnState({ publish: noop, recover: (what, was) => state.recoverVoice(what, was), now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
+  if (!launched) state.voiceState.send('wake');
   const routeSource = `function route(m) { if (false) {}\n${autoRoute}\n${wakeRoutes}\n${cancelRoute}\n}`;
   const menuSource = `function menuAction(id) { if (false) {}\n${panelWake}\n${stopMenu}\n}`;
   const { power, onVoice, onLocalChat, route, menuAction, voiceConfig, setDeafened, setMuted } = runInNewContext(
@@ -160,7 +161,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     onVoice({ type: 'voice', text, area: null, ms: 300, via: 'recognizer' });
     voiceState('idle');
   };
-  power.sleep();
+  if (!launched) power.sleep();
   sent.length = 0;
   speechActions.length = 0;
   return { clock, power, onLocalChat, route, menuAction, voiceConfig, setDeafened, setMuted, onVoice, voiceState, silentCancel, finishEmpty, finishWords, said, logged, sent, spoken, state, hushed, refreshed, speechActions, additions, requests };
@@ -1417,4 +1418,57 @@ test('the Mac sleeps while a voice is due: the late voice is stopped, so it neve
   r.speechActions.length = 0;
   r.clock.advance(40_000); v.tick();
   assert.deepEqual([v.shown, r.speechActions.filter((x) => x === 'stop').length], ['idle', 1]);
+});
+
+const freshLaunch = () => {
+  const r = sidecar({ mac: true, realSpoken: true, launched: true });
+  Object.assign(r.state.config, { sound: true, autoListen: true, listenEvery: true, wakeWord: true, clapTalk: true });
+  r.state.phraseOn = () => true;
+  r.state.clapTalkOn = () => true;
+  return r;
+};
+const micOpened = (r) => r.sent.filter((m) => m.type === 'listen' || m.type === 'cue');
+
+test('opening the app with every voice setting on is quiet: asleep, listening only for the name and claps', () => {
+  const r = freshLaunch();
+  r.voiceConfig();
+  const sent = r.sent.findLast((m) => m.type === 'voice_config');
+  assert.equal(sent.asleep, true, 'the helper hears claps as a wake, never as a take');
+  assert.equal(sent.clap && sent.wake, true);
+  r.clock.advance(60 * 60_000);
+  assert.equal(r.power.asleep, true);
+  assert.deepEqual(micOpened(r), []);
+  assert.deepEqual(r.logged.filter(([kind]) => kind === 'power'), []);
+});
+
+for (const [name, arrives] of [
+  ['the page loads and an old overlay asks for the take after a wake', (r) => r.route({ type: 'auto_listen', turn: 'wake' })],
+  ['the page reconnects with the follow-up of a turn from before the quit', (r) => r.route({ type: 'auto_listen', turn: 3 })],
+  ['the page ends a chat turn from before the quit', (r) => r.onLocalChat({ id: 7, active: false })],
+  ['the voice helper starts', (r) => r.onVoice({ type: 'voice_ready' })],
+  ['the voice helper starts again with the last take still open', (r) => { r.onVoice({ type: 'voice_ready' }); r.voiceState('idle'); r.onVoice({ type: 'voice_ready' }); }],
+  ['Stop is pressed right after opening', (r) => r.menuAction('stop')],
+]) test('after a launch nothing starts to listen when ' + name, () => {
+  const r = freshLaunch();
+  arrives(r);
+  r.clock.advance(30_000);
+  assert.equal(r.power.asleep, true);
+  assert.deepEqual(micOpened(r), []);
+});
+
+test("after a launch each of the owner's own acts still wakes Hydra", () => {
+  for (const [from, act] of [
+    ['web', (r) => r.route({ type: 'orb_listen', from: 'web' })],
+    ['web', (r) => r.route({ type: 'agent_power', on: true, from: 'web' })],
+    ['orb', (r) => r.route({ type: 'agent_power', on: true, from: 'orb' })],
+    ['clap', (r) => r.route({ type: 'agent_power', on: true, from: 'clap' })],
+    ['phrase', (r) => r.route({ type: 'agent_power', on: true, from: 'phrase' })],
+    ['panel', (r) => r.menuAction('power:wake')],
+    ['talk', (r) => r.onLocalChat({ id: 1, active: true })],
+  ]) {
+    const r = freshLaunch();
+    act(r);
+    assert.equal(r.power.asleep, false, from);
+    assert.equal(r.logged.find(([kind]) => kind === 'power')?.[1].why, from);
+  }
 });

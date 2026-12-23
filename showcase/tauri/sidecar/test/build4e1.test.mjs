@@ -438,6 +438,8 @@ function fakeClock() {
   const working = runInNewContext(workingSource, state);
   const changes = [];
   const p = createPower({ ...c, working, onChange: (x) => changes.push(x) });
+  p.wake('web');
+  changes.length = 0;
   c.advance(6 * 60_000);
   assert.equal(p.asleep, false, 'a 6 minute turn: still awake');
   state.busy = false;
