@@ -21,11 +21,10 @@ function google(script, { refuse = null } = {}) {
       this.got.push(event);
       if (event.event_type === 'interaction.create') setTimeout(() => { if (refuse) { this.emit({ event_type: 'error', error: refuse }); this.close(1007, refuse.message); } else this.emit({ event_type: 'interaction.created', interaction_id: 'v1_a' }); }, 1);
       if (event.event_type === 'interaction.connect') setTimeout(() => this.emit({ event_type: 'interaction.connected' }), 1);
-      if (event.event_type === 'input') void script(this, ++sentences);
+      if (event.event_type === 'input') { this.emit({ event_type: 'interaction.status_update', status: 'in_progress' }); void script(this, ++sentences); }
       if (event.event_type === 'function_result') this.onresult?.(event);
     }
     result() { return new Promise((done) => { this.onresult = done; }); }
-    heard(text) { this.emit({ event_type: 'output.transcript.start', transcript_id: 'u', source: 'user' }); this.emit({ event_type: 'output.transcript.delta', transcript_id: 'u', transcription_type: 'final', text }); }
     says(text, id = 'm') { this.emit({ event_type: 'output.transcript.start', transcript_id: id, source: 'model' }); this.emit({ event_type: 'output.transcript.delta', transcript_id: id, transcription_type: 'final', text }); this.emit({ event_type: 'output.audio.append', data: 'AAAA' }); this.emit({ event_type: 'output.audio.stop' }); }
     calls(name, args, call_id = 'c1') { this.emit({ event_type: 'function_call', call_id, name, arguments: args }); this.emit({ event_type: 'interaction.status_update', status: 'requires_action' }); }
     idle() { this.emit({ event_type: 'interaction.status_update', status: 'idle' }); }
@@ -44,7 +43,7 @@ function call(script, { refuse, tools = {}, next = null, thinking } = {}) {
 }
 
 test('a sentence goes as words with the screen before it, acts, and ends without waiting for the late idle', async () => {
-  const { side, did, say, sounds } = call(async (s) => { s.heard('Minimize it.'); s.calls('window', { do: 'minimize', window: 12 }); await s.result(); });
+  const { side, did, say, sounds } = call(async (s) => { s.calls('window', { do: 'minimize', window: 12 }); await s.result(); });
   const started = performance.now(), result = await say('Minimize it');
   assert.ok(performance.now() - started < 300);
   assert.deepEqual([result.silent, result.failed, did, sounds], [true, false, [{ do: 'minimize', window: 12 }], []]);
@@ -59,7 +58,7 @@ test('a sentence goes as words with the screen before it, acts, and ends without
 });
 
 test('the second sentence is the same conversation with a fresh screen, and an answer is its own words and sound', async () => {
-  const { side, say, sounds, look } = call(async (s, n) => { s.heard('x'); s.says(n === 1 ? 'Jane Austen.' : 'In 1813.'); s.idle(); });
+  const { side, say, sounds, look } = call(async (s, n) => { s.says(n === 1 ? 'Jane Austen.' : 'In 1813.'); s.idle(); });
   assert.equal((await say('Who wrote Emma')).reply, 'Jane Austen.');
   look('window 14 List in front');
   assert.equal((await say('And when')).reply, 'In 1813.');
@@ -96,7 +95,7 @@ test('a server restart moves to a new connection of the same conversation, after
 
 test('a result that comes after the person moved on acts for nobody, and the next sentence is not mixed up with it', async () => {
   const gate = Promise.withResolvers();
-  const { side, brain, say } = call(async (s, n) => { if (n === 1) { s.heard('Close it'); s.calls('window', { do: 'close' }); } else { side.links[0].says('Leftover of the first.', 'm1'); s.says('Second.', 'm2'); s.idle(); } }, { tools: { window: () => gate.promise } });
+  const { side, brain, say } = call(async (s, n) => { if (n === 1) { s.calls('window', { do: 'close' }); } else { side.links[0].says('Leftover of the first.', 'm1'); s.says('Second.', 'm2'); s.idle(); } }, { tools: { window: () => gate.promise } });
   const first = say('Close it');
   await tick(30);
   brain.cut();
@@ -104,6 +103,20 @@ test('a result that comes after the person moved on acts for nobody, and the nex
   assert.equal((await first).reply, '');
   assert.equal((await say('What is next')).reply, 'Second.');
   assert.deepEqual([side.links.length, side.links[0].open], [2, false], 'a new conversation, so nothing of the first one can come in between');
+});
+
+test('the end of the last answer that comes late is not said or done for the next sentence', async () => {
+  const { say, did, sounds, side } = call(async (s, n) => {
+    if (n === 1) { s.calls('window', { do: 'minimize' }); await s.result(); return; }
+    s.says('In 1813.', 'm2'); s.idle();
+  });
+  await say('Minimize it');
+  const [link] = side.links, send = link.send;
+  // Recorded: a second after the step it says "Notes is open.", 18 ms after the next sentence went.
+  link.send = function (raw) { if (JSON.parse(raw).event_type === 'input') { this.says('Notes is open.', 'm1'); this.calls('window', { do: 'close' }, 'late'); } return send.call(this, raw); };
+  const { reply } = await say('And when was that');
+  assert.deepEqual([reply, did, sounds.length], ['In 1813.', [{ do: 'minimize' }], 1]);
+  assert.equal(link.got.find((e) => e.call_id === 'late').is_error, true);
 });
 
 test('Stop ends it at once', async () => {
@@ -160,7 +173,7 @@ test('a pause in the middle of a sentence: what it began is dropped, untouched, 
 
 test('after an action that shows, chatter is dropped, and an answer they also asked for is kept', async () => {
   const run = async (more) => {
-    const side = google(async (s) => { s.heard('x'); s.calls('window', { do: 'close', ...(more ? { then_answer: true } : {}) }); await s.result(); s.says(more ? 'Shakespeare.' : 'I will remain silent.'); s.idle(); });
+    const side = google(async (s) => { s.calls('window', { do: 'close', ...(more ? { then_answer: true } : {}) }); await s.result(); s.says(more ? 'Shakespeare.' : 'I will remain silent.'); s.idle(); });
     const live = createGeminiLive({ key: async () => 'k', WebSocketImpl: side.Socket, quietMs: 25 }), got = [], did = [];
     const tools = [{ name: 'window', shows: true, description: 'w', parameters: z.object({ do: z.string() }).strict(), execute: async (args) => { did.push(args); return 'gone'; } }];
     for await (const e of live.turn({ system: 's', tools, screen: '', text: 'close it', signal: new AbortController().signal })) if (e.type !== 'tool_call_start') got.push(e.text ?? e.type);

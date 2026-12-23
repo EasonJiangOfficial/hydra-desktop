@@ -67,3 +67,14 @@ test('text for a cloud model loses the line with the secret, and nothing else', 
   assert.match(clean, /Lunch at noon[^]*Room 12/);
   assert.doesNotMatch(clean, /hunter2222/);
 });
+
+test("what a tool found, what is in the saved chat and Google's own words about it are read again before they go to a cloud model", async () => {
+  const secret = 'Your verification code is 482913';
+  const tool = { name: 'read_window', description: 'reads', parameters: { type: 'object', properties: {} }, execute: async () => secret };
+  const options = { provider: 'openai', model: 'gpt-6-luna', system: 's', tools: [tool], priorMessages: [{ role: 'user', content: 'What does it say?' }, { role: 'assistant', content: [{ type: 'text', text: `It says: ${secret}` }] }, { role: 'tool', content: [{ type: 'tool_result', toolCallId: 'a', content: secret }] }] };
+  const inside = (agent) => JSON.stringify(agent.getMessages?.() ?? agent.messages);
+  assert.doesNotMatch(inside(new gate.Agent(options)), /482913/);
+  assert.match(inside(new gate.Agent({ ...options, provider: 'local', baseUrl: 'http://127.0.0.1:11434/v1' })), /482913/, 'a model on this Mac reads it all');
+  assert.match(inside(new gate.Agent({ ...options, baseUrl: 'http://127.0.0.1.example.com/v1' })), /What does it say/);
+  assert.doesNotMatch(inside(new gate.Agent({ ...options, baseUrl: 'http://127.0.0.1.example.com/v1' })), /482913/, 'an address that only looks like this Mac');
+});

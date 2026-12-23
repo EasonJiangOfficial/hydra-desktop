@@ -81,6 +81,7 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
         let event;
         try { event = JSON.parse(typeof data === 'string' ? data : Buffer.from(data).toString()); } catch { return; }
         const type = event.event_type;
+        if (type === 'interaction.status_update') mine.idle = event.status === 'idle';
         if (type === 'interaction.created' || type === 'interaction.connected') {
           mine.id = event.interaction_id ?? mine.id;
           log('live_open', { ms: Math.round(performance.now() - started), resumed: !!resume });
@@ -153,6 +154,8 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
         turn = mine;
         signal.addEventListener('abort', stop, { once: true });
         const on = mine.on = link;
+        // The last answer can still be on its way when the next sentence goes: until Google starts on this one, what comes belongs to that.
+        let late = on.idle === false;
         on.out.screen(system, screen);
         on.of.add(sentence);
         on.out.words(text);
@@ -162,10 +165,14 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
           clearTimeout(quiet);
           if (event.quiet) { whole = true; return; }
           if (event.gone) throw event.gone;
-          if (mute && /^output\.(?:audio|transcript)/.test(type)) { if (event.source === 'user') mine.heard = event.transcript_id; }
-          else if (type === 'output.audio.append' && event.data) { talking = spoke = true; yield { type: 'audio', pcm: event.data }; }
-          else if (type === 'output.transcript.delta' && event.transcription_type !== 'interim' && event.text) { if (event.transcript_id !== mine.heard) yield { type: 'text_delta', text: event.text }; }
-          else if (type === 'output.transcript.start') { if (event.source === 'user') mine.heard = event.transcript_id; }
+          if (late) {
+            if (type === 'interaction.status_update' && event.status === 'in_progress') late = false;
+            else if (type === 'function_call') on.out.result({ call_id: event.call_id, name: event.name, is_error: true, result: 'Not done: they moved on.' });
+            if (late) continue;
+          }
+          if (mute && /^output\.(?:audio|transcript)/.test(type)) continue;
+          if (type === 'output.audio.append' && event.data) { talking = spoke = true; yield { type: 'audio', pcm: event.data }; }
+          else if (type === 'output.transcript.delta' && event.transcription_type !== 'interim' && event.text) yield { type: 'text_delta', text: event.text };
           else if (type === 'output.interrupted') { whole = true; return; }
           else if (type === 'function_call') {
             calls++;
