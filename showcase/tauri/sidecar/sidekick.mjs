@@ -51,7 +51,7 @@ import { CHECK_MS, DEFAULT_DISTRACTIONS, check as focusCheck, parseDistractions,
 import { saveCardImage } from './cardimage.mjs';
 import { createChatVoice } from './chatvoice.mjs';
 import { speechMentionsHydra, wakeName } from './wakename.mjs';
-import { cleanSleepWord, createPower, DEFAULT_SLEEP_WORD, heardSleepWord, isExplicitWake, SLEEP_AFTER_MS } from './power.mjs';
+import { cleanSleepWord, createPower, DEFAULT_SLEEP_WORD, heardSleepWord, isExplicitWake } from './power.mjs';
 import { cleanDeviceKey, cleanHydraUrl, createHydraLink, HYDRA_KEY_SECRET } from './hydralink.mjs';
 import { SystemVoice, systemStatus } from './sysvoice.mjs';
 import { HydraVoice } from './hydravoice.mjs';
@@ -552,8 +552,7 @@ const power = createPower({
     menu();
     // Every wake listens at once (E4, wakeActions): the wake chime and a take, no greeting. Woken by the key phrase, the
     // phrase's own take is already listening (the owner is mid-sentence). A clap or the phrase: the orb's wake burst.
-    if (asleep) notificationPull?.pause();
-    else { notificationPull?.wake(); refreshHydraTools(); warmLocalPick(); }
+    if (!asleep) { notificationPull?.wake(); refreshHydraTools(); warmLocalPick(); }
     if (!asleep && voiceInputEnabled()) {
       const notifyWake = () => {
         pushWeb({ woke: { at: Date.now(), from: why } });
@@ -680,8 +679,7 @@ const nativeNotificationVoiceBusy = () => voiceBusy || busy || queued > 0 || sai
   || !!localChatTurn?.active || chatVoice?.snapshot()?.playing || !!askTake || !!intro
   || speech.synthesizing || queuedSpeechUntil > Date.now();
 const notificationPull = MAC ? createNotificationPull({
-  // Hydra starts asleep; the banners that waited while it was closed still come in its first five minutes.
-  api: hydraHttp, pairing: notePairing, awake: () => !power.asleep || process.uptime() * 1000 < SLEEP_AFTER_MS,
+  api: hydraHttp, pairing: notePairing, awake: () => !power.asleep,
   voiceBusy: nativeNotificationVoiceBusy,
   completionCovered: appSounds.covered,
   completionPending: appSounds.pending,
@@ -6008,6 +6006,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type?.startsWith('voice')) onVoice(m);
   else if (m.type === 'snap') areaSnap();
   else if (m.type === 'notification_system_wake') notificationPull?.wake();
+  else if (m.type === 'notification_banners') logLine('banners', { status: m.status, count: m.count });
   else if (m.type === 'notification_preview_played') void notificationPreviews?.recordPlayback(m.testId);
   else if (m.type === 'write_tap') onWriteTap();
   // The take after a wake (an older overlay still asks for it): listen, silently, unless something runs.

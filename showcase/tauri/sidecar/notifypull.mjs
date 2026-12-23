@@ -134,7 +134,8 @@ export function createNotificationPull({
       if (at > until || (test && previewed(id)) || completionCovered(completion)) pendingCue.delete(id);
     }
     speech = speech.filter(({ created }) => at - created <= MAX_AGE_MS);
-    if (!pendingCue.size && !speech.length) return;
+    const mayTalk = speech.length > 0 && awake();
+    if (!pendingCue.size && !mayTalk) return;
     if (voiceBusy()) {
       audioTimer = setTimer(flushAudio, 100);
       return;
@@ -151,13 +152,13 @@ export function createNotificationPull({
       cue();
       nextSpeechAt = at + CUE_LENGTH_MS;
     }
-    if (speech.length && at < nextSpeechAt) {
+    if (mayTalk && at < nextSpeechAt) {
       const delay = nextSpeechAt - at;
       audioTimer = setTimer(flushAudio, pendingCue.size ? Math.min(100, delay) : delay);
       return;
     }
     if (pendingCue.size) audioTimer = setTimer(flushAudio, 100);
-    if (speech.length) {
+    if (mayTalk) {
       const lines = speech.map(({ line }) => line);
       speech = [];
       if (canSpeak()) speak(lines);
@@ -191,7 +192,7 @@ export function createNotificationPull({
         if (!test || (!covered && !ambiguous)) pendingCue.set(row.id, { until: at + CUE_WAIT_MS, test, completion: notificationCompletionKey(row) });
       }
     }
-    if (canSpeak()) {
+    if (canSpeak() || !awake()) {
       for (const row of fresh) {
         const line = [row.title, row.body].filter((s) => typeof s === 'string' && s.trim()).join('. ').trim();
         if (line && Array.isArray(row.channels) && row.channels.includes('spoken')) {
@@ -204,12 +205,11 @@ export function createNotificationPull({
 
   function arm() {
     clearTimer(nextPoll);
-    nextPoll = binding && pairing() === binding && awake() ? setTimer(poll, POLL_MS) : null;
+    nextPoll = binding && pairing() === binding ? setTimer(poll, POLL_MS) : null;
   }
 
-  function poll(force = false) {
+  function poll() {
     if (!binding || pairing() !== binding) return Promise.resolve('unpaired');
-    if (!awake() && !force) return Promise.resolve('unavailable');
     if (request) return request.done;
 
     clearTimer(nextPoll);
@@ -235,9 +235,10 @@ export function createNotificationPull({
         }
         const { notifications } = await response.json();
         if (pairBinding !== pairing()) return 'unpaired';
-        const current = () => !signal.aborted && pairBinding === pairing() && (awake() || force);
+        const current = () => !signal.aborted && pairBinding === pairing();
         if (!current() || !Array.isArray(notifications)) return 'unavailable';
         await show(notifications, current);
+        flushAudio();
         if (pairBinding !== pairing()) return 'unpaired';
         return current() ? 'ready' : 'unavailable';
       } catch {
@@ -258,19 +259,15 @@ export function createNotificationPull({
     if (request) await request.done;
     if (!requestedBinding || binding !== requestedBinding || pairing() !== requestedBinding) return 'unpaired';
     // A request starting after the earlier one finished is already eligible to see the stored test.
-    return poll(true);
+    return poll();
   }
 
-  function pause() {
+  function stop() {
     clearTimer(nextPoll);
     nextPoll = null;
     clearAudio();
     request?.aborter.abort();
     request = null;
-  }
-
-  function stop() {
-    pause();
     binding = null;
     seen.clear();
   }
@@ -284,7 +281,6 @@ export function createNotificationPull({
       void poll();
     },
     stop,
-    pause,
     wake: () => void poll(),
     // Settings uses this after the explicit test is stored, even when Hydra voice has gone idle.
     testSent,

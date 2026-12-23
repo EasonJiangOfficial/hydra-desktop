@@ -137,31 +137,79 @@ test('keeps quiet rows as banners without inventing speech or sound', async () =
   assert.deepEqual(h.speech, []);
 });
 
-test('requires pairing, pauses asleep, and discards old, read, and cleared rows on wake', async () => {
-  const h = harness({ binding: null, awake: false });
+test('requires pairing, and discards old, read, and cleared rows', async () => {
+  const h = harness({ binding: null });
   h.pull.start();
   h.pull.testSent();
   await h.advance(60 * 60_000);
   assert.equal(h.pulls.length, 0);
 
   h.state.binding = 'test-pair';
-  h.pull.start();
-  await h.advance(1);
-  assert.equal(h.pulls.length, 0);
-  h.state.awake = true;
   const fresh = row(4, { created_at: new Date(EPOCH + 1).toISOString() });
   h.replies.push(response([
     row(1), row(2, { created_at: fresh.created_at, read_at: fresh.created_at }),
     row(3, { created_at: fresh.created_at, cleared_at: fresh.created_at }), null, fresh,
   ]));
-  h.pull.wake();
+  await h.advance(1);
+  h.pull.start();
   await settled();
   assert.equal(h.pulls.length, 1);
   assert.deepEqual(h.banners.map((batch) => batch.map(({ id }) => id)), [[uuid(4)]]);
-  h.state.awake = false;
-  h.pull.pause();
-  await h.advance(60_000);
+});
+
+test('banners and their sound come on time while Hydra sleeps', async () => {
+  const h = harness({ awake: false, speak: false });
+  h.pull.start();
+  await settled();
   assert.equal(h.pulls.length, 1);
+  h.replies.push(response([row(1)]));
+  await h.advance(30_000);
+  assert.deepEqual(h.banners.map((batch) => batch.map(({ id }) => id)), [[uuid(1)]]);
+  assert.equal(h.cues.length, 1);
+  assert.deepEqual(h.speech, []);
+  h.replies.push(response([row(2)]));
+  await h.advance(30_000);
+  assert.equal(h.banners.length, 2, 'it keeps looking for as long as it sleeps');
+});
+
+test('falling asleep in the middle of a pull still shows what that pull claimed', async () => {
+  const h = harness();
+  const slow = Promise.withResolvers();
+  h.replies.push(slow.promise);
+  h.pull.start();
+  h.state.awake = h.state.speak = false;
+  slow.resolve(response([row(1)]));
+  await settled();
+  assert.equal(h.banners.length, 1);
+  await h.advance(30_000);
+  assert.equal(h.pulls.length, 2);
+});
+
+test('words to say wait for the wake, are said once, and are dropped after an hour', async () => {
+  const spoken = { kind: 'routine', channels: ['spoken'], audible: false, body: '' };
+  const h = harness({ awake: false, speak: false });
+  h.replies.push(response([row(1, spoken)]));
+  h.pull.start();
+  await settled();
+  await h.advance(60_000);
+  assert.equal(h.banners.length, 1);
+  assert.deepEqual(h.speech, []);
+  h.state.awake = h.state.speak = true;
+  h.pull.wake();
+  await settled();
+  assert.deepEqual(h.speech, [['Update 1']]);
+  await h.advance(60_000);
+  assert.equal(h.speech.length, 1);
+
+  const late = harness({ awake: false, speak: false });
+  late.replies.push(response([row(1, spoken)]));
+  late.pull.start();
+  await settled();
+  await late.advance(61 * 60_000);
+  late.state.awake = late.state.speak = true;
+  late.pull.wake();
+  await settled();
+  assert.deepEqual(late.speech, []);
 });
 
 test('uses one explicit pull when the owner sends a test during Hydra sleep', async () => {
@@ -172,8 +220,6 @@ test('uses one explicit pull when the owner sends a test during Hydra sleep', as
   await settled();
   assert.deepEqual(h.banners, [[{ id: uuid(1), title: 'Test notification', href: null, expiresAt: EPOCH + 60 * 60_000 }]]);
   assert.deepEqual(h.cues, [0]);
-  await h.advance(60_000);
-  assert.equal(h.pulls.length, 1);
 });
 
 test('coalesces wake and reconnect, follows a new test, and ignores an aborted account response', async () => {
@@ -285,15 +331,16 @@ test('an unknown revoked bearer reports unpaired from the claim and stops pollin
   const auth = [];
   const h = harness({ awake: false }, { authLost: (status) => auth.push(status) });
   h.pull.start();
+  await settled();
   h.replies.push({ ok: false, status: 401, json() { throw new Error('unexpected body'); } });
   assert.equal(await h.pull.testSent(), 'unpaired');
   assert.deepEqual(auth, [401]);
   assert.deepEqual(h.cues, []);
   assert.deepEqual(h.banners, []);
   await h.advance(60_000);
-  assert.equal(h.pulls.length, 1);
+  assert.equal(h.pulls.length, 2);
   assert.equal(await h.pull.testSent(), 'unpaired');
-  assert.equal(h.pulls.length, 1);
+  assert.equal(h.pulls.length, 2);
 });
 
 test('an accepted explicit test does not report readiness from an earlier in-flight GET', async () => {
