@@ -942,6 +942,7 @@ async function refreshAuthNow() {
   }
   for (const k of servers().map((x) => `local:${x.id}`)) jobs.push(auth.hasCredentials(k).catch(() => false).then((ok) => { if (ok) storedKeys.add(k); else storedKeys.delete(k); }));
   await Promise.all(jobs);
+  for (const p of Object.keys(OAUTH)) if (oauthOn.get(p)) keepOnPlan(p, true);
   setCapabilities(oauthOn.get('openai') ? { signedIn: ['chatgpt'] } : {});
 }
 // The local servers: Ollama, LM Studio and the ones the user added. Their models are found when they're connected:
@@ -1162,6 +1163,7 @@ function settleNativeModel({ announce = false } = {}) {
   if (!selected || selected.pair !== notePairing() || selected.model !== MAC_QWEN_MODEL && !canRun(selected.provider, selected.model)) return;
   routeBack();
   const { provider, model } = selected;
+  if (OAUTH[provider] && !oauthOn.get(provider)) keepOnPlan(provider, false);
   preferAccountModel = false;
   Object.assign(config, { provider, model, modelMode: 'native', lastSharedModel: selected.lastSharedModel });
   config.lastModels = { ...config.lastModels, [provider]: model };
@@ -1213,9 +1215,10 @@ async function brainRoutes() {
   const live = { provider: 'gemini-live', model: GEMINI_LIVE, live: geminiLive, onFailure: liveFailed }, first = liveUp() ? [live] : [];
   const hosted = hostedLiveModel(agentSettings.current), pick = hosted ? null : await sideRoute(), out = pick ? [pick] : [];
   if (localPick() && !hosted) return first.length && pick.model === MAC_QWEN_MODEL && macModel.state !== 'ready' ? first : [...first, ...out];
-  // Signed in to ChatGPT, the voice uses that plan and nothing else: the plain OpenAI slot can hand out a saved key that is paid by use.
-  if (pick?.provider === 'openai' && !pick.chatgptPlan && oauthOn.get('openai')) out[0] = { ...pick, chatgptPlan: true, credsFor: chatgptCredentials };
-  else if (liveKey && pick && pick.provider !== 'local' && !pick.chatgptPlan && !pick.cc && !oauthOn.get(pick.provider)) out.splice(0, 1, ...(macModel.state === 'ready' ? [macRoute()] : []));
+  // The plain slot of a provider can hand out a saved key that is paid by use, so a pick made on a plan never reads it.
+  const paid = pick && pick.provider !== 'local' && !pick.chatgptPlan && !pick.cc, plan = paid && OAUTH[pick.provider] && (oauthOn.get(pick.provider) || onPlan(pick.provider));
+  if (plan && (!liveKey || pick.provider === 'openai' && oauthOn.get('openai'))) out[0] = { ...pick, chatgptPlan: pick.provider === 'openai', credsFor: planCredentials(pick.provider) };
+  else if (liveKey && paid) out.splice(0, 1, ...(macModel.state === 'ready' ? [macRoute()] : []));
   out.unshift(...first);
   for (const provider of ['openai', 'anthropic']) {
     if (out.some((r) => r.provider === provider) || !oauthOn.get(provider) || out.some((r) => !r.live) && !config.voiceSubscriptionFallback) continue;
@@ -1336,6 +1339,24 @@ function sharedChatGPT(provider) {
   const selected = defaultPick ?? config;
   const legacyShared = !config.modelMode && !legacyNativeDefault(selected) && (!!hydraKey || agentSettings.modelServed);
   return provider === 'openai' && selected.provider === 'openai' && (config.modelMode === 'shared' || legacyShared);
+}
+/** Whether what runs on this provider was picked while its plan was signed in. Only a new pick, or a key they type, made while signed out ends that. */
+function onPlan(provider) {
+  return !!config.onPlan?.[provider];
+}
+function keepOnPlan(provider, on) {
+  if (onPlan(provider) === on) return;
+  config.onPlan = { ...config.onPlan, [provider]: on };
+  saveConfig();
+}
+function planCredentials(provider) {
+  return provider === 'openai' ? chatgptCredentials : async () => { throw signedOutOf(provider); };
+}
+function signedOutOf(provider) {
+  return Object.assign(new Error(`${SIGNIN_NAMES[provider] ?? provider} is signed out. Sign in again on the Model page in ${PANEL}.`), { code: 'mac_signed_out' });
+}
+function spokenOnPlan(provider) {
+  return localRequestPair.getStore()?.byVoice === true && onPlan(provider);
 }
 function credentialsForModel({ provider, model, chatgptPlan }) {
   return chatgptPlan ? chatgptCredentials() : credsFor(provider, model);
@@ -1705,12 +1726,12 @@ async function agentModel(override) {
     const { pick } = firstFree(order, limits), cand = pick ?? (tries === 0 || !failure ? fallback : null);
     if (!cand) break;
     const sl = want && cand.spec === want.spec ? (want.slot ?? slotOf(want.spec)) : cand.slot;
-    try { cc = await claudeCodeRoute(cand.provider); use = cand; slot = sl; }
+    try { cc = await claudeCodeRoute(cand.provider); if (!cc && cand.provider === 'anthropic' && spokenOnPlan('anthropic')) throw signedOutOf('anthropic'); use = cand; slot = sl; }
     catch (e) { failure = e; logLine('agent_route', { spec: cand.spec, error: String(e.message) }); const i = order.findIndex((p) => p?.spec === cand.spec); if (i >= 0) order.splice(i, 1); else break; }
   }
   if (!use) throw failure ?? new Error(`No AI model is ready for an agent. Tell ${userName} to check the Model page in ${PANEL}.`);
   const provider = use.provider, model = use.model;
-  const chatgptPlan = provider === 'openai' && (parent?.chatgptPlan ?? sharedChatGPT(provider));
+  const chatgptPlan = provider === 'openai' && (parent?.chatgptPlan ?? (sharedChatGPT(provider) || spokenOnPlan(provider)));
   const m = getModel(model), c = cc ? {} : chatgptPlan ? await chatgptCredentials() : await credsFor(provider, model).catch(() => ({}));
   return {
     provider, model, route: cc ? 'claude-code' : 'api', cc: cc ?? undefined, images: !!cc || seesImages(provider, model),
@@ -2502,7 +2523,8 @@ async function readyAgent(current) {
   if (!ensureModel()) { openPanel('model'); return 'Sign in to an AI provider first: I opened the Model page for you. Then ask me again!'; }
   const subscriptionOnly = routed?.slot === 'voiceSubscription' || (config.voiceSubscriptionFallback &&
     config.modelMode === 'shared' && !routed && localRequestPair.getStore()?.byVoice);
-  const plan = (sharedChatGPT(config.provider) || subscriptionOnly && config.provider === 'openai') ? await chatgptCredentials().catch((error) => error) : undefined;
+  const spoken = spokenOnPlan(config.provider);
+  const plan = (sharedChatGPT(config.provider) || (subscriptionOnly || spoken) && config.provider === 'openai') ? await chatgptCredentials().catch((error) => error) : undefined;
   if (!current()) return null;
   if (plan instanceof Error) {
     if (subscriptionOnly) throw plan;
@@ -2539,6 +2561,7 @@ async function readyAgent(current) {
   const cc = await claudeCodeRoute();
   if (!current()) return null;
   if (subscriptionOnly && config.provider === 'anthropic' && !cc) throw Object.assign(new Error('Claude is signed out.'), {code:'mac_signed_out'});
+  if (spoken && config.provider === 'anthropic' && !cc) return signedOutOf('anthropic').message;
   const voiceRun = MAC && localRequestPair.getStore()?.byVoice === true;
   if (agent && !!agent.voiceRun !== voiceRun) agent = null;
   if (agent && agentRoute !== (cc ? 'claude-code' : 'api')) agent = null; // signed in or out of Claude meanwhile
@@ -3457,6 +3480,7 @@ async function apiKeyLogin(id, given) {
   const baseUrl = variant?.baseUrl ?? meta.apiKeyBaseUrl;
   await auth.setCredentials(variant?.key ?? provider, { accessToken: key.trim(), refreshToken: '', expiresAt: Date.now() + 100 * 365 * 864e5, ...(baseUrl ? { baseUrl } : {}) });
   await refreshAuth(); ensureModel(); agent = null;
+  if (!oauthOn.get(provider)) keepOnPlan(provider, false);
   if (CATALOG_PROVIDERS.includes(provider)) refreshCatalogs(provider);
   // A Gemini key for the AI speaks too, unless the voice has a key of its own.
   if (provider === 'gemini') await syncGeminiVoiceKey();
@@ -3485,6 +3509,7 @@ async function signOut(provider) {
     say(text, 'concerned'); return panelNote(text, true);
   }
   await refreshAuth();
+  if (!oauthOn.get(provider)) keepOnPlan(provider, false);
   if (provider === 'gemini') await syncGeminiVoiceKey();
   if (config.provider === provider || !signedIn.get(config.provider)) { config.provider = null; config.model = null; ensureModel(); saveConfig(); }
   agent = null; menu();

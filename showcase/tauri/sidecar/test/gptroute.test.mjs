@@ -84,7 +84,7 @@ function sidekick(stubs) {
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
   const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function macSelected', 'function useMacModel', 'function useAccountModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'async function routeSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
-  signatures.push('function resetAgentFromSession', 'function takeOutSaid', 'function tellLeftOver', 'function knowsItsStep', 'function stepAsks', 'function leaveOut', 'function judge', 'function stopForHeld', 'function liveCall', 'function startBrain', 'async function brainTurn', 'async function brainRoutes', 'function macRoute', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
+  signatures.push('function resetAgentFromSession', 'function takeOutSaid', 'function tellLeftOver', 'function knowsItsStep', 'function stepAsks', 'function leaveOut', 'function judge', 'function stopForHeld', 'function liveCall', 'function startBrain', 'async function brainTurn', 'async function brainRoutes', 'function macRoute', 'function onPlan', 'function keepOnPlan', 'function planCredentials', 'function signedOutOf', 'function spokenOnPlan', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
   const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};'), source('const resultText =', '\n};'), source('const mayThinkEarly =', ';'), source('const brainFree =', ';'), source('const liveUp =', ';'), source('const BRAIN_BEAT_MS =', ';')].join('\n');
@@ -209,7 +209,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
   };
   const real = sidekick(st);
   st.chatgptCredentials = real.chatgptCredentials;
-  st.sharedChatGPT = real.sharedChatGPT;
+  Object.assign(st, { sharedChatGPT: real.sharedChatGPT, spokenOnPlan: real.spokenOnPlan, signedOutOf: real.signedOutOf });
   st.migrateNativeDefault = real.migrateNativeDefault;
   st.localHydraTools = real.localHydraTools;
   st.readyAgent = async () => { if (!st.agent) real.makeAgent(provider === 'anthropic' ? { env: {} } : null); return null; };
@@ -1648,6 +1648,22 @@ test('a same-provider Hybrid GPT alternate keeps the shared subscription while a
         assert.equal((await f.runs[0].resolveCredentials()).apiKey, 'synthetic-paid-key');
         assert.deepEqual(generic, ['openai', 'openai']);
       }
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('work started by voice on a pick made on the plan never reads the paid key, and typed work is as it was', async () => {
+  const dir = fs.mkdtempSync(path.join(os.homedir(), 'spoken-plan-')), auth = new AuthStorage(path.join(dir, 'auth.json'));
+  await auth.setCredentials('openai', { accessToken: 'synthetic-paid-key', refreshToken: '', expiresAt: Date.now() + 86_400_000 });
+  await auth.setCredentials('anthropic', { accessToken: 'synthetic-paid-key', refreshToken: '', expiresAt: Date.now() + 86_400_000 });
+  try {
+    for (const [provider, picked] of [['openai', model], ['anthropic', 'claude-opus-5-5']]) for (const byVoice of [true, false]) for (const remembered of [true, false]) {
+      const { f } = await linkedVoiceFixture({ config: { modelMode: 'native', provider, model: picked, onPlan: { [provider]: remembered } }, settings: () => ({ model, effortLive: 'high' }) });
+      const read = [];
+      Object.assign(f.st, { auth, claudeCodeRoute: async () => null, SIGNIN_NAMES: { openai: 'ChatGPT', anthropic: 'Claude' }, PANEL: 'Settings', credsFor: async (p = f.st.config.provider) => { read.push(p); return auth.resolveCredentials(p); } });
+      const problem = await f.st.localRequestPair.run({ byVoice }, () => f.prepareAgent(() => true));
+      if (byVoice && remembered) { assert.deepEqual(read, [], provider); assert.match(problem, /sign/i); }
+      else { assert.equal(problem, null, `${provider} ${byVoice} ${remembered}`); assert.deepEqual(read, [provider]); }
     }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
