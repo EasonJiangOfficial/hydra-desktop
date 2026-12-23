@@ -1,10 +1,9 @@
 // Audit 2026-11-26, 02 A1-A3 (lane A2). Owner: "make sure that when hydra agent triggers or talks it doesnt disable my
 // mic on other apps like discord or make it so that I cant hear other audio sources".
-// 1. Grep gate: the Swift helpers never write a shared audio setting (mute, volume, sample rate, buffer size, default
-//    devices, hog mode, aggregates, the mute and volume keys). No write is allowed at all: not even an unmute, since the
-//    old build's log never names the device it muted. The gate is also run on a fixed copy of the 5fbfc98 OutputMute
-//    and must catch it there. Rust (src/) and every sidecar file are scanned for script mutes too. Bypass shapes the
-//    earlier versions missed are cases.
+// Owner, 2026-12-22: "Yes, voice should be able to change everything". So the Mac's volume, mute, sound devices and media keys may be
+// changed, in one file only (hands/mac.swift) and only by the voice's own tools (macsound.test.mjs). What stays from 2026-11-26:
+// 1. Grep gate: listening, talking and waking never write a shared audio setting. Every other Swift file, Rust (src/) and every sidecar
+//    file are scanned. The gate is also run on a fixed copy of the 5fbfc98 OutputMute and must catch it there.
 // 2. The one-time move: "Mute Mac while talking" and "Interrupt by talking" (its echo cancellation ducks other apps,
 //    02 A4) go off, the voice helper is never told to mute, and an owner whose log shows an older build ever muted is
 //    told once how to turn the sound back on. Hydra never unmutes for him: it can't know which device, or whether the
@@ -20,7 +19,7 @@ import { aboutHydra } from '../about.mjs';
 
 const root = new URL('../../src-tauri/', import.meta.url);
 const read = (rel) => fs.readFileSync(new URL(rel, root), 'utf8');
-const swiftFiles = ['voice/', 'shared/', 'hands/'].flatMap((d) => fs.readdirSync(new URL(d, root)).filter((f) => f.endsWith('.swift')).map((f) => d + f));
+const swiftFiles = ['voice/', 'shared/', 'hands/'].flatMap((d) => fs.readdirSync(new URL(d, root)).filter((f) => f.endsWith('.swift')).map((f) => d + f)).filter((f) => f !== 'hands/mac.swift');
 
 /** Every shared-audio write in these Swift sources, as "file: what" (empty: clean). */
 function audioWrites(files) {

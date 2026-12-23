@@ -157,13 +157,25 @@ enum TurnEndTest {
     }
 }
 
+/// For EndBench only: other lengths for the short, question and normal pause, judged on the same words and levels.
+extension TurnEnd {
+    static let tries: [(name: String, short: Double, question: Double, normal: Double)] = [
+        ("now", short, question, normal), ("a", 0.45, 0.6, 0.8), ("b", 0.45, 0.5, 0.7), ("c", 0.35, 0.45, 0.6), ("d", 0.3, 0.35, 0.45),
+    ]
+    static func ended(_ t: (name: String, short: Double, question: Double, normal: Double), text: String, now: Double, heardAt: Double, voiceAt: Double) -> Bool {
+        guard !text.isEmpty else { return false }
+        let base = pause(after: text), need = base == short ? t.short : base == question ? t.question : base == normal ? t.normal : base
+        return now - voiceAt > need && now - heardAt > min(settle, need) || now - heardAt > wordsStopped
+    }
+}
+
 /// --bench-end <dir>: each clip played in real time to the recogniser, with the fixed 1.2 s pause and TurnEnd judging the
 /// same words and levels. One JSON line per clip.
 enum EndBench {
     final class Job {
         let file: String, samples: [Float], rate: Double, started = uptime()
         var rec: Recognizer?, text = "", heardAt = uptime(), voiceAt = 0.0, pos = 0
-        var old: (Double, String)?, new: (Double, String)?, lastVoice = 0.0, timer: Timer?, words: [(Double, String)] = []
+        var old: (Double, String)?, new: (Double, String)?, lastVoice = 0.0, timer: Timer?, words: [(Double, String)] = [], tries: [String: [String: Any]] = [:]
         init(file: String, samples: [Float], rate: Double) { self.file = file; self.samples = samples; self.rate = rate }
     }
     static func level(_ b: UnsafePointer<Float>, _ n: Int) -> Double {
@@ -197,9 +209,12 @@ enum EndBench {
                 let at = now - job.started
                 if job.old == nil, !job.text.isEmpty, now - max(job.heardAt, job.voiceAt) > 1.2 || now - job.heardAt > 2.5 { job.old = (at, job.text) }
                 if job.new == nil, TurnEnd.ended(text: job.text, now: now, heardAt: job.heardAt, voiceAt: job.voiceAt, approving: approving).ended { job.new = (at, job.text) }
+                for t in TurnEnd.tries where job.tries[t.name] == nil {
+                    if TurnEnd.ended(t, text: job.text, now: now, heardAt: job.heardAt, voiceAt: job.voiceAt) { job.tries[t.name] = ["at": at, "text": job.text] }
+                }
                 guard job.pos + 1024 > job.samples.count else { return }
                 t.invalidate(); job.rec?.cancel()
-                let row: [String: Any] = ["file": f, "speechEnd": job.lastVoice, "old": job.old?.0 ?? -1, "oldText": job.old?.1 ?? "", "new": job.new?.0 ?? -1, "newText": job.new?.1 ?? "", "text": job.text]
+                let row: [String: Any] = ["file": f, "speechEnd": job.lastVoice, "old": job.old?.0 ?? -1, "oldText": job.old?.1 ?? "", "new": job.new?.0 ?? -1, "newText": job.new?.1 ?? "", "text": job.text, "tries": job.tries]
                 if let d = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) { print(String(decoding: d, as: UTF8.self)); fflush(stdout) }
                 live[ObjectIdentifier(job)] = nil
                 next()

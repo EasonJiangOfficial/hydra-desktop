@@ -9,6 +9,10 @@
 //   roamies-hands resolve app:<name>           its window on screen and the running app it would bring forward, doing neither
 //                                              (only the app named in ROAMIES_FORWARD is ever brought forward for app:<name>)
 //   roamies-hands tab <json>                   {"do":"list|switch|close|new|reopen|back|forward|reload","window":12,"index":2,"title":"Inbox"}
+//   roamies-hands mac <json>                   {"get":true}, {"set":"volume","value":40}: sound, screen and Wi-Fi settings
+//   roamies-hands media play|pause|next|previous
+//   roamies-hands menu-bar <json>              {"open":"Control Center","press":["Focus"]}
+//   roamies-hands settings-page <json>         {"pane":"Displays"}
 //   roamies-hands menu <json>                  {"app":"TextEdit","path":["Format","Make Plain Text"]}
 //   roamies-hands watch                        what is on screen, one JSON line now and after every change (until stdin closes)
 //   roamies-hands select <out.png>             drag to choose an area (built-in macOS selection UI)
@@ -4070,6 +4074,16 @@ case "tab", "menu":
     guard AXIsProcessTrusted() else { fail("Hydra needs Accessibility permission to use \(cmd == "tab" ? "browser tabs" : "menus").") }
     if cmd == "tab" { tab(spec) }
     menu(spec)
+
+case "mac", "menu-bar", "settings-page":
+    guard args.count > 1, let data = args[1].data(using: .utf8), let spec = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { fail("\(cmd) needs JSON") }
+    if cmd == "mac" { mac(spec) }
+    if cmd == "settings-page" { settingsPage(spec) }
+    guard AXIsProcessTrusted() else { fail("Hydra needs Accessibility permission to use the menu bar.") }
+    menuBar(spec)
+
+case "media":
+    media(args.count > 1 ? args[1] : "")
 
 case "watch":
     ScreenWatch().run()

@@ -23,7 +23,15 @@ window numbers. Gemini starts answering after a short quiet and nothing acts or 
 is dropped unless the call said `then_answer`. The key is in the Keychain (`gemini-live`), its row is on the Speaking page. Sound is sent a second late
 while talking, and held when words may hold a secret. Free Google keys: Google may use what is sent.
 
-Open: Hydra may not touch the Mac's volume or media keys (`nosystemmute.test.mjs`), so there is no media tool. Slice 3 is OpenAI live.
+Everything on the Mac by voice (owner, 2026-12-22: "Yes, voice should be able to change everything", which replaces the rule against the Mac's
+volume and media keys): `hands/mac.swift` is the one file that writes them, called only by `voice-tools.mjs`. Tools: `mac` (volume, mute, sound
+devices, microphone, brightness, dark mode, Wi-Fi), `media`, `menu_bar` (Control Center by name: Focus, Bluetooth), `mac_settings` (any page of
+System Settings, then `press`), `hydra_setting` (`hydra-settings.mjs`: the settings page's own actions). Talking, listening and waking still never
+write a sound setting (`nosystemmute.test.mjs`). Once a window or web page was read in the same request, a louder volume or any other setting
+needs a yes that Approve all can't give (`macsound.test.mjs`). Wi-Fi off and "Allow file edits and commands" on ask once. By hand only: keys,
+sign-ins, Phone View, Approve all.
+
+Open: slice 3 is OpenAI live.
 
 ## State before that, 2026-12-22
 

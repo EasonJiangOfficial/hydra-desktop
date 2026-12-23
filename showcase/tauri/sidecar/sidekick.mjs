@@ -92,7 +92,7 @@ import { createViewGate, guardPhoneMacTool, nativeToolNeedsMac } from './viewgat
 import { createRemoteView } from './remoteview.mjs';
 import { createBattery, createScreenWatch, screenText } from './voice-context.mjs';
 import { createVoiceTools } from './voice-tools.mjs';
-import { brainSystem, createVoiceBrain, hasWords } from './voice-brain.mjs';
+import { fellBackLine, brainSystem, createVoiceBrain, hasWords } from './voice-brain.mjs';
 import { createTurnTrace } from './turntrace.mjs';
 import { createTurnState } from './turnstate.mjs';
 import { createLocalWarm, ollamaTag } from './ollama-live.mjs';
@@ -4161,7 +4161,9 @@ const LIVE_SECRET = 'gemini-live';
 let liveKey = null, liveState = 'missing';
 const geminiLive = createGeminiLive({ key: async () => liveKey, thinking: () => (THINKING.includes(config.liveThinking) ? config.liveThinking : 'minimal'), log: logLine });
 function liveNow(state) { liveState = state; send({ type: 'live_mic', on: !!liveKey }); menu(); }
-function liveFailed({ code } = {}) { if (code === 'gemini_key') liveNow('refused'); else if (code === 'gemini_billing') liveNow('billing'); else if (code === 'gemini_quota') liveNow('limit'); }
+function liveFailed({ code } = {}) { if (code === 'gemini_key') liveNow('refused'); else if (code === 'gemini_billing') liveNow('billing'); else if (code === 'gemini_quota') { liveNow('limit'); voiceLimits.mark('gemini-live', Date.now() + LIVE_REST_MS, 'limit'); } }
+// A used-up free allowance: Google is left alone for an hour, never asked again and again, and the key is never moved to paid use.
+const LIVE_REST_MS = 60 * 60_000;
 async function checkLiveKey(key = liveKey) {
   liveNow('testing');
   const state = await testGeminiKey(key);
@@ -4203,6 +4205,7 @@ const voiceBrain = MAC ? createVoiceBrain({
   tools: createVoiceTools({
     tool: (name) => macTools.find((t) => t.name === name), hands, look: () => screenWatch?.refresh(), latest: () => screenWatch?.latest,
     show: () => showTool({ onUi: pushWindowUi }), allowed: () => config.allowActions && HANDS_OK,
+    hydra: { state: () => ({ ...panelState(true), voiceMuted, deafened: config.voiceDeafened === true }), apply: (id) => onMenu(id) },
     confirm: async (question, ctx, kind) => isYes(await ask({ placeholder: question, choices: ['Allow', "Don't allow"], always: true, ...kind }, ctx?.signal)),
   }),
   log: (what, data) => logLine(`voice_${what}`, data),
@@ -4252,6 +4255,7 @@ async function brainTurn(text, { signal, drawPair, listenEpoch, request, pairing
         progress.touch();
         lastReply += piece;
         ui({ kind: 'agent', e: { type: 'text', text: piece } });
+        if (voiced && liveState === 'limit') liveNow('works');
         if (voiced) { if (voice?.sound) heardTrack.line(piece); } else lines?.push(piece);
       },
       audio(pcm) { if (!voiceMuted) voice?.sound?.(pcm, 24_000); },
@@ -4272,6 +4276,7 @@ async function brainTurn(text, { signal, drawPair, listenEpoch, request, pairing
     turnTrace.mark('route', { how: result.handedOff ? 'agent' : 'answer' });
     if (result.handedOff && !life.aborted) { voice?.abort(); return { steps: result.steps }; }
     lastFailed = result.failed;
+    if (result.fellBack && !life.aborted) { const told = fellBackLine(result.fellBack); lastReply = `${lastReply} ${told}`.trim(); ui({ kind: 'agent', e: { type: 'text', text: ` ${told}` } }); lines?.push(` ${told}`); }
     if (result.signIn && !life.aborted) openPanel(result.signIn === 'gemini-live' ? 'speaking' : 'model');
     if (result.failed && !life.aborted) { lastReply = result.reply; ui({ kind: 'agent', e: { type: 'text', text: lastReply } }); lines?.push(lastReply); }
   } catch (error) {

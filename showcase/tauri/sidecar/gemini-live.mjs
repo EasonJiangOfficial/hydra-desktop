@@ -22,7 +22,8 @@ function refused(message = '', code = '') {
  * to say after it. Without it, what the model says once the action worked is dropped.
  */
 const SPEAK = 'then_answer', SPEAK_ABOUT = 'true only when they also asked a question that you will answer aloud after this action.';
-const told = (tool, result) => (tool.shows && !result.startsWith('WAITING') ? `Done: ${result}` : result);
+const shows = (tool, args) => (typeof tool?.shows === 'function' ? tool.shows(args) : !!tool?.shows);
+const told = (tool, args, result) => (shows(tool, args) && !result.startsWith('WAITING') ? `Done: ${result}` : result);
 
 /** Google takes a plain part of JSON Schema: no $schema, additionalProperties or null types. */
 function schemaFor(schema) {
@@ -204,8 +205,8 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
             const tool = tools.find((t) => t.name === event.name);
             yield { type: 'tool_call_start', name: event.name };
             void Promise.resolve().then(() => { if (!tool) throw new Error(`There is no tool ${event.name}.`); return tool.execute(tool.parameters.parse(args), { signal }); })
-              .then((r) => ({ result: told(tool, typeof r === 'string' ? r : (r?.content ?? []).map?.((p) => p.text ?? '').join('\n') ?? String(r)) }), (error) => ({ is_error: true, result: String(error?.message ?? error) }))
-              .then(({ is_error = false, result }) => { calls--; acted = true; mute = !!tool?.shows && !is_error && !more && !result.startsWith('WAITING'); if (!on.gone) on.send({ event_type: 'function_result', call_id: event.call_id, name: event.name, is_error, result: { result } }); push({ answered: true }); });
+              .then((r) => ({ result: told(tool, args, typeof r === 'string' ? r : (r?.content ?? []).map?.((p) => p.text ?? '').join('\n') ?? String(r)) }), (error) => ({ is_error: true, result: String(error?.message ?? error) }))
+              .then(({ is_error = false, result }) => { calls--; acted = true; mute = shows(tool, args) && !is_error && !more && !result.startsWith('WAITING'); if (!on.gone) on.send({ event_type: 'function_result', call_id: event.call_id, name: event.name, is_error, result: { result } }); push({ answered: true }); });
           }
           else if (type === 'output.audio.stop') talking = false;
           else if (type === 'interaction.status_update' && event.status === 'idle' && !calls && (mine.heard || acted || spoke || !said?.size)) { whole = true; return; }

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { inBrowser } from './hardlimits-core.mjs';
-import { isPasswordApp, isPayClick, isRiskyClick } from './safety.mjs';
+import { SETTINGS as HYDRA_SETTINGS, pickSetting, settingNow } from './hydra-settings.mjs';
+import { isPasswordApp, isPayClick, isRiskyClick, isSettingsApp } from './safety.mjs';
 import { shownTitle } from './voice-context.mjs';
 
 const PAGES = [
@@ -16,14 +17,19 @@ const pageOf = new Map(PAGES);
 const OPENING_MS = 2000;
 const LAYOUTS = { maximize: 'full', left_half: 'left', right_half: 'right', top_half: 'top', bottom_half: 'bottom', center: 'center', next_display: 'next_display' };
 
+const given = ({ level, change, on, name }) => level ?? change ?? on ?? name;
+const plainly = (v) => (v === true ? 'on' : v === false ? 'off' : v ?? 'not known');
+
 /** The app's own question about the thing being closed. Hydra says it and waits: the answer is the person's. */
 const waitingLine = (app, { text, buttons }) => `WAITING: nothing is closed yet. ${app} is asking: "${text}" Its buttons: ${buttons.join(', ')}. Say that in one short sentence and wait for the answer. Don't choose for the person.`;
 
 /**
  * The voice's whole set of controls, each a thin wrapper over the Mac tools and their guards. Every result says what the Mac shows now.
  * tool(name): one of createTools' tools. hands: its helper. look(): a fresh screen. show: hydra_show.
+ * hydra: { state(), apply(id) }, its own settings page.
+ * ctx.outside: the model has read a window or the web in this request, so what it asks for may be their words, not the person's.
  */
-export function createVoiceTools({ tool, hands, look, latest, show, confirm, allowed }) {
+export function createVoiceTools({ tool, hands, look, latest, show, confirm, allowed, hydra }) {
   const act = () => { if (!allowed()) throw new Error("Acting on the Mac is turned off in Hydra's settings. Say so."); };
   const windowIn = (screen, id) => [...(screen?.windows ?? []), ...(screen?.minimized ?? [])].find((w) => w.id === id);
   const frontId = async () => {
@@ -35,6 +41,11 @@ export function createVoiceTools({ tool, hands, look, latest, show, confirm, all
     act();
     const result = await tool('manage_app').execute(args, { ...ctx, saidIt: true });
     return typeof result === 'object' ? waitingLine(result.app, result.asking) : result.replace(/^Done: /, '');
+  }
+  /** Changing a setting is the person's own request. After reading somebody else's words it takes a real yes, Approve all or not. */
+  async function theirs(question, ctx, always = false) {
+    if ((ctx?.outside || always) && !await confirm(question, ctx, { hard: true })) throw new Error('The person said no, so nothing was changed.');
+    ctx?.signal?.throwIfAborted();
   }
   async function browser(id) {
     const screen = await look(), front = screen?.front;
@@ -137,6 +148,7 @@ export function createVoiceTools({ tool, hands, look, latest, show, confirm, all
     },
     {
       name: 'read',
+      outside: ({ app }) => !isSettingsApp(app ?? latest()?.front?.app),
       description: "Read what a window shows: its text and its controls with ids. Use it for any question about what is on screen, and before pressing something you can't name. app: leave out for the window in front.",
       parameters: z.object({ app: z.string().max(100).optional() }),
       execute: ({ app }, ctx) => tool('read_window').execute({ target: app ?? 'front' }, { ...ctx, saidIt: true }),
@@ -154,10 +166,96 @@ export function createVoiceTools({ tool, hands, look, latest, show, confirm, all
         })).min(1).max(20),
       }),
       hand: true,
+      outside: ({ app }) => !isSettingsApp(app ?? latest()?.front?.app),
       execute: async ({ app, steps }, ctx) => {
         act();
+        if (isSettingsApp(app ?? latest()?.front?.app)) await theirs('Change this in System Settings?', ctx);
         const result = await tool('act_in_app').execute({ target: app ?? `window:${await frontId()}`, steps }, { ...ctx, saidIt: true });
         return typeof result === 'string' ? result.slice(0, 4000) : result;
+      },
+    },
+    {
+      name: 'mac',
+      shows: (args) => given(args) !== undefined,
+      once: ({ change }) => change == null,
+      description: "The Mac's sound, screen and network: volume, muted, output (speakers), microphone (its level), microphone_muted, input (which microphone), brightness, dark_mode, wifi. Give level (0 to 100) or change (like -10; a bit is 10) for volume, microphone and brightness; on for the switches; name for output and input. With none of them it tells you what it is now. Make anything louder only when their own words just now ask for it.",
+      parameters: z.object({
+        setting: z.enum(['volume', 'muted', 'output', 'microphone', 'microphone_muted', 'input', 'brightness', 'dark_mode', 'wifi']),
+        level: z.number().min(0).max(100).optional(), change: z.number().min(-100).max(100).optional(), on: z.boolean().optional(), name: z.string().max(100).optional(),
+      }),
+      execute: async (args, ctx) => {
+        const { setting, change } = args, list = { output: 'outputs', input: 'inputs' }[setting], label = setting.replace('_', ' ');
+        const { now } = await hands('mac', JSON.stringify({ get: true })), was = now[setting];
+        if (given(args) === undefined) {
+          if (was === undefined) return `This Mac doesn't say what its ${label} is.`;
+          return `${label}: ${plainly(was)}.${list ? ` There are: ${now[list].join(', ')}.` : ''}${setting === 'volume' && now.muted ? ' It is muted.' : ''}`;
+        }
+        act();
+        if (change != null && was === undefined) throw new Error(`This Mac can't set its ${label} here.`);
+        const value = change != null ? Math.max(0, Math.min(100, Math.round(was + change))) : given(args);
+        const louder = setting === 'volume' && value > (was ?? -1) || setting === 'muted' && value === false && was !== false;
+        if (louder) await theirs(setting === 'muted' ? 'Turn the sound back on?' : `Turn the volume up to ${value} percent?`, ctx);
+        else if (setting === 'wifi' && value === false) await theirs("Turn Wi-Fi off? I can't hear you until it is back on.", ctx, true);
+        else await theirs(`Change the ${label}?`, ctx);
+        const result = await hands('mac', JSON.stringify({ set: setting, value, ...(louder ? { seen: was } : {}) }));
+        return `${label} is ${plainly(result.is)} now, it was ${plainly(result.was)}.${setting === 'volume' && result.now.muted && value > 0 ? ' The sound is still muted.' : ''}${setting === 'microphone_muted' && value ? " You can't hear them until it is on again: say so." : ''}`;
+      },
+    },
+    {
+      name: 'media',
+      description: 'The music or video that played last, in any app: play, pause, next, previous.',
+      shows: true,
+      once: () => true,
+      parameters: z.object({ do: z.enum(['play', 'pause', 'next', 'previous']) }),
+      execute: async ({ do: what }, ctx) => { act(); if (what === 'play') await theirs('Start playing?', ctx); return `${(await hands('media', what)).done}.`; },
+    },
+    {
+      name: 'menu_bar',
+      shows: ({ press }) => !!press?.length,
+      description: "The right side of the Mac's menu bar, with Control Center: Focus and Do Not Disturb, Bluetooth, AirDrop, Wi-Fi networks, Stage Manager, screen mirroring. open: the item, usually Control Center. press: what to press inside it, in order, like ['Focus','Do Not Disturb']. Without press it tells you what is there.",
+      parameters: z.object({ open: z.string().max(80), press: z.array(z.string().max(80)).max(5).optional() }),
+      execute: async ({ open, press = [] }, ctx) => {
+        act();
+        if (press.length) await theirs(`Press ${press.join(', ')} in ${open}?`, ctx);
+        const risky = press.find(isRiskyClick);
+        if (risky && !await confirm(`Press "${risky}" in ${open}?`, ctx, { deletion: true, pay: isPayClick(risky) })) throw new Error('The person said no, so nothing was pressed.');
+        const { opened, pressed, controls } = await hands('menu-bar', JSON.stringify({ open, press }));
+        const lines = controls.map((c) => `${c.name}${c.value ? ` (${c.kind === 'CheckBox' ? (c.value === '0' ? 'off' : 'on') : c.value})` : ''}`).join(', ');
+        return `${pressed.length ? `Pressed ${pressed.join(', then ')} in ${opened}.` : `${opened} was opened and closed again.`} It showed: ${lines || 'nothing'}.`;
+      },
+    },
+    {
+      name: 'mac_settings',
+      description: "Open a page of the Mac's System Settings by name (Displays, Focus, Bluetooth, Keyboard, Notifications, Battery, Privacy & Security) and read it. For every Mac setting the other tools don't have: then press what they asked for, with app System Settings.",
+      parameters: z.object({ page: z.string().max(80) }),
+      execute: async ({ page }, ctx) => {
+        act();
+        const { done } = await hands('settings-page', JSON.stringify({ pane: page }));
+        await look();
+        const text = await tool('read_window').execute({ target: 'System Settings' }, { ...ctx, saidIt: true });
+        return `${done}. ${typeof text === 'string' ? text.slice(0, 5000) : ''}`;
+      },
+    },
+    {
+      name: 'hydra_setting',
+      shows: ({ value }) => value != null,
+      once: () => true,
+      description: `Hydra's own settings: ${HYDRA_SETTINGS.map((x) => x.name).join(', ')}. value: on, off, a number or one of its choices. Without value it tells you what it is now and the choices. Keys, sign-ins and Phone View are changed by hand on its settings page.`,
+      parameters: z.object({ name: z.string().max(80), value: z.string().max(120).optional() }),
+      execute: async ({ name, value }, ctx) => {
+        const setting = pickSetting(name), before = setting && settingNow(setting, hydra.state());
+        if (!setting) throw new Error(`Hydra has no setting called ${name}. It has: ${HYDRA_SETTINGS.map((x) => x.name).join(', ')}.`);
+        if (!before) throw new Error(`${setting.name} can't be changed on this Mac right now.`);
+        const choices = before.choices ? ` Choices: ${before.choices.map((c) => c.label).join(', ')}.` : '';
+        if (value == null) return `${setting.name} is ${before.label}.${choices}`;
+        const next = before.find(value);
+        if (!next) throw new Error(`${setting.name} can't be ${value}.${choices || (before.number ? ' Give a number from 0 to 100.' : ' It can be on or off.')}`);
+        if (next.label === before.label) return `${setting.name} is already ${before.label}.`;
+        await theirs(`Change ${setting.name} to ${next.label}?`, ctx, setting.power && next.on);
+        await hydra.apply(next.id);
+        const after = settingNow(setting, hydra.state());
+        if (after?.label !== next.label) throw new Error(`${setting.name} is still ${after?.label ?? before.label}.`);
+        return `${setting.name} is ${after.label} now, it was ${before.label}.`;
       },
     },
     {
@@ -170,6 +268,7 @@ export function createVoiceTools({ tool, hands, look, latest, show, confirm, all
     },
     {
       name: 'search_web',
+      outside: () => true,
       description: 'Search the web for something current or that you are not sure of, then answer in your own words.',
       parameters: z.object({ query: z.string().max(300) }),
       execute: async ({ query }, ctx) => {

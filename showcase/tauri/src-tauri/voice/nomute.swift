@@ -9,7 +9,8 @@ import Foundation
 // (.min is the least; there is no off). It runs only with "Interrupt by talking" on, which is off by default and says
 // so (Voice.bargeDefault, hydraout.swift). Builds before that muted the default output during each take; an owner they
 // may have left muted is told once how to unmute (sidecar nosystemmute.mjs). This file holds only the read-only check
-// below, and the helpers hold no CoreAudio property write at all (test/nosystemmute.test.mjs).
+// below, and this helper holds no CoreAudio property write at all (test/nosystemmute.test.mjs). When the owner asks for it by voice, the
+// hands helper changes the volume (hands/mac.swift).
 
 // ---------- --test-audio-hygiene: on a real Mac, Hydra's mic leaves every shared device setting alone ----------
 // Opens the real mic (plain, as wake, clap and takes use it, then with echo cancellation, as while Hydra speaks) and
