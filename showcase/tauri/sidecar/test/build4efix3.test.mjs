@@ -225,7 +225,7 @@ for (const mac of [false, true]) {
   assert.match(voiceRs, /"type": "voice_state", "state": msg\.get\("state"\), "mode": msg\.get\("mode"\), "ask": msg\.get\("ask"\)/);
   assert.match(swift, /func externalCancel\(onlyAsk: Bool = false\) \{\n        guard Self\.cancels\(onlyAsk: onlyAsk, askTake: askTake\) else \{ return \}/);
   assert.match(swift, /"state": "listening", "mode": mode, "wave": cursor, "ask": askTake, "take": currentTake/);
-  assert.match(swift, /if chord && !prevChord && !blocked \{ phase = \.holding; releasedAt = nil; askTake = false; return \}/, 'his keys take the ask\'s take over');
+  assert.match(swift, /if chordEdge\.pressed\(chord\) && !blocked \{ phase = \.holding; releasedAt = nil; askTake = false; return \}/, 'his keys take the ask\'s take over');
 }
 
 // ---- 7-11. Approve all: password managers shown or opened, delete chords, replace-all plans, more vault apps.

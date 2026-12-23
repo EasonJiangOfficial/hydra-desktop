@@ -24,7 +24,7 @@ const fixture = (mac = true) => {
     stepAsks() {}, getModel: () => null, phoneConsent: { state: () => ({}) }, power: { asleep: false }, config: {}, update: {},
     lookName: () => 'Hydra', busy: false, loggingIn: false, voiceMuted: false, orbDetached: () => false,
     HOTKEYS_OK: false, SNAP_OK: false, phoneViewAvailable: () => false, diagnosing: false,
-    send: msg => sent.push(msg), logLine() {}, panel() {}, askDesktopSetting() {},
+    send: msg => sent.push(msg), macModelChanged() {}, logLine() {}, panel() {}, askDesktopSetting() {},
   };
   const app = runInNewContext([
     part('const approveAll =', 'const previewFile ='),
