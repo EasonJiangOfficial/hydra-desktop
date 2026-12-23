@@ -15,7 +15,7 @@ function call({ quietMs = 40, tool = async () => 'close Safari. In front now: No
   const live = createGeminiLive({ key: async () => 'k', WebSocketImpl: side.Socket, quietMs, hearMs: 120, listening: () => state.on, onSpeech: (t) => speech.push(t), onAnswer: (h) => alone.push(h.text) });
   const window = { name: 'window', shows: true, several: true, once: () => true, description: 'A window', parameters: z.object({ do: z.string(), window: z.number().int().optional() }), execute: async (args, ctx) => { did.push(args); return tool(args, ctx); } };
   const brain = createVoiceBrain({ routes: async () => [{ provider: 'gemini-live', model: 'gemini-live-1', live }], tools: [window], context: async () => 'window 12 News in front', system: 'Be Hydra.', run: (route, request) => route.live.turn(request) });
-  const awake = async () => { brain.ready(); await tick(8); live.hear(PCM); await tick(4); return side.links.at(-1); };
+  const awake = async () => { brain.ready(); await tick(8); live.hear(PCM); live.speaks(); await tick(8); return side.links.at(-1); };
   /** This Mac's own recogniser says the sentence is over. */
   const ends = (text, id = 1, on = {}) => { brain.feed(text, true, id); return brain.finish(text, { id, on: { audio: (pcm) => sounds.push(pcm), ...on } }); };
   return { side, live, brain, did, sounds, speech, alone, state, awake, ends };

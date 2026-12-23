@@ -45,7 +45,7 @@ test('whatever is written on the open connection, the secret in it stays', () =>
   line.result({ call_id: 'c1', name: 'read', result: secret });
   assert.ok(sent.length === 4, 'all four were written');
   assert.doesNotMatch(sent.join('\n'), /482913|hunter2222|4242/);
-  assert.deepEqual(Object.keys(line).sort(), ['close', 'create', 'hush', 'on', 'result', 'resume', 'screen', 'sound', 'words'], 'no way to write anything else');
+  assert.deepEqual(Object.keys(line).sort(), ['close', 'create', 'hush', 'leave', 'on', 'result', 'resume', 'screen', 'sound', 'tools', 'words'], 'no way to write anything else');
 });
 
 test('unfinished words leave only as the start of a plain request', () => {

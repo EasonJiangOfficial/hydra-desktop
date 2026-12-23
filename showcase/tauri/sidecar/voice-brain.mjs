@@ -193,8 +193,9 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
   };
   const usable = (list) => list.filter((route) => !limits?.infoFor({ provider: route.provider, spec: `${route.provider}:${route.model}` }));
 
-  let count = 0, secretIn = null; // the live conversation that was told a secret: it may repeat it in any later answer or step
-  const knows = (turn) => turn.voiced && secretIn !== null && secretIn === (lead?.sessions ?? 0);
+  let count = 0;
+  /** The live conversation was told a secret: it may repeat it in any later answer or step. */
+  const knows = (turn) => turn.voiced && !!lead?.secret, learned = () => { if (lead) lead.secret = true; };
   function start(text, id, soundOnly = false) {
     const turn = { soundOnly, secret: soundOnly, no: ++count, text, sentence: id, record: sentenceOf(id), shown: undefined, next: null, made: null, open: 0, steps: [], said: '', handedOff: false, kept: null, here: false, whole: new Map(), goHere: () => {}, think: new AbortController(), stop: new AbortController(), confirmed: Promise.withResolvers(), queue: Promise.resolve(), on: {}, within: (fn) => fn(), hand: null, hands: false, held: [], sound: [], asked: {} };
     turn.confirmed.promise.catch(() => {});
@@ -331,14 +332,14 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       if (guess && mine(guess.sentence)) { drop(guess); guess = null; }
     },
     /** What was just said to the live model was private, and it answers that together with the sentence before it. */
-    hide() { if (active?.live) active.secret = true; else if (turns.length) turns[turns.length - 1] = { text: PRIVATE, steps: [], reply: '' }; secretIn = lead?.sessions ?? 0; },
+    hide() { if (active?.live) active.secret = true; else if (turns.length) turns[turns.length - 1] = { text: PRIVATE, steps: [], reply: '' }; learned(); },
     /** Some words that already went out must be forgotten there too. */
     renew() { lead?.renew(); },
     /** Words so far. After a short quiet the turn starts thinking about them. may: false keeps them on the Mac until the sentence is whole. */
     feed(text, may = true, id) {
       const same = !!guess && guess.sentence === id && plain(guess.text) === plain(text);
       const said = sentenceOf(id);
-      if (hasWords(text)) said.at ??= now();
+      if (hasWords(text)) { said.at ??= now(); lead?.speaks?.(); }
       // It hears them itself, and knows best when they are done.
       if (lead?.hearing) { if (hasWords(text)) said.seen ??= shown ?? look(); return; }
       if (active?.live || same || sentences.keys().next().value !== id) return; // it waits for the sentence before it
@@ -378,7 +379,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       turn.confirmed.resolve();
       try {
         const result = await turn.done;
-        if (turn.secret) secretIn = lead?.sessions ?? 0;
+        if (turn.secret) learned();
         if (knows(turn)) result.steps = result.steps.map((s) => ({ ...s, args: {}, result: s.ok ? 'Done.' : 'It did not work.' }));
         if (!turn.handedOff) {
           turns = [...recall(), turn.secret ? { text: PRIVATE, steps: [], reply: '' } : knows(turn) ? { text, steps: [], reply: NOT_KEPT } : { text, steps: turn.steps, reply: turn.here && turn.kept ? KEPT_REPLY : result.failed ? result.reply : turn.cut ? `${result.reply} (cut off here by their next words)` : result.reply }].slice(-KEEP_TURNS);

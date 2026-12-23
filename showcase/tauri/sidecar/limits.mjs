@@ -44,8 +44,8 @@ export function resetAt(err, text, now = Date.now()) {
   }
   let m = /try again in (\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)\b/i.exec(text);
   if (m) return now + Number(m[1]) * UNIT(m[2]);
-  m = /(?:please )?retry in (\d+(?:\.\d+)?)\s*(ms|s|m|h)\b/i.exec(text); // Gemini: "Please retry in 37.5s."
-  if (m) return now + Number(m[1]) * UNIT(m[2]);
+  m = /retry in ((?:\d+(?:\.\d+)?\s*(?:ms|s|m|h)\s*)+)(?![a-z\d])/i.exec(text); // Gemini: "Please retry in 37.5s.", "Please retry in 22h55m9s or ..."
+  if (m) return now + [...m[1].matchAll(/(\d+(?:\.\d+)?)\s*(ms|s|m|h)/gi)].reduce((all, [, n, unit]) => all + Number(n) * UNIT(unit), 0);
   m = /retry[- ]after[:=\s]+(\d+)/i.exec(text);
   if (m) return now + Number(m[1]) * 1000;
   m = /resets?\s+in\s+(\d+(?:\.\d+)?)\s*(h|hrs?|hours?|m|mins?|minutes?)\b/i.exec(text);

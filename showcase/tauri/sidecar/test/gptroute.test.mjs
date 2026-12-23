@@ -4135,8 +4135,8 @@ function switched(on, script, options = {}) {
     if (on !== 'google') return id;
     app.liveSound(); f.st.voiceBrain.ready();
     await wait(8);
-    live.hear('AAAA');
-    await wait(4);
+    live.hear('AAAA'); live.speaks();
+    await wait(8);
     return id;
   };
   const say = async (words) => {

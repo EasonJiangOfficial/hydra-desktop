@@ -17,6 +17,7 @@ export const mayLeaveUnfinished = onlyControlsSaid;
 /** Words Hydra says through a voice service. */
 export const mayBeSpoken = (text) => withoutSecrets(text, { lone: false });
 
+const toolList = (tools, declare) => tools.map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: declare(t) }));
 /** A live conversation with a voice model. What it can send is this list and nothing else, and every text in it is read first. */
 export function openLive({ url, headers, listening = () => false, WebSocketImpl = globalThis.WebSocket }) {
   const ws = new WebSocketImpl(url, { headers });
@@ -27,8 +28,11 @@ export function openLive({ url, headers, listening = () => false, WebSocketImpl 
     on(handlers) { for (const [name, run] of Object.entries(handlers)) ws[`on${name}`] = run; },
     create: ({ system, earlier = '', tools, declare = resolveToolSchema, generation_config, quiet, ...rest }) => send({
       event_type: 'interaction.create', ...rest, generation_config: { ...generation_config, ...(quiet ? { audio_config: { input_stream: 'audio/pcm;rate=16000', vad_mode: 'auto', silence_duration_ms: quiet } } : {}) }, system_instruction: `${system}${forCloud(earlier)}`,
-      tools: tools.map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: declare(t) })),
+      tools: toolList(tools, declare),
     }),
+    tools: (tools, declare = resolveToolSchema) => send({ event_type: 'interaction.update', tools: toolList(tools, declare) }),
+    /** The line closes and the conversation stays. */
+    leave: () => { try { send({ event_type: 'interaction.disconnect' }); } catch {} },
     resume: (id) => send({ event_type: 'interaction.connect', id }),
     screen: (system, shown) => send({ event_type: 'interaction.update', system_instruction: `${system}\n\nThe screen as they started to speak:\n${forCloud(shown)}` }),
     /** A tenth of a second of the microphone, 16 kHz 16-bit mono in base64. False: it stayed here. */

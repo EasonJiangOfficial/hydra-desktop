@@ -79,14 +79,14 @@ test('a drop while it thinks hands the sentence to the next service, and a step 
   assert.equal(asked[0].messages.at(-1).content[0].content, 'gone');
 });
 
-test('after a drop between sentences the next one opens a new session that knows the call so far', async () => {
+test('after a drop between sentences the next one goes on in the same conversation', async () => {
   const { side, say } = call(async (s, n) => { s.says(n === 1 ? 'Hello Sam.' : 'Yes.'); s.idle(); });
   await say('Hi, I am Sam');
   side.links[0].close(1006, '');
   await tick(4);
   assert.equal((await say('Do you know my name')).reply, 'Yes.');
   assert.equal(side.links.length, 2);
-  assert.match(side.links[1].got[0].system_instruction, /Earlier in this call:\nThey said: Hi, I am Sam\nYou said: Hello Sam\./);
+  assert.deepEqual(side.links[1].got[0], { event_type: 'interaction.connect', id: 'v1_a' });
 });
 
 test('a server restart moves to a new connection of the same conversation, after the sentence and not during it', async () => {
@@ -96,16 +96,26 @@ test('a server restart moves to a new connection of the same conversation, after
   assert.deepEqual(side.links[1].got[0], { event_type: 'interaction.connect', id: 'v1_a' });
 });
 
-test('a result that comes after the person moved on acts for nobody, and the next sentence is not mixed up with it', async () => {
+for (const slow of [false, true]) test(`a result that comes after the person moved on acts for nobody, and the next sentence is not mixed up with it${slow ? ', also when Google goes on about it only then' : ''}`, async () => {
   const gate = Promise.withResolvers();
-  const { side, brain, say } = call(async (s, n) => { if (n === 1) { s.calls('window', { do: 'close' }); } else { side.links[0].says('Leftover of the first.', 'm1'); s.says('Second.', 'm2'); s.idle(); } }, { tools: { window: () => gate.promise } });
+  const { side, brain, say, did } = call(async (s, n) => {
+    if (n > 1) { if (slow) goOn(s); s.emit({ event_type: 'interaction.status_update', status: 'in_progress' }); s.says('Second.', 'm2'); s.idle(); return; }
+    s.calls('window', { do: 'close' });
+    await s.result();
+    if (!slow) { goOn(s); s.idle(); }
+  }, { tools: { window: () => gate.promise } });
+  const goOn = (s) => { s.emit({ event_type: 'interaction.status_update', status: 'in_progress' }); s.says('Leftover of the first.', 'm1'); s.calls('window', { do: 'full_screen' }, 'left'); };
+  if (slow) { const send = side.Socket.prototype.send; side.Socket.prototype.send = function (raw) { const e = JSON.parse(raw); if (e.event_type !== 'input' || side.links[0].got.every((x) => x.event_type !== 'input')) return send.call(this, raw); this.got.push(e); goOn(this); this.emit({ event_type: 'interaction.status_update', status: 'in_progress' }); this.says('Second.', 'm2'); this.idle(); }; }
   const first = say('Close it');
   await tick(30);
   brain.cut();
-  gate.resolve('late');
   assert.equal((await first).reply, '');
-  assert.equal((await say('What is next')).reply, 'Second.');
-  assert.deepEqual([side.links.length, side.links[0].open], [2, false], 'a new conversation, so nothing of the first one can come in between');
+  const result = side.links[0].got.filter((e) => e.event_type === 'function_result');
+  assert.equal(result.length, 1, 'Google is not left waiting for the step');
+  const second = say('What is next');
+  gate.resolve('late');
+  assert.equal((await second).reply, 'Second.');
+  assert.deepEqual([side.links.length, did.length], [1, 1], 'the same conversation, and the leftover step is not done');
 });
 
 test('the end of the last answer that comes late is not said or done for the next sentence', async () => {
