@@ -231,3 +231,35 @@ test('a key macOS refuses after an update is not "no key", and the pasted one is
   const empty = createSecrets({ platform: 'darwin', hands: '/x', exec: async () => ({ stdout: '{"ok":true,"found":false}' }) });
   assert.equal(await readNewest(empty, 'gemini-live'), null, 'no key at all is not an error');
 });
+
+test('one request closes only what it named: a second close, asked for after the first one is gone, is refused', async () => {
+  const { live, did, awake, ends } = call(), s = await awake();
+  s.starts(); s.hears('Close the Safari window.');
+  s.calls('window', { do: 'close', window: 12 });
+  const turn = ends('Close the Safari window.');
+  await s.result();
+  s.calls('window', { do: 'close', window: 9 });
+  await s.result();
+  assert.match(JSON.stringify(s.results.at(-1)), /Not done: this request has already closed/);
+  s.says('Done'); s.ends();
+  await turn;
+  assert.deepEqual(did, [{ do: 'close', window: 12 }]);
+  s.starts(); s.hears('Now close the other one.');
+  s.calls('window', { do: 'close', window: 9 });
+  const next = ends('Now close the other one.', 2);
+  await s.result(); s.says('Done'); s.ends();
+  await next;
+  assert.equal(did.length, 2, 'a new request may close again');
+  live.close();
+});
+
+test('two closes asked for together are both done', async () => {
+  const { live, did, awake, ends } = call(), s = await awake();
+  s.starts(); s.hears('Close Safari and Notes.');
+  s.calls('window', { do: 'close', window: 12 }); s.calls('window', { do: 'close', window: 9 });
+  const turn = ends('Close Safari and Notes.');
+  await s.result(); await tick(10); s.says('Done'); s.ends();
+  await turn;
+  assert.equal(did.length, 2);
+  live.close();
+});

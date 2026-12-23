@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { createScreenWatch, screenText, shownTitle } from '../voice-context.mjs';
 import { createVoiceTools } from '../voice-tools.mjs';
+import { createFakeMac } from './fakemac.mjs';
 
 const inbox = { app: 'Safari', window: 7, title: 'Inbox', url: 'https://example.org/', tabs: [{ title: 'Inbox', selected: true }, { title: 'News', selected: false }] };
 const desk = { displays: 1, front: inbox, windows: [{ id: 7, app: 'Safari', title: 'Inbox' }, { id: 9, app: 'Notes', title: 'List' }], minimized: [{ id: 12, app: 'TextEdit', title: 'Draft' }], apps: [] };
@@ -110,4 +111,16 @@ test('the watch answers a look with what is there now, survives a slow or dead h
   assert.equal((await again).front.app, 'Mail');
   watch.stop();
   assert.equal(children[1].stdin.writableEnded, true);
+});
+
+test('several tabs or windows close in one call, by the numbers they were shown with', async () => {
+  const tabs = ['Bread', 'Weather', 'Trains', 'Maps'].map((title, i) => ({ title, selected: i === 0 }));
+  const mac = createFakeMac({ windows: [{ id: 7, app: 'Safari', title: 'Bread', url: 'https://bread.example/', tabs }, { id: 9, app: 'Notes', title: 'List' }, { id: 12, app: 'Finder', title: 'Drafts' }] });
+  const tools = createVoiceTools({ tool: () => ({ execute: (args) => mac.manage(args) }), hands: mac.hands, look: mac.look, latest: mac.latest, show: () => ({}), confirm: async () => false, allowed: () => true });
+  const run = async (name, args) => tools.find((t) => t.name === name).execute(args, { ...ctx(), shown: await mac.look() });
+  await run('tab', { do: 'close', tab: 2, also: [3, 2] });
+  assert.deepEqual(mac.windows[0].tabs.map((t) => t.title), ['Bread', 'Maps']);
+  assert.match(await run('tab', { do: 'close', tab: 2, also: [9] }), /The next one stayed open: There is no tab 9/);
+  await run('window', { do: 'close', also: [12] });
+  assert.deepEqual(mac.windows.map((w) => w.app), ['Notes']);
 });

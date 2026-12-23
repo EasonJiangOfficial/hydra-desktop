@@ -101,6 +101,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
     ctx.signal.throwIfAborted(); // a dropped guess can still send its call: it must never land in the turn after it
     const turn = active, read = turn.steps.filter((s) => s.outside && s.ended), shown = turn.shown; // what it had read and seen when it asked for this
     const strangers = pageRead || read.some((s) => s.outside !== 'hydra'), outside = strangers || read.length > 0;
+    const closed = lead?.hearing && args?.do === 'close' && turn.steps.some((s) => s.ok && s.ended && s.name === tool.name && s.args?.do === 'close');
     turn.open++;
     const mine = turn.queue.then(async () => {
       await turn.confirmed.promise;
@@ -120,6 +121,8 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
       if (again) return `Already done a moment ago: ${same.result} Don't call it again.`;
       // A model that does the last step over again has run out of things to do: from there it only finds more to take away.
       if (turn.repeats && args?.do === 'close') throw new Error('Not done: what they asked for is already closed. Close nothing else.');
+      // It has seen that the first one is gone and wants another. Everything they named goes in one call, so this one is its own idea.
+      if (closed) throw new Error('Not done: this request has already closed what it named. The rest stays open.');
       const alike = turn.steps.filter((s) => s.name === tool.name && JSON.stringify(s.args) === JSON.stringify(args)).length;
       if (alike >= MAX_ALIKE) throw new Error(`Not done: this was already done ${alike} times for this request. Go on with the rest, or stop.`);
       const hand = tool.hand ? new AbortController() : null;
