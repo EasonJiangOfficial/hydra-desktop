@@ -744,10 +744,15 @@
     show(Number(range.value));
     return el('div', { className: 'effort' }, el('p', { className: 'sub', textContent: 'Volume' }), range, said);
   }
+  // Keys an earlier build saved: macOS asks about them only after this press.
+  const keysShut = () => (state.keysShut ? el('div', { className: 'setting' },
+    el('span', { role: 'status' }, 'Hydra can’t read its saved key. Allow it once.', info('macOS asks next. Choose Always Allow.')),
+    link(state.keysAsking ? 'Asking…' : 'Allow', () => act('keys_allow'), { k: 'keys-allow', aria: 'Let Hydra read its saved key', disabled: state.keysAsking })) : null);
   function speakingPage() {
     // Hydra speaks with Fish Audio once its key is in the Keychain; until then, with the Mac's own voice.
     const fish = !!state.fishKey;
     return [
+      keysShut(),
       group('Spoken replies', null, null,
         picks('Replies', [['text', 'Text only'], ['voice', 'Voice and text']], state.replies, (x) => act(`replies:${x}`), 'replies'),
         volumeRow(),
@@ -765,12 +770,12 @@
             link(ui.key === 'fish' ? 'Cancel' : fish ? 'Change' : 'Add', () => toggleKey('fish'), { k: 'addkey:fish', aria: fish ? 'Change the Fish Audio key' : 'Add a Fish Audio key' }),
             fish && ui.key !== 'fish' ? armed('Remove', 'Confirm', 'fishkey-remove', 'fishkey_remove', 'Remove the Fish Audio key') : null)),
         keyForm('fish', 'Fish Audio', (key) => send({ type: 'panel_fishkey', key })),
-        state.fishKeyRefused ? el('p', { className: 'empty note', role: 'status', textContent: 'macOS won’t open the saved key. Paste it again.' }) : null),
+      ),
       state.live ? liveVoice(state.live) : null,
     ].filter(Boolean);
   }
   // Gemini Live: one model that hears and answers by itself. Its key, and one line only when something is wrong.
-  const LIVE_WRONG = { refused: 'Google refused this key. Paste it again.', billing: 'Google wants billing on for this key. Use a free one.', limit: 'Google’s limit is reached for now.', no_model: 'This key can’t use the live voice.', offline: 'Google can’t be reached.', unreadable: 'Paste your Google key again. macOS won’t open the saved one after an update.' };
+  const LIVE_WRONG = { refused: 'Google refused this key. Paste it again.', billing: 'Google wants billing on for this key. Use a free one.', limit: 'Google’s limit is reached for now.', no_model: 'This key can’t use the live voice.', offline: 'Google can’t be reached.' };
   const LIVE_SAYS = { google: 'From waking until it sleeps, Google hears your microphone. Asleep, nothing leaves this Mac.', mac: 'Your voice stays on this Mac. Long jobs still go to Hydra’s own model.' };
   function liveVoice({ state: now, thinking, voice = 'google', voices = [] }) {
     const saved = !['missing', 'unreadable'].includes(now), open = ui.key === 'live', wrong = LIVE_WRONG[now];
@@ -1353,7 +1358,7 @@
         { name: 'files', remote: false, where: 'npx -y @modelcontextprotocol/server-filesystem ~/Desktop', enabled: false, state: 'off', toolCount: 0, error: null }],
       name: 'Hydra', look: 'hydra', looks: [['hydra', 'Hydra']], size: 'default', sizes: [['small', 'Small'], ['default', 'Medium'], ['large', 'Large']],
       // ?fish: a Fish Audio key is saved (else Hydra speaks in the Mac's voice). ?asleep: the agent is asleep.
-      live: { state: q.get('live') ?? 'missing', thinking: 'minimal', voice: q.get('livevoice') ?? 'google', voices: [{ id: 'google', name: 'Google Gemini' }, { id: 'mac', name: 'This Mac', note: 'free' }] }, fishKeyRefused: q.has('fishrefused'), replies: 'voice', fishKey: q.has('fish'), fishModel: 'drama-3', fishFree: false,
+      live: { state: q.get('live') ?? 'missing', thinking: 'minimal', voice: q.get('livevoice') ?? 'google', voices: [{ id: 'google', name: 'Google Gemini' }, { id: 'mac', name: 'This Mac', note: 'free' }] }, keysShut: q.has('keyshut'), keysAsking: q.get('keyshut') === 'asking', replies: 'voice', fishKey: q.has('fish'), fishModel: 'drama-3', fishFree: false,
       hydra: { olderData: q.has('older') ? '~/Roamies' : null, detached: q.has('detached'), asleep: q.has('asleep'), sleepWord: 'Hydra, sleep', clap: 0.5, wake: true, url: q.has('paired') ? 'https://hydra-olive-one.vercel.app' : '', link: q.has('paired') ? 'ready' : 'off', tools: 0 },
       // ?tts=gemini: Gemini as the voice, its key saved.
       tts: new URLSearchParams(location.search).get('tts') === 'gemini' ? 'gemini' : 'fish', geminiKey: new URLSearchParams(location.search).get('tts') === 'gemini', geminiVoice: 'Kore',

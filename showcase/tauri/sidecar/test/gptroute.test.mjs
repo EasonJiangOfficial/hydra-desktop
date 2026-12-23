@@ -4107,7 +4107,7 @@ function switched(on, script, options = {}) {
   Object.assign(f.st, {
     LIVE_VOICES: [{ id: 'google', name: 'Google Gemini' }, { id: 'mac', name: 'This Mac' }], liveKey: on === 'google' ? 'k' : null, liveState: on === 'google' ? 'works' : 'missing', liveSecure: false, liveSoundOn: null, voiceReady: () => true, VOICE_OK: true,
     voiceLimits: { infoFor: () => null, mark: noop }, saveConfig: noop, configToSave: () => ({}), writeJson: async () => {}, CONFIG_PATH: '', volumeNow: () => 100, pushWeb: noop, menu: noop, stir: noop, voiceConfigSent: '', GEMINI_LIVE: 'gemini-live-1', warmed: 0,
-    macModel: { state: 'ready', look: noop }, localWarm: { warm: noop }, MAC_QWEN_MODEL, askArm: noop, syncVoiceApproval: noop, chatVoice: null, saidCap: null, googleTakes: 0, overTimer: null, OVER_MS: 2500, GOOGLE_ALONE_MS: 60, GOOGLE_LATE_MS: 3000, pendingVoice: null, toldUnreadable: false, LIVE_UNREADABLE: 'Paste your Google key again.',
+    macModel: { state: 'ready', look: noop }, localWarm: { warm: noop }, MAC_QWEN_MODEL, askArm: noop, syncVoiceApproval: noop, chatVoice: null, saidCap: null, googleTakes: 0, overTimer: null, OVER_MS: 2500, GOOGLE_ALONE_MS: 60, GOOGLE_LATE_MS: 3000, pendingVoice: null, toldUnreadable: false, KEY_SHUT: 'Allow it once in Settings',
   });
   delete f.st.liveVoiceNow;
   f.st.config.voice = true; f.st.config.liveVoice = on === 'google' ? 'google' : 'mac';
@@ -4264,8 +4264,8 @@ test('a saved Google key macOS will not open is said once, in words, and never a
   const c = switched('mac', COMMANDS);
   Object.assign(c.f.st, { liveState: 'unreadable' });
   c.f.st.config.liveVoice = 'google';
-  assert.match(textOf((await c.say('what is the capital of Peru')).ui), /Lima.*Paste your Google key again/);
-  assert.doesNotMatch(textOf((await c.say('what is the capital of Peru')).ui), /Paste/);
+  assert.match(textOf((await c.say('what is the capital of Peru')).ui), /Lima.*Allow it once in Settings/);
+  assert.doesNotMatch(textOf((await c.say('what is the capital of Peru')).ui), /saved key/);
 });
 
 const SECRETS = { 'a password': [['my wifi password is purple monkey dishwasher'], /purple|monkey|dishwasher/i], 'a password in two sentences': [['my wifi password is', 'purple monkey dishwasher'], /purple|monkey|dishwasher/i],

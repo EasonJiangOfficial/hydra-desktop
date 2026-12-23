@@ -36,23 +36,51 @@ export async function saveOver(store, name, value) {
   try { await store.set(name, value); } catch (error) { if (!keyRefused(error)) throw error; return store.set(second(name), value); }
   await store.delete(second(name)).catch(() => {}); // an older one must not win
 }
-export async function readNewest(store, name) {
+export async function readNewest(store, name, how) {
   let refused = null;
   for (const one of [second(name), name]) {
-    try { const value = await store.get(one); if (value) return value; } catch (error) { if (!keyRefused(error)) throw error; refused = error; }
+    try { const value = await store.get(one, how); if (value) return value; } catch (error) { if (!keyRefused(error)) throw error; refused = error; }
   }
   if (refused) throw refused;
   return null;
 }
 export const deleteAll = (store, name) => Promise.all([name, second(name)].map((one) => store.delete(one)));
 export function retryLoad(load, { delays = [30_000, 60_000, 120_000, 300_000, 600_000], schedule = setTimeout, onError = () => {}, final = () => false } = {}) {
-  let n = 0;
-  const attempt = () => Promise.resolve().then(load).catch((e) => {
-    onError(e);
+  let n = 0, said = null;
+  const attempt = () => Promise.resolve().then(() => load()).catch((e) => {
+    if (said !== e?.message) onError(e);
+    said = e?.message;
     if (final(e)) return;
     schedule(attempt, delays[Math.min(n++, delays.length - 1)])?.unref?.();
   });
   return attempt();
+}
+
+/** The saved keys macOS won't hand to this build. Each is told once and then left alone, until the person says allow():
+ *  only that makes macOS ask. A load is given { ask } for the store and does nothing when its key is already in use. */
+export function createKeyDoor({ log = () => {}, changed = () => {}, schedule } = {}) {
+  const shut = new Map();
+  let asking = null;
+  const door = {
+    get shut() { return [...shut.keys()]; },
+    get asking() { return !!asking; },
+    load(name, load, label = name) {
+      return retryLoad(() => load({ ask: false }), { schedule, final: keyRefused, onError: (error) => {
+        log(label, error.message);
+        if (keyRefused(error)) { shut.set(name, { load, label }); changed(); }
+      } });
+    },
+    opened(name) { if (shut.delete(name)) changed(); },
+    allow() {
+      return asking ??= (async () => {
+        changed();
+        for (const [name, { load, label }] of [...shut].sort(([one], [two]) => (two === HYDRA_KEY_SECRET) - (one === HYDRA_KEY_SECRET))) {
+          try { await load({ ask: true }); shut.delete(name); } catch (error) { log(label, error.message); }
+        }
+      })().finally(() => { asking = null; changed(); });
+    },
+  };
+  return door;
 }
 
 const lastJson = (s) => { try { return JSON.parse(String(s).trim().split('\n').pop() || '{}'); } catch { return {}; } };
@@ -63,12 +91,13 @@ export function createSecrets({ platform = process.platform, hands = '', dataDir
 
   if (platform === 'darwin' && hands) {
     const reads = new Map();
-    // Only the pairing key can ask on startup. Match the Mac bridge's interactive permission deadline.
-    const permissionDeadline = 150_000;
+    // Only the pairing key can ask on startup, and any key once the person says so (ask). macOS's question stays open until
+    // they answer it, the next morning too: nothing waits for it (the link to Hydra starts when the key comes).
+    const permissionDeadline = 24 * 60 * 60_000;
     let canAskForDevice = process.env.HYDRA_SILENT_KEYCHAIN !== '1';
-    async function read(name) {
-      const interactive = name === HYDRA_KEY_SECRET && canAskForDevice;
-      if (interactive) canAskForDevice = false;
+    async function read(name, ask) {
+      const first = name === HYDRA_KEY_SECRET && canAskForDevice, interactive = ask || first;
+      if (first) canAskForDevice = false;
       const args = interactive ? ['secret-get', name] : ['secret-get', name, '--no-ui'];
       const result = await exec(hands, args, '', interactive ? permissionDeadline : undefined);
       const r = lastJson(result.stdout);
@@ -77,10 +106,10 @@ export function createSecrets({ platform = process.platform, hands = '', dataDir
     }
     return {
       kind: 'keychain',
-      async get(name) {
+      async get(name, { ask = false } = {}) {
         check(name);
         if (reads.has(name)) return reads.get(name);
-        const pending = read(name).finally(() => {
+        const pending = read(name, ask).finally(() => {
           if (reads.get(name) === pending) reads.delete(name);
         });
         reads.set(name, pending);

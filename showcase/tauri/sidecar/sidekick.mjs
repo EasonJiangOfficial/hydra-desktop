@@ -75,7 +75,7 @@ import { SLOTS, isSetting, resolveEffort } from './effort.mjs';
 import { pickNotch } from './notch.mjs';
 import { DEFAULT_VOICE, FISH_CHOICES } from './fish.mjs';
 import { GEMINI_CHOICES, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_VOICES } from './gemini.mjs';
-import { createSecrets, deleteAll, keyRefused, readNewest, retryLoad, runInput, saveOver } from './secrets.mjs';
+import { createKeyDoor, createSecrets, deleteAll, readNewest, runInput, saveOver } from './secrets.mjs';
 import { GEMINI_LIVE, THINKING, createGeminiLive, testGeminiKey } from './gemini-live.mjs';
 import { showTrayIcon } from './wintray.mjs';
 import { createActivity } from './activity.mjs';
@@ -613,16 +613,17 @@ const hasVoiceKey = (id) => (id === tts().id ? speech.on : !!ttsKeys[id]);
 // The key the AI uses for Gemini, if it's an API key (the same Google AI Studio key speaks too).
 const brainGeminiKey = () => auth.resolveApiKey('gemini').then((c) => c?.accessToken || null).catch(() => null);
 // A service's key and which kind it is. Throws while the secret store can't be read.
-async function voiceKey(id) {
+async function voiceKey(id, how) {
   // Linux: reading the keyring can pop up an "unlock your keyring" dialog (an auto-login desktop leaves it locked),
   // so it's only read once a key has been saved there (fishKeySaved, geminiKeySaved).
-  const own = LINUX && !config[`${id}KeySaved`] ? null : await secrets.get(TTS[id].secret);
+  const own = LINUX && !config[`${id}KeySaved`] ? null : await secrets.get(TTS[id].secret, how);
   if (own) return [own, 'own'];
   const shared = id === 'gemini' ? await brainGeminiKey() : null;
   return shared ? [shared, 'shared'] : [null, false];
 }
 const secrets = createSecrets({ hands: process.env.ROAMIES_HANDS || '', dataDir: DATA_DIR });
-let voiceProblemAt = 0, voiceKeyRefused = false;
+const keyDoor = createKeyDoor({ log: (key, why) => console.error(key, why), changed: () => menu() });
+let voiceProblemAt = 0;
 // Hydra's data (hydralink.mjs): the URL and device key; its tools join the agent's once both are set.
 // The device key only ever goes to Hydra's own origin, whatever an older config.hydraUrl says.
 const hydraLink = createHydraLink({ getUrl: () => HYDRA_ORIGIN, getKey: () => secrets.get(HYDRA_KEY_SECRET) });
@@ -805,16 +806,14 @@ async function useTts(id, key) {
 aimSpeaker(tts().id);
 // Read once, and again later if the keychain couldn't be read yet (locked at login, or its prompt unanswered): before,
 // one failed read left spoken replies off until the app restarted.
-const voiceKeysLoaded = retryLoad(async () => {
-  for (const t of Object.values(TTS)) {
-    if (t.local) continue;
-    const [k, kind] = await voiceKey(t.id); // throws while the keychain can't be read, and is tried again later
-    ttsKeys[t.id] = kind;
-    if (k && t === tts() && !speech.on) speech.setKey(k);
-  }
+const voiceKeysLoaded = Promise.all(Object.values(TTS).filter((t) => !t.local).map((t) => keyDoor.load(t.secret, async (how) => {
+  if (ttsKeys[t.id]) return;
+  const [k, kind] = await voiceKey(t.id, how); // throws while the keychain can't be read, and is tried again later
+  ttsKeys[t.id] = kind;
+  if (k && t === tts() && !speech.on) speech.setKey(k);
   await useTts(tts().id); // a Fish Audio key found: Fish speaks from now on
   menu();
-}, { onError: (e) => { console.error('voice key', e.message); if (keyRefused(e)) { voiceKeyRefused = true; menu(); } }, final: keyRefused });
+}, `${t.id} voice key`)));
 
 // ---------- shortcuts ----------
 const MOD_ORDER = ['control', 'option', 'shift', 'command'];
@@ -1233,6 +1232,7 @@ async function brainRoutes() {
   const live = { provider: 'gemini-live', model: GEMINI_LIVE, live: geminiLive, onFailure: liveFailed }, first = liveUp() ? [live] : [];
   const hosted = hostedLiveModel(agentSettings.current), pick = hosted ? null : await sideRoute(), out = pick ? [pick] : [];
   if (liveVoiceNow() === 'mac') return [macRoute()];
+  if (liveState === 'unreadable' && macModel.state === 'ready') return [macRoute()]; // Google was picked and its saved key can't be read
   if (localPick() && !hosted) return first.length && pick.model === MAC_QWEN_MODEL && macModel.state !== 'ready' ? first : [...first, ...out];
   // The plain slot of a provider can hand out a saved key that is paid by use, so a pick made on a plan never reads it.
   const paid = pick && pick.provider !== 'local' && !pick.chatgptPlan && !pick.cc, plan = paid && OAUTH[pick.provider] && (oauthOn.get(pick.provider) || onPlan(pick.provider));
@@ -2699,7 +2699,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     return unavailable(staysHere);
   }
   let didByVoice = [];
-  if (byVoice && MAC && own && drawPair && request?.frontSoon?.brain) {
+  if (byVoice && MAC && own && request?.frontSoon?.brain) {
     const done = await brainTurn(text, { signal: prepSignal, drawPair, listenEpoch, request, pairingCurrent });
     if (!done) return;
     if (googleOnly) return unavailable('Only Google’s voice heard that. I passed it on to nobody else.');
@@ -2772,7 +2772,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   try {
     if (voicePrimary) switchVoice();
     if (retrying?.voiceRevision !== undefined && routed?.slot !== 'voiceSubscription') return unavailable('Neither ChatGPT nor Claude is available right now.');
-    ready = settingsUnavailable ? { message: agentSettings.unknownClaude ? 'Update Hydra Desktop to use the selected model.' : 'Hydra could not check your selected model. Try again when this Mac can reach Hydra.' } : await waitForModel(prepSignal, current);
+    ready = settingsUnavailable ? { message: !drawPair && pairingUnread() ? notLinked() : agentSettings.unknownClaude ? 'Update Hydra Desktop to use the selected model.' : 'Hydra could not check your selected model. Try again when this Mac can reach Hydra.' } : await waitForModel(prepSignal, current);
     if (ready?.error && current() && switchVoice(ready.error)) ready = await waitForModel(prepSignal, current);
   }
   finally { if (modelWait === prep) modelWait = null; }
@@ -3685,7 +3685,7 @@ async function voiceKeyLogin({ provider = tts().id, thenVoice = false, given = n
     return say(p.text, 'concerned', p);
   }
   ttsKeys[t.id] = 'own';
-  voiceKeyRefused = false;
+  keyDoor.opened(t.secret);
   config.tts = t.id;
   if (thenVoice || config.replies !== 'voice') config.replies = 'voice';
   saveConfig(); agentStale = true;
@@ -4090,7 +4090,7 @@ function panelState(settingsOnly = false) {
     skills: listSkills().map((k) => ({ slug: k.slug, name: k.name, description: k.description })), learnSkills: config.learnSkills !== false,
     look: config.look ?? 'hydra', looks: LOOKS.map(([id, label]) => [id, label]), name: lookName(),
     size: sizeNow(), sizes: SIZES,
-    replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), fishKeyRefused: voiceKeyRefused, live: MAC ? { state: liveState, voice: liveVoiceNow(), voices: LIVE_VOICES, thinking: config.liveThinking } : null, geminiKey: hasVoiceKey('gemini'),
+    replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), keysShut: keyDoor.shut.length > 0, keysAsking: keyDoor.asking, live: MAC ? { state: liveState, voice: liveVoiceNow(), voices: LIVE_VOICES, thinking: config.liveThinking } : null, geminiKey: hasVoiceKey('gemini'),
     fishModel: config.fishModel, fishModels: FISH_CHOICES, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
     geminiVoice: geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
@@ -4361,7 +4361,7 @@ async function googleAnswers(heard) {
   await onSpoken(text, null, take);
 }
 /** The saved Google key can't be opened (another build saved it): said once with the next answer, never a silent change of voice. */
-const LIVE_UNREADABLE = 'Paste your Google key again in Settings, under Speaking. macOS won’t open the saved one after an update.';
+const KEY_SHUT = 'Hydra can’t read its saved key. Allow it once in Settings, under Speaking.';
 let toldUnreadable = false;
 function liveNow(state) { liveState = state; liveSound(); menu(); }
 function liveFailed({ code } = {}) { if (code === 'gemini_key') liveNow('refused'); else if (code === 'gemini_billing') liveNow('billing'); else if (code === 'gemini_quota') { liveNow('limit'); voiceLimits.mark('gemini-live', Date.now() + LIVE_REST_MS, 'limit'); } else if (['gemini_down', 'slow'].includes(code)) voiceLimits.mark('gemini-live', Date.now() + 60_000, 'down'); }
@@ -4379,20 +4379,23 @@ async function saveLiveKey(given) {
   const before = liveKey, state = await checkLiveKey(key);
   if (['refused', 'no_model'].includes(state)) { liveKey = before; return liveNow(state); }
   try { await saveOver(secrets, LIVE_SECRET, key); } catch (error) { console.error('live key save', error.message); return liveNow(before ? 'works' : 'unreadable'); }
+  keyDoor.opened(LIVE_SECRET);
   geminiLive.close();
   liveKey = key;
   liveNow(state);
 }
 async function removeLiveKey() {
   try { await deleteAll(secrets, LIVE_SECRET); } catch (error) { console.error('live key remove', error.message); }
+  keyDoor.opened(LIVE_SECRET);
   geminiLive.close();
   liveKey = null;
   liveNow('missing');
 }
-if (MAC) retryLoad(async () => {
-  const key = await readNewest(secrets, LIVE_SECRET);
+if (MAC) keyDoor.load(LIVE_SECRET, async (how) => {
+  if (liveKey) return;
+  const key = await readNewest(secrets, LIVE_SECRET, how);
   if (key && !liveKey) { liveKey = key; liveNow('works'); }
-}, { onError: (error) => { console.error('live key', error.message); if (keyRefused(error)) liveNow('unreadable'); }, final: keyRefused });
+}, 'live key').then(() => { if (keyDoor.shut.includes(LIVE_SECRET)) liveNow('unreadable'); });
 
 const screenWatch = MAC && HANDS_OK ? createScreenWatch({ command: process.env.ROAMIES_HANDS, log: logLine, changed: () => { if (geminiLive.hearing) void voiceBrain?.show(); } }) : null;
 /** Everything "it" and "back" can mean, ready before the sentence ends. The screen follows the Mac's own events. */
@@ -4430,7 +4433,7 @@ const brainFree = () => !power.asleep && !(MAC && localPick() === MAC_QWEN_MODEL
   !pending.size && !yesNoOpen.size && !approvalOpen && !agentSettings.routingUnknown;
 /** The person starts talking: the connection, the screen and the battery are looked up now, not when they stop. */
 function startBrain(take) {
-  if (!voiceBrain || !HANDS_OK || !take.pairBinding || take.pairBinding !== notePairing() || !brainFree()) return null;
+  if (!voiceBrain || !HANDS_OK || take.pairBinding !== notePairing() || !brainFree()) return null;
   if (!busy && !queued) { syncSharedModel(); voiceBrain.dropTake(); }
   if (brainPair !== take.pairBinding) { voiceBrain.clear(); voiceHydra.clear(); brainPair = take.pairBinding; }
   battery.refresh();
@@ -4500,7 +4503,7 @@ async function brainTurn(text, { signal, drawPair, listenEpoch, request, pairing
     if (result.handedOff && !life.aborted) { voice?.abort(); return { steps: result.steps }; }
     lastFailed = result.failed;
     if (result.fellBack && !life.aborted) { const told = fellBackLine(result.fellBack); lastReply = `${lastReply} ${told}`.trim(); ui({ kind: 'agent', e: { type: 'text', text: ` ${told}` } }); lines?.push(` ${told}`); }
-    if (liveState === 'unreadable' && liveVoiceNow() === 'google' && !toldUnreadable && !life.aborted && !result.closed) { toldUnreadable = true; lastReply = `${lastReply} ${LIVE_UNREADABLE}`.trim(); ui({ kind: 'agent', e: { type: 'text', text: ` ${LIVE_UNREADABLE}` } }); lines?.push(` ${LIVE_UNREADABLE}`); }
+    if (liveState === 'unreadable' && liveVoiceNow() === 'google' && !toldUnreadable && !life.aborted && !result.closed) { toldUnreadable = true; lastReply = `${lastReply} ${KEY_SHUT}`.trim(); ui({ kind: 'agent', e: { type: 'text', text: ` ${KEY_SHUT}` } }); lines?.push(` ${KEY_SHUT}`); }
     if (result.signIn && !life.aborted) openPanel(result.signIn === 'gemini-live' ? 'speaking' : 'model');
     if (result.failed && !life.aborted) { lastReply = result.reply; ui({ kind: 'agent', e: { type: 'text', text: lastReply } }); lines?.push(lastReply); }
   } catch (error) {
@@ -5027,6 +5030,7 @@ async function onMenu(id, via, localTurnId) {
   }
   else if (id === 'fishkey') voiceKeyLogin({ provider: 'fish' });
   else if (id === 'fishkey_remove') removeVoiceKey('fish');
+  else if (id === 'keys_allow') void keyDoor.allow();
   else if (id === 'livekey_test') { if (liveKey) checkLiveKey(); }
   else if (id === 'livekey_remove') removeLiveKey();
   else if (id.startsWith('livevoice:') && LIVE_VOICES.some((v) => v.id === id.slice(10))) pickLiveVoice(id.slice(10));
@@ -5638,6 +5642,7 @@ function storePairing(key) {
   const change = pairingChanges.then(async () => {
     if (key) await secrets.set(HYDRA_KEY_SECRET, key); else await secrets.delete(HYDRA_KEY_SECRET);
     hydraKeyRead = true;
+    keyDoor.opened(HYDRA_KEY_SECRET);
     if (key !== hydraKey || hydraRevoked) {
       changingPairing = true;
       hydraRevoked = true;
@@ -5654,9 +5659,12 @@ function storePairing(key) {
   return change;
 }
 
-async function restorePairing() {
+/** macOS hasn't given the pairing key yet. Hydra can't be reached, and everything on this Mac goes on without it. */
+const pairingUnread = () => !hydraKeyRead && !hydraRevoked;
+const notLinked = () => `This Mac isn’t linked to Hydra yet. ${keyDoor.shut.includes(HYDRA_KEY_SECRET) ? 'Press Allow in Settings, under Speaking.' : 'When macOS asks about Hydra’s saved key, choose Always Allow.'}`;
+async function restorePairing(how) {
   if (hydraKeyRead) return;
-  const key = (await secrets.get(HYDRA_KEY_SECRET)) || null;
+  const key = (await secrets.get(HYDRA_KEY_SECRET, how)) || null;
   if (hydraKeyRead) return;
   hydraKey = key;
   hydraKeyRead = true;
@@ -6024,6 +6032,8 @@ function signInChatGPTFromSettings() {
   })().finally(() => { bridgeChatGPTSignIn = null; });
   return bridgeChatGPTSignIn;
 }
+/** The Hydra window isn't left waiting while macOS's own question is open. */
+const SETUP_KEY_MS = 5_000;
 async function onBridge(m) {
   const id = Number(m.id);
   if (!Number.isInteger(id) || id < 1) return;
@@ -6033,7 +6043,11 @@ async function onBridge(m) {
       await refreshAuth();
       // The Keychain not read yet (or it failed): an error, never paired:false, so the web doesn't pair this Mac again.
       if (!hydraKeyRead) {
-        try { await restorePairing(); } catch { return answer({ ok: false, error: 'keychain' }); }
+        const read = !keyDoor.shut.includes(HYDRA_KEY_SECRET) && await Promise.race([
+          restorePairing().then(() => true, () => false),
+          new Promise((done) => setTimeout(done, SETUP_KEY_MS, false).unref?.()),
+        ]);
+        if (!read) return answer({ ok: false, error: 'keychain' });
       }
       const perm = (v) => (['granted', 'denied', 'not_determined'].includes(v) ? v : 'not_determined');
       const p = m.perms ?? {};
@@ -6426,7 +6440,7 @@ if (config.onboarded && (config.setupVersion ?? 0) < SETUP_VERSION) {
 // window's Set up this Mac screen drives it through the bridge, so the separate guide no longer opens by itself.
 if (!config.onboarded) { config.onboarded = true; config.onboardStep = 0; config.setupVersion = SETUP_VERSION; saveConfig(); }
 // Paired already: serve relay turns and load Hydra's tools (tried again later if the Keychain can't be read yet).
-retryLoad(restorePairing, { onError: (e) => console.error('hydra key', e.message) });
+keyDoor.load(HYDRA_KEY_SECRET, restorePairing, 'hydra key');
 // Just updated: the panel opens on What's new by itself, once, a moment after launch. whatsNewFrom (the version
 // before) marks which changes are this update's.
 {
