@@ -429,7 +429,8 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
         const result = await turn.done;
         if (turn.secret) learned();
         if (knows(turn)) result.steps = result.steps.map((s) => ({ ...s, args: {}, result: s.ok ? 'Done.' : 'It did not work.' }));
-        if (!turn.handedOff) {
+        if (turn.handedOff) { turns = recall(); lastAt = now(); } // what it read goes along, also when this was the first request
+        else {
           turns = [...recall(), turn.secret ? { text: PRIVATE, steps: [], reply: '' } : knows(turn) ? { text, steps: [], reply: NOT_KEPT } : { text, steps: turn.steps, raw: turn.raw, reply: turn.here && turn.kept ? KEPT_REPLY : result.failed ? result.reply : turn.cut ? `${result.reply} (cut off here by their next words)` : result.reply }].slice(-KEEP_TURNS);
           lastAt = now();
         }

@@ -1,7 +1,7 @@
 // The agent's tools: screen capture, reading and working other apps (the "hands" helper), files, web pages and
 // memory. Every file, URL and open goes through safety.mjs first. There is no shell: the agent runs no commands.
 import dns from 'node:dns/promises';
-import { addressAsked, heldBy, inFull, isWeb, judgeAddress, leadsHome, partsOf, titlesIn, undone } from './address.mjs';
+import { addressAsked, heldBy, inFull, isWeb, judgeAddress, leadsHome, partsOf, titlesIn } from './address.mjs';
 import { screenOf } from './otherscreen.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile, spawn } from 'node:child_process';
@@ -612,7 +612,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
     const found = judgeAddress({ target, said, read, unseen, titles: titlesIn(sight), opened: calls.filter((c) => c.name === 'open').map((c) => String(c.args?.target ?? '')) });
     if (found.no && !found.home) throw new Error(`Nothing was opened: ${found.no}`);
     const p = partsOf(target);
-    return (found.ask || found.home || !inFull(said.toLowerCase(), p.host) && await leadsHome(p.host, (host) => dns.lookup(host, { all: true }))) && addressAsked(target, found);
+    return (found.ask || found.home || !inFull(said.toLowerCase(), p.host) && await leadsHome(p.host, (host) => dns.lookup(host, { all: true }))) && addressAsked(target);
   }
   // Owner's hard limit (fixed, not a setting): a password manager's window is never read, looked at or acted in.
   function refuseVault(app, secretFile = false) {
@@ -1812,7 +1812,7 @@ A drawing stays on screen until the user closes it. Every drawing is saved to th
         const isPath = /^[~/.]/.test(t) || /^[a-z]:\\/i.test(t);
         const shown = isLink ? t : isPath ? checkRead(expand(t), HOME).path : `the app ${t}`;
         const directQuestion = `Open ${shown}${app ? ` in ${app}` : ''}?`;
-        const question = doubt ? `Open ${doubt}` : ov.level === ASK ? ov.reason : directQuestion;
+        const question = doubt ? `Open${app ? ` in ${app}` : ''} ${doubt}` : ov.level === ASK ? ov.reason : directQuestion;
         const approvalTarget = { action: 'open', kind: isLink ? 'link' : isPath ? 'path' : 'app', target: shown, app, review: question !== directQuestion };
         // A hidden or app-data file (secret: it can hold sign-ins), or a password manager opened (its vault on screen),
         // asks under Approve all too (a hard ask; nothing of it is read here).

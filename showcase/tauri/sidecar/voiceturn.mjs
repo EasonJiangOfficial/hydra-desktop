@@ -550,7 +550,7 @@ function speechQuestion(q, approvalTarget) {
   const label = first.replace(/[:.]$/, '');
   const line = /^(?:open|create|overwrite)\b/i.test(label) ? sayTarget(label) : label;
   const asked = VERBS.test(line) ? `Can I ${line[0].toLowerCase()}${line.slice(1)}` : line;
-  return { line: `${asked}${/\?$/.test(asked) ? '' : '?'}${more ? ' The details are on the screen.' : ''} Say yes or no.`, visual: false };
+  return { line: `${asked}${/\?$/.test(asked) ? '' : asked.includes('? ') ? '.' : '?'}${more ? ' The details are on the screen.' : ''} Say yes or no.`, visual: false };
 }
 
 /** Say the action and target when they fit. Complex destinations use the full visual confirmation instead. */
