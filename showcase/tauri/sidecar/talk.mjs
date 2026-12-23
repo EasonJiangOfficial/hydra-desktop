@@ -1,4 +1,4 @@
-// What was said and what was read in one conversation, for the rule about who a send goes to (sendto.mjs).
+// What was said and what was read in one conversation, for the rule about where an address may go (address.mjs).
 // Kept in memory only. A conversation carried on from disk starts with `unseen`: something may have been read in it.
 const KEEP = 60, LONG = 200_000;
 /** Tools that bring nothing in from outside Hydra. */

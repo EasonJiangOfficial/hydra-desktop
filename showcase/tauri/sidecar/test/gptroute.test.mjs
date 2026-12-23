@@ -22,7 +22,6 @@ import { createHydraTools, createWindowSequence, isHydraArtifactTool, relayLayou
 import { createMoviePlayerBridge, relayMoviePlayback } from '../movieplayback.mjs';
 import { ClaudeCodeAgent, connectorTool } from '../claudecode.mjs';
 import { credentialTurn } from '../hardlimits-core.mjs';
-import { sendMark } from '../sendto.mjs';
 import { createLimits, firstFree, limitFrom, untilWords } from '../limits.mjs';
 import { cleanEvent, connectorGroup, connectorLevel, createLocalSync, createRelay, INPUT_PREFIX, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from '../relay.mjs';
 import { relayBatchSchema } from '../relayschema.mjs';
@@ -81,7 +80,7 @@ function sidekick(stubs) {
   stubs.mayGoEarly = mayGoEarly;
   stubs.pending ??= new Map();
   Object.assign(stubs, { secretSaid, KEPT_HERE, withoutSaid, splitSecrets: createSplitSecrets(), takenOut: createTakenOut(), takeOutLater: [], restartWithout: false, changing: createChanging(), NOT_DONE_RULE, stepReport, STOPPED_HERE });
-  Object.assign(stubs, { withTalk, createTalk, sendMark });
+  Object.assign(stubs, { withTalk, createTalk });
   stubs.talkNow ??= () => null;
   stubs.runningStep ??= new AsyncLocalStorage();
   stubs.SpeechText ??= SpeechText;

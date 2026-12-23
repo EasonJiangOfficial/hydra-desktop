@@ -8,8 +8,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
-import { sendMark } from './sendto.mjs';
-import { BLOCK, MCP_NAME, NO_CREDENTIALS, checkMcpServer, credentialArgs, deletesCall, moneyCall, sendsCall } from './safety.mjs';
+import { BLOCK, MCP_NAME, NO_CREDENTIALS, checkMcpServer, credentialArgs, deletesCall, moneyCall } from './safety.mjs';
 import { DIR, onPurge, onRestore, readJson, toBin, writeJson } from './store.mjs';
 
 export const SECRET_MARK = '@roamies-secret'; // an env or header value kept in the secret store
@@ -301,7 +300,7 @@ export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, ope
         if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
         // A card number or a key in its arguments never goes to a server (owner's hard limit 1, M9).
         if (credentialArgs(parsed)) throw new Error(`Blocked for safety: ${NO_CREDENTIALS}`);
-        if (v.level !== 'safe' && !(await confirm(`${server}: ${tool} ${JSON.stringify(parsed)}${v.reason ? ` ${v.reason}` : ''}`, ctx, { deletion: deletesCall({ name: tool, annotations: t.annotations }) || !!v.secret, sends: sendsCall({ name: tool, annotations: t.annotations }) && sendMark(ctx, { server, name: tool, args: parsed }), pay: moneyCall({ server, name: tool, args: parsed, annotations: t.annotations }), secret: !!v.secret }))) throw new Error(`${userName} said no, so ${tool} wasn't run.`);
+        if (v.level !== 'safe' && !(await confirm(`${server}: ${tool} ${JSON.stringify(parsed)}${v.reason ? ` ${v.reason}` : ''}`, ctx, { deletion: deletesCall({ name: tool, annotations: t.annotations }) || !!v.secret, sends: true, pay: moneyCall({ server, name: tool, args: parsed, annotations: t.annotations }), secret: !!v.secret }))) throw new Error(`${userName} said no, so ${tool} wasn't run.`);
         return t.execute(parsed, ctx);
       },
     },

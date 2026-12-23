@@ -11,8 +11,7 @@ import path from 'node:path';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
-import { sendMark } from './sendto.mjs';
-import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead, movesCaret, checkFetch, checkMcpServer, checkOpen, checkRead, checkTyped, checkWrite, isPasteKey, isPasteLabel, isRiskyClick, keyChar, riskyKey, isPasswordApp, isYes, emptyDraftPlan, planDeletion, NO_CREDENTIALS, credentialField, codeField, hasCardNumber, isPayClick, parseKey, sendLabel, onlySends, asksLess, OWN_HAND } from './safety.mjs';
+import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead, movesCaret, checkFetch, checkMcpServer, checkOpen, checkRead, checkTyped, checkWrite, isPasteKey, isPasteLabel, isRiskyClick, keyChar, riskyKey, isPasswordApp, isYes, emptyDraftPlan, planDeletion, NO_CREDENTIALS, credentialField, codeField, hasCardNumber, isPayClick, parseKey, asksLess, maySend, OWN_HAND } from './safety.mjs';
 import { pressCheck, pressNote } from './button-names.mjs';
 import { KEY_NAME, SEARCH_FIELD, SECRET_NAME_END, piecesCredential, TERMINALS, checkoutText, confirmWord, inBrowser, membershipPage, payStepPage, moneySurface, ordinaryPage, storePage, passwordLike, passwordPrompt, revealLabel, signinPage, strongSecret, toCheckout, typedCredential } from './hardlimits-core.mjs';
 import { CARDS, DrawArgs, drawModelSchema, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, pickTextMatch, quizNote, readSecs, resolveTargets } from './draw.mjs';
@@ -1008,7 +1007,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
         // A fill replaces what the field holds (lost): a deletion (planDeletion, the same rule as act_in_app). A password
         // manager's window is never typed in (hard limit).
         if ([where, app.app].some(isPasswordApp)) refuseVault(where ?? app.app);
-        if (!(await confirm(`In ${where ?? app.app ?? 'the app in front'}, every step I'd take:\n${stepsText(steps)}`, undefined, { deletion: planDeletion(steps, [where, app.app]) }))) throw new Error(`${userName} said no, so nothing was typed.`);
+        if (!(await confirm(`In ${where ?? app.app ?? 'the app in front'}, every step I'd take:\n${stepsText(steps)}`, undefined, { deletion: planDeletion(steps, [where, app.app]), sends: maySend(steps) }))) throw new Error(`${userName} said no, so nothing was typed.`);
         const r = await hands('act', JSON.stringify({ steps, ...app, wholeOk: ['plan'], planApp: where ?? app.app ?? '' }));
         if (r?.needsConfirm) throw new Error(`${actWords(r.why, where ?? app.app)} Nothing more was typed; use act_in_app for that.`);
         if (lastShot) lastShot.used = true;
@@ -1361,7 +1360,6 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
           // What each step needs said in the question: a click that could delete, pay, send or sign out, a key that quits,
           // deletes or sends, a hidden path typed, a paste of what can't be read.
           const notes = [], unnamedPresses = [];
-          let sendingOn = '', sending = 0; // the notes that are only about a Send or Post button
           for (const s of mapped) {
             // What it types is checked first: no file: or other odd links, no secret paths (F2). Key steps type too:
             // characters pressed one by one, and cmd+v pastes the clipboard (V9-6).
@@ -1404,7 +1402,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
             // A money word alone (Short, Trade, a price) is judged as money below, not named as a deletion (round 6).
             const on = pressed.get(s), unread = !label && !on ? null : pressCheck(label ?? '', { role: on?.role, tab: on?.tab });
             if (asksLess(label, winNow) || asksLess(on?.label, winNow)) throw new Error(OWN_HAND);
-            if (unread) { notes.push(pressNote(label, unread)); if (sendLabel(label)) { sending++; sendingOn = label; } }
+            if (unread) notes.push(pressNote(label, unread));
             if (unread && unread !== 'risky' && on) unnamedPresses.push([s, label ?? '', on.mark]);
             const keyDoes = s.do === 'key' ? riskyKey(s.key) : null;
             if (keyDoes) notes.push(`${s.key} ${keyDoes}.`);
@@ -1491,7 +1489,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
             plan.window = draft.window;
             delete plan.app;
           }
-          if (!(await confirm(question, ctx, { deletion: tagged, sends: !!sending && sending === notes.length && !planDeletion(mapped, [inWhat, appName]) && sendMark(ctx, { button: sendingOn, app: appName, title: lastRead?.turn === turn ? lastRead.title : '', did: mapped }), pay, routine: true }))) throw new Error(`${userName} said no, so nothing ran.`);
+          if (!(await confirm(question, ctx, { deletion: tagged, sends: maySend(mapped), pay, routine: true }))) throw new Error(`${userName} said no, so nothing ran.`);
           for (const [s, label, mark] of unnamedPresses) Object.assign(s, { confirmed: true, confirmedLabel: label, ...(mark && { confirmedMark: mark }) });
           // The helper stops before a risky step it only sees there (a click at a spot on a Delete button, Return on a
           // dialog whose default button sends or deletes): ask, then go on from that step. A no stops the plan.
@@ -1532,7 +1530,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
                 // before them safe, and the deletion's target changed with the app, so its yes doesn't carry).
                 tagged = tagged || planDeletion(left, [r.app, appName]);
                 if (isPasswordApp(r.app)) refuseVault(r.app);
-                if (!(await confirm(`In ${r.app ?? appName}, every step I'd take:\n${stepsText(left, { clipboard })}${notes.length ? `\n\n${notes.join('\n')}` : ''}`, ctx, { deletion: tagged, pay }))) {
+                if (!(await confirm(`In ${r.app ?? appName}, every step I'd take:\n${stepsText(left, { clipboard })}${notes.length ? `\n\n${notes.join('\n')}` : ''}`, ctx, { deletion: tagged, sends: maySend(left), pay }))) {
                   throw new Error(`${userName} said no, so I stopped${before.length ? ` (done first: ${told(before)})` : ''}. Nothing after it ran.`);
                 }
                 plan.wholeOk = [...(plan.wholeOk ?? []).filter((x) => x !== 'plan'), 'plan'];
@@ -1579,7 +1577,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
               }
               const step = plan.steps[r.step], moved = (step.moved ?? 0) + (step.confirmed ? 1 : 0);
               if (moved > 1) throw new Error(`${r.wordsChanged ? 'The text next to that button keeps changing' : 'That button keeps moving'}, so I didn't press it.${before.length ? ` (done first: ${told(before)})` : ''} Nothing after it ran.`);
-              if (!(await confirm(`${r.why || `That step could delete, send or quit.`} Go ahead?`, ctx, { deletion: true, sends: !keyStep && onlySends(r.label, win0) && sendMark(ctx, { button: r.label, app: nowWin?.app ?? appName, title: nowWin?.title, did: mapped.slice(0, mapped.length - plan.steps.length + r.step) }), pay: pay || payNow }))) {
+              if (!(await confirm(`${r.why || `That step could delete, send or quit.`} Go ahead?`, ctx, { deletion: true, sends: true, pay: pay || payNow }))) {
                 throw new Error(`${userName} said no, so I stopped before it${before.length ? ` (done first: ${told(before)})` : ''}. Nothing after it ran.`);
               }
               plan.steps = [{ ...step, moved, confirmed: true, confirmedLabel: r.label ?? '', confirmedMark: r.mark }, ...plan.steps.slice(r.step + 1)];

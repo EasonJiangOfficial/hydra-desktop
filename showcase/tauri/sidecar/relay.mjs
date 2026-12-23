@@ -75,7 +75,7 @@ export const askAsApproval = (approve, log = () => {}) => async (opts) => {
   // it at once). It also goes as a deletion, so a server older than the tag still never lets Approve all skip it.
   // Every ask carries the Mac's verdict (hardTags): "none" when it is neither money nor a credential.
   const hard = hardTag(opts) ?? 'none';
-  const deletion = opts.deletion !== false || hard !== 'none';
+  const deletion = opts.deletion !== false || opts.sends === true || hard !== 'none'; // a send too: the server's own switch never answers it
   // The summary goes as the Mac wrote it, but for the labels it clicked that its own money words call no money (round 6):
   // those are quoted as clicked, which the server's word layer reads as a name, not a click ("Payments", "Payroll",
   // "Orders" in a nav bar). A label the Mac's money words do flag ("Pay now", "Transfer") keeps its click word, so the

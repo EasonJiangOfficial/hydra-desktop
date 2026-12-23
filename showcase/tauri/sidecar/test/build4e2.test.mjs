@@ -52,7 +52,7 @@ const { CAPABILITIES_HEADER, capabilitiesSchema, relayApprovalSchema } = await i
   // build4efix.test.mjs exercises the actual local, guide, and relay approval paths.
   assert.match(src, /approveEverything: \(\) => approveEverything\(\),/, 'the background agents get it');
   assert.match(src, /confirm: async \(question, signal\) => isYes\(await ask\(\{ placeholder: question, choices: \['Allow', "Don't allow"\], always: true, deletion: false \}, signal\)\),/, 'starting or copying from an agent is not a deletion');
-  assert.match(src, /askSummary\(app, c\.tool, input\), choices: \['Allow', "Don't allow"\], always: true, deletion: deletesCall\(\{ name: c\.tool \}\), sends: sendsCall\(\{ name: c\.tool \}\) && sendMark\(talkNow\(\)\?\.now, \{ server: app, name: c\.tool, args: input \}\), pay: moneyCall\(\{ server: c\.server, name: c\.tool, args: input \}\) \}/, 'a connector call carries its tags');
+  assert.match(src, /askSummary\(app, c\.tool, input\), choices: \['Allow', "Don't allow"\], always: true, deletion: deletesCall\(\{ name: c\.tool \}\), sends: true, pay: moneyCall\(\{ server: c\.server, name: c\.tool, args: input \}\) \}/, 'a connector call carries its tags');
   // Typed prompts never: the FORGET ask, keys, codes.
   assert.equal(approveAllSays(true, { placeholder: 'Type FORGET to erase everything I remember' }), false);
   assert.equal(approveAllSays(true, { prompt: 'Paste your API key', mask: true, deletion: false }), false);

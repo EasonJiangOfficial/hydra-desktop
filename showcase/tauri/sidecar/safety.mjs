@@ -960,24 +960,14 @@ export const approveAllSays = (approveAll, opts) => {
   if (!text.some((c) => /^(allow|yes|install|remember)$/i.test(c))) return false;
   return text.length === 1 || text.some((c) => /^don['’]t\b/i.test(c) || /^no$/i.test(c));
 };
-/** The owner's standing yes ("approve everything", Settings on the web): a step marked as no deletion, or as a plain send or post.
- *  A deletion, money, a sign-in and a question that carries no mark still ask. */
-export const goesUnasked = (on, opts) => (opts?.deletion === false || opts?.sends === true) && approveAllSays(on, opts);
-const SENDS = /^(?:send(?: (?:now|message|email|e-mail|mail|reply))?|post(?: now)?|reply(?: all)?|tweet|publish(?: now)?|repost|retweet|forward)$/i;
-/** A button that only sends or posts. */
-export const sendLabel = (label) => SENDS.test(String(label ?? '').normalize('NFKC').trim().replace(/[\s.…!]+$/u, ''));
+/** The owner's standing yes ("approve everything", Settings on the web): only a step marked as no deletion. What may send or post always
+ *  asks, and so do a deletion, money, a sign-in and a question that carries no mark. */
+export const goesUnasked = (on, opts) => opts?.deletion === false && opts.sends !== true && approveAllSays(on, opts);
+/** Can one of these steps send what is there? Return and Space can, and so can a press whose name can't be read. */
+export const maySend = (steps) => !Array.isArray(steps) || steps.some((s) => s?.do === 'key' ? ['return', 'space', undefined].includes(parseKey(s.key)?.key)
+  : s?.do === 'click_at' || (s?.do === 'type' || s?.do === 'fill') && /[\r\n\u2028\u2029]/.test(String(s.text ?? '')) || ['click', 'click_text', 'focus'].includes(s?.do) && (!String(s.text ?? s.shown ?? s.label ?? '').trim() || isRiskyClick(s.text ?? s.shown ?? s.label)));
 /** A window where money can move: by its app or site, or by the name of one in its title ("Send | MetaMask"). A browser page whose address isn't known can be one. */
 export const mayPay = (win) => !!moneySurface(win) || String(win?.title ?? '').split(/\s+[-–—|·:•]\s+|\s*[|·•]\s*/).some((part) => !!part.trim() && !inBrowser(part) && !!moneySurface({ app: part })) || inBrowser(win?.app) && !win?.url;
-/** Pressing this here sends or posts, and moves no money. */
-export const onlySends = (label, win) => sendLabel(label) && !mayPay(win);
-const SEND_VERB = /^(?:send|reply|forward|post|publish|tweet)$/;
-// What a message is called, and the words that go with sending one. Anything else in a call's name can be money or a deletion, so it asks.
-const MESSAGE = new Set(['email', 'mail', 'gmail', 'message', 'messages', 'msg', 'sms', 'imessage', 'text', 'dm', 'chat', 'slack', 'discord', 'telegram', 'whatsapp', 'linkedin', 'instagram', 'facebook', 'threads', 'bluesky', 'twitter', 'x', 'tiktok', 'comment', 'thread', 'channel', 'group', 'story', 'reel', 'photo', 'video', 'page', 'draft', 'note', 'create', 'add', 'new', 'direct', 'all', 'now', 'to', 'in', 'a', 'the', 'user', 'me', 'on', 'with', 'attachment', 'scheduled', 'conversations']);
-/** A connected server's call that only sends or posts: every word of its name says so, and the server doesn't say it destroys. */
-export const sendsCall = ({ name, annotations } = {}) => {
-  const words = snake(name).split('_').filter(Boolean);
-  return annotations?.destructiveHint !== true && words.some((w) => SEND_VERB.test(w)) && words.every((w) => SEND_VERB.test(w) || MESSAGE.has(w));
-};
 /** The controls that make Hydra ask less: the owner's hand only, never the voice's or an agent's. */
 export const asksLess = (label, win) => {
   const text = String(label ?? '').normalize('NFKC').replace(/\s+/g, ' ');

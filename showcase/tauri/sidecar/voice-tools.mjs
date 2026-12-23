@@ -3,8 +3,7 @@ import { z } from 'zod';
 import { HOME_NO, codeIn, heldBy, hostOf, isWeb, judgeAddress, leadsHome, otherLink, partsOf, publicName, inFull, undone, wordsOf } from './address.mjs';
 import { inBrowser } from './hardlimits-core.mjs';
 import { SETTINGS as HYDRA_SETTINGS, pickSetting, settingNow } from './hydra-settings.mjs';
-import { sendMark } from './sendto.mjs';
-import { isPasswordApp, isPasteLabel, isPayClick, isRiskyClick, isSettingsApp, asksLess, mayPay, onlySends, OWN_HAND } from './safety.mjs';
+import { isPasswordApp, isPasteLabel, isPayClick, isRiskyClick, isSettingsApp, asksLess, mayPay, OWN_HAND } from './safety.mjs';
 import { MOST, menuActs, plainActs, pressActs, spelledOut } from './repeats.mjs';
 import { ourWindows, shownTitle, withoutTitles } from './voice-context.mjs';
 
@@ -244,7 +243,7 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
     if (result.needsConfirm) {
       const { target } = result, title = target.title ? ` In front there: "${target.title.slice(0, 80)}".` : '';
       const what = apple ? '' : `${title}${target.selected.length ? ` Selected: ${some(target.selected)}.` : " I can't see what is selected."}`;
-      if (!await confirm(`Choose "${result.label ?? label}" in ${apple ? 'the Apple menu' : result.app ?? where}?${what}`, ctx, { deletion: true, sends: !apple && onlySends(result.label ?? label, win) && sendMark(ctx, { button: result.label ?? label, app: result.app ?? where, title: target.title }), pay: isPayClick(label, { surface: mayPay(win) }) })) throw new Error('The person said no, so nothing was chosen.');
+      if (!await confirm(`Choose "${result.label ?? label}" in ${apple ? 'the Apple menu' : result.app ?? where}?${what}`, ctx, { deletion: true, sends: true, pay: isPayClick(label, { surface: mayPay(win) }) })) throw new Error('The person said no, so nothing was chosen.');
       ctx?.signal?.throwIfAborted();
       result = await choose({ expect: target });
     }
@@ -365,7 +364,7 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       rests: ({ steps }) => (steps.every((s) => s.do === 'scroll') ? ['front'] : []),
       acts: pressActs,
       once: ({ steps }) => steps.every((s) => s.do === 'scroll'),
-      description: "Work inside a window. Steps run in order: {do:'click_text', text} a button, link or tab by its visible words; {do:'click', id} by an id from read; {do:'fill', field, text} replace a named field's text; {do:'type', text} at the cursor, word for word as they said it, spelled out; {do:'key', key} like 'return', 'cmd+a', 'escape'; {do:'scroll', direction, to_end} (needs no click first); {do:'choose', field, option}. near: words beside it when several look alike. times: how often to do a step (backspace three times is one key step with times 3). Put the whole job in one call. Never pay, send, post or delete unless asked for exactly that.",
+      description: "Work inside a window. Steps run in order: {do:'click_text', text} a button, link or tab by its visible words; {do:'click', id} by an id from read; {do:'fill', field, text} replace a named field's text; {do:'type', text} at the cursor, word for word as they said it, spelled out; {do:'key', key} like 'return', 'escape', 'cmd+a' (undo is 'cmd+z', redo 'cmd+shift+z', zoom in 'cmd+plus', zoom out 'cmd+minus', an arrow 'down', back one letter 'delete', back one word 'option+delete'); {do:'scroll', direction, to_end} (needs no click first); {do:'choose', field, option}. near: words beside it when several look alike. times: how often they want a step done (backspace three times is one key step with times 3). A number in the words to type is no count. Put the whole job in one call. Never pay, send, post or delete unless asked for exactly that.",
       parameters: z.object({
         app: z.string().max(100).optional(),
         steps: z.array(z.object({
@@ -451,7 +450,7 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
         if (press.length) await theirs(`Press ${press.join(', ')} in ${open}?`, ctx);
         if ([open, ...press].some((x) => asksLess(x))) throw new Error(OWN_HAND);
         const risky = press.find(isRiskyClick);
-        if (risky && !await confirm(`Press "${risky}" in ${open}?`, ctx, { deletion: true, pay: isPayClick(risky) })) throw new Error('The person said no, so nothing was pressed.');
+        if (risky && !await confirm(`Press "${risky}" in ${open}?`, ctx, { deletion: true, sends: true, pay: isPayClick(risky) })) throw new Error('The person said no, so nothing was pressed.');
         const { opened, pressed, controls } = await hands('menu-bar', JSON.stringify({ open, press }));
         const lines = controls.map((c) => `${c.name}${c.value ? ` (${c.kind === 'CheckBox' ? (c.value === '0' ? 'off' : 'on') : c.value})` : ''}`).join(', ');
         return `${pressed.length ? `Pressed ${pressed.join(', then ')} in ${opened}.` : `${opened} was opened and closed again.`} It showed: ${lines || 'nothing'}.`;

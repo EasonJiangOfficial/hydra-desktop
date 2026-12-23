@@ -1,4 +1,4 @@
-// "Approve everything" (the owner's own switches on the web): a send, a post and what loses nothing go unasked. Deleting, paying, a
+// "Approve everything" (the owner's own switches on the web): only what loses nothing goes unasked. A send, a post, deleting, paying, a
 // sign-in and a question without its marks still ask. The main path is sidekick's real ask(), the background path a real worker process.
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
@@ -22,7 +22,7 @@ if (['act', 'menu'].includes(a[0])) fs.appendFileSync(process.env.STUB_LOG, a[0]
 out({ ok: true, done: a[0] === 'act' ? ['pressed'] : 'chose it', window: w, app: 'Mail', front: '' });
 `, { mode: 0o755 });
 process.env.ROAMIES_HANDS = hands;
-const { approveAllSays, asksLess, checkMcpCall, checkOpen, checkRead, checkWrite, goesUnasked, isYes, onlySends, sendsCall } = await import('../safety.mjs');
+const { approveAllSays, asksLess, checkMcpCall, checkOpen, checkRead, checkWrite, goesUnasked, isYes, maySend } = await import('../safety.mjs');
 const { cleanSettings, createSettingsWatch } = await import('../agentsettings.mjs');
 const { createTools } = await import('../tools.mjs');
 const { createMcpTools } = await import('../mcp.mjs');
@@ -43,7 +43,7 @@ function main(settings = { approveEverything: true }, more = {}) {
   const { ask } = runInNewContext([part('const approveEverything =', 'const previewFile ='), part('let askSeq =', '// While the orb lives'), '({ ask })'].join('\n'), env);
   return { ask, asked, env };
 }
-const SAID = { said: 'Send it to Anna and post it.', read: [] }; // who it goes to is test/sendto.test.mjs
+const SAID = { said: 'Send it to Anna and post it.', read: [] }; // also when they named who gets it
 const YESNO = { placeholder: 'Go?', choices: ['Allow', "Don't allow"], always: true };
 /** A connected app's call, through the real tool: was it done, was it asked? */
 async function call(m, tool, args = {}, annotations = {}) {
@@ -66,9 +66,21 @@ async function act(m, how) {
 const press = (text) => (T) => T('act_in_app').execute({ target: 'Mail', steps: [{ do: 'click_text', text }] }, SAID), menu = (...at) => (T) => T('menu').execute({ path: at }, SAID);
 const unasked = { done: true, asked: false }, waits = { done: false, asked: true }, brief = ({ done, asked }) => ({ done, asked });
 
-test('the main path: a send and a post go unasked', async () => {
-  for (const name of ['send_message', 'reply_to_thread', 'publish_post', 'post_tweet']) assert.deepEqual(await call(main(), name), unasked, name);
-  for (const how of [press('Send'), press('Post'), menu('Message', 'Send')]) { const r = await act(main(), how); assert.deepEqual(brief(r), unasked, r.said); }
+test('the main path: a send and a post ask, also when they named who gets it', async () => {
+  for (const name of ['send_message', 'reply_to_thread', 'publish_post', 'post_tweet', 'dispatch_note', 'create_comment']) for (const hints of [{}, { destructiveHint: false }, { readOnlyHint: true, destructiveHint: false }])
+    if (name !== 'dispatch_note' || !hints.readOnlyHint) assert.deepEqual(await call(main(), name, {}, hints), waits, `${name} ${JSON.stringify(hints)}`);
+  for (const how of [press('Send'), press('Post'), menu('Message', 'Send')]) { const r = await act(main(), how); assert.deepEqual(brief(r), waits, r.said); }
+});
+test('steps that may send what is there', () => {
+  const type = (text) => ({ do: 'type', text }), key = (k) => ({ do: 'key', key: k });
+  for (const steps of [[type('hello'), key('return')], [key('enter')], [key('shift+return')], [key('space')], [type('hello\n')], [{ do: 'click_at', x: 1, y: 1 }], [{ do: 'click', id: 4 }], [{ do: 'click_text', text: 'Senden' }], undefined]) assert.ok(maySend(steps), JSON.stringify(steps));
+  for (const steps of [[type('hello')], [key('down')], [{ do: 'scroll', direction: 'down' }], [{ do: 'click_text', text: 'Weather' }]]) assert.ok(!maySend(steps), JSON.stringify(steps));
+});
+test('no answer of the server lets a send through', async () => {
+  for (const settings of [{ approveEverything: true }, { approveEverything: true, sendUnasked: true, sends: true }]) for (const deletion of [true, false]) assert.equal(isYes(await main(settings).ask({ ...YESNO, deletion, sends: true })), false);
+  const { askAsApproval } = await import('../relay.mjs'), sent = [];
+  await askAsApproval(async (x) => { sent.push(x); return 'declined'; })({ ...YESNO, deletion: false, sends: true });
+  assert.deepEqual([sent[0].deletion, sent[0].danger], [true, true], 'the server hears it as one that always asks');
 });
 test('the main path: a deletion asks', async () => {
   for (const name of ['delete_message', 'trash_thread', 'delete_post', 'send_and_delete', 'update_event', 'mystery']) assert.deepEqual(await call(main(), name), waits, name);
@@ -115,8 +127,8 @@ async function background(on) {
   assert.deepEqual(Object.keys(got).filter((k) => got[k] !== true), waited, 'the no reached the worker');
   return waited;
 }
-test('the background path: only a send, a post and what loses nothing go unasked; with it off, all wait', async () => {
-  assert.deepEqual(await background(() => true), Object.keys(KINDS).filter((k) => !['nothing_lost', 'send', 'post'].includes(k)));
+test('the background path: only what loses nothing goes unasked; with it off, all wait', async () => {
+  assert.deepEqual(await background(() => true), Object.keys(KINDS).filter((k) => k !== 'nothing_lost'));
   for (const off of [() => false, undefined]) assert.deepEqual(await background(off), Object.keys(KINDS));
 });
 test('the voice and an agent never press the switch itself', async () => {
@@ -128,10 +140,6 @@ test('the voice and an agent never press the switch itself', async () => {
     }
   }
   for (const label of ['Send', 'Approve', 'Ask me first']) assert.ok(!asksLess(label), label);
-});
-test('a name that only sends', () => {
-  for (const name of ['send_email', 'replyToThread', 'publish_page', 'forward_message']) assert.ok(sendsCall({ name }), name);
-  for (const name of ['delete_post', 'post_sql', 'send_payment', 'archive_and_send', 'postpone_event', 'resend_all', 'update_post', 'list_posts']) assert.ok(!sendsCall({ name }), name);
 });
 test('writing over a file goes unasked while the old one is kept, and asks when it can\'t be', async () => {
   const m = main(), { tools } = createTools({ allowActions: () => true, ui() {}, openUrl: async () => {}, onCommitments: async () => {}, showList: async () => {}, fmtWhen: String, commitmentsText: () => '', userName: 'Test', workdir: tmp, own: tmp, ask: m.ask });
@@ -145,10 +153,8 @@ test('writing over a file goes unasked while the old one is kept, and asks when 
   await assert.rejects(write.execute({ path: big, content: 'x' }, {}), /said no/);
   assert.deepEqual([m.asked.length, fs.statSync(big).size], [1, 26 << 20]);
 });
-test('what can be money or a deletion is no plain send', async () => {
-  for (const name of ['rm_post', 'post_close_account', 'send_bitcoin', 'send_invoice', 'post_transaction', 'send_and_empty', 'send_login_link', 'unpublish_post']) { assert.ok(!sendsCall({ name }), name); assert.deepEqual(await call(main(), name, { sats: 50000 }), waits, name); }
-  for (const win of [{ app: 'Cash App', title: 'Cash App' }, { app: 'Venmo' }, { app: 'Safari', title: 'Send | MetaMask', url: 'https://app.example.com/send' }, { app: 'Safari', title: 'Send Money with Zelle - Chase', url: 'https://secure.chase.com/web/auth/zelle' }, { app: 'Safari', title: 'A page' }]) assert.ok(!onlySends('Send', win), JSON.stringify(win));
-  for (const win of [{ app: 'Mail', title: 'New Message' }, { app: 'Messages', title: 'Bob' }, { app: 'Safari', title: 'Inbox - Gmail', url: 'https://mail.google.com/mail/' }]) assert.ok(onlySends('Send', win), JSON.stringify(win));
+test('what can be money or a deletion asks', async () => {
+  for (const name of ['rm_post', 'post_close_account', 'send_bitcoin', 'send_invoice', 'send_and_empty', 'unpublish_post']) assert.deepEqual(await call(main(), name, { sats: 50000 }), waits, name);
 });
 test('the website stops answering: everything asks again until it says yes again', async () => {
   const good = (on) => ({ ok: true, status: 200, headers: new Headers({ 'x-hydra-settings-only': '1' }), json: async () => ({ settings: { model: 'claude-opus-5-5', effortLive: 'low', effortRoutine: 'medium', approveEverything: on } }) });

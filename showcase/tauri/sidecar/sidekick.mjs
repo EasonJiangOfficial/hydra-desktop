@@ -21,7 +21,7 @@ import { matchesLocalHistory, replaceLocalHistory } from './local-history.mjs';
 import { appendVpsChat, streamVpsChat } from './vps-chat.mjs';
 import { WAKING_TEXT, createMacModel } from './mac-model.mjs';
 import { MAC_QWEN_MODEL, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from './vps-model.mjs';
-import { BLOCK, SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, approveAllSays, credentialArgs, deletesCall, goesUnasked, sendsCall, isYes, moneyCall, redactArgs } from './safety.mjs';
+import { BLOCK, SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, approveAllSays, credentialArgs, deletesCall, goesUnasked, isYes, moneyCall, redactArgs } from './safety.mjs';
 import { credentialTurn } from './hardlimits-core.mjs';
 import { agentsRoot, createAgents, holdAfterLaunch, newsDesk, wantsAgent } from './agents.mjs';
 import { agentEvents, stallWatch } from './agentstream.mjs';
@@ -88,7 +88,6 @@ import { detailsText, explain, openAIResponseSummary, responseFailureDiagnostic,
 import { aboutHydra } from './about.mjs';
 import { whatsNewOnStart } from './whatsnew.mjs';
 import { createMcp, createMcpTools } from './mcp.mjs';
-import { sendMark } from './sendto.mjs';
 import { createTalk, withTalk } from './talk.mjs';
 // RV: the phone's view of this Mac (remoteview.mjs) and the agent's gate for it (viewgate.mjs). Lazy: config, the
 // device key and the log are read when used.
@@ -1714,7 +1713,7 @@ const activity = createActivity();
 // reach the model through the live section, which is refreshed before every call.
 let agentStale = false;
 let session = null;
-// What was said and read in each conversation, for who a send may go to (sendto.mjs) and where an address may (address.mjs). A relay turn has its own.
+// What was said and read in each conversation, for where an address may go (address.mjs). A relay turn has its own.
 const talks = new WeakMap();
 function talkNow() {
   const relayed = relayAsk.getStore();
@@ -5838,7 +5837,7 @@ async function connectorGate(name, input, signal, may = null) {
   if (v.level === SAFE) { talkNow()?.missed(); return current(); } // what it reads is not seen here
   if (v.level === 'block') return false;
   const app = c.server.replace(/^claude_ai_/, '').replace(/_/g, ' ');
-  if (!isYes(await ask({ placeholder: askSummary(app, c.tool, input), choices: ['Allow', "Don't allow"], always: true, deletion: deletesCall({ name: c.tool }), sends: sendsCall({ name: c.tool }) && sendMark(talkNow()?.now, { server: app, name: c.tool, args: input }), pay: moneyCall({ server: c.server, name: c.tool, args: input }) }, signal))) return false;
+  if (!isYes(await ask({ placeholder: askSummary(app, c.tool, input), choices: ['Allow', "Don't allow"], always: true, deletion: deletesCall({ name: c.tool }), sends: true, pay: moneyCall({ server: c.server, name: c.tool, args: input }) }, signal))) return false;
   // A relay turn: still live right before the write runs.
   return current();
 }
