@@ -291,6 +291,10 @@ pub fn show(app: &AppHandle, msg: &Value) {
                 return;
             }
             let now = wall_ms();
+            crate::to_sidecar(
+                &main,
+                &json!({ "type": "notification_banners", "status": permission.status(), "count": banners.len() }),
+            );
             match permission {
                 BannerPermission::Ready => {
                     let mut deliver = CONSENT.with_borrow_mut(|pending| pending.take_valid(now));
