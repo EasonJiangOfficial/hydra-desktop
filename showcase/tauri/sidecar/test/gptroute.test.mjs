@@ -4112,7 +4112,7 @@ function switched(on, script, options = {}) {
   delete f.st.liveVoiceNow;
   f.st.config.voice = true; f.st.config.liveVoice = on === 'google' ? 'google' : 'mac';
   const stubs = f.st, scope = new Proxy(stubs, { has: (_, key) => typeof key === 'string' && (key in stubs || !(key in globalThis)), get: (s, key) => (key === Symbol.unscopables ? undefined : key in s ? s[key] : outside) });
-  const app = new Function('scope', `with (scope) { ${source('const voiceInputEnabled =', ';')}\n${source('const liveVoiceNow =', ';')}\n${source('const liveUp =', ';')}\n${source('const googleHears =', ';')}\nfunction voiceConfig() { liveSound(); }\nfunction retireVoiceTake() { voiceBrain?.dropTake(); voiceTakeEpoch++; }\n${['liveSound', 'setVoiceMuted', 'dropUnheard', 'setVoiceDeafened', 'pickLiveVoice', 'liveCall', 'talkedOver'].map((n) => source(`function ${n}(`)).join('\n')}\n${source('async function googleAnswers(')}
+  const app = new Function('scope', `with (scope) { ${source('const voiceInputEnabled =', ';')}\n${source('const liveVoiceNow =', ';')}\n${source('const liveUp =', ';')}\n${source('const googleHears =', ';')}\nfunction voiceConfig() { liveSound(); }\nfunction retireVoiceTake() { voiceBrain?.dropTake(); voiceTakeEpoch++; }\n${['liveSound', 'setVoiceMuted', 'dropUnheard', 'setVoiceDeafened', 'pickLiveVoice', 'liveCall', 'talkedOver'].map((n) => source(`function ${n}(`)).join('\n')}\n${source('async function googleAnswers(').replace('setTimeout(', 'globalThis.setTimeout(')}
     return { liveCall, googleAnswers, talkedOver, liveSound, setVoiceMuted, setVoiceDeafened, pickLiveVoice, googleHears, liveVoiceNow, voiceInputEnabled }; }`)(scope);
   Object.assign(f.st, { liveVoiceNow: app.liveVoiceNow, voiceInputEnabled: app.voiceInputEnabled, liveCall: app.liveCall, voiceTakeEpoch: 0 });
   const outer = f.st.send;
@@ -4121,7 +4121,7 @@ function switched(on, script, options = {}) {
   f.st.speech.start = () => { const id = `v${sounds.length}`, voice = start(); let dead = stops; return { ...voice, id, say: (line) => { if (dead === stops) voice.say(line); }, sound: (pcm) => { if (dead === stops) sounds.push(pcm); } }; };
   const live = f.st.geminiLive = createGeminiLive({ key: async () => f.st.liveKey, WebSocketImpl: g.Socket, quietMs: 20, hearMs: options.hearMs ?? 150, listening: app.googleHears, onAnswer: (heard) => void app.googleAnswers(heard), onSpeech: app.talkedOver });
   const mac = f.st.voiceBrain, tools = createVoiceTools({ tool: (name) => ({ name, execute: async (args, ctx) => { c.did.push([name, args]); return options.tools?.[name] ? options.tools[name](args, ctx) : 'worked'; } }), hands: async () => ({ ok: true }), look: async () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), latest: () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), show: () => ({ name: 'hydra_show', execute: async () => 'shown' }), confirm: options.confirm ?? (async () => false), allowed: () => true });
-  if (on === 'google') f.st.voiceBrain = createVoiceBrain({ settleMs: 1, routes: async () => [{ provider: 'gemini-live', model: 'gemini-live-1', live }], context: async () => 'In front: TextEdit', system: brainSystem('Sam'), tools, run: (route, request) => route.live.turn(request) });
+  if (on === 'google') f.st.voiceBrain = createVoiceBrain({ settleMs: 1, routes: async () => (app.liveVoiceNow() === 'google' ? [{ provider: 'gemini-live', model: 'gemini-live-1', live }] : []), context: async () => 'In front: TextEdit', system: brainSystem('Sam'), tools, run: (route, request) => route.live.turn(request) });
   /** Google's end of one sentence: what it hears, then the same script the Mac's model follows. */
   async function play(server, words) {
     server.starts(); server.hears(`${words}.`);
@@ -4232,6 +4232,8 @@ for (const on of ['google', 'mac']) {
 test('what is picked is what hears: with and without a saved key, in the middle of an answer, and offline', async () => {
   const c = switched('google', COMMANDS);
   c.app.liveSound();
+  assert.equal(c.app.googleHears(), false, 'awake, but no call is open');
+  c.app.liveCall(true);
   assert.deepEqual([c.app.googleHears(), c.sent.at(-1)], [true, { type: 'live_sound', on: true }]);
   c.app.pickLiveVoice('mac');
   assert.deepEqual([c.app.googleHears(), c.sent.findLast((m) => m.type === 'live_sound').on, c.f.st.config.liveVoice, c.f.st.liveKey], [false, false, 'mac', 'k'], 'a saved key no longer wins');

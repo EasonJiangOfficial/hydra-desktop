@@ -48,7 +48,15 @@ const cleanText = (text) => withoutSecrets(text, { lone: false });
 const cleanParts = (content, clean) => (typeof content === 'string' ? clean(content) : Array.isArray(content) ? content.map((part) => (typeof part?.text === 'string' ? { ...part, text: clean(part.text) } : part)) : content);
 /** What a tool found is decided one whole note, mail or page at a time; what was said in the chat, sentence by sentence. */
 const cleanResult = (result, from) => { const clean = (text) => withoutSecrets(text, { found: true, from, lone: false }); return typeof result === 'string' ? clean(result) : result && typeof result === 'object' && 'content' in result ? { ...result, content: cleanParts(result.content, clean) } : result; };
-const cleanMessage = (message) => ({ ...message, content: Array.isArray(message.content) ? message.content.map((part) => (part?.type === 'tool_result' ? cleanResult(part) : typeof part?.text === 'string' ? { ...part, text: cleanText(part.text) } : part)) : cleanParts(message.content, cleanText) });
+/** What a step was given can hold what an earlier one found ("Give Sam the door code 4829"), and it stands in the history of every later request. */
+const cleanArgs = (part) => {
+  if (FILES.has(part.name) || !part.args || typeof part.args !== 'object') return part;
+  const said = JSON.stringify(part.args), left = forCloud(said);
+  if (left === said) return part;
+  try { const args = JSON.parse(left); if (args && typeof args === 'object' && !Array.isArray(args)) return { ...part, args }; } catch {}
+  return { ...part, args: { kept: '[kept on this Mac]' } };
+};
+const cleanMessage = (message) => ({ ...message, content: Array.isArray(message.content) ? message.content.map((part) => (part?.type === 'tool_result' ? cleanResult(part) : part?.type === 'tool_call' ? cleanArgs(part) : typeof part?.text === 'string' ? { ...part, text: cleanText(part.text) } : part)) : cleanParts(message.content, cleanText) });
 const gated = (options) => (onThisMac(options) ? options : { ...options, ...(options.priorMessages ? { priorMessages: options.priorMessages.map(cleanMessage) } : {}), tools: options.tools && options.tools.map((tool) => (FILES.has(tool.name) || !tool.execute ? tool : { ...tool, execute: async (...args) => cleanResult(await tool.execute(...args), tool.name) })) });
 const typedClean = (text) => withoutSecrets(text, { typed: true });
 

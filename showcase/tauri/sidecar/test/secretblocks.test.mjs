@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createSplitSecrets, forCloud, mayLeave } from '../leaves-mac.mjs';
 import { TAKEN_OUT } from '../secret-blocks.mjs';
-import { ALONE, BIG_PAGES, KINDS, LEAKING_PAGES, LEAKS, NAMED, NORMAL, NORMAL_PAGES, SAID_IN_TWO, SAID_NORMAL, SAID_SECRET, madeUp } from './secrets.fixture.mjs';
+import { ALONE, BIG_PAGES, KINDS, LEAKING_PAGES, LEAKS, NAMED, NORMAL, NORMAL_PAGES, SAID_IN_TWO, SAID_NORMAL, SAID_SECRET, UNNAMED_NORMAL, UNNAMED_SECRETS, UNSEEN_NORMAL, UNSEEN_SECRETS, madeUp } from './secrets.fixture.mjs';
 
 const has = (text, part) => (typeof part === 'string' ? text.includes(part) : part.test(text));
 const wrong = (list, bad) => list.filter(bad).map((row) => JSON.stringify(row).slice(0, 200));
@@ -20,6 +20,12 @@ test('ordinary texts and screens leave word for word, with their phone numbers, 
   assert.ok(NORMAL.length + NORMAL_PAGES.length >= 60);
   assert.deepEqual(wrong(NORMAL, (text) => forCloud(text) !== text), []);
   assert.deepEqual(wrong(NORMAL_PAGES, ([, text]) => forCloud(text) !== text), []);
+});
+
+test('texts written after the filter stay or leave as they should, chats and login pairs among them', () => {
+  assert.ok(UNSEEN_SECRETS.length >= 84 && UNSEEN_NORMAL.length >= 81);
+  assert.deepEqual(wrong(UNSEEN_SECRETS, ([text, parts]) => parts.some((part) => has(forCloud(text), part))), []);
+  assert.deepEqual(wrong(UNSEEN_NORMAL, (text) => forCloud(text) !== text), []);
 });
 
 test('a secret said aloud stays here, also over two sentences, and asking about one is an ordinary request', () => {
@@ -55,6 +61,21 @@ test('a block is held whole: the title counts, the line above counts, a table co
   assert.equal(forCloud(table), TAKEN_OUT);
 });
 
+test('in a chat the answer behind a question for a code stays with it, and later messages leave again', () => {
+  const chat = (...texts) => JSON.stringify({ messages: texts.map((text, i) => ({ from: i % 2 ? 'Ana' : 'me', text })) });
+  for (const [ask, answer] of [['what was the door code again', 'star 77 pound'], ['hey whats the hulu password', 'purplecat']]) {
+    const sent = JSON.parse(forCloud(chat(ask, answer, 'see you at seven in the park', 'the train is late today')));
+    assert.deepEqual(sent.messages[1], { kept: TAKEN_OUT });
+    assert.deepEqual(sent.messages.slice(2).map((m) => m.text), ['see you at seven in the park', 'the train is late today']);
+  }
+});
+
+test('an amount or a count in a table of data leaves, and a number that is called a code does not', () => {
+  const deal = JSON.stringify({ deals: [{ brand: 'Fish Audio', amount: 2500, videos: 10, views: 48213, due: '2027-01-15' }] });
+  assert.equal(forCloud(deal), deal);
+  assert.doesNotMatch(forCloud(JSON.stringify({ rows: [{ name: 'Door', code: 2500 }] })), /2500/);
+});
+
 test("what a web search found is anyone's, and leaves as it is", () => {
   const found = 'The default password is admin. Set password: admin123 on the router page.';
   assert.equal(forCloud(found, 'web_search'), found);
@@ -74,4 +95,9 @@ test('a full screen of text is read in a few milliseconds', () => {
   for (const page of pages) for (let round = 0; round < 12; round++) { const text = `${page} ${round}`, from = process.cpuUsage(); forCloud(text); const { user, system } = process.cpuUsage(from); if (round > 3) used.push((user + system) / 1000); }
   used.sort((a, b) => a - b);
   assert.ok(used[used.length >> 1] < 15, `median ${used[used.length >> 1]} ms of this Mac's own time`);
+});
+
+test('a login or a wallet that nothing calls one is known by how people write it down, and ordinary notes beside it leave', () => {
+  assert.deepEqual(wrong(UNNAMED_SECRETS, ([text, part]) => has(forCloud(text), part)), []);
+  assert.deepEqual(wrong(UNNAMED_NORMAL, (text) => forCloud(text) !== text), []);
 });

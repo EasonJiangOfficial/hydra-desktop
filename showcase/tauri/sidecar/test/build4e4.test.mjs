@@ -29,14 +29,14 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
   assert.doesNotMatch(block, /speakLine|at your service|listen_after/, 'no greeting, no wait for one');
   const run = (asleep, why, enabled = true) => {
     const sent = [], uis = [], web = [], said = [];
-    let toolRefreshes = 0;
+    let toolRefreshes = 0, rested = 0;
     vm.runInNewContext(block, {
-      asleep, why, wakeActions, Date, chatVoice: null, clearWakeTake() {}, voiceInputEnabled: () => enabled, logLine() {}, voiceConfig() {}, menu() {}, interruptQuietly() {}, asksAsleep() {}, speech: { stop() {} },
+      geminiLive: { rest() { rested++; } }, asleep, why, wakeActions, Date, chatVoice: null, clearWakeTake() {}, voiceInputEnabled: () => enabled, logLine() {}, voiceConfig() {}, menu() {}, interruptQuietly() {}, asksAsleep() {}, speech: { stop() {} },
       send: (m) => sent.push(m), ui: (m) => uis.push(m), pushWeb: (m) => web.push(m), speakLine: (t) => said.push(t),
       notificationPull: null,
       refreshHydraTools: () => { toolRefreshes += 1; }, warmLocalPick: () => {},
     });
-    return JSON.parse(JSON.stringify({ sent, uis, web, said, toolRefreshes })); // out of the vm's realm
+    return JSON.parse(JSON.stringify({ sent, uis, web, said, toolRefreshes, rested })); // out of the vm's realm
   };
   for (const why of ['clap', 'web', 'orb', 'panel']) {
     const r = run(false, why);
@@ -52,6 +52,8 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
     assert.deepEqual(deafened.web, [], 'deafen prevents a wake burst');
     assert.equal(deafened.toolRefreshes, 1, 'deafen does not disable paired tool refresh');
   }
+  assert.equal(run(true, 'idle').rested, 1, 'sleep closes the line to Google');
+  assert.equal(run(false, 'orb').rested, 0, 'waking does not');
   const ph = run(false, 'phrase');
   assert.deepEqual(ph.sent.filter((m) => m.type === 'listen' || m.type === 'cue'), [], 'the phrase: its take is already open');
   for (const why of ['clap', 'phrase']) {

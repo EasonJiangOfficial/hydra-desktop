@@ -14,8 +14,11 @@ const OTHER_CODE = String.raw`(?:zip|post|postal|area|country|error|status|exit|
 const NO_CODE = String.raw`(?<!${OTHER_CODE} )`, NOT_CODE = String.raw`(?! (?:review|editor|base|block|sample|line|owner|change|snippet|quality|of conduct)s?${END})`;
 /** The names a secret goes by, with the word Hydra uses for it. */
 const NAMES = [
+  ['password', String.raw`${START}(?:passw0rds?|p ?/ ?w(?=\s*:))${END}|curl${END}[^\n|]*\s-u\s*[^\s:]+:\S|mysql\p{L}*${END}[^\n|]*\s-p[^\s-]\S{2,}`],
   ['password', PASS],
   ['password', String.raw`${START}credentials?(?=["”']?\s*[:=])|${START}(?:log-?in|user(?:name)?|account)\s*[:=]\s*[^\s|]+\s*(?:[/,;]\s*|\s+pass${END})[^\s|]|[^\s@|]+@[^\s@|]+\s*/\s*[^\s|]|(?<![^\n|"])\p{L}+ / (?=\S*\p{N})(?=\S*\p{L})\S{6,}`],
+  ['password', String.raw`${START}(?:log-?in|sign-?in|credentials?|creds) (?:is|are|was)${END}(?! (?:required|needed|not|broken|down|slow|disabled|enabled|open|closed|optional|free|failing|failed|successful|back|working|now)${END})|${START}(?<!(?:boarding|bus|ski|day|season|hall|train|travel|free|game|battle|park|city|rail|mountain|backstage|press) )pass (?:is|was)${END}(?! (?:valid|ready|required|free|good|expired|available|on)${END})|(?<![^\n|"])(?:(?!(?:boarding|bus|ski|day|season|hall|train|travel|free|game|battle|park|city|rail|mountain|backstage|press)${END})[\p{L}'’-]+ ){1,3}pass(?![^\n|"])|${START}(?:unlock|wi-?fi|router|log-?in)\s*=|(?<![^\n|"])pass (?!(?:rates?|through|along|over|fail(?:ed)?|time|marks?|count|type|holder|book|only|this|that)${END})\S{4,}(?![^\n|"])`],
+  ['password', String.raw`${START}(?:security|secret) (?:question|answer)s?${END}|(?-i:(?<![^\n|"])(?:secret|seed) [^\p{Lu}\s]\S{3,}(?![^\n|"]))|${START}seed\s*[:=]|[\p{L}\p{N}]_(?:pass|pwd|pw|password|secret|token|key)${END}|${START}(?:root|admin|user|guest)\s*/\s*\S{4,}`],
   ['PIN', String.raw`(?-i:${START}PINs?${END})|${START}pins?${END}(?=[ -]?(?:codes?|numbers?|nummer|n[úu]mero)?(?:${GIVES}|["”']?\s*\p{N}))|${START}(?:bank|card|sim|door|phone|atm|gate|alarm|safe|my|your) pins?${END}|${START}(?:пин(?:-?код)?|geheimzahl)${END}`],
   ['code', String.raw`${START}(?:otp|cv[vc]2?|csc|mnemonic)${END}|${START}(?:backup|recovery|security|verification|access|log-?in|sign-?in|one-?time|door|gate|entry|unlock|confirmation|auth\p{L}*|2fa|sms|reset|bestätigungs|sicherheits|pairing|alarm)[ -]?codes?${END}`],
   ['code', String.raw`${START}${NO_CODE}(?:codes?|код\p{L}*|kod\p{L}*|c[óo]digo|codice|kode|mã)${END}${NOT_CODE}(?:(?: (?:for|to|of)(?: [\p{L}'’-]+){1,4})?(?:${GIVES}|\s*[—–-]\s|\s*\(| (?:below|expires?)${END})| \p{N})|(?:コード|코드|验证码|驗證碼|رمز|קוד)(?=["”']?\s*(?:[:=：]|[はは는은是]))`],
@@ -24,20 +27,23 @@ const NAMES = [
   ['key', String.raw`${START}(?:api|secret|private|access|setup|licen[sc]e|product|encryption|recovery|security|master|signing|ssh|activation|session|auth|shared|wep|wpa2?|bearer)[ _-]?(?:keys?|tokens?)${END}|${START}(?:seed|recovery|secret|backup|mnemonic)[ -](?:phrases?|words)${END}|${START}client secret${END}`],
   ['key', String.raw`${START}(?:my|your|new) (?:[\p{L}]+ )?(?:keys?|tokens?|secrets?)${END}|${START}(?:keys?|secrets?|tokens?|ключ|klucz|clé|schlüssel|llave|chiave|chave|anahtar|sleutel|nyckel|khóa)${END}(?=["”']?\s*[:=：])(?!\s*:\s*[A-G][#♭b]?\s*(?:major|minor))|(?:密钥|密鑰|秘钥|秘密鍵|キー|키)(?=\s*[:=：])`],
   ['number', String.raw`${START}(?:valid (?:thru|through)|good thru|exp(?:iry|ires?)?(?: date)?)["”']?[\s:|]*\p{N}{1,2} ?/ ?\p{N}{2,4}(?!\p{N})|${START}(?:ssn|iban|social security(?: number)?|sort code|routing(?: number)?|(?:account|passport)(?: (?:number|no\.?))?)["”']?[\s:#|=]*[A-Z]{0,2}\p{N}[\p{N}\s-]{3,}`],
-  ['code', String.raw`${START}(?:gate|alarm|locker|safe|combination|combo|lock ?box|keypad|padlock|lock)(?: (?:opens?|code|number|is|with|to)){0,3}["”']?[\s:#|=]*\p{N}[\s-]?\p{N}[\s-]?\p{N}`],
+  ['code', String.raw`${START}(?:gate|alarm|locker|safe|combination|combo|lock ?box|keypad|padlock|lock)(?: (?:opens?|code|number|is|with|to)){0,3}["”']?[\s:#|=]*\p{N}[\s-]?\p{N}[\s-]?\p{N}|${START}(?:safe|lock|dial|locker|combination|combo)${END}[^\n|]*?\p{N}{1,2}\s*(?:left|right|l|r|c?cw|(?:counter)?clockwise)${END}`],
 ].map(([what, source]) => [what, new RegExp(source, 'iu')]);
 /** Cheap: a piece without any of these can't name a secret. */
-const MAY_NAME = /pass|pwd|\bpw\b|cod[ei]|код|kod|mã|\bpin|пин|geheim|\botp|cv[vc]|\bcsc|mnemonic|verif|sign|log ?-?in|user|account|credential|@|\/|key|token|secret|phrase|words|ключ|klucz|clé|schlüssel|llave|chiave|chave|anahtar|sleutel|nyckel|khóa|valid|thru|exp|ssn|iban|social|routing|gate|alarm|locker|safe|combin|combo|lock|keypad|contrase|kennw|wachtw|lösen|khẩu|парол|şifre|clave|senha|hasł|parola|adgang|salasana|heslo|jelszó|sandi|laluan|κωδ|[\u0590-\u06ff\u0900-\u097f\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
+const MAY_NAME = /pass|curl|mysql|secur|seed|admin|root|guest|_p?w|pwd|\bpw\b|cod[ei]|код|kod|mã|\bpin|пин|geheim|\botp|cv[vc]|\bcsc|mnemonic|verif|sign|log ?-?in|user|account|credential|@|\/|key|token|secret|phrase|words|ключ|klucz|clé|schlüssel|llave|chiave|chave|anahtar|sleutel|nyckel|khóa|valid|thru|exp|ssn|iban|social|routing|gate|alarm|locker|safe|combin|combo|lock|keypad|contrase|kennw|wachtw|lösen|khẩu|парол|şifre|clave|senha|hasł|parola|adgang|salasana|heslo|jelszó|sandi|laluan|κωδ|[\u0590-\u06ff\u0900-\u097f\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
 
 const LOOSE = String.raw`(?!["”']?\s*[:=：(—–]|["”']?\s+(?:below|is|are|here|was)${END}|\s+(?!(?:twice|again|now|today|online|everywhere|anywhere|instead|often)[?.!]*$)\S+$)`;
 /** Plain talk that has the word in it and gives nothing. Anything that isn't here counts as a name. */
 const ABOUT = [
   String.raw`(?<![^\n|"])(?:[•·*-] )?(?:how (?:to|do|can|long|often)|why|what (?:is|makes) (?:a|an))${END}[^\n|":]*?${PASS}[^\n|"]*`,
-  String.raw`(?<![^\n|"])(?:did you )?(?:forgot(?:ten)?|lost|reset|change|update|set|create|choose|pick|confirm|show|hide|enter|need|remember|save|manage|saved)(?: (?:your|my|the|a|an|new|old|current|strong|different|another|account|up))* (?:${PASS}|pin)${LOOSE}[?.!…]*(?![^\n|"])`,
+  String.raw`(?<![^\n|"])(?:did you )?(?:forgot(?:ten)?|lost|reset|change|update|set|create|choose|pick|confirm|show|hide|enter|need|remember|save|manage|saved)(?: (?:your|my|the|a|an|new|old|current|strong|different|another|account|up))*(?: [\p{L}'’-]+){0,2} (?:${PASS}|pin)${LOOSE}[?.!…]*(?![^\n|"])`,
+  String.raw`(?<![^\n|"])(?:(?:i|we|you|he|she|they|please|just|have|has|had|need|to|i've|we've) )*(?:forgot|lost|reset|changed?|updated?)(?: [\p{L}'’-]+){0,3} ${PASS} (?:yesterday|today|tonight|again|already|last|this|because|since|when|if|so|but|before|after|until|and (?:now )?(?:i|we|it|they))${END}(?![^\n|]*(?:[:=："”“]|\p{N}|${START}(?:is|are|was|to|as|be|it's|its)${END}))[^\n|"]*`,
   String.raw`${PASS} (?:managers?|resets?|protect(?:ion|ed)|polic(?:y|ies)|strength|hints?|generators?|requirements?|rules|settings|options|fields?|recovery|apps?|security|sharing|must|should|can${END}|expired|changed|updated|incorrect)`,
   String.raw`${PASS} (?:is|was|has been|have been|were|are) (?:changed|updated|reset|expired|incorrect|wrong|required|too|weak|strong|not|saved|protected|stolen|leaked)${END}`,
   String.raw`${START}(?:strong|stronger|weak|good|better|secure|safe|stolen|leaked|unique|same|long|random|reused|common|many|of|their|these|any|no|without) ${PASS}${LOOSE}`,
   String.raw`${START}use (?:(?:the|our|promo|coupon|discount) )*code \S+ (?:at checkout|for \d|to (?:get|save))`,
+  String.raw`${START}(?:protect|guess|steal|crack|store|share|hack|remember|choose|manage|typ)(?:e|es|s|ing|ed)? (?:(?:your|their|his|her|a|the|my|our) )?${PASS}${LOOSE}`,
+  String.raw`(?<![^\n|"])(?:ask|text|call|email|message|remind|tell|write) \p{L}+ (?:for|about)(?: [\p{L}'’-]+){0,3} ${PASS}${LOOSE}[?.!…]*(?![^\n|"])`,
   String.raw`touch id (?:&|and) passwords?|passwords? (?:&|and) (?:security|keychain|autofill|passkeys)(?!\s*:)`,
   String.raw`${START}(?:access|session|api|auth|security) (?:tokens?|keys?) (?:expires?|must|will|should|can)${END}|use (?:a|your) security key`,
   String.raw`contraseña olvidada|olvid\p{L}+ (?:tu|la|mi|su) contraseña|passwort vergessen|mots? de passe oublié|senha esquecida|esquec\p{L}+ (?:a|sua|minha) senha|password dimenticata|パスワードを(?:お)?忘れ|忘记(?:了)?密码|忘記(?:了)?密碼|비밀번호(?:를)? (?:찾기|잊)|забыли пароль|wachtwoord vergeten`,
@@ -64,21 +70,55 @@ const AFTER_NAME = new RegExp(`(?:${PASS}|${START}(?:pin|code|key|token|secret)$
 /** A name with a value right behind it, where even a common word is one: "Password: google". */
 const givenAtOnce = (piece) => { const value = AFTER_NAME.exec(piece)?.[1]; return !!value && given(value, FIELD); };
 
+/** Talk of a password somebody has: no question, no advice, and no thing that is only called after passwords. */
+const TALK = new RegExp(`^(?!(?:how|why|what)${END})(?![^]*\\?\\s*$)[^]*?${PASS}(?![a-z])(?! (?:manager|app|security|protect|polic|generator|strength|setting|hint|rule|option))`, 'iu');
 const PIECES = /\n|\\n| \| /, MASK = /^[•*●·\s]{3,}$/;
 const piecesOf = (text) => text.split(PIECES).map((piece) => piece.trim()).filter(Boolean);
 const LABEL = new RegExp(`^(?:enter )?(?:your )?(?:new |current |confirm |repeat )?${PASS}\\s*[:*]?$`, 'iu');
+const ADDRESS = /^\S+@\S+\.\p{L}{2,}$/u, ODD = /^(?![@#])(?!\S*(?:\.\p{L}{2,}|:\/\/|@))(?=\S*\p{L})(?=\S*[\p{N}!?$%&*^+=~])\S{6,}$/u;
+const COUNTS = /amount|price|cost|total|fee|budget|paid|owed|revenue|spent|balance|views|likes|shares|comments|followers|count|minutes|duration|width|height/i;
+const ANY_PASS = new RegExp(PASS, 'iu'), SENDER = ['from', 'sender', 'author', 'user', 'role', 'by'];
+/** The entries of a settings menu, where "Passwords" is one more. */
+const MENU = /^(?:general|notifications|privacy(?: (?:&|and) security)?|appearance|display|sounds?|network|bluetooth|accessibility|language|billing|profile|storage|battery|autofill|payment methods|addresses|keyboard|wallpaper|users (?:&|and) groups)$/i;
+const GLUE = set('to the for and ask call by on at in with before after today tomorrow tonight due done open soon later monday tuesday wednesday thursday friday saturday sunday first then of a is was sure thanks thank thx yes no yep nope lol haha cool great nice sec minute later idk dunno okay');
+/** One to three words that say nothing about anything: beside talk of a password, they can be it. */
+const bare = (piece) => { const words = wordsIn(piece); return words.length > 0 && words.length <= 3 && piece.length >= 4 && !/:\s/.test(piece) && words.every((word) => !PLAIN.has(word) && !GLUE.has(word)); };
+/** The ways people write a login down without a word for it: "Wifi" over a name and a word, "whats the wifi?" and its answer, a mail address with one
+ *  word beside or under it, and the twelve or twenty-four words of a wallet. */
+const LOGIN_TITLE = /^(?:(?:the|my|our|home|house|guest|office|hotel|airbnb|new) )*(?:wi-?fi|wlan|router|log-?ins?|sign-?ins?)(?: (?:details?|info|card))?\s*:?$/i;
+const LOGIN_ASKED = /(?:what(?:'?s| is| was)|send me|give me|need) (?:the|ur|your|our|my) (?:[\p{L}]+ )?(?:wi-?fi|wlan|log-?in)(?: again)?\s*[?.!]*$/iu;
+const STATUS = /^(?:not )?(?:connected|disconnected|connecting|on|off|slow|down|fast|broken|bluetooth|network|networks|known networks|other networks|ethernet|vpn|hotspot|firewall|details)\b/i;
+const LONE_WORD = /^(?=.*\p{L})[\p{Ll}\p{N}]{6,}$/u, BESIDE = /^(?:.*?[^\s-]\s*[-–—|,:;/]\s+)?[^\s@|]+@[^\s@|]+\.\p{L}{2,}\s*(?:\s[-–—]|[,:;/])\s*(\S+)$/u;
+const value = (piece) => bare(piece.replace(/^(?:it'?s|it is|its|the|is) /i, '')) && !STATUS.test(piece);
+function unnamed(pieces) {
+  const words = [...pieces.join('\n').replace(/’/g, "'").matchAll(/(?<![\p{L}\p{N}])(\d{1,2})[.):]?[ \t]+(\p{L}{3,8})(?=\s*(?:$|[\n,;]|\d))/gu)].map(([, n, word]) => [Number(n), word]);
+  for (let from = 0; from < words.length; from++) { let to = from; while (words[to]?.[0] === to - from + 1) to++; if (to - from >= 12 && (to - from) % 3 === 0) return true; }
+  const title = pieces.slice(0, 2).findIndex((piece) => LOGIN_TITLE.test(piece)), rest = pieces.slice(title + 1); // an id can stand before it
+  if (title >= 0 && rest.length && rest.length <= 4 && rest.every((piece) => value(piece) || /@/.test(piece) && !/\s/.test(piece))) return true;
+  return pieces.some((piece, i) => {
+    const next = pieces[i + 1], beside = BESIDE.exec(piece)?.[1];
+    return next !== undefined && LOGIN_ASKED.test(piece.replace(/’/g, "'")) && value(next) || beside && LONE_WORD.test(beside) && given(beside) && (/\p{N}/u.test(beside) || /^[^@]*[-–—|:]\s+\S+@/u.test(piece)) ||
+      next !== undefined && pieces.length <= 6 && ADDRESS.test(piece) && LONE_WORD.test(next) && value(next);
+  });
+}
 /** What is kept in these pieces, or null: they belong together, and context (a title, a label) counts for all of them. */
-function keeps(pieces, { says, context = [], field = false }) {
-  let what = cardNumber(pieces.filter((piece) => /\p{N}{3}/u.test(piece)).join('\n')) ? 'card number' : null;
+function keeps(pieces, { says, context = [], field = false, asked = false }) {
+  if (asked && pieces.some((piece) => bare(piece) || ODD.test(piece))) return 'password';
+  if (unnamed([...context.slice(-1), ...pieces]) || context.length && unnamed(pieces)) return 'password';
+  const menu = pieces.filter((piece) => MENU.test(piece)).length >= 2;
+  let what = cardNumber(pieces.filter((piece) => /\p{N}{3}/u.test(piece)).join('\n')) ? 'card number' : null, talk = false;
+  if (pieces.some((piece, i) => i && ADDRESS.test(pieces[i - 1]) && ODD.test(piece))) return 'password';
   for (const [at, piece] of pieces.entries()) {
-    if (!MAY_NAME.test(piece.toLowerCase())) continue;
+    if (!MAY_NAME.test(piece.toLowerCase()) || menu && /^passwords$/i.test(piece)) continue;
     // The label of a password field that is empty or hidden, with nothing but the form behind it.
     if (LABEL.test(piece) && (pieces[at + 1] === undefined ? field : MASK.test(pieces[at + 1]) || field && !given(pieces[at + 1]))) continue;
     const named = nameIn(piece, says);
     if (named && (givenAtOnce(piece) || TIME.test(piece))) return named;
     what ??= named;
+    talk ||= !named && TALK.test(piece);
   }
-  for (const title of context) what ??= nameIn(title, says);
+  for (const title of context) { what ??= nameIn(title, says); talk ||= TALK.test(title); }
+  if (!what && talk && pieces.length <= 4 && pieces.some((piece) => !TALK.test(piece) && bare(piece))) return 'password';
   return what && pieces.some((piece) => given(piece)) ? what : null;
 }
 
@@ -100,10 +140,12 @@ const EVERYDAY = [
   /(?<![\p{L}\p{N}])(?:\(\d{3}\) ?\d{3}[ .-]\d{4}|\d{3}([ .-])\d{3}\1\d{4})(?![\p{N}-])/gu,
   /(?<![\p{L}\p{N}])\d{1,5}(?:-\d{1,5})? (?:[NSEW]\.? )?(?:\p{Lu}[\p{L}'’.]+ ){1,4}(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Boulevard|Parkway|Pkwy|Dr|Drive|Ln|Lane|Way|Ct|Court|Pl|Place|Sq|Square|Hwy|Highway)(?!\p{L})/gu,
   /(?<![\p{L}])[A-Z]{2} \d{5}(?:-\d{4})?(?![\p{N}-])/gu,
-  /(?<!\p{L})(?:zip(?: code)?|postal code|room|rooms|suite|apt|page|pages|pp?\.|lines?|ln|col|highway|hwy|route|flight|train|bus|order(?: (?:number|no\.?|id))?|tracking(?: (?:number|no\.?|id))?|invoice|ticket|issue|pr|pull request|isbn(?:-1[03])?|version|build|chapter|population|unread|score|error(?: code)?|status(?: code)?|port|model|part|sku|item|no\.)[ :]{0,2}\(?#?\p{L}{0,2}\d[\p{L}\d]*(?:(?: ?[\p{Pd}] ?)\d+)*\)?/giu,
+  /(?<![\p{L}\p{N}])[A-Z]{2} \d{2,4}(?= (?:to|from|departs|arrives|lands|boards|leaves)(?!\p{L}))/gu,
+  /(?<!\p{L})(?:tracking(?: (?:number|no\.?|id))?|usps|fedex|ups)[ :#]{1,3}(?:\d{4} ){3,6}\d{1,4}(?![\p{L}\p{N}])/giu,
+  /(?<!\p{L})(?:zip(?: code)?|postal code|room|rooms|suite|apt|page|pages|pp?\.|lines?|ln|col|highway|hwy|route|flight|train|bus|order(?: (?:number|no\.?|id))?|tracking(?: (?:number|no\.?|id))?|package|parcel|shipment|invoice|ticket|issue|pr|pull request|isbn(?:-1[03])?|version|build|chapter|population|unread|score|error(?: code)?|status(?: code)?|port|model|part|sku|item|no\.)[ :]{0,2}\(?#?\p{L}{0,2}\d[\p{L}\d]*(?:(?: ?[\p{Pd}] ?)\d+)*\)?/giu,
   /(?<!\p{L})(?:unread|inbox|reviews?|comments?|messages?|photos?|results?|all|spam|drafts?|sent|follow(?:ing|ers)|likes?|mail) \(\d{1,6}\)/giu,
   /(?<!\p{L})(?:RTX|GTX|RX|Ryzen|Core|Radeon|GeForce|Galaxy|Boeing|Airbus|Windows|macOS|iOS|Android) \d{1,4}(?:[ .]\d{1,3})?(?![\p{L}\p{N}])/gu,
-  /(?<![\p{L}\p{N}&])#\d{1,6}(?![\p{L}\p{N}-])/gu,
+  /(?<![\p{L}\p{N}&])#(?:\d{1,6}|[\da-f]{6}(?:[\da-f]{2})?)(?![\p{L}\p{N}-])/giu,
   /(?<![\p{L}\p{N}.,-])\d{4,9} (?=(?:people|users|customers|followers|subscribers|members|likes|views|comments|ratings|reviews|replies|results|photos|files|lines|rows|items|copies|words|pages|steps|calories|kcal|cal|tokens|points|miles|km|meters|metres|m|ft|feet|kg|g|ml|mg|lb|lbs|gb|mb|tb|kb|px|hours|minutes|days|seconds|ms|sold|votes|songs|tracks|episodes|percent)(?!\p{L}))/giu,
 ];
 /** A counted number with its commas, or a decimal, is a figure as long as something stands next to it that it counts. */
@@ -131,7 +173,7 @@ function sayable(letters) {
 }
 /** A string nobody writes by hand: letters and digits mixed, or letters in no order a word has. alone: nothing else stands beside it. */
 function looksMade(token, alone) {
-  const bare = token.replace(/[_-]/g, ''), digits = bare.match(/\p{N}/gu)?.length ?? 0, letters = bare.length - digits, humps = bare.match(/\p{Ll}\p{Lu}|\p{Lu}{2}\p{Ll}/gu)?.length ?? 0;
+  const bare = token.replace(/[_-]/g, '').replace(/^(?:Mr|Mc|Dr|St|Ms)(?=\p{Lu}\p{Ll}{2})/u, ''), digits = bare.match(/\p{N}/gu)?.length ?? 0, letters = bare.length - digits, humps = bare.match(/\p{Ll}\p{Lu}|\p{Lu}{2}\p{Ll}/gu)?.length ?? 0;
   if (letters && alone && bare.length >= 8 && (humps >= 3 || humps >= 2 && !sayable(bare.replace(/\p{N}/gu, '')) || humps && digits)) return true;
   if (letters && digits && (/^(\p{Lu}|\p{N}){3,6}(?:-(\p{Lu}|\p{N}){3,6})+$/u.test(token) && new Set(token.split('-').map((part) => part.length)).size === 1 || bare.length >= 16 && /-.*-/.test(token) && humps)) return true;
   if (alone && digits && /^[A-Z\d]{6}$/.test(token) && !/^[A-Z]{2}\d{4}$/.test(token)) return true;
@@ -156,7 +198,7 @@ const HOLD = '\uFDD0', put = /\uFDD0(.)\uFDD1/gu;
 function inPieces(pieces) {
   const kept = new Map(), runs = [];
   for (let from = 0; from < pieces.length; from++) {
-    const digits = (at) => /^\D{0,2}(\p{N}{1,4})\s*[\p{Pd}·]?$/u.exec(pieces[at] ?? '')?.[1];
+    const digits = (at) => /^[^\p{L}\p{N}]{0,2}(\p{N}{1,4})\s*[\p{Pd}·]?$/u.exec(pieces[at] ?? '')?.[1];
     let to = from, joined = '';
     const groups = [];
     for (let d = digits(to); d; d = digits(++to)) { joined += asciiDigits(d); groups.push(Number(asciiDigits(d))); }
@@ -170,6 +212,8 @@ function inPieces(pieces) {
   return new Set([...kept].filter(([, size]) => size < 3 || runs.filter((other) => other === size).length < 2).map(([at]) => at));
 }
 
+/** Letters, figures and a sign inside one string: Winter!Moon9. No link, address, handle, share or price. */
+const SIGNED = /(?<![^\s"'(])(?![@#$€£])(?!\S*(?:\/|@\S+\.|\d%))(?=\S*\p{L})(?=\S*\p{N})(?=\S*[!@#$%^&*?+=~]\S*[\p{L}\p{N}])[^\s"']{7,}/gu;
 /** A block that names nothing loses the numbers and strings that look like a card, a code or a key, and nothing else. */
 function shapes(text, { ours, says, loud }) {
   const held = [], hold = (value) => `${HOLD}${String.fromCodePoint(0xF0000 + held.push(value) - 1)}\uFDD1`;
@@ -180,7 +224,7 @@ function shapes(text, { ours, says, loud }) {
     if (i % 2 || !piece.trim() || piece.trim() === TAKEN_OUT) return piece;
     if (apart.has(i / 2)) return piece.replace(/\S(?:[^]*\S)?/, TAKEN_OUT);
     if (/^\s*\p{L}+\p{N}{1,4}[!@#$%^&*]+\s*$/u.test(piece)) return TAKEN_OUT;
-    let out = piece;
+    let out = piece.replace(SIGNED, TAKEN_OUT);
     const figures = /\p{N}/u.test(piece);
     if (figures) {
       const near = CODE_NEAR.test(piece);
@@ -209,20 +253,30 @@ export function judge(text, { says, loud, ours, shape = (value) => shapes(value,
     if (!/\p{L}/u.test(value) && (EVERYDAY.reduce((left, plain) => left.replace(plain, ''), value).match(/\p{N}/gu)?.length ?? 0) >= 4) return TAKEN_OUT;
     const what = keeps(piecesOf(value), { says, context }); if (what) { kept ??= what; return TAKEN_OUT; } return shape(value); };
 
+  /** In a chat, the two messages behind one that speaks of a password can be the answer to it. */
+  function rows(list, context) {
+    let near = 0;
+    return list.map((row) => {
+      if (!row || typeof row !== 'object') return row;
+      const said = SENDER.some((key) => key in row), out = data(row, context, said && near > 0);
+      near = said && [row.text, row.body, row.content, row.message].some((words) => typeof words === 'string' && (ANY_PASS.test(words) || LOGIN_ASKED.test(words.replace(/’/g, "'")))) || said && 'kept' in out && near <= 0 ? 2 : near - 1;
+      return out;
+    });
+  }
   /** Every row of a list is one block, with the titles above it. */
-  function data(value, context) {
-    if (Array.isArray(value)) return value.map((row) => (row && typeof row === 'object' ? data(row, context) : row));
+  function data(value, context, asked = false) {
+    if (Array.isArray(value)) return rows(value, context);
     const pieces = [], leaves = (part, key) => {
       if (Array.isArray(part) && part.some((row) => row && typeof row === 'object')) return;
       if (part && typeof part === 'object') for (const [k, v] of Object.entries(part)) leaves(v, k);
       else if (typeof part === 'string' || typeof part === 'number') { if (!ours(String(part), () => '').trim()) return; pieces.push(...piecesOf(String(part)).map((piece, i) => (i || /^(?:title|name|text|content|body|preview|note|id)$/i.test(key) || Array.isArray(value) ? piece : `${key}: ${piece}`))); }
     };
     for (const [k, v] of Object.entries(value)) leaves(v, k);
-    const what = keeps(pieces, { says, context });
+    const what = keeps(pieces, { says, context, asked });
     if (what) { kept ??= what; return { ...(value.id !== undefined && { id: value.id }), kept: TAKEN_OUT }; }
     const titles = [...context, ...pieces.filter((piece) => piece.length <= 80)];
-    const walk = (part, key) => (Array.isArray(part) ? part.map((row) => (row && typeof row === 'object' ? data(row, titles) : walk(row, key))) : part && typeof part === 'object' ? Object.fromEntries(Object.entries(part).map(([k, v]) => [k, walk(v, k)]))
-      : typeof part === 'string' ? shape(part) : typeof part === 'number' && shape(`${key}: ${part}`).includes(TAKEN_OUT) ? TAKEN_OUT : part);
+    const walk = (part, key) => (Array.isArray(part) ? (part.some((row) => row && typeof row === 'object') ? rows(part, titles) : part.map((row) => walk(row, key))) : part && typeof part === 'object' ? Object.fromEntries(Object.entries(part).map(([k, v]) => [k, walk(v, k)]))
+      : typeof part === 'string' ? shape(part) : typeof part === 'number' && !COUNTS.test(key) && shape(`${key}: ${part}`).includes(TAKEN_OUT) ? TAKEN_OUT : part);
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v, k)]));
   }
 

@@ -83,6 +83,18 @@ test("what a tool found, what is in the saved chat and Google's own words about 
   assert.doesNotMatch(inside(new gate.Agent({ ...options, baseUrl: 'http://127.0.0.1.example.com/v1' })), /482913/, 'an address that only looks like this Mac');
 });
 
+test('what an earlier step was asked to do is read again before the saved chat goes to a cloud model', () => {
+  const call = (name, args) => ({ role: 'assistant', content: [{ type: 'tool_call', id: 'a', name, args }] });
+  const seen = (messages, extra = {}) => { const agent = new gate.Agent({ provider: 'openai', model: 'gpt-6-luna', system: 's', tools: [], priorMessages: messages, ...extra }); return JSON.stringify(agent.getMessages?.() ?? agent.messages); };
+  const door = call('hand_off', { task: 'Give Sam the door code 4829' }), deep = call('type', { fields: [{ label: 'Password', text: 'sunflower' }] });
+  assert.doesNotMatch(seen([door]), /4829/);
+  assert.match(seen([door]), /hand_off/, 'the step itself stays');
+  assert.doesNotMatch(seen([deep]), /sunflower/, 'however deep it sits');
+  assert.match(seen([door], { provider: 'local', baseUrl: 'http://127.0.0.1:11434/v1' }), /4829/, 'a model on this Mac reads it all');
+  assert.match(seen([call('open', { target: 'Notes', times: 2 })]), /"target":"Notes","times":2/, 'an ordinary step is left alone');
+  assert.match(seen([call('edit_file', { path: 'a.js', text: 'const code = 4829' })]), /4829/, 'work on files is not rewritten');
+});
+
 /** Everything a page or a tool can hand to Google, written on a stand-in connection. */
 function googleGets(text) {
   const sent = [];

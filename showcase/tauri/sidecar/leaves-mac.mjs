@@ -223,7 +223,7 @@ function mayGivePassword(text) {
 }
 const plainTalk = (words) => onlyAbout(words.split(' ').filter(Boolean));
 /** "password manager", "password reset": the word is part of another thing's name. */
-const NAMES_A_THING = /(?<!\p{L})(?:pass ?words?|pass ?codes?) (?:managers?|resets?|protection|policy|policies|settings?|fields?|hints?|strength|generators?|requirements|rules|apps?)(?!\p{L})/gu;
+const NAMES_A_THING = /(?<!\p{L})(?:pass ?words?|pass ?codes?) (?:managers?|resets?|protection|policy|policies|settings?|fields?|hints?|strength|lengths?|generators?|requirements|rules|apps?)(?!\p{L})/gu;
 const POLITE = /^(?:(?:hydra|hey|okay|ok|please|now|and|then|so|um|uh|can you|could you|would you|will you) )+/;
 const TO_SOMEONE = /^(?:tell|text|message|email|ask|remind|send|call|reply to|write to) (?:my |the )?\p{L}+ /u;
 const ASKING = /^(?:what|what's|whats|which|who|who's|where|where's|when|why|how|is|are|was|were|did|does|do|has|have|search|google|look up|look for|find|read|show|open|play|launch|summari[sz]e|explain|tell me|remind me|wo|wie|warum|wer|welches|dónde|cómo|qué|cuál|où|comment|quel|pourquoi|dove|come|qual|quale|onde|waar|hoe|gdzie|jakie|где|как|какой)(?: |$)/;
@@ -412,7 +412,7 @@ const HOW = {
   says: (piece) => readings(piece).some(givesSecret),
   loud: (piece) => { const plain = piece.replace(OUR_ID, ''); return mayBeLoud(plain) && secretSaid(plain) && !readings(plain).some(givesSecret); },
 };
-const tidied = (text) => String(text ?? '').replace(/[\p{Cf}\uFDD0\uFDD1]/gu, '');
+const tidied = (text) => String(text ?? '').normalize('NFC').replace(/[\p{Cf}\uFDD0\uFDD1]/gu, '');
 /** What the screen shows and what a tool found, for a cloud model: { text, kept }. kept: the kind of secret that made a whole block of it stay here, or null (secret-blocks.mjs). */
 export function mayLeave(text) {
   const words = tidied(text);

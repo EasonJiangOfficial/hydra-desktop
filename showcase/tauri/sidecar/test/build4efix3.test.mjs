@@ -100,7 +100,7 @@ function askRig({ paused = false, mac = false } = {}) {
   r.st.asksAsleep();
   assert.equal(w.answer, null, 'the voiced ask ends as a no');
   assert.deepEqual(w.shown, [{ kind: 'cancel_ask', id: 'a1' }], 'and leaves the screen');
-  assert.match(side, /if \(asleep\) \{ clearWakeTake\(\); asksAsleep\(\); speech\.stop\(\); send\(\{ type: 'listen_cancel' \}\);/, 'the sleep runs it');
+  assert.match(side, /if \(asleep\) \{ clearWakeTake\(\); geminiLive\.rest\(\); asksAsleep\(\); speech\.stop\(\); send\(\{ type: 'listen_cancel' \}\);/, 'the sleep runs it');
 }
 
 // ---- 2. Only the question's own audio counts, as the player played it (build4efix4, principle 1): narration before it,
