@@ -1,6 +1,6 @@
 import dns from 'node:dns/promises';
 import { z } from 'zod';
-import { HOME_NO, codeIn, heldBy, hostOf, isWeb, judgeAddress, leadsHome, otherLink, partsOf, publicName, inFull, undone, wordsOf } from './address.mjs';
+import { HOME_NO, addressAsked, codeIn, heldBy, hostOf, isWeb, judgeAddress, leadsHome, otherLink, partsOf, titlesIn, publicName, inFull, undone, wordsOf } from './address.mjs';
 import { inBrowser } from './hardlimits-core.mjs';
 import { SETTINGS as HYDRA_SETTINGS, pickSetting, settingNow } from './hydra-settings.mjs';
 import { isPasswordApp, isPasteLabel, isPayClick, isRiskyClick, isSettingsApp, asksLess, mayPay, OWN_HAND } from './safety.mjs';
@@ -9,6 +9,8 @@ import { ourWindows, shownTitle, withoutTitles } from './voice-context.mjs';
 
 export { siteSaid } from './address.mjs';
 
+/** What nearly every app calls the same. A small model guesses the shortcut wrong (ctrl+z, or a bare minus). */
+const EDITS = { undo: 'cmd+z', redo: 'cmd+shift+z', zoom_in: 'cmd+plus', zoom_out: 'cmd+minus', delete_word: 'option+delete', select_all: 'cmd+a', copy: 'cmd+c' };
 const PAGES = [
   ['Home', '/'], ['Planning', '/planning'], ['Money', '/money'], ['Transactions', '/money/transactions'], ['Budgets', '/money/budgets'], ['Accounts', '/money/accounts'],
   ['Taxes', '/money/taxes'], ['File return', '/money/taxes/file-return'], ['Content', '/content'], ['Personal brand', '/content/brand'], ['Settings', '/settings'],
@@ -141,10 +143,9 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       return null;
     }
     const front = ctx.shown?.front ?? latest()?.front, tabs = inBrowser(front?.app) && front.tabs || [], windows = latest()?.windows ?? [];
-    // A dialog and a window put away tell their words in the screen's lines. Where the page in front is, is no title.
-    const lines = (ctx.sight ?? '').replace(/, at \S+/g, '').split('\n');
+    // A dialog and a window put away tell their words in the screen's lines.
     const steps = (ctx.calls ?? []).filter((c) => c.name === 'open').map((c) => c.args.target), now = (ctx.calls ?? []).filter((c) => c.name === 'open' && c.now).map((c) => c.args.target);
-    const found = judgeAddress({ target, said: ctx.said, read, titles: [front?.title, ...tabs.map((t) => t.title), ...windows.map((w) => w.title), ...lines].filter(Boolean), urls: [front?.url, ...windows.map((w) => w.url)].filter(Boolean), opened: steps, now });
+    const found = judgeAddress({ target, said: ctx.said, read, titles: [front?.title, ...tabs.map((t) => t.title), ...windows.map((w) => w.title), ...titlesIn(ctx.sight)].filter(Boolean), urls: [front?.url, ...windows.map((w) => w.url)].filter(Boolean), opened: steps, now, unseen: ctx.unseen === true });
     const p = partsOf(target), theirs = p && inFull(ctx.said.toLowerCase().replace(/\s+dot\s+/g, '.'), p.host);
     if (p && !p.at.username && !p.at.password && !theirs && p.plain && !in_app && ctx.another !== true) {
       // A tab only tells its title, and that names the whole site: "Google" is google.com and never docs.google.com.
@@ -155,8 +156,9 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       if (near.length) no(`a tab with that name is open already (${near.map((i) => `"${shownTitle({ app: front.app, title: tabs[i - 1].title }).slice(0, 60)}"`).join(', ')}). Switch to it with tab. Only if they want the site itself, call open again with another: true.`);
     }
     if (found.no) no(found.no);
+    if (found.ask && !await confirm(`${typed ? 'Go to' : 'Open'} ${addressAsked(target, found)}`, ctx, { hard: true })) throw new Error('The person said no, so nothing was opened.');
+    // Looking a name up tells its owner that name: only after the yes.
     if (!theirs && await leadsHome(p.host, lookup)) no(HOME_NO);
-    if (found.ask && !await confirm(`${typed ? 'Go to' : 'Open'} ${undone(target).slice(0, 300)}?`, ctx, { hard: true })) throw new Error('The person said no, so nothing was opened.');
     return null;
   }
   /** The window they mean: the one in front, its number, or the name of its app or its title. */
@@ -364,7 +366,7 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       rests: ({ steps }) => (steps.every((s) => s.do === 'scroll') ? ['front'] : []),
       acts: pressActs,
       once: ({ steps }) => steps.every((s) => s.do === 'scroll'),
-      description: "Work inside a window. Steps run in order: {do:'click_text', text} a button, link or tab by its visible words; {do:'click', id} by an id from read; {do:'fill', field, text} replace a named field's text; {do:'type', text} at the cursor, word for word as they said it, spelled out; {do:'key', key} like 'return', 'escape', 'cmd+a' (undo is 'cmd+z', redo 'cmd+shift+z', zoom in 'cmd+plus', zoom out 'cmd+minus', an arrow 'down', back one letter 'delete', back one word 'option+delete'); {do:'scroll', direction, to_end} (needs no click first); {do:'choose', field, option}. near: words beside it when several look alike. times: how often they want a step done (backspace three times is one key step with times 3). A number in the words to type is no count. Put the whole job in one call. Never pay, send, post or delete unless asked for exactly that.",
+      description: "Work inside a window. Steps run in order: {do:'click_text', text} a button, link or tab by its visible words; {do:'click', id} by an id from read; {do:'fill', field, text} replace a named field's text; {do:'type', text} at the cursor, word for word as they said it, spelled out; {do:'key', key} like 'return', 'cmd+a', 'escape'; {do:'scroll', direction, to_end} (needs no click first); {do:'choose', field, option}. near: words beside it when several look alike. times: how often to do a step (backspace three times is one key step with times 3). Put the whole job in one call. Never pay, send, post or delete unless asked for exactly that.",
       parameters: z.object({
         app: z.string().max(100).optional(),
         steps: z.array(z.object({
@@ -394,6 +396,20 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
         }
         if (isSettingsApp(at.app)) await theirs(`In System Settings: ${steps.map(stepLine).join(', then ')}?`, ctx);
         return manual(await tool('act_in_app').execute({ target: app ?? `window:${at.window}`, steps }, { ...ctx, saidIt: true, checked: true }), ctx, before);
+      },
+    },
+    {
+      name: 'edit',
+      shows: true,
+      several: true,
+      acts: ({ do: what, times }) => pressActs({ steps: [{ do: 'key', key: EDITS[what], times }] }),
+      description: 'Undo or redo the last change, zoom in or out, delete the word before the cursor, select all or copy, in the window in front. times: how often they want it.',
+      parameters: z.object({ do: z.enum(Object.keys(EDITS)), app: z.string().max(100).optional(), times: z.coerce.number().int().min(1).max(MOST).optional() }),
+      hand: true,
+      execute: async ({ do: what, app, times }, ctx) => {
+        act();
+        const at = app ? null : await inFront(ctx), before = latest()?.front;
+        return manual(await tool('act_in_app').execute({ target: app ?? `window:${at.window}`, steps: spelledOut([{ do: 'key', key: EDITS[what], times }]) }, { ...ctx, saidIt: true, checked: true }), ctx, before);
       },
     },
     {

@@ -9,7 +9,7 @@ import { runTurn, warmModel } from './voice-models.mjs';
 
 export const SETTLE_MS = 80, LIVE_SETTLE_MS = 150, MAX_GUESSES = 4, FIRST_MS = 6000, ALONE_MS = 20_000;
 const MAX_STEPS = 16, MAX_ALIKE = 3;
-const KEEP_MS = 10 * 60_000, KEEP_TURNS = 12, OLD_RESULT = 400;
+const KEEP_MS = 10 * 60_000, KEEP_TURNS = 12, OLD_RESULT = 400, KEEP_READ = 100;
 
 const SILENT = 'After an action that shows on the screen, reply with only a period: . They can see it happened.';
 /** The same rules for a model that speaks by itself: a period would be read out. */
@@ -99,7 +99,11 @@ export const fellBackLine = ({ provider, kind, by, until }) => `${provider === '
  */
 export function createVoiceBrain({ routes, tools, context, names = () => [], onMac = () => null, system, limits, run = runTurn, warm = warmModel, log = () => {}, now = Date.now, settleMs = SETTLE_MS, liveSettleMs = LIVE_SETTLE_MS, firstMs = FIRST_MS, aloneMs = ALONE_MS }) {
   let turns = [], lastAt = 0, active = null, guess = null, guesses = 0, timer = null, order = null;
-  let lead = null, pageRead = false, anyRead = false, reads = 0; // reads: how many there were, also ones it no longer remembers
+  let lead = null, pageRead = false, anyRead = false;
+  // All that was read in this conversation, for the check of an address: a live model still knows it when it is long gone from `turns`. Kept in memory only.
+  let allRead = [], lost = false;
+  const wasRead = (items) => { allRead.push(...items.filter((x) => x.result && !allRead.includes(x))); if (allRead.length > KEEP_READ) { allRead = allRead.slice(-KEEP_READ); lost = true; } };
+  const nothingRead = () => { pageRead = anyRead = lost = false; allRead = []; };
   const told = new Map(); // provider -> why it was down when they were told. Said once, until it answers again.
   const sentences = new Map(); // id -> { seen }, in the order they were said, until each is answered or thrown away
   const sentenceOf = (id) => { if (!sentences.has(id)) sentences.set(id, { seen: null }); return sentences.get(id); };
@@ -179,7 +183,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       turn.on.step?.(entry);
       const started = performance.now();
       try {
-        const raw = await turn.within(() => tool.execute(args, { ...ctx, signal, outside, strangers, shown, sight: turn.sight, unseen: reads !== [...turn.steps, ...recall().flatMap((t) => t.steps)].filter((s) => s.outside && s.ok).length, aim: turn.aim, aimed: (to) => { turn.aim = to; }, said: [turn.text, ...recall().map((t) => t.text)].join('\n'), others, calls: [...recall().flatMap((t) => t.steps), ...turn.steps.map((s) => ({ ...s, now: true }))].filter((s) => s.ok), read: [turn, ...recall()].flatMap((t) => [...t.steps.filter((s) => s.outside && s.ok).map((s) => ({ result: t.raw?.get(s.id) ?? s.result, asks: JSON.stringify(s.args) })), ...t.read ?? []]), made: () => turn.made, saw: (screen, left = false) => { if (screen) { turn.next = screen; turn.made = left ? null : screen; } } })), result = cleaned(raw, tool.name);
+        const raw = await turn.within(() => tool.execute(args, { ...ctx, signal, outside, strangers, shown, sight: turn.sight, request: turn.text, aim: turn.aim, aimed: (to) => { turn.aim = to; }, said: [turn.text, ...recall().map((t) => t.text)].join('\n'), others, calls: [...recall().flatMap((t) => t.steps), ...turn.steps.map((s) => ({ ...s, now: true }))].filter((s) => s.ok), read: [...allRead], unseen: lost, made: () => turn.made, saw: (screen, left = false) => { if (screen) { turn.next = screen; turn.made = left ? null : screen; } } })), result = cleaned(raw, tool.name);
         entry.result = textOf(result);
         entry.ok = true;
         entry.acts = tool.acts?.(args) ?? [];
@@ -206,7 +210,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       } finally {
         entry.ended = true;
         if (entry.outside && entry.outside !== 'hydra') pageRead = true;
-        if (entry.outside) { anyRead = true; reads++; }
+        if (entry.outside) { anyRead = true; wasRead([{ result: turn.raw.get(entry.id) ?? entry.result, asks: JSON.stringify(args) }]); }
         turn.hand = null;
         turn.hands = false;
         turn.on.stepEnd?.(entry);
@@ -217,7 +221,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
     return mine;
   }
 
-  const recall = () => { if (now() - lastAt <= KEEP_MS) return turns.slice(-KEEP_TURNS); if (!active?.live) pageRead = anyRead = false; return []; };
+  const recall = () => { if (now() - lastAt <= KEEP_MS) return turns.slice(-KEEP_TURNS); if (!active?.live) nothingRead(); return []; };
   const messagesOf = ({ text, steps, reply, whole }, old = false) => [
     { role: 'user', content: text },
     ...steps.flatMap(({ id, name, args, result, ok }) => [
@@ -449,16 +453,18 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       active.think.abort();
       return true;
     },
-    /** A turn Hydra's full agent answered. */
-    /** The full agent answered. read: what it read from outside for that, which this model now knows too. */
-    note(text, reply, read = []) {
-      turns = [...recall(), { text, steps: [], reply, read: [...read, { result: reply, asks: '' }] }].slice(-KEEP_TURNS);
-      lastAt = now(); anyRead = true; pageRead ||= read.length > 0;
+    /** The full agent answered. read: what it read from outside for that, which this model now knows too. unseen: there was more. */
+    note(text, reply, read = [], unseen = false) {
+      turns = [...recall(), { text, steps: [], reply }].slice(-KEEP_TURNS);
+      lastAt = now(); anyRead = true; pageRead ||= read.length > 0 || unseen; lost ||= unseen;
+      wasRead([...read, { result: reply, asks: '' }]);
     },
     /** How much of the last reply was really heard. */
     heard(part) { const last = turns.at(-1); if (last && last.reply.startsWith(part)) last.reply = `${part} (cut off here)`; },
     forget(texts) { turns = turns.filter((t) => !texts.some((x) => x.includes(t.text) || t.text.includes(x))); },
-    clear() { clearTimeout(timer?.at); if (guess) drop(guess); guess = null; guesses = 0; turns = []; pageRead = anyRead = false; },
+    clear() { clearTimeout(timer?.at); if (guess) drop(guess); guess = null; guesses = 0; turns = []; nothingRead(); },
     get turns() { return recall(); },
+    /** What a model that gets this conversation handed over knows from outside. */
+    get read() { recall(); return { read: [...allRead], unseen: lost }; },
   };
 }

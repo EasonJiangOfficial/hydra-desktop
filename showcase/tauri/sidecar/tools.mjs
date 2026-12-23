@@ -1,7 +1,7 @@
 // The agent's tools: screen capture, reading and working other apps (the "hands" helper), files, web pages and
 // memory. Every file, URL and open goes through safety.mjs first. There is no shell: the agent runs no commands.
 import dns from 'node:dns/promises';
-import { heldBy, inFull, isWeb, judgeAddress, leadsHome, partsOf, undone } from './address.mjs';
+import { addressAsked, heldBy, inFull, isWeb, judgeAddress, leadsHome, partsOf, titlesIn, undone } from './address.mjs';
 import { screenOf } from './otherscreen.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile, spawn } from 'node:child_process';
@@ -11,7 +11,7 @@ import path from 'node:path';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
-import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead, movesCaret, checkFetch, checkMcpServer, checkOpen, checkRead, checkTyped, checkWrite, isPasteKey, isPasteLabel, isRiskyClick, keyChar, riskyKey, isPasswordApp, isYes, emptyDraftPlan, planDeletion, NO_CREDENTIALS, credentialField, codeField, hasCardNumber, isPayClick, parseKey, asksLess, maySend, OWN_HAND } from './safety.mjs';
+import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead, movesCaret, checkFetch, checkMcpServer, checkOpen, checkRead, checkTyped, checkWrite, isPasteKey, isPasteLabel, isRiskyClick, keyChar, riskyKey, isPasswordApp, isYes, emptyDraftPlan, planDeletion, NO_CREDENTIALS, credentialField, codeField, hasCardNumber, isPayClick, parseKey, asksLess, asksReturn, maySend, OWN_HAND } from './safety.mjs';
 import { pressCheck, pressNote } from './button-names.mjs';
 import { KEY_NAME, SEARCH_FIELD, SECRET_NAME_END, piecesCredential, TERMINALS, checkoutText, confirmWord, inBrowser, membershipPage, payStepPage, moneySurface, ordinaryPage, storePage, passwordLike, passwordPrompt, revealLabel, signinPage, strongSecret, toCheckout, typedCredential } from './hardlimits-core.mjs';
 import { CARDS, DrawArgs, drawModelSchema, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, pickTextMatch, quizNote, readSecs, resolveTargets } from './draw.mjs';
@@ -593,23 +593,26 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
     if (!res.controls.length) return `${head}\n${res.note}`;
     return `${head}\n${controlList(res.controls, res.texts)}${res.elsewhere?.length ? `\nElsewhere on the page (scrolled out of view): ${res.elsewhere.join(' | ')}` : ''}`;
   }
-  async function confirm(question, ctx, { routine = false, deletion = false, sends = false, pay = false, secret = false, approvalTarget } = {}) {
+  async function confirm(question, ctx, { routine = false, deletion = false, sends = false, pay = false, secret = false, mustAsk = false, approvalTarget } = {}) {
     if (ctx?.signal?.aborted) return false;
+    // mustAsk: no switch answers it. On the web it goes as a send, which its own switch leaves alone too.
+    if (mustAsk) deletion = sends = true;
     if (routine && !deletion && !pay && !secret && !remote() && localOwner()) {
       if (voiceFloor && ctx?.signal) await voiceFloor.dispatch(ctx.signal, () => {});
       return !ctx?.signal?.aborted && !remote() && localOwner();
     }
-    const answer = await ask({ placeholder: question, choices: ['Allow', "Don't allow"], always: true, deletion, sends, pay, secret, ...(approvalTarget ? { approvalTarget } : {}) }, ctx?.signal);
+    const answer = await ask({ placeholder: question, choices: ['Allow', "Don't allow"], always: true, deletion, sends, pay, secret, ...(mustAsk && !remote() ? { hard: true } : {}), ...(approvalTarget ? { approvalTarget } : {}) }, ctx?.signal);
     return isYes(answer);
   }
-  /** The one check of where an address goes (address.mjs), for the full agent: refused, or true when the person sees it first. */
+  const ownReturns = new WeakSet(); // the requests whose one "press Enter" was used
+  /** The one check of where an address goes (address.mjs), for the full agent: refused, or the address as the person has to see it first. */
   async function doubtful(target, ctx) {
-    const { said = '', read = [], unseen = false, calls = [] } = ctx ?? {};
+    const { said = '', read = [], unseen = false, sight = '', calls = [] } = ctx ?? {};
     if (ctx?.checked) return false;
-    const found = judgeAddress({ target, said, read, unseen, opened: calls.filter((c) => c.name === 'open').map((c) => String(c.args?.target ?? '')) });
+    const found = judgeAddress({ target, said, read, unseen, titles: titlesIn(sight), opened: calls.filter((c) => c.name === 'open').map((c) => String(c.args?.target ?? '')) });
     if (found.no && !found.home) throw new Error(`Nothing was opened: ${found.no}`);
     const p = partsOf(target);
-    return !!(found.ask || found.home || !inFull(said.toLowerCase(), p.host) && await leadsHome(p.host, (host) => dns.lookup(host, { all: true })));
+    return (found.ask || found.home || !inFull(said.toLowerCase(), p.host) && await leadsHome(p.host, (host) => dns.lookup(host, { all: true }))) && addressAsked(target, found);
   }
   // Owner's hard limit (fixed, not a setting): a password manager's window is never read, looked at or acted in.
   function refuseVault(app, secretFile = false) {
@@ -1424,7 +1427,10 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
           if (!ctx?.checked && inBrowser(where ?? appName)) {
             const flatSteps = (c) => (c.name === 'act_in_app' ? c.args?.steps ?? [] : c.name === 'open' ? [{ do: 'open' }] : []);
             const sites = [...heldBy([...(ctx?.calls ?? []).flatMap(flatSteps), { from: true }, ...steps], win0?.url ?? '')].filter(isWeb);
-            for (const text of sites) if (!sites.some((x) => x !== text && x.startsWith(text)) && await doubtful(text, ctx) && !await confirm(`Go to ${undone(text).slice(0, 300)}?`, ctx)) throw new Error(`${userName} said no, so nothing was typed.`);
+            for (const text of sites) {
+              const odd = !sites.some((x) => x !== text && x.startsWith(text)) && await doubtful(text, ctx);
+              if (odd && !await confirm(`Go to ${odd}`, ctx, { mustAsk: true })) throw new Error(`${userName} said no, so nothing was typed.`);
+            }
           }
           const inWhat = where ?? (appName === 'front' ? 'the app in front' : appName);
           // A step that pays, buys, moves money or trades: always asked, Approve all too (owner's hard limit, pay). By its
@@ -1577,7 +1583,11 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
               }
               const step = plan.steps[r.step], moved = (step.moved ?? 0) + (step.confirmed ? 1 : 0);
               if (moved > 1) throw new Error(`${r.wordsChanged ? 'The text next to that button keeps changing' : 'That button keeps moving'}, so I didn't press it.${before.length ? ` (done first: ${told(before)})` : ''} Nothing after it ran.`);
-              if (!(await confirm(`${r.why || `That step could delete, send or quit.`} Go ahead?`, ctx, { deletion: true, sends: true, pay: pay || payNow }))) {
+              // Return in a field that can send. "Press Enter" is their own yes to it; when the model presses it, no switch answers.
+              const labels = String(r.label ?? '').split(' + '), returnSends = keyStep && labels.includes('send');
+              const theirs = returnSends && !remote() && !pay && !payNow && step.do === 'key' && labels.every((l) => l === 'send') && ctx?.signal && !ownReturns.has(ctx.signal) && asksReturn(ctx?.request, mapped.filter((s) => ['type', 'fill', 'set'].includes(s.do)).map((s) => s.text));
+              if (theirs) ownReturns.add(ctx.signal);
+              if (!theirs && !(await confirm(`${r.why || `That step could delete, send or quit.`} Go ahead?`, ctx, { deletion: true, sends: true, mustAsk: returnSends, pay: pay || payNow }))) {
                 throw new Error(`${userName} said no, so I stopped before it${before.length ? ` (done first: ${told(before)})` : ''}. Nothing after it ran.`);
               }
               plan.steps = [{ ...step, moved, confirmed: true, confirmedLabel: r.label ?? '', confirmedMark: r.mark }, ...plan.steps.slice(r.step + 1)];
@@ -1802,12 +1812,12 @@ A drawing stays on screen until the user closes it. Every drawing is saved to th
         const isPath = /^[~/.]/.test(t) || /^[a-z]:\\/i.test(t);
         const shown = isLink ? t : isPath ? checkRead(expand(t), HOME).path : `the app ${t}`;
         const directQuestion = `Open ${shown}${app ? ` in ${app}` : ''}?`;
-        const question = ov.level === ASK ? ov.reason : directQuestion;
+        const question = doubt ? `Open ${doubt}` : ov.level === ASK ? ov.reason : directQuestion;
         const approvalTarget = { action: 'open', kind: isLink ? 'link' : isPath ? 'path' : 'app', target: shown, app, review: question !== directQuestion };
         // A hidden or app-data file (secret: it can hold sign-ins), or a password manager opened (its vault on screen),
         // asks under Approve all too (a hard ask; nothing of it is read here).
         const vault = isPasswordApp(app) || (!isLink && isPasswordApp(path.basename(t)));
-        if (!(await confirm(question, ctx, { routine: ov.level === SAFE && !/^mailto:/i.test(t) && !doubt, secret: !!ov.secret || vault, approvalTarget }))) throw new Error(`${userName} said no, so I didn't open ${t}.`);
+        if (!(await confirm(question, ctx, { routine: ov.level === SAFE && !/^mailto:/i.test(t), mustAsk: !!doubt, secret: !!ov.secret || vault, approvalTarget }))) throw new Error(`${userName} said no, so I didn't open ${t}.`);
         const systemFinder = process.platform === 'darwin' && t === 'Finder' && !app && typeof ctx?.beforeOwnerFinderOpen === 'function';
         if (systemFinder) await ctx.beforeOwnerFinderOpen();
         ctx?.signal?.throwIfAborted();

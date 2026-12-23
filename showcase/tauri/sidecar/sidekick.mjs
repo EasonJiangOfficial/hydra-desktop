@@ -1223,7 +1223,8 @@ function pickLiveVoice(id) {
   menu();
 }
 /** May Google hear the microphone right now? Only awake, in an open call (somebody else in the room is no request), picked and able to answer, and never while a password field has the keyboard. */
-const googleHears = () => MAC && HANDS_OK && !power.asleep && !!voiceFloor.active && liveUp() && !liveSecure && voiceInputEnabled() && config.voiceDeafened !== true && !hydraRevoked && !config.lite && !intro && !onboarding && !voiceLimits.infoFor({ provider: 'gemini-live', spec: `gemini-live:${GEMINI_LIVE}` });
+// A pairing that Hydra took back leaves this Mac like one that was never linked: the voice still controls it, Hydra's own data is out of reach.
+const googleHears = () => MAC && HANDS_OK && !power.asleep && !!voiceFloor.active && liveUp() && !liveSecure && voiceInputEnabled() && config.voiceDeafened !== true && !config.lite && !intro && !onboarding && !voiceLimits.infoFor({ provider: 'gemini-live', spec: `gemini-live:${GEMINI_LIVE}` });
 /** This Mac's own model. It can be ready without ever being picked, and then its address was never saved. */
 function macRoute() {
   const saved = (m) => credentialsForModel({ provider: 'local', model: m, chatgptPlan: false });
@@ -1896,7 +1897,7 @@ function enqueue(text, { interrupt = false, frontSoon = null, image = null, note
     if (turnSignal.aborted) return;
     if (stop) { stop.active = revision; stop.byVoice = byVoice; }
     listeningForChanges = !!stop && byVoice && MAC && autoListenOn() && phraseOn() && (bargeOn() || config.barge !== false) &&
-      !langInfo?.online && !hydraRevoked && !pairingSignal.aborted && pairBinding === notePairing();
+      !langInfo?.online && !pairingSignal.aborted && pairBinding === notePairing();
     if (listeningForChanges && !voiceFloor.active) send({ type: 'voice_turn', on: true });
     if (retry && !pairingSignal.aborted && pairBinding === notePairing()) retryInfo = retry;
     voiceTurnStarts();
@@ -2473,7 +2474,7 @@ async function runVpsNativeTurn(text, { byVoice, listenAfter, pairBinding, signa
   controller = new AbortController();
   const active = AbortSignal.any([signal, gate.signal, controller.signal]);
   const followEpoch = voiceTakeEpoch;
-  const listenDuringTurn = MAC && byVoice && autoListenOn() && phraseOn() && bargeOn() && !langInfo?.online && !hydraRevoked;
+  const listenDuringTurn = MAC && byVoice && autoListenOn() && phraseOn() && bargeOn() && !langInfo?.online;
   busy = true; quiet = false; autoTurn = null;
   lastReply = ''; lastFailed = false; lastRequest = rateTarget(lastRequest, { req: null, rated: false, theirs: true });
   contextChanged(); saidPending = true; clearTimeout(saidCap); stir(); holdWake(true);
@@ -2706,7 +2707,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   const listenEpoch = voiceTakeEpoch;
   const unavailable = message => {
     if (!MAC || !byVoice || !own || prepSignal.aborted || listenEpoch !== voiceTakeEpoch || !autoListenOn() ||
-        !phraseOn() || langInfo?.online || hydraRevoked || !pairingCurrent()) return say(message, 'concerned');
+        !phraseOn() || langInfo?.online || !pairingCurrent()) return say(message, 'concerned');
     const turn = nextTurn();
     autoTurn = { turn, follow: true };
     const spokenId = sayAside(message) || null;
@@ -2818,7 +2819,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     return unavailable(notReady);
   }
   const followEpoch = voiceTakeEpoch;
-  const listenDuringTurn = MAC && byVoice && autoListenOn() && phraseOn() && bargeOn() && !langInfo?.online && !hydraRevoked;
+  const listenDuringTurn = MAC && byVoice && autoListenOn() && phraseOn() && bargeOn() && !langInfo?.online;
   busy = true; quiet = false; autoTurn = null; rvTurn?.done(); rvTurn = viewGate.turn(); // RV
   contextChanged();
   saidPending = !retrying?.quietVoice; clearTimeout(saidCap); stir();
@@ -2959,6 +2960,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const asked = handoff ? `${toAgent}\n${handoffNote({ userName, assistant: lookName(), reason: handoff.reason, from: handoff.from, kind: handoff.kind, words: turnWords, untilText: handoff.untilText, because: handoff.because, fix: handoff.fix })}` : toAgent;
     const handled = didByVoice.length ? `\n(Already done for this request, never repeat it: ${JSON.stringify(didByVoice.map(({ name, args, result }) => [name, args, result.slice(0, 200)]))})` : '';
     const earlier = spokenBefore.length ? `\n(Said and done earlier in this call, for reference only: ${JSON.stringify(spokenBefore.slice(-6).map(({ text: said, steps, reply }) => ({ said, did: steps.map((x) => `${x.name}: ${x.result.slice(0, 160)}`), reply })))})` : '';
+    if (didByVoice.length || spokenBefore.length) talkNow()?.told({ said: spokenBefore.map((t) => t.text), ...voiceBrain.read });
+    if (along) talkNow()?.told({ read: [{ result: along, asks: '' }] });
+    talkNow()?.sees(frontNow);
+    if (news || image) talkNow()?.missed(); // what an agent found, or a picture: its words are not seen here
     const goesOn = request?.goesOn ? '\n(You had started on this and were stopped for a moment. What you already did is above: go on from there, and never repeat a step that was done.)' : '';
     const sent = `${brief ? `${asked}\n(${brief.note})` : asked}${cutNote}${handled}${earlier}${goesOn}`;
     // An area snap rides along as an image in the same message.
@@ -3185,7 +3190,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     if (ending.line && cutOff) { endLine = ending.line; logLine('turn_note', { turn, how }); }
     ui({ kind: 'agent', e: ending.line && cutOff ? { type: 'error', message: ending.line, speech: (ending.spoken && !voiceInterrupted() && sayAside(ending.line)) || (voice?.id ?? null) } : { type: 'done', speech: voice?.id ?? null, ...(listen ? { listen } : {}), ...(rate ? { rate } : {}) } });
     logUsage({ ...use, ms: Date.now() - use.t });
-    if (byVoice && own && answered && !cutOff) { const told = stripEmotes(lastReply).replace(/\s+/g, ' ').trim(); if (safe(text) && !secretSaid(told)) voiceBrain?.note(text, told.slice(0, 400), talkNow()?.now.read); }
+    if (byVoice && own && answered && !cutOff) { const told = stripEmotes(lastReply).replace(/\s+/g, ' ').trim(); if (safe(text) && !secretSaid(told)) voiceBrain?.note(text, told.slice(0, 400), talkNow()?.now.read, talkNow()?.now.unseen); }
     learnAfter = !config.lite && shouldLearn({ on: config.learnSkills !== false, okTools: learn.ok, errors: learn.bad, aborted: stalled || controller.signal.aborted, system: !turnWords, saved: learn.saved });
     logLine('request_done', { turn, ms: Date.now() - use.t, calls: use.calls, tools: use.tools, in: use.in, cacheRead: use.cacheRead, cacheWrite: use.cacheWrite, out: use.out });
   } catch (err) {
@@ -4469,7 +4474,7 @@ const voiceBrain = MAC ? createVoiceBrain({
   log: (what, data) => logLine(`voice_${what}`, data),
 }) : null;
 let brainPair = null;
-const brainFree = () => !power.asleep && !(MAC && localPick() === MAC_QWEN_MODEL && macModel.state !== 'ready' && !liveUp()) && !hydraRevoked && !config.lite && !intro && !onboarding && !viewGate.owner() && !localChatTurn?.active &&
+const brainFree = () => !power.asleep && !(MAC && localPick() === MAC_QWEN_MODEL && macModel.state !== 'ready' && !liveUp()) && !config.lite && !intro && !onboarding && !viewGate.owner() && !localChatTurn?.active &&
   !pending.size && !yesNoOpen.size && !approvalOpen && !agentSettings.routingUnknown;
 /** The person starts talking: the connection, the screen and the battery are looked up now, not when they stop. */
 function startBrain(take) {
@@ -4570,7 +4575,7 @@ async function brainTurn(text, { signal, drawPair, listenEpoch, request, pairing
     const spoken = cut ? null : voice?.id ?? null;
     saidPending = !!spoken;
     if (spoken) saidCap = setTimeout(() => { saidPending = false; stir(); }, 90_000);
-    const follow = listenEpoch === voiceTakeEpoch && pairingCurrent() && autoListenOn() && phraseOn() && !langInfo?.online && !hydraRevoked;
+    const follow = listenEpoch === voiceTakeEpoch && pairingCurrent() && autoListenOn() && phraseOn() && !langInfo?.online;
     autoTurn = follow ? { turn, follow } : null;
     ui({ kind: 'agent', e: { type: 'done', speech: spoken, ...(follow && { listen: { turn, speech: spoken, continuous: true } }) } });
   }
@@ -4620,7 +4625,7 @@ function onVoice(m) {
   }
   if (listening && take && (m.via === 'conversation' || ['wake', 'orb', 'clap', 'phrase'].includes(m.via))) {
     const allowed = MAC && takeID && autoListenOn() && phraseOn() && !langInfo?.online && !power.asleep &&
-      !hydraRevoked && !onboarding && !take.onboarding && !localChatTurn?.active && !pending.size && !yesNoOpen.size &&
+      !onboarding && !take.onboarding && !localChatTurn?.active && !pending.size && !yesNoOpen.size &&
       !approvalOpen && !take.hadApproval && !take.nativeApproval && !m.chatApproval && !m.ask && !m.capture &&
       !take.finalized && !take.pairingSignal.aborted && take.pairBinding === notePairing() && take.voiceEpoch === voiceTakeEpoch;
     if (allowed && !take.continuous) {
@@ -6229,7 +6234,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (!autoTurn || m.turn !== autoTurn.turn) return;
     const { follow } = autoTurn;
     autoTurn = null;
-    if (power.asleep || busy || voiceBusy || voiceResetPending || hydraRevoked || onboarding || localChatTurn?.active ||
+    if (power.asleep || busy || voiceBusy || voiceResetPending || onboarding || localChatTurn?.active ||
         pending.size || yesNoOpen.size || approvalOpen || askTake || !(follow ? autoListenOn() : snoozeListenOn())) return;
     const continuous = follow && MAC && voiceHelperUp && phraseOn() && !langInfo?.online;
     logLine('auto_listen', { turn: m.turn });

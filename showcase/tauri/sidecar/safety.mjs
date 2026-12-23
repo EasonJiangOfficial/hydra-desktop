@@ -963,6 +963,16 @@ export const approveAllSays = (approveAll, opts) => {
 /** The owner's standing yes ("approve everything", Settings on the web): only a step marked as no deletion. What may send or post always
  *  asks, and so do a deletion, money, a sign-in and a question that carries no mark. */
 export const goesUnasked = (on, opts) => opts?.deletion === false && opts.sends !== true && approveAllSays(on, opts);
+/** Did the person themselves just ask for the key, or for sending what stands there? Then that is their yes. The whole sentence has to be
+ *  that and nothing more ("if he writes back, send it" is not); anything else, and any other language, is asked about.
+ *  typed: what this call types before it, which has to be their words. */
+export function asksReturn(request, typed = []) {
+  const plain = (t) => String(t ?? '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}']+/gu, ' ').trim();
+  const last = '(?:(?:press|hit) (?:the )?(?:enter|return)(?: key)?|send (?:it|this|that))', asked = plain(request);
+  const alone = new RegExp(`^(?:please |now |okay |ok )*${last}(?: now| please)*$`).test(asked) || /^(?:请|請)?(?:按(?:一下)?(?:回车|回車|enter|return)键?|(?:发送|發送)|(?:发|發)(?:出去|吧))$/.test(asked.replaceAll(' ', ''));
+  const dictated = new RegExp(`^(?:please )?(?:type|write) (.+) (?:and|then|and then) ${last}(?: please)?$`).exec(asked)?.[1];
+  return typed.every((t) => !plain(t)) ? alone : dictated !== undefined && plain(typed.join(' ')) === dictated;
+}
 /** Can one of these steps send what is there? Return and Space can, and so can a press whose name can't be read. */
 export const maySend = (steps) => !Array.isArray(steps) || steps.some((s) => s?.do === 'key' ? ['return', 'space', undefined].includes(parseKey(s.key)?.key)
   : s?.do === 'click_at' || (s?.do === 'type' || s?.do === 'fill') && /[\r\n\u2028\u2029]/.test(String(s.text ?? '')) || ['click', 'click_text', 'focus'].includes(s?.do) && (!String(s.text ?? s.shown ?? s.label ?? '').trim() || isRiskyClick(s.text ?? s.shown ?? s.label)));

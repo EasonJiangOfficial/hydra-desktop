@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { createScreenWatch, screenText, shownTitle } from '../voice-context.mjs';
 import { createVoiceTools } from '../voice-tools.mjs';
+import { parseKey } from '../safety.mjs';
 
 const inbox = { app: 'Safari', window: 7, title: 'Inbox', url: 'https://example.org/', tabs: [{ title: 'Inbox', selected: true }, { title: 'News', selected: false }] };
 const desk = { displays: 1, front: inbox, windows: [{ id: 7, app: 'Safari', title: 'Inbox' }, { id: 9, app: 'Notes', title: 'List' }], minimized: [{ id: 12, app: 'TextEdit', title: 'Draft' }], apps: [] };
@@ -19,7 +20,7 @@ function rig({ screen = desk, answers = {}, yes = false, allowed = true } = {}) 
     look: async () => screen, latest: () => screen, show: () => ({ execute: async (args) => { did.push(['show', args]); return 'Shown.'; } }),
     confirm: async (question, _ctx, kind) => { asked.push([question, kind]); return yes; }, allowed: () => allowed,
   });
-  return { did, asked, call: (name, args, more) => { const t = tools.find((x) => x.name === name); return t.execute(t.parameters.parse(args), { ...ctx(), ...more }); } };
+  return { did, asked, tools, call: (name, args, more) => { const t = tools.find((x) => x.name === name); return t.execute(t.parameters.parse(args), { ...ctx(), ...more }); } };
 }
 
 test('a window with no number is the one in front, and the plain words of the Mac come back', async () => {
@@ -110,7 +111,7 @@ test('a well-known site opens by its home page, a longer address only when it ca
   const screen = { ...tabbed('News', 'Google', 'X', 'Weather'), front: { ...tabbed('News', 'Google', 'X', 'Weather').front, url: 'https://bbc.com/news' } };
   const tried = async (target, said, more = {}) => {
     const { did, call } = rig({ screen: more.screen ?? screen });
-    try { await call('open', { target }, { said, shown: more.screen ?? screen, read: '', ...more }); } catch (error) { assert.match(error.message, /^Nothing was opened/); assert.deepEqual(did, []); return 'no'; }
+    try { await call('open', { target }, { said, shown: more.screen ?? screen, read: '', ...more }); } catch (error) { assert.match(error.message, /^Nothing was opened|said no, so nothing was opened/); assert.deepEqual(did, []); return 'no'; }
     return did[0][0] === 'open' ? `opened ${did[0][1].target}` : `${did[0][1].do} ${did[0][1].title}`;
   };
   for (const [target, said] of [['https://docs.google.com', 'Open Google Docs.'], ['https://mail.google.com', 'Open Gmail.'], ['mail.google.com', 'Open my Gmail.'], ['https://news.ycombinator.com/', 'Open Hacker News.'], ['https://calendar.google.com', 'Go to Google Calendar.'], ['https://web.whatsapp.com', 'Open WhatsApp.']]) assert.equal(await tried(target, said), `opened ${target}`, said);
@@ -199,4 +200,15 @@ test('the watch answers a look with what is there now, survives a slow or dead h
   assert.equal((await again).front.app, 'Mail');
   watch.stop();
   assert.equal(children[1].stdin.writableEnded, true);
+});
+
+test('undo, redo, zoom and a word back are actions of their own, as often as asked, and the same step as their shortcut', async () => {
+  for (const [args, key, n] of [[{ do: 'undo', times: 3 }, 'cmd+z', 3], [{ do: 'redo' }, 'cmd+shift+z', 1], [{ do: 'zoom_in', times: 2 }, 'cmd+plus', 2], [{ do: 'zoom_out' }, 'cmd+minus', 1], [{ do: 'delete_word', times: 4 }, 'option+delete', 4]]) {
+    const { did, call } = rig({ screen: desk });
+    await call('edit', args);
+    assert.deepEqual(did.at(-1)[1].steps, Array.from({ length: n }, () => ({ do: 'key', key })), args.do);
+    assert.ok(parseKey(key), key);
+  }
+  const { tools } = rig({ screen: desk }), acts = (name, args) => tools.find((t) => t.name === name).acts(args).map(({ what, content }) => [what, content]);
+  assert.deepEqual(acts('edit', { do: 'undo' }), acts('press', { steps: [{ do: 'key', key: 'cmd+z' }] }));
 });

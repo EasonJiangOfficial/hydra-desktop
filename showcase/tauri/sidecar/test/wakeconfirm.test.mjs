@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { keepListening } from '../speech.mjs';
@@ -8,6 +9,7 @@ import * as powerModule from '../power.mjs';
 import { addOnTo, afterHeld, askForTake, bindAskForTake, createEarlyFront, trackAsk, createVoiceApprovalScope, createVoiceFloor, createVoicedLines, spokenAnswer, voiceInstruction, isStandaloneApprovalAnswer } from '../voiceturn.mjs';
 import { createChatVoice } from '../chatvoice.mjs';
 import { createTurnState } from '../turnstate.mjs';
+import { createLiveBook } from '../live-book.mjs';
 import { createChanging } from '../changing.mjs';
 import { KEPT_HERE, STOPPED_HERE, createSplitSecrets, createTakenOut, secretSaid, withoutSaid } from '../leaves-mac.mjs';
 
@@ -137,6 +139,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     turnProgress: { stop: () => speechActions.push('progress'), resume: noop }, noteInterrupted: () => speechActions.push('note'),
     speech: { playbackId: null, stopScope: null, stop(scope) { this.stopScope = scope; this.playbackId = null; speechActions.push('stop'); } }, warmUp: noop, hush: (on) => hushed.push(on), whereNow: noop, micPick: noop, askArm: noop,
     problem: () => ({ text: 'Recognition failed' }),
+    createLiveBook, bookFile: () => ({ load: () => null, save() {} }), path, DATA_DIR: '',
   };
   state.voiceState = createTurnState({ publish: noop, recover: (what, was) => state.recoverVoice(what, was), now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
   if (!launched) state.voiceState.send('wake');
@@ -346,7 +349,7 @@ test('a delayed playback completion cannot reopen the mic after control changes 
     if (change === 'deafen') r.setDeafened(true);
     if (change === 'cancel') r.route({ type: 'listen_cancel' });
     if (change === 'mic') r.onVoice({ type: 'voice_error', code: 'recognition' });
-    if (change === 'revoke') r.state.hydraRevoked = true;
+    if (change === 'revoke') Object.assign(r.state, { hydraRevoked: true, autoTurn: null }); // as revokePairing leaves it
     if (change === 'restart') r.onVoice({ type: 'voice_ready' });
     if (change === 'approval') r.state.approvalOpen = 1;
     if (change === 'off') { r.state.config.autoListen = false; r.state.config.snoozeListen = true; }
