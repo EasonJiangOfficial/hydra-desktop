@@ -14,6 +14,7 @@ listening state. An unchanged pairing keeps the existing helper.
 type Perm = 'granted' | 'denied' | 'not_determined';
 type UiAction = { kind: 'navigate'; href: string; soft?: true } | { kind: 'openPanel'; param: string; value: string }
   | { kind: 'setScope'; scope: string } | { kind: 'highlight'; selector: string } | { kind: 'refresh' };
+type LocalModel = { id: string; name: string; selected: boolean; state: 'ready' | 'waking' | 'off' };
 interface HydraDesktopState {
   state: 'Asleep' | 'Listening' | 'Thinking' | 'Speaking';
   wake: 'phrase' | 'off'; // version 3, added: 'phrase' while awake and idle, when only the key phrase listens (say
@@ -38,6 +39,7 @@ interface HydraDesktopState {
     heard?: { take: string; text: string };
     unavailable?: true;
   } | null;
+  localModel?: LocalModel | null; // This Mac's own model, see below. Absent or null until the Mac has said, and always from an older app
   ui: (UiAction & { at: number }) | null;                       // version 3: the Mac agent moves the window (check isSafePath)
   bands?: number[];    // version 3, added (W5): 24 values 0..1, Hydra's voice while it speaks, the mic while a take
                        // listens, at most 30 a second; all 0 when it stops. Absent from an older app.
@@ -78,6 +80,8 @@ interface HydraDesktop {
   signInClaude(): Promise<{ ok: true } | { ok: false; error: string }>;
   signInChatGPT?(): Promise<{ ok: true } | { ok: false; error: string }>; // from Settings, uses Hydra's own ChatGPT sign-in
   requestPermission(kind: 'mic' | 'accessibility' | 'screen'): Promise<Perm>; // the prompt or Settings; the new state (2 min max)
+  localModel?(): Promise<LocalModel>; // Mac only. Absent from an older app and on other systems: show nothing
+  useLocalModel?(on: boolean): Promise<{ ok: true } | { ok: false; message: string }>;
   unpair(): Promise<void>; // forgets the device key here (the web revokes it on the server, after asking)
   refreshSettings?(): void; // version 3, added (W5): the agent settings changed (PATCH /api/agent/state); the Mac reads
                             // them again now instead of at its next 60 s read
@@ -106,6 +110,24 @@ Routine runners declare `routineModels: 1` and report which model, effort and bi
 A negotiated Default reads the model and Routine effort together through the scoped settings endpoint before running.
 If an established Default fallback changes the model, the receipt also carries the requested model and reason. An
 older server can continue sending Default routines without the new receipt fields.
+
+## This Mac's own model
+
+`localModel()` and `useLocalModel(on)` let a page offer the model that runs on this Mac beside the account's models.
+`docs/fixtures/local-model.json` is the shared fixture: Hydra's web app keeps an identical copy and both sides test it.
+
+- `id` and `name` come from the Mac. Show `name`; never write either into the page.
+- `selected`: voice and Ask on this Mac use it now. `state`:
+  - `ready`: its server answered and has the model.
+  - `waking`: no answer yet, or the model is still loading. The Mac keeps asking in the background. A slow answer is
+    always `waking`, never `off`.
+  - `off`: the server refused the connection, or it answered without the model.
+- `useLocalModel(true)` picks it. While it is `waking` the pick is taken at once (`ok: true`) and works when it answers.
+  While it is `off` nothing changes and `message` says what to do, in plain words the page can show as they are.
+- `useLocalModel(false)` goes back to the account's model, also when the account's model is the one it had before.
+- Picking the choice that is already in use answers `ok: true` and changes nothing.
+- A picked model is never swapped for another when its server closes: it stays `selected` with `state: 'off'`.
+- Every change arrives in the snapshot as `localModel`. The first one comes after `subscribe`.
 
 ## Attached and detached (version 2)
 

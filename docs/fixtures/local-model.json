@@ -1,0 +1,32 @@
+{
+  "about": "window.hydraDesktop localModel() and useLocalModel(on), docs/BRIDGE.md. Hydra's web app keeps a byte-for-byte copy; both sides test against it.",
+  "version": 1,
+  "states": ["ready", "waking", "off"],
+  "models": [
+    { "case": "answered and has the model, account model in use", "value": { "id": "local/ollama/huihui_ai/qwen3.5-abliterated:4B", "name": "Qwen3.5 4B", "selected": false, "state": "ready" } },
+    { "case": "answered and in use", "value": { "id": "local/ollama/huihui_ai/qwen3.5-abliterated:4B", "name": "Qwen3.5 4B", "selected": true, "state": "ready" } },
+    { "case": "no answer yet, account model in use", "value": { "id": "local/ollama/huihui_ai/qwen3.5-abliterated:4B", "name": "Qwen3.5 4B", "selected": false, "state": "waking" } },
+    { "case": "picked, no answer yet", "value": { "id": "local/ollama/huihui_ai/qwen3.5-abliterated:4B", "name": "Qwen3.5 4B", "selected": true, "state": "waking" } },
+    { "case": "refused the connection, or the model is not installed", "value": { "id": "local/ollama/huihui_ai/qwen3.5-abliterated:4B", "name": "Qwen3.5 4B", "selected": false, "state": "off" } },
+    { "case": "in use when its server closed", "value": { "id": "local/ollama/huihui_ai/qwen3.5-abliterated:4B", "name": "Qwen3.5 4B", "selected": true, "state": "off" } }
+  ],
+  "invalidModels": [
+    null,
+    "ready",
+    {},
+    { "id": "", "name": "Qwen3.5 4B", "selected": false, "state": "ready" },
+    { "id": "local/ollama/x", "name": "", "selected": false, "state": "ready" },
+    { "id": "local/ollama/x", "name": "X", "selected": "yes", "state": "ready" },
+    { "id": "local/ollama/x", "name": "X", "selected": false, "state": "not running" },
+    { "id": "local/ollama/x", "name": "X", "selected": false }
+  ],
+  "answers": [
+    { "case": "done", "value": { "ok": true } },
+    { "case": "not done, the model did not change", "value": { "ok": false, "message": "Open Ollama on this Mac, then try again. Your model did not change." } }
+  ],
+  "calls": [
+    { "call": "localModel()", "command": "local-model", "args": "" },
+    { "call": "useLocalModel(true)", "command": "use-local-model", "args": "&on=1" },
+    { "call": "useLocalModel(false)", "command": "use-local-model", "args": "&on=0" }
+  ]
+}
