@@ -2205,9 +2205,9 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         // soft loop while a spoken turn works.
         // The startup sound goes through the once-per-launch latch, with its level (v, 0..1) in the message. The app
         // plays the bundled file itself, so the tone never waits for the voice helper (voice on or off) and starts with
-        // the launch logo. Accepted: the helper does not know about this tone, so a take opened by a clap or the wake
-        // phrase in its 1.2 s plays over it (the Mac's sound is never muted; voice processing ducks it the least it
-        // can); the helper is rarely up that early.
+        // the launch logo. The helper is told while it
+        // plays (voice::OwnSound), so it never hears the tone as claps. A take opened by the wake phrase in its 1.2 s plays
+        // over it (the Mac's sound is never muted; voice processing ducks it the least it can).
         #[cfg(target_os = "macos")]
         Some("cue") if msg.get("name").and_then(Value::as_str) == Some("startup") => {
             let since = LAUNCHED.get().map(Instant::elapsed).unwrap_or(Duration::MAX);
@@ -2283,6 +2283,8 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
             if msg.get("enabled").and_then(Value::as_bool) == Some(true) {
                 app.state::<Voice>().1.store(0, Ordering::Relaxed);
                 start_voice(app);
+                #[cfg(target_os = "macos")]
+                voice::tell_own_sound(app);
                 let sound = msg.get("sound").and_then(Value::as_bool).unwrap_or(true);
                 to_voice(app, &json!({ "cmd": "sound", "on": sound }));
                 let wake = msg.get("wake").and_then(Value::as_bool).unwrap_or(false);

@@ -50,7 +50,7 @@ import { CHECK_MS, DEFAULT_DISTRACTIONS, check as focusCheck, parseDistractions,
 import { saveCardImage } from './cardimage.mjs';
 import { createChatVoice } from './chatvoice.mjs';
 import { speechMentionsHydra, wakeName } from './wakename.mjs';
-import { cleanSleepWord, createPower, DEFAULT_SLEEP_WORD, heardSleepWord, isExplicitWake } from './power.mjs';
+import { cleanSleepWord, createPower, DEFAULT_SLEEP_WORD, heardSleepWord, isExplicitWake, SLEEP_AFTER_MS } from './power.mjs';
 import { cleanDeviceKey, cleanHydraUrl, createHydraLink, HYDRA_KEY_SECRET } from './hydralink.mjs';
 import { SystemVoice, systemStatus } from './sysvoice.mjs';
 import { HydraVoice } from './hydravoice.mjs';
@@ -639,7 +639,8 @@ const nativeNotificationVoiceBusy = () => voiceBusy || busy || queued > 0 || sai
   || !!localChatTurn?.active || chatVoice?.snapshot()?.playing || !!askTake || !!intro
   || speech.synthesizing || queuedSpeechUntil > Date.now();
 const notificationPull = MAC ? createNotificationPull({
-  api: hydraHttp, pairing: notePairing, awake: () => !power.asleep,
+  // Hydra starts asleep; the banners that waited while it was closed still come in its first five minutes.
+  api: hydraHttp, pairing: notePairing, awake: () => !power.asleep || process.uptime() * 1000 < SLEEP_AFTER_MS,
   voiceBusy: nativeNotificationVoiceBusy,
   completionCovered: appSounds.covered,
   completionPending: appSounds.pending,

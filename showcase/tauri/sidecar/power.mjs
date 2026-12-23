@@ -3,6 +3,7 @@
 // manually activate it in the interface").
 // - Awake: it listens for "Hey Hydra" (on-device) and answers. Five minutes without the owner talking or typing to it
 //   puts it to sleep.
+// - Every launch starts asleep, whatever it was when it closed: only the owner's own act wakes it.
 // - Asleep: nothing is sent to the cloud; the voice helper keeps the on-device double-clap detector and the on-device
 //   key phrase listening running (voice/clap.swift, W5 contract 4: "Yes, phrase wakes it"). A double clap, the key
 //   phrase (its take goes on at once), a click on the orb, the panel's Wake button, the web app's wake(), or talking
@@ -66,7 +67,7 @@ export function cleanSleepWord(raw) {
  */
 /** working() and taking() hold idle sleep while a turn, ask or active take is open. */
 export function createPower({ onChange, working = () => false, taking = () => false, now = () => Date.now(), setTimer = (f, ms) => setTimeout(f, ms), clearTimer = (h) => clearTimeout(h), sleepAfterMs = SLEEP_AFTER_MS, confirmMs = 12_000 } = {}) {
-  let asleep = false, last = now(), timer = null, provisional = false, wokeAt = null, confirmTimer = null;
+  let asleep = true, last = now(), timer = null, provisional = false, wokeAt = null, confirmTimer = null;
   const clearConfirm = () => { if (confirmTimer) clearTimer(confirmTimer); confirmTimer = null; };
   const armConfirm = (delay = confirmMs) => {
     clearConfirm();

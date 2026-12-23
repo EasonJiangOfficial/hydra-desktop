@@ -527,6 +527,9 @@ final class ClapTap {
     func reset() { lock.lock(); resetLocked(); lock.unlock() }
     private func resetLocked() { generation += 1; det = nil; audio = nil }
 
+    /// Waits for a confirmation under way (tests).
+    func drain() { analysis.sync {} }
+
     /// The live clap level for the panel: the loudest frame since the last read, the room's floor, what a clap needs.
     func meter() -> (db: Double, floor: Double, needs: Double)? {
         lock.lock(); defer { lock.unlock() }

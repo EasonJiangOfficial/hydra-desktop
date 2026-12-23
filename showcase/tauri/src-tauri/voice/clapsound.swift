@@ -258,3 +258,72 @@ final class AppleClapClassifier {
         func requestDidComplete(_ request: SNRequest) { completed.signal() }
     }
 }
+
+// --test-own-sounds <folder>: none of Hydra's own sounds, alone or two in a row, may pass for a double clap, however loud
+// it comes back into the mic and at every sensitivity. Prints what did; exits 1 if any.
+enum OwnSoundTest {
+    static func run(dir: String) -> Int32 {
+        let url = URL(fileURLWithPath: dir)
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasSuffix(".wav") }.sorted()
+        guard !names.isEmpty else { print("FAIL no sounds in \(dir)"); return 1 }
+        let classifier = AppleClapClassifier()
+        classifier.prepare()
+        var pairs = 0, wakes = 0, trials = 0
+        for name in names {
+            guard let (sound, rate) = ClapBench.read(url.appendingPathComponent(name)) else { print("FAIL can't read \(name)"); return 1 }
+            let loudest = sound.map(abs).max() ?? 0
+            guard loudest > 0 else { continue }
+            for peakDb in [-30.0, -20, -12, -6, -1] {
+                for gap in [nil, 0.18, 0.3, 0.45, 0.6, 0.78] as [Double?] {
+                    for sensitivity in [0.0, 0.5, 1.0] {
+                        trials += 1
+                        var rng = ClapTest.Rng(s: 2026)
+                        let seconds = 2 + Double(sound.count) / rate + (gap ?? 0) + 2
+                        var room = ClapTest.room(seconds, rate: rate, rng: &rng)
+                        let gain = Float(pow(10, peakDb / 20)) / loudest
+                        for start in [2.0] + (gap.map { [2.0 + $0] } ?? []) {
+                            let at = Int(start * rate)
+                            for i in 0 ..< sound.count where at + i < room.count { room[at + i] = max(-1, min(1, room[at + i] + sound[i] * gain)) }
+                        }
+                        let heard = Heard(rate: rate, sensitivity: sensitivity, classifier: classifier)
+                        let result = heard.run(room)
+                        pairs += result.pair ? 1 : 0
+                        if result.wake { wakes += 1; print("WAKE \(name) at \(Int(peakDb)) dB, \(gap.map { "twice \($0) s apart" } ?? "once"), sensitivity \(sensitivity)") }
+                    }
+                }
+            }
+        }
+        print("own sounds: \(names.count) sounds, \(trials) trials, \(pairs) looked like a pair, \(wakes) woke it")
+        return wakes == 0 ? 0 : 1
+    }
+
+    /// The real tap, fed as the mic feeds it, with the answer collected on the main queue.
+    private final class Heard {
+        let tap: ClapTap, rate: Double
+        private var woke = false, scored = false
+        init(rate: Double, sensitivity: Double, classifier: AppleClapClassifier) {
+            self.rate = rate
+            var seen: (() -> Void)?
+            tap = ClapTap(classify: { samples, rate, _ in seen?(); return try classifier.score(samples, rate: rate, deadline: .now() + 5) }, now: { 0 })
+            seen = { [weak self] in self?.scored = true }
+            tap.configure(sensitivity: sensitivity, calibration: nil)
+            tap.setListening(true, guarded: false, speaking: false)
+            tap.onClap = { [weak self] _ in self?.woke = true }
+        }
+        func run(_ samples: [Float]) -> (pair: Bool, wake: Bool) {
+            let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
+            var at = 0
+            while at < samples.count {
+                let n = min(1024, samples.count - at)
+                let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024)!
+                buffer.frameLength = AVAudioFrameCount(n)
+                samples.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress! + at, count: n) }
+                tap.feed(buffer)
+                at += n
+            }
+            tap.drain()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.002))
+            return (scored, woke)
+        }
+    }
+}

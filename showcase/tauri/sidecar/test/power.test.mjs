@@ -10,7 +10,11 @@ const advance = (ms) => { const end = t + ms; for (;;) { const next = timers.fil
 
 const changes = [];
 const p = createPower({ ...clock, onChange: (c) => changes.push(c) });
-assert.equal(p.asleep, false, 'starts awake');
+assert.equal(p.asleep, true, 'every launch starts asleep');
+advance(60 * 60_000);
+assert.equal(changes.length, 0, 'and stays asleep until the owner acts');
+p.wake('web');
+changes.length = 0;
 advance(SLEEP_AFTER_MS - 1000);
 assert.equal(p.asleep, false, 'not before five minutes');
 p.talked();

@@ -452,7 +452,6 @@ function localWakeFixture() {
     interruptQuietly: f.interruptQuietly,
   });
   f.st.power = f.startPower();
-  f.time.advance(SLEEP_AFTER_MS);
   assert.equal(f.st.power.asleep, true);
   return { ...f, image };
 }
@@ -471,7 +470,7 @@ test('native screenshot keeps sleep on cancel and wakes exactly once on Send wit
   assert.ok(f.runs[0].text.includes(f.image));
   assert.match(f.runs[0].text.find((part) => part.type === 'text').text, /What is this\?/);
   assert.equal(textOf(f.ui), 'Synthetic reply.');
-  assert.deepEqual(logsOf(f, 'power').map(({ asleep, why }) => [asleep, why]), [[true, 'idle'], [false, 'talk']]);
+  assert.deepEqual(logsOf(f, 'power').map(({ asleep, why }) => [asleep, why]), [[false, 'talk']]);
   assert.equal(f.sent.some(({ type }) => type === 'listen'), false);
 });
 
@@ -693,7 +692,7 @@ test('a native final transcript wakes once and dispatches once while the sleep w
   assert.equal(f.runs.length, 1);
   assert.equal(textOf(f.ui), 'Synthetic reply.');
   assert.equal(f.st.power.asleep, false);
-  assert.deepEqual(logsOf(f, 'power').map(({ asleep, why }) => [asleep, why]), [[true, 'idle'], [false, 'talk']]);
+  assert.deepEqual(logsOf(f, 'power').map(({ asleep, why }) => [asleep, why]), [[false, 'talk']]);
   take('native-voice-2', 'Hydra, sleep.');
   await f.st.running;
   assert.equal(f.runs.length, 1);
@@ -714,7 +713,7 @@ test('embedded Chat only wakes and holds for the current activity marker, with a
   mark(11, true);
   mark(11, true);
   assert.equal(f.st.power.asleep, false);
-  assert.deepEqual(logsOf(f, 'power').map(({ asleep, why }) => [asleep, why]), [[true, 'idle'], [false, 'talk']]);
+  assert.deepEqual(logsOf(f, 'power').map(({ asleep, why }) => [asleep, why]), [[false, 'talk']]);
   f.time.advance(30_000);
   mark(12, true);
   mark(11, false);

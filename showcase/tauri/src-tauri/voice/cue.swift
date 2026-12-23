@@ -19,6 +19,13 @@ enum Cue {
     private static var missing = Set<String>()
     /// When the last one-shot cue ends (uptime): a take's empty-silence check waits for it (Voice.chimeCovers).
     private(set) static var until = 0.0
+    /// The shell is playing one of Hydra's sounds itself (the opening tone, a done chime): until it says it ended.
+    private static var shellUntil = 0.0
+    static let shellLimit = 5.0, roomTail = 0.35
+    static func shellSound(_ on: Bool, now: Double) { shellUntil = on ? now + shellLimit : min(shellUntil, now) }
+    /// One of Hydra's own short sounds is in the room, or was a moment ago: what the mic hears is not a clap.
+    static func inRoom(now: Double) -> Bool { inRoom(now: now, until: max(until, shellUntil)) }
+    static func inRoom(now: Double, until: Double) -> Bool { until > 0 && now < until + roomTail }
 
     /// Which takes chime as they open: the owner's own triggers (a double clap, the key phrase, the talk keys, an orb
     /// tap). Not an auto-listen follow-up or an area snap ('listen'), barge-in, or the take a wake opens ('wake': the
@@ -107,6 +114,13 @@ enum CueTest {
               muted.speech == 0 && muted.cue == 0.37 && Cue.pendingLevel(volume: muted.cue, speaking: false) == 0.37)
         let common = Cue.levels(speech: 0.5, cue: nil)
         check("older shells still set both levels", common.speech == 0.5 && common.cue == 0.5)
+        check("nothing played yet: a clap counts", !Cue.inRoom(now: 0.1))
+        Cue.shellSound(true, now: 10)
+        check("Hydra's opening tone is no clap", Cue.inRoom(now: 10) && Cue.inRoom(now: 14))
+        check("a lost end of a sound can't keep claps off", !Cue.inRoom(now: 10 + Cue.shellLimit + Cue.roomTail))
+        Cue.shellSound(false, now: 11.2)
+        check("nor is its echo in the room", Cue.inRoom(now: 11.5))
+        check("then a clap counts again", !Cue.inRoom(now: 11.6))
         check("a volume change mid-loop moves it", Cue.pendingRetarget(applied: 1, volume: 0.5, speaking: false) == 0.5)
         check("Hydra's voice still ducks it", Cue.pendingRetarget(applied: 1, volume: 1, speaking: true) == 0.25)
         check("ask take: waits for the voice to start", Voice.afterVoiceDue(started: false, quietFor: 0, waited: 1) == nil)
