@@ -1,7 +1,7 @@
 // macOS's own question about a saved key, never answered (a real start on 2026-12-23): the whole sidecar runs as is in an
 // empty home folder, with a stand-in hands helper that hangs on that question, a stand-in Ollama, and no other network.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -28,7 +28,7 @@ const MODEL = {
   'What is three plus four?': 'Seven.',
 };
 async function fakeOllama(t) {
-  const asked = [];
+  const asked = [], pace = { ms: 0 };
   const server = http.createServer(async (req, res) => {
     let body = ''; for await (const x of req) body += x;
     const json = (o) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(o)); };
@@ -39,6 +39,7 @@ async function fakeOllama(t) {
     const { messages } = JSON.parse(body), last = messages.at(-1), said = JSON.stringify(messages.filter((m) => m.role === 'user').at(-1)?.content ?? '');
     const does = last.role === 'tool' ? 'Done.' : MODEL[Object.keys(MODEL).find((words) => said.includes(words))] ?? '.';
     asked.push([last.role, said.slice(-80)]);
+    if (pace.ms) await wait(pace.ms);
     const send = (delta, finish_reason = null) => res.write(`data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', created: 1, model: QWEN_TAG, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
     res.setHeader('content-type', 'text/event-stream');
     if (typeof does === 'string') { send({ role: 'assistant', content: does }); send({}, 'stop'); }
@@ -47,25 +48,27 @@ async function fakeOllama(t) {
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   t.after(() => { server.closeAllConnections(); server.close(); });
-  return { port: server.address().port, asked };
+  return { port: server.address().port, asked, pace };
 }
 
 const KEY = '{"ok":true,"found":true,"value":"synthetic-device-key"}', NONE = '{"ok":true,"found":false}', REFUSED = '{"ok":false,"error":"keychain read failed (-25293)"}';
 /** The sidecar as it starts on the owner's Mac. `first`: what macOS's question comes back with (null: nobody has answered). `after`: a silent read. */
-async function start(t, { first, after = REFUSED, settings = {} }) {
+async function start(t, { first, after = REFUSED, settings = {}, silent = false }) {
   const ollama = await fakeOllama(t);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'keywait-')), bin = path.join(home, 'bin'), data = path.join(home, 'HydraAgent', 'Data');
-  const calls = path.join(home, 'calls'), hands = path.join(home, 'hands'), reply = path.join(home, 'reply'), state = path.join(home, 'mac.json');
+  const calls = path.join(home, 'calls'), hands = path.join(home, 'hands'), reply = path.join(home, 'reply'), quietly = path.join(home, 'quietly'), state = path.join(home, 'mac.json');
   fs.mkdirSync(bin); fs.mkdirSync(data, { recursive: true }); fs.writeFileSync(calls, '');
   for (const b of ['afplay', 'osascript', 'security', 'open', 'screencapture']) fs.writeFileSync(path.join(bin, b), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   fs.writeFileSync(state, JSON.stringify({ win: false, frontPid: 70, running: ['Mail'], wins: [{ id: 7, pid: 70, app: 'Mail', title: 'New Message', text: 'Send\nPay $20' }] }));
   const answer = (text) => { fs.writeFileSync(`${reply}.new`, text); fs.renameSync(`${reply}.new`, reply); };
+  const hush = (text) => { fs.writeFileSync(`${quietly}.new`, text); fs.renameSync(`${quietly}.new`, quietly); };
+  hush(after);
   if (first !== null) answer(first);
   fs.writeFileSync(hands, `#!/bin/sh
 printf '%s\\n' "$*" >> '${calls}'
 case "$1 $2 $3" in
   "secret-get hydra-device-key ") while [ ! -f '${reply}' ]; do sleep 0.1; done; cat '${reply}';;
-  "secret-get "*) echo '${after}';;
+  "secret-get "*) cat '${quietly}';;
   "watch "*) while read -r _; do echo '{"ok":true,"displays":1,"front":{"app":"Mail","window":7,"title":"New Message"},"windows":[{"id":7,"app":"Mail","title":"New Message"}],"minimized":[],"apps":[]}'; done;;
   "mac "*) echo '{"ok":true,"was":50,"is":30,"now":{"volume":50,"muted":false,"wifi":true}}';;
   "menu "*) case "$2" in *confirmed*) echo '{"ok":true,"done":"moved"}';; *) echo '{"ok":false,"needsConfirm":true,"app":"Mail","label":"Move to Trash","target":{"window":7,"title":"New Message","selected":["Letter"]}}';; esac;;
@@ -74,10 +77,12 @@ esac
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(data, 'settings.json'), JSON.stringify({ onboarded: true, setupVersion: 99, introDone: true, sound: false, replies: 'voice', voice: true, autoListen: true, liveVoice: 'mac', allowActions: true,
     provider: 'openai', model: 'gpt-6.2-sol', modelMode: 'shared', hydraUrl: 'https://hydra-olive-one.vercel.app', ...settings }));
-  const child = spawn(process.execPath, ['--import', at('./onlyhere.mjs'), at('../sidekick.mjs')], {
+  const crash = `data:text/javascript,process.on('SIGUSR2',()=>{throw new Error('a crash')})`;
+  const run = (env = {}) => spawn(process.execPath, ['--import', at('./onlyhere.mjs'), '--import', crash, at('../sidekick.mjs')], {
     cwd: at('..'), stdio: ['pipe', 'pipe', 'pipe'], detached: true,
-    env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, USERPROFILE: home, ROAMIES_DATA_DIR: home, ROAMIES_HANDS: hands, TMPDIR: home, TEST_OLLAMA_PORT: String(ollama.port) },
+    env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, USERPROFILE: home, ROAMIES_DATA_DIR: home, ROAMIES_HANDS: hands, TMPDIR: home, TEST_OLLAMA_PORT: String(ollama.port), ...env },
   });
+  const child = run(silent ? { HYDRA_SILENT_KEYCHAIN: '1' } : {});
   let errors = '', id = 0, takes = 0;
   const sent = [], seen = [];
   child.stderr.on('data', (d) => { errors += d; });
@@ -88,7 +93,8 @@ esac
   const story = () => { const d = path.join(data, 'logs'); return [errors.slice(-1500), ...fs.readdirSync(d).map((f) => fs.readFileSync(path.join(d, f), 'utf8').slice(-3500)), did().slice(-12).join('\n'), JSON.stringify(ollama.asked), JSON.stringify(seen.slice(-6))].join('\n---\n'); };
   const see = (f, ms, what) => until(f, ms, what).catch((e) => { throw new Error(`${e.message}\n${story()}`); });
   const app = {
-    say, sent, did, see, answer, errors: () => errors, asked: ollama.asked,
+    say, sent, did, see, answer, hush, child, run, home, pace: ollama.pace, errors: () => errors, asked: ollama.asked,
+    quietReads: () => did().filter((c) => c === 'secret-get hydra-device-key --no-ui').length,
     questions: () => did().filter((c) => /^secret-get \S+$/.test(c)),
     setup: async () => { const n = ++id; say({ type: 'bridge_req', id: n, cmd: 'setup' }); return (await see(() => sent.find((m) => m.msg?.res?.id === n), 8_000, 'setup')).msg.res.result; },
     wake: async () => { say({ type: 'agent_power', on: true, from: 'phrase' }); await see(() => sent.some((m) => m.msg?.kind === 'power' && m.msg.asleep === false), 5_000, 'waking'); },
@@ -106,7 +112,7 @@ esac
     },
   };
   say({ type: 'ui_ready' });
-  await see(() => did().some((c) => c === 'secret-get hydra-device-key'), 20_000, 'the first read');
+  await see(() => did().some((c) => c.startsWith('secret-get hydra-device-key')), 20_000, 'the first read');
   await see(() => sent.some((m) => m.msg?.localModel?.state === 'ready'), 20_000, "this Mac's model");
   say({ type: 'voice_ready' });
   return app;
@@ -170,11 +176,14 @@ describe('the pairing key', { concurrency: 3 }, () => {
 
   test("Google's key unread: this Mac's model answers, one line says so once, and the key is left alone", { timeout: 60_000 }, async (t) => {
     const app = await start(t, { first: KEY, settings: { liveVoice: 'google' } });
+    await app.see(() => app.did().includes('secret-get gemini-live --no-ui'), 10_000, 'the look for that key');
+    await wait(500);
     await app.wake();
     const one = await app.ask('What is three plus four?'), two = await app.ask('What is three plus four?');
     assert.match(one.text, /Seven.*can’t read its saved key/);
     assert.doesNotMatch(two.text, /saved key/);
-    assert.equal(app.did().filter((c) => c === 'secret-get gemini-live --no-ui').length, 1);
+    assert.ok(app.did().every((c) => c !== 'secret-get gemini-live'), 'macOS is never made to ask about it');
+    assert.ok(app.did().filter((c) => c === 'secret-get gemini-live --no-ui').length <= 3, 'a silent look per request at most');
     assert.equal(app.questions().length, 1);
   });
 });
@@ -190,6 +199,113 @@ describe('while the key is unread, what always asks still asks', { concurrency: 
       assert.deepEqual(app.did().filter((c) => done.test(c)), [], 'nothing is done before the yes');
       assert.ok(app.sent.some((m) => JSON.stringify(m).includes("Don't allow")), 'a yes or no question is on screen');
     });
+});
+
+/** The helpers that hold a question of macOS's right now. */
+const holding = (app) => {
+  const all = String(spawnSync('/bin/ps', ['-axo', 'pid=,ppid=,command=']).stdout).split('\n').map((l) => l.trim().split(/\s+/)).filter(([, , ...words]) => new RegExp(`^/bin/sh ${app.home}/hands secret-get [a-z0-9-]+$`).test(words.join(' ')));
+  return all.filter(([, parent]) => !all.some(([pid]) => pid === parent)).length; // the shell forks for each wait: that is the same helper
+};
+const none = (app) => until(() => holding(app) === 0, 1_500, 'the end of the question');
+const gone = (child) => new Promise((done) => { if (child.exitCode !== null || child.signalCode) done(); else child.once('exit', done); });
+describe("macOS's question ends with Hydra", { concurrency: 3 }, () => {
+  const ways = { 'quit, or a restart from the menu': (c) => c.stdin.end(), SIGTERM: (c) => c.kill('SIGTERM'), SIGHUP: (c) => c.kill('SIGHUP'), 'a crash': (c) => c.kill('SIGUSR2') };
+  for (const [way, end] of Object.entries(ways)) test(way, { timeout: 60_000 }, async (t) => {
+    const app = await start(t, { first: null });
+    assert.equal(holding(app), 1);
+    end(app.child);
+    await gone(app.child);
+    await none(app);
+  });
+  test('three starts and nobody answers: never more than one', { timeout: 60_000 }, async (t) => {
+    const app = await start(t, { first: null });
+    let child = app.child;
+    for (let i = 0; i < 2; i++) {
+      child.stdin.end();
+      await gone(child);
+      await none(app);
+      child = app.run();
+      t.after(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } });
+      await until(() => holding(app) === 1, 20_000, 'the next question');
+    }
+    child.stdin.end();
+    await gone(child);
+    await none(app);
+  });
+});
+
+describe('restarted from the menu, then allowed: it links on', { concurrency: 3 }, () => {
+  const moments = {
+    'a spoken request': (app) => app.ask('What is three plus four?'),
+    'Settings opening': (app) => app.say({ type: 'desktop_settings_open' }),
+    'the panel opening': (app) => app.say({ type: 'panel_open' }),
+    'the Mac waking': (app) => app.say({ type: 'notification_system_wake' }),
+    "Hydra's window coming forward": (app) => app.say({ type: 'hydra_front' }),
+    "the page asking for this Mac's setup": (app) => app.setup(),
+  };
+  for (const [what, happens] of Object.entries(moments)) test(what, { timeout: 60_000 }, async (t) => {
+    const app = await start(t, { first: null, silent: true });
+    await app.wake();
+    app.hush(KEY);
+    const before = app.quietReads();
+    await wait(500);
+    assert.equal(app.quietReads(), before, 'no clock of its own');
+    await happens(app);
+    await app.see(() => app.quietReads() > before, 5_000, 'another look');
+    await wait(300);
+    app.hush(REFUSED);
+    assert.equal((await app.setup()).paired, true);
+    assert.equal(app.questions().length, 0, 'and macOS was not made to ask');
+  });
+});
+
+describe('the key arrives in the middle of a sentence', { concurrency: 3 }, () => {
+  const speak = (app, take) => ({ open: () => { app.say({ type: 'voice_take_started', take, via: 'phrase' }); app.say({ type: 'voice_state', state: 'listening', take, via: 'phrase', mode: 'wake' }); },
+    part: (text) => app.say({ type: 'voice_partial', take, text }), done: (text) => { app.say({ type: 'voice', take, text }); app.say({ type: 'voice_state', state: 'idle', take }); } });
+  const linked = (app) => app.setup().then((now) => assert.equal(now.paired, true));
+  test('while they speak: it is done once', { timeout: 60_000 }, async (t) => {
+    const app = await start(t, { first: null }), one = speak(app, 'mid');
+    await app.wake();
+    one.open(); one.part('Set the volume');
+    await wait(200);
+    app.answer(KEY);
+    await linked(app);
+    one.part('Set the volume to'); one.done('Set the volume to twenty.');
+    await app.see(() => volume(app, 20), 8_000, 'the sentence');
+    await wait(500);
+    assert.equal(volume(app, 20), 1);
+    await app.ask('Set the volume to thirty.');
+    assert.equal(volume(app, 30), 1);
+  });
+  test('while the model thinks about it: it is done once', { timeout: 60_000 }, async (t) => {
+    const app = await start(t, { first: null }), one = speak(app, 'think');
+    await app.wake();
+    app.pace.ms = 1000;
+    one.open(); one.part('Set the volume to'); one.done('Set the volume to twenty.');
+    await wait(200);
+    app.answer(KEY);
+    await linked(app);
+    await app.see(() => volume(app, 20), 12_000, 'the sentence');
+    await wait(1500);
+    assert.equal(volume(app, 20), 1);
+  });
+  test('while the model on this Mac hands it over: nobody has to ask again', { timeout: 60_000 }, async (t) => {
+    const app = await start(t, { first: null });
+    await app.wake();
+    app.pace.ms = 1500;
+    const answer = app.ask('What is in my mail?');
+    await wait(300);
+    app.answer(KEY);
+    await linked(app);
+    assert.doesNotMatch((await answer).text, /pairing changed|isn’t linked/);
+  });
+});
+
+test('one question at a time, though several keys are to be allowed', async () => {
+  let open = 0, most = 0;
+  const store = createSecrets({ platform: 'darwin', hands: '/x', exec: async (_cmd, [, , still]) => { if (still) return { stdout: REFUSED }; most = Math.max(most, ++open); await wait(20); open--; return { stdout: NONE }; } });
+  await Promise.all([store.get('hydra-device-key'), store.get('gemini-live', { ask: true }), store.get('fish-audio', { ask: true })]);
+  assert.equal(most, 1);
 });
 
 const quiet = { front: 'hydra-device-key', others: ['gemini-live', 'fish-audio'] };

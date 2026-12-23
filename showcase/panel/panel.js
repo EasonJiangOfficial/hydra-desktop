@@ -746,8 +746,8 @@
   }
   // Keys an earlier build saved: macOS asks about them only after this press.
   const keysShut = () => (state.keysShut ? el('div', { className: 'setting' },
-    el('span', { role: 'status' }, 'Hydra can’t read its saved key. Allow it once.', info('macOS asks next. Choose Always Allow.')),
-    link(state.keysAsking ? 'Asking…' : 'Allow', () => act('keys_allow'), { k: 'keys-allow', aria: 'Let Hydra read its saved key', disabled: state.keysAsking })) : null);
+    el('span', { role: 'status' }, 'Hydra can’t read its saved keys. macOS asks about each one.', info('Choose Always Allow every time it asks.')),
+    link(state.keysAsking ? 'Asking…' : 'Allow', () => act('keys_allow'), { k: 'keys-allow', aria: 'Let Hydra read its saved keys', disabled: state.keysAsking })) : null);
   function speakingPage() {
     // Hydra speaks with Fish Audio once its key is in the Keychain; until then, with the Mac's own voice.
     const fish = !!state.fishKey;

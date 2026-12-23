@@ -34,7 +34,7 @@ function run({ image, note }) {
   const stubs = {
     secretSaid, judge: (text, byVoice) => createSplitSecrets().hear(text, { typed: !byVoice }), takenOut: createTakenOut(), takeOutLater: [], restartWithout: false, changing: createChanging(), STOPPED_HERE,
     config: { model: 'test', provider: 'test' }, intro: null, retryInfo: null, agent, session: null,
-    notePairing: () => null, pairingLife: new AbortController(), localTurnLife: new AbortController(), localRequestPair: { getStore: () => undefined },
+    pairOf: (pair) => pair, keyDoor: { shut: [], asking: false, retry: async () => {}, opened() {} }, notePairing: () => null, pairingLife: new AbortController(), localTurnLife: new AbortController(), localRequestPair: { getStore: () => undefined },
     setTimeout: () => ({}), clearTimeout() {},
     foldFirst: () => null, waitForModel: async () => ({ message: null }), routeForTurn: () => null, nextMessageLearn() {}, skillsUsed: new Set(),
     VOICE_ON: () => false, speech: { stop() {} }, ownTurn: () => false, startProgress: () => ({ pause() {}, resume() {}, touch() {}, stop() {} }),

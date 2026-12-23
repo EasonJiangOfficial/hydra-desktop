@@ -13,9 +13,10 @@ import { HYDRA_KEY_SECRET } from './hydralink.mjs';
 const NAME = /^[a-z0-9-]{1,40}$/;
 
 // Run a command with `input` on stdin; resolves { code, stdout, stderr }, never rejects.
-export const runInput = (cmd, args, input = '', timeout = 15000) => new Promise((res) => {
+export const runInput = (cmd, args, input = '', timeout = 15000, started = () => {}) => new Promise((res) => {
   let p;
   try { p = spawn(cmd, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { return res({ code: -1, stdout: '', stderr: String(e) }); }
+  started(p);
   let stdout = '', stderr = '';
   const t = setTimeout(() => p.kill(), timeout);
   p.stdout.on('data', (d) => { stdout += d; });
@@ -25,6 +26,24 @@ export const runInput = (cmd, args, input = '', timeout = 15000) => new Promise(
   p.stdin.on('error', () => {});
   p.stdin.end(input);
 });
+
+// The helper that holds macOS's question about a saved key: one at a time, and it never outlives this process.
+let question = null, questions = Promise.resolve(), leaving = false;
+export function endQuestion() { leaving = true; question?.kill('SIGKILL'); question = null; }
+/** Ends it on every way out of this process that can be caught. A signal still ends the process as that signal. */
+export function endQuestionAtExit(proc = process) {
+  proc.once('exit', endQuestion);
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) proc.once(signal, () => { endQuestion(); proc.kill(proc.pid, signal); });
+}
+function askMac(exec, cmd, args, deadline) {
+  const mine = questions.then(async () => {
+    if (leaving) throw new Error('Hydra is closing.');
+    let child = null;
+    try { return await exec(cmd, args, '', deadline, (p) => { question = child = p; }); } finally { if (question === child) question = null; }
+  });
+  questions = mine.catch(() => {});
+  return mine;
+}
 
 /** Runs load once and resolves when that first try is done. If it fails (the keychain is locked, or its prompt went
  *  unanswered) it tries again in the background after each delay, the last one repeating, until it works. */
@@ -60,7 +79,7 @@ export function retryLoad(load, { delays = [30_000, 60_000, 120_000, 300_000, 60
  *  only that makes macOS ask. A load is given { ask } for the store and does nothing when its key is already in use. */
 export function createKeyDoor({ log = () => {}, changed = () => {}, schedule } = {}) {
   const shut = new Map();
-  let asking = null;
+  let asking = null, retrying = null;
   const door = {
     get shut() { return [...shut.keys()]; },
     get asking() { return !!asking; },
@@ -71,6 +90,15 @@ export function createKeyDoor({ log = () => {}, changed = () => {}, schedule } =
       } });
     },
     opened(name) { if (shut.delete(name)) changed(); },
+    /** The person may have let Hydra in since: looks again without a question. For moments that mean something, never a timer. */
+    retry() {
+      if (asking || !shut.size) return Promise.resolve();
+      return retrying ??= (async () => {
+        for (const [name, { load, label }] of [...shut]) {
+          try { await load({ ask: false }); if (shut.delete(name)) changed(); } catch (error) { if (!keyRefused(error)) log(label, error.message); }
+        }
+      })().finally(() => { retrying = null; });
+    },
     allow() {
       return asking ??= (async () => {
         changed();
@@ -99,7 +127,7 @@ export function createSecrets({ platform = process.platform, hands = '', dataDir
       const first = name === HYDRA_KEY_SECRET && canAskForDevice, interactive = ask || first;
       if (first) canAskForDevice = false;
       const args = interactive ? ['secret-get', name] : ['secret-get', name, '--no-ui'];
-      const result = await exec(hands, args, '', interactive ? permissionDeadline : undefined);
+      const result = interactive ? await askMac(exec, hands, args, permissionDeadline) : await exec(hands, args, '');
       const r = lastJson(result.stdout);
       if (!r.ok) throw new Error(r.error || 'keychain unavailable');
       return r.found ? r.value : null;

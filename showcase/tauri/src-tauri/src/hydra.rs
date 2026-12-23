@@ -751,6 +751,9 @@ pub fn open_main(app: &AppHandle) {
             let w2 = w.clone();
             // Closing hides it, so the page (and the orb in it) is there again at once from the Dock or the menu.
             w.on_window_event(move |e| {
+                if let tauri::WindowEvent::Focused(true) = e {
+                    crate::to_sidecar(w2.app_handle(), &json!({ "type": "hydra_front" }));
+                }
                 if let tauri::WindowEvent::CloseRequested { api, .. } = e {
                     api.prevent_close();
                     #[cfg(target_os = "macos")]

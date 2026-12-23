@@ -183,7 +183,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
       return { accessToken: 'synthetic-plan', accountId: 'synthetic-account' };
     } },
     relayAsk: new AsyncLocalStorage(), localRequestPair: new AsyncLocalStorage(), connectorTool, connectorGroup, connectorLevel, credentialArgs, credentialTurn, SAFE,
-    phoneViewAvailable: () => false, notePairing: () => null, problem: (_where, err) => err.message, aloud: (line) => line,
+    phoneViewAvailable: () => false, pairOf: (pair) => pair, keyDoor: { shut: [], asking: false, retry: async () => {}, opened() {} }, notePairing: () => null, problem: (_where, err) => err.message, aloud: (line) => line,
     pairingLife: new AbortController(), localTurnLife: new AbortController(), pairingChanges: Promise.resolve(), changingPairing: false, voicePairing: null, voiceResetPending: null, voiceTakeEpoch: 0, voiceInputEnabled: () => true,
     path, os, randomUUID,
     limits: createLimits(), limitFrom, firstFree, untilWords, PROVIDER_LABELS: labels, viewGate,

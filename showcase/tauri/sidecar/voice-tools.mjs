@@ -35,6 +35,7 @@ export function named(name, names) {
   const same = at((has) => has.join(' ') === want.join(' '));
   return same.length ? same : at((has) => want.every((w) => has.includes(w)));
 }
+const AIMED_MS = 1200;
 const FRONT = /^(?:|this|it|front|current)$/i, isNumber = (which) => /^\d+$/.test(which);
 const hostOf = (target) => URL.parse(/^[a-z][a-z0-9+.-]*:/i.test(target) ? target : `https://${target}`);
 const isWeb = (target) => /^(?:https?:\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}(?:[/?#:]|$))/i.test(target);
@@ -52,6 +53,8 @@ export function siteSaid(site, said) {
   };
   return !!name && words.some((_, i) => from(i, name, false));
 }
+/** A whole name on the open web that anybody can look up: no number, no name inside a home or an office. */
+const publicName = (host) => /\.[a-z][a-z0-9-]+$/.test(host) && !/\.(?:example|test|invalid|localhost|local|internal|intranet|home|lan|corp|arpa|onion)$/.test(host);
 const some = (names) => `${names.slice(0, 3).map((n) => `"${n.length > 60 ? `${n.slice(0, 60)}…` : n}"`).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`;
 const LEAVES = new Set(['close', 'minimize', 'hide', 'quit', 'force_quit']);
 
@@ -71,12 +74,32 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
   const act = () => { if (!allowed()) throw new Error("Acting on the Mac is turned off in Hydra's settings. Say so."); };
   const windowIn = (screen, id) => [...(screen?.windows ?? []), ...(screen?.minimized ?? [])].find((w) => w.id === id);
   const called = (w) => `${w.app}, window ${w.window ?? w.id} "${shownTitle(w).slice(0, 80)}"`;
+  /** Is this window the one the last step they asked for went to? aim: { app }, { window: its number or title } or { web: true }. */
+  async function fitsAim(front, aim) {
+    if (!front) return false;
+    if (aim.web) return inBrowser(front.app);
+    if (aim.window != null) return isNumber(aim.window) ? front.window === Number(aim.window) : named(aim.window, [`${front.app} ${shownTitle(front)}`]).length > 0;
+    if (named(aim.app, [front.app]).length) return true;
+    const running = (await hands('resolve', `app:${aim.app}`).catch(() => null))?.running;
+    return running ? running.toLowerCase() === front.app.toLowerCase() : !!aim.maybe;
+  }
+  /** Typing and pressing go to the app the last step named, or nowhere: it may still be on its way to the front. */
+  async function asAimed(front, ctx) {
+    const aim = ctx?.aim;
+    if (!aim) return front;
+    for (const until = performance.now() + AIMED_MS; !await fitsAim(front, aim);) {
+      if (performance.now() > until || ctx.signal?.aborted) throw new Error(`Nothing was typed or pressed: ${front ? called(front) : 'nothing'} is in front, not ${aim.app ?? (aim.web ? 'the browser' : `window ${aim.window}`)}. Bring that one to the front first, or say what stopped it.`);
+      await new Promise((done) => setTimeout(done, 100));
+      front = (await look())?.front;
+    }
+    return front;
+  }
   /** The window in front, when it is still the one that was there as they spoke. */
   async function inFront(ctx) {
-    const screen = await look(), now = screen?.front, meant = ctx?.shown === undefined ? now : ctx.made?.()?.front ?? ctx.shown?.moved ?? ctx.shown?.front;
+    const now = await asAimed((await look())?.front, ctx), meant = ctx?.shown === undefined ? now : ctx.made?.()?.front ?? ctx.shown?.moved ?? ctx.shown?.front;
     if (ctx?.shown === null && !meant) throw new Error("Nothing was done: I couldn't see the screen when they spoke. Look with read, then give the window's number.");
     if (!meant?.window || !now?.window) throw new Error('No window is in front.');
-    if (meant.window !== now.window) throw new Error(`Nothing was done: ${called(now)} is in front now, and when they spoke it was ${called(meant)}. Give the number of the one they mean.`);
+    if (meant.window !== now.window && !(ctx?.aim && !await fitsAim(meant, ctx.aim))) throw new Error(`Nothing was done: ${called(now)} is in front now, and when they spoke it was ${called(meant)}. Give the number of the one they mean.`);
     return now;
   }
   /** Looks again after a step, and says so when something else is in front than before. */
@@ -125,25 +148,33 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
   function addressFor(target, ctx) {
     const at = hostOf(target), host = at?.hostname.toLowerCase().replace(/^www\./, '');
     if (!host || ctx?.said === undefined) return null;
-    const said = ctx.said.toLowerCase(), front = ctx.shown?.front ?? latest()?.front, literal = said.replace(/\s+dot\s+/g, '.').includes(host);
-    if (literal) return null;
-    const plain = at.pathname === '/' && !at.search, tabs = inBrowser(front?.app) && front.tabs || [];
+    const said = ctx.said.toLowerCase(), front = ctx.shown?.front ?? latest()?.front;
+    if (at.username || at.password) throw new Error('Nothing was opened: that address has a sign-in in it. Give the plain address of the site.');
+    if (said.replace(/\s+dot\s+/g, '.').includes(host)) return null;
+    const plain = at.pathname === '/' && !at.search && !at.hash && !at.port, tabs = inBrowser(front?.app) && front.tabs || [];
+    const urlHost = (url) => url && hostOf(url)?.hostname.replace(/^www\./, '');
     if (plain && ctx.another !== true) {
-      const site = siteName(host), of = (title) => title.split(/\s[-–—|·:]\s|:\s/).some((part) => wordsOf(part.replace(/\.[a-z]{2,}$/i, '')).join('') === site.replace(/[^a-z0-9]/g, ''));
-      const open = tabs.flatMap((t, i) => (of(t.title) ? [i + 1] : [])), near = named(site, tabs.map((t) => t.title));
+      // A tab only tells its title, and that names the whole site: "Google" is google.com and never docs.google.com.
+      const site = siteName(host), whole = host.startsWith(`${site}.`), here = urlHost(front?.url), of = (title) => title.split(/\s[-–—|·:]\s|:\s/).some((part) => wordsOf(part.replace(/\.[a-z]{2,}$/i, '')).join('') === site.replace(/[^a-z0-9]/g, ''));
+      const open = tabs.flatMap((t, i) => (t.selected && here ? here === host : whole && of(t.title)) ? [i + 1] : []), near = whole && site.length > 2 ? named(site, tabs.map((t) => t.title)) : [];
       if (open.length === 1) return { tab: open[0], window: front.window };
       if (near.length) throw new Error(`Nothing was opened: a tab with that name is open already (${near.map((i) => `"${shownTitle({ app: front.app, title: tabs[i - 1].title }).slice(0, 60)}"`).join(', ')}). Switch to it with tab. Only if they want the site itself, call open again with another: true.`);
     }
-    const seen = [front?.url, ...(latest()?.windows ?? []).map((w) => w.url)].some((url) => url && hostOf(url)?.hostname.replace(/^www\./, '') === host);
+    const seen = [front?.url, ...(latest()?.windows ?? []).map((w) => w.url)].some((url) => urlHost(url) === host);
+    // Any site's own front page opens. Deeper, a model makes addresses up. A page it read may ask for a made-up name under its own site.
+    const base = host.slice(host.indexOf(`${siteName(host)}.`)), theirs = ctx.strangers && (ctx.read ?? '').toLowerCase().replace(/\s+dot\s+/g, '.').includes(base);
+    if (publicName(host) && plain && !theirs) return null;
     if (!/\.(?:example|test|invalid|localhost)$/.test(host) && (seen || siteSaid(siteName(host), said) || (ctx.read ?? '').toLowerCase().includes(host))) return null;
-    throw new Error("Nothing was opened: they didn't say that address and it isn't on the screen. Find the real one with search_web, or say that you don't know it.");
+    throw new Error("Nothing was opened: they didn't say that address and it isn't on the screen. Open the site's home page, find the real one with search_web, or say that you don't know it.");
   }
   /** The window they mean: the one in front, its number, or the name of its app or its title. */
   async function windowMeant(which, ctx) {
     if (which == null || FRONT.test(which)) return (await inFront(ctx)).window;
     if (isNumber(which)) return Number(which);
     const screen = await look(), all = [...(screen?.windows ?? []), ...(screen?.minimized ?? [])];
-    const byApp = named(which, all.map((w) => w.app)), fits = byApp.length ? byApp : named(which, all.map((w) => `${w.app} ${shownTitle(w)}`));
+    // "The Google window" is Google Chrome's, and also the Safari window called Google: only an app's whole name settles it.
+    const byApp = named(which, all.map((w) => w.app)), byTitle = named(which, all.map((w) => shownTitle(w))), whole = byApp.some((i) => wordsOf(all[i - 1].app).join(' ') === wordsOf(which).join(' '));
+    const both = whole ? byApp : [...new Set([...byApp, ...byTitle])], fits = both.length ? both : named(which, all.map((w) => `${w.app} ${shownTitle(w)}`));
     if (fits.length === 1) return all[fits[0] - 1].id;
     if (fits.length) throw new Error(`Nothing was done: ${fits.length} windows fit "${which}": ${fits.map((i) => called(all[i - 1])).join('; ')}. Give the number of the one they mean, or ask.`);
     throw new Error(`Nothing was done: no window called "${which}" is open. Tell them so.`);
@@ -195,7 +226,10 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
       name: 'open',
       shows: true,
       once: () => true,
-      description: 'Open an app by name, a website, or a file or folder. The way to go to any address or search a site (open its search address). Only an address they said, one on the screen or one from search_web, never a guess. A tab that is open already is for the tab tool. in_app: only when a particular browser or app was named. another: true when they want one more of a site that is open already.',
+      sets: () => ['front', 'playing'],
+      rests: () => ['front'],
+      aims: ({ target, in_app }) => (in_app ? { app: in_app } : isWeb(target) ? { web: true } : /[/~]/.test(target) ? null : { app: target.replace(/\.app$/i, ''), maybe: true }),
+      description: 'Open an app by name, a website, or a file or folder. The way to go to any address or search a site (open its search address). The home page of any site (mail.google.com for Gmail); a longer address only when they said it, it is on the screen or it came from search_web, never a guess. A tab that is open already is for the tab tool. in_app: only when a particular browser or app was named. another: true when they want one more of a site that is open already.',
       parameters: z.object({ target: z.string().max(2000), in_app: z.string().max(100).optional(), another: z.boolean().optional() }),
       execute: async ({ target, in_app, another }, ctx) => {
         act();
@@ -208,6 +242,7 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
         for (const until = performance.now() + OPENING_MS; !here(screen) && performance.now() < until && !ctx?.signal?.aborted;) screen = await look();
         const front = screen?.front;
         ctx?.saw?.(screen);
+        if (web && front && !inBrowser(front.app) && front.window !== before?.window) ctx?.aimed?.(null); // a link that opens in its own app
         return `${result}${front ? ` In front now: ${front.window ? called(front) : front.app}.` : ''}`;
       },
     },
@@ -215,6 +250,9 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
       name: 'app',
       shows: true,
       once: () => true,
+      sets: () => ['front'],
+      rests: () => ['front'],
+      aims: ({ do: what, name }) => (what === 'switch' ? { app: name.replace(/\.app$/i, '') } : undefined),
       description: 'An open app as a whole. switch: bring it to the front. hide. quit: a normal quit, it still asks about unsaved work itself. force_quit: only when it is frozen.',
       parameters: z.object({ do: z.enum(['switch', 'hide', 'quit', 'force_quit']), name: z.string().max(100) }),
       execute: ({ do: what, name }, ctx) => manage({ do: what, app: name }, ctx),
@@ -224,6 +262,9 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
       shows: true,
       several: true,
       once: () => true,
+      sets: ({ do: what, window }) => (LAYOUTS[what] ? [`place ${window ?? ''}`] : ['front']),
+      rests: ({ do: what, window }) => [...(LAYOUTS[what] ? [`place ${window ?? ''}`] : ['front']), ...(FRONT.test(window ?? '') ? ['front'] : [])],
+      aims: ({ do: what, window }) => (['focus', 'restore'].includes(what) && !FRONT.test(window ?? '') ? { window } : undefined),
       description: 'One window: close, minimize, restore (a minimized one), focus (bring forward), maximize (fill the screen), full_screen, exit_full_screen, left_half, right_half, top_half, bottom_half, center, next_display, cancel_question (press the Cancel button of a question the app shows). window: "this" for the one in front, else its app or its title ("Notes"), or its number when two are alike. Several windows: one call for each.',
       needs: ['window'],
       parameters: z.object({ do: z.enum(['close', 'minimize', 'restore', 'focus', 'full_screen', 'exit_full_screen', 'cancel_question', ...Object.keys(LAYOUTS)]), window: z.coerce.string().max(200).optional() }),
@@ -238,6 +279,9 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
       shows: true,
       several: true,
       once: ({ do: what }) => what === 'close' || what === 'switch',
+      sets: ({ do: what }) => (what === 'list' ? [] : ['front', 'playing']),
+      rests: ({ do: what }) => (what === 'close' || what === 'switch' ? ['front'] : []),
+      aims: ({ do: what }) => (what === 'list' ? undefined : { web: true }),
       description: 'Browser tabs: switch, close, new, reopen (the last closed one), back, forward, reload, list (when the browser is not in front). tab: "this" for the one in front, else words of its title, copied from the tabs in the screen lines ("Weather"). Several tabs: one call for each, each with its own title. "Go to the ... tab" is switch, never open. To go to an address, use open. window: the number of a browser window other than the front one.',
       needs: ['tab'],
       parameters: z.object({ do: z.enum(['list', 'switch', 'close', 'new', 'reopen', 'back', 'forward', 'reload']), tab: z.coerce.string().max(200).optional(), window: z.number().int().optional() }),
@@ -260,6 +304,7 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
       name: 'menu',
       several: true,
       shows: true,
+      rests: () => ['place'],
       description: "Choose a menu bar item in an app, by its path, like ['File','New'] or ['View','Show Sidebar']. For anything an app can do that no other tool does. window: leave out for the window in front.",
       parameters: z.object({ path: z.array(z.string().max(80)).min(1).max(5), window: z.number().int().optional(), app: z.string().max(100).optional() }),
       execute: async ({ path, window, app }, ctx) => {
@@ -302,6 +347,7 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
       name: 'press',
       shows: true,
       several: true,
+      rests: ({ steps }) => (steps.every((s) => s.do === 'scroll') ? ['front'] : ['place']),
       once: ({ steps }) => steps.every((s) => s.do === 'scroll'),
       description: "Work inside a window. Steps run in order: {do:'click_text', text} a button, link or tab by its visible words; {do:'click', id} by an id from read; {do:'fill', field, text} replace a named field's text; {do:'type', text} at the cursor, word for word as they said it, spelled out; {do:'key', key} like 'return', 'cmd+a', 'escape'; {do:'scroll', direction, to_end} (needs no click first); {do:'choose', field, option}. near: words beside it when several look alike. Put the whole job in one call. Never pay, send, post or delete unless asked for exactly that.",
       parameters: z.object({
@@ -317,6 +363,8 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
       execute: async ({ app, steps }, ctx) => {
         act();
         // The app the helper will really use: "Settings" is System Settings.
+        // An app they never named, while another was just asked for: the model has lost its place.
+        if (app && ctx?.aim?.app && !named(app, [ctx.aim.app]).length && !named(ctx.aim.app, [app]).length && !named(app, [ctx.said ?? app]).length) throw new Error(`Nothing was typed or pressed: they asked for ${ctx.aim.app} last, not ${app}.`);
         const at = app ? { app: (await hands('resolve', `app:${app}`).catch(() => null))?.running ?? app } : await inFront(ctx), before = latest()?.front;
         if (isSettingsApp(at.app)) await theirs(`In System Settings: ${steps.map(stepLine).join(', then ')}?`, ctx);
         return manual(await tool('act_in_app').execute({ target: app ?? `window:${at.window}`, steps }, { ...ctx, saidIt: true }), ctx, before);
@@ -326,6 +374,9 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
       name: 'mac',
       shows: (args) => given(args) !== undefined,
       once: ({ change }) => change == null,
+      still: true,
+      sets: (args) => (given(args) === undefined ? [] : [`mac ${args.setting}`]),
+      rests: ({ setting, change }) => (change == null ? [`mac ${setting}`] : []),
       description: "The Mac's sound, screen and network: volume, muted, output (speakers), microphone (its level), microphone_muted, input (which microphone), brightness, dark_mode, wifi. Give level (0 to 100) or change (like -10; a bit is 10) for volume, microphone and brightness; on for the switches; name for output and input. With none of them it tells you what it is now. Make anything louder only when their own words just now ask for it.",
       parameters: z.object({
         setting: z.enum(['volume', 'muted', 'output', 'microphone', 'microphone_muted', 'input', 'brightness', 'dark_mode', 'wifi']),
@@ -354,12 +405,16 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
       description: 'The music or video that played last, in any app: play, pause, next, previous.',
       shows: true,
       once: () => true,
+      still: true,
+      sets: () => ['playing'],
+      rests: () => ['playing'],
       parameters: z.object({ do: z.enum(['play', 'pause', 'next', 'previous']) }),
       execute: async ({ do: what }, ctx) => { act(); if (what === 'play') await theirs('Start playing?', ctx); return `${(await hands('media', what)).done}.`; },
     },
     {
       name: 'menu_bar',
       shows: ({ press }) => !!press?.length,
+      still: true,
       description: "The right side of the Mac's menu bar, with Control Center: Focus and Do Not Disturb, Bluetooth, AirDrop, Wi-Fi networks, Stage Manager, screen mirroring. open: the item, usually Control Center. press: what to press inside it, in order, like ['Focus','Do Not Disturb']. Without press it tells you what is there.",
       parameters: z.object({ open: z.string().max(80), press: z.array(z.string().max(80)).max(5).optional() }),
       execute: async ({ open, press = [] }, ctx) => {
@@ -374,6 +429,8 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
     },
     {
       name: 'mac_settings',
+      sets: () => ['front'],
+      aims: () => ({ app: 'System Settings' }),
       description: "Open a page of the Mac's System Settings by name (Displays, Focus, Bluetooth, Keyboard, Notifications, Battery, Privacy & Security) and read it. For every Mac setting the other tools don't have: then press what they asked for, with app System Settings.",
       parameters: z.object({ page: z.string().max(80) }),
       execute: async ({ page }, ctx) => {
@@ -388,6 +445,9 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
       name: 'hydra_setting',
       shows: ({ value }) => value != null,
       once: () => true,
+      still: true,
+      sets: ({ name, value }) => (value == null ? [] : [`hydra ${name}`]),
+      rests: ({ name }) => [`hydra ${name}`],
       description: `Hydra's own settings: ${HYDRA_SETTINGS.map((x) => x.name).join(', ')}. value: on, off, a number or one of its choices. Without value it tells you what it is now and the choices. Keys, sign-ins and Phone View are changed by hand on its settings page.`,
       parameters: z.object({ name: z.string().max(80), value: z.string().max(120).optional() }),
       execute: async ({ name, value }, ctx) => {
@@ -410,6 +470,8 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
       name: 'hydra_page',
       shows: true,
       once: () => true,
+      sets: () => ['front'],
+      rests: () => ['front'],
       description: `Show one of Hydra's own pages: ${PAGES.map(([name]) => name).join(', ')}.`,
       parameters: z.object({ page: z.enum(PAGES.map(([name]) => name)) }),
       execute: async ({ page }, ctx) => { await show().execute({ kind: 'navigate', href: pageOf.get(page) }, ctx); return `Hydra shows ${page}.`; },
