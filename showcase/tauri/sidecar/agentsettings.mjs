@@ -187,16 +187,21 @@ export function createSettingsWatch({ api, onChange = () => {}, onInitialModel =
     signal = signal ? AbortSignal.any([signal, life.signal]) : life.signal;
     const isCurrentRead = () => !signal.aborted && at === generation && seq > accepted && edit === edits && !saving;
     const unavailable = () => {
-      if (!isCurrentRead()) return;
-      accepted = seq;
-      if (!vpsQwenAvailable) return;
+      const late = signal.reason?.name === 'TimeoutError' && at === generation && !life.signal.aborted;
+      if (!isCurrentRead() && !late) return;
+      if (!late) accepted = seq;
+      // "Without asking" holds only as long as the website says so: no answer is no yes.
+      const before = current, off = current.approveEverything === true;
+      if (off) { current = { ...current, approveEverything: false }; log('agent_settings', { approveEverything: 'off, no answer' }); }
+      if (!off && !vpsQwenAvailable) return;
       vpsQwenAvailable = false;
-      onChange(current, current);
+      onChange(current, before);
     };
     try {
       const r = await api.req('/api/agent/state?settingsOnly=1', { timeout, signal });
       if (!r.ok) { unavailable(); log('agent_settings', { status: r.status }); return false; }
       const body = await r.json();
+      if (!body || typeof body !== 'object' || !body.settings) { unavailable(); return false; }
       if (!isCurrentRead()) return false;
       accepted = seq;
       settingsOnly = r.headers?.get('x-hydra-settings-only') === '1';

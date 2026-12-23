@@ -1,10 +1,14 @@
 import dns from 'node:dns/promises';
 import { z } from 'zod';
+import { HOME_NO, codeIn, heldBy, hostOf, isWeb, judgeAddress, leadsHome, otherLink, partsOf, publicName, inFull, undone, wordsOf } from './address.mjs';
 import { inBrowser } from './hardlimits-core.mjs';
 import { SETTINGS as HYDRA_SETTINGS, pickSetting, settingNow } from './hydra-settings.mjs';
 import { sendMark } from './sendto.mjs';
-import { isPasswordApp, isPasteLabel, isPayClick, isRiskyClick, isSettingsApp, asksLess, OWN_HAND, sendLabel } from './safety.mjs';
+import { isPasswordApp, isPasteLabel, isPayClick, isRiskyClick, isSettingsApp, asksLess, mayPay, onlySends, OWN_HAND } from './safety.mjs';
+import { MOST, menuActs, plainActs, pressActs, spelledOut } from './repeats.mjs';
 import { ourWindows, shownTitle, withoutTitles } from './voice-context.mjs';
+
+export { siteSaid } from './address.mjs';
 
 const PAGES = [
   ['Home', '/'], ['Planning', '/planning'], ['Money', '/money'], ['Transactions', '/money/transactions'], ['Budgets', '/money/budgets'], ['Accounts', '/money/accounts'],
@@ -29,7 +33,6 @@ export function sameTab(read, now, i) {
   if (read.length === now.length && read.every((t, k) => t.title === now[k].title)) return i;
   return at(read).length === 1 && at(now).length === 1 ? at(now)[0] : null;
 }
-const wordsOf = (text) => String(text ?? '').normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 /** The numbers (from 1) of the names that fit best what they were called: the very name, else the ones with all its words, else none. */
 export function named(name, names) {
   const want = wordsOf(name), at = (fits) => names.flatMap((n, i) => (fits(wordsOf(n)) ? [i + 1] : []));
@@ -37,52 +40,13 @@ export function named(name, names) {
   const same = at((has) => has.join(' ') === want.join(' '));
   return same.length ? same : at((has) => want.every((w) => has.includes(w)));
 }
-const AIMED_MS = 1200, LOOKUP_MS = 1500;
+const AIMED_MS = 1200;
 const FRONT = /^(?:|this|it|front|current)$/i, isNumber = (which) => /^\d+$/.test(which);
-const hostOf = (target) => URL.parse(/^\s*https?:/i.test(target) ? target : `https://${String(target).trim().replace(/^[\/\\]+/, '')}`);
-const isWeb = (target) => /^\s*(?:https?:|[\/\\]{2}|(?:[\p{L}\p{M}\p{N}_-]+[.。．｡])+[\p{L}\p{M}][\p{L}\p{M}\p{N}-]+[.。．｡]?(?:[\/\\?#:]|\s*$))/iu.test(target);
-/** Any other kind of link ("file:", "javascript:", an app's own). */
-const otherLink = (target) => !isWeb(target) && /^\s*([a-z][a-z0-9+.-]*):/i.exec(target)?.[1].toLowerCase();
-const HOME_IP = (ip) => /^(?:0|10|127|169\.254|192\.168|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\./.test(ip) || /^(?:::1?$|f[cde]|::ffff:)/i.test(ip);
-/** The part of an address people say: "bbc" of news.bbc.co.uk. */
-const siteName = (host) => { const parts = host.replace(/^www\./, '').split('.'), end = parts.length > 2 && parts.at(-1).length === 2 && parts.at(-2).length <= 3 ? 3 : 2; return parts.at(-Math.min(end, parts.length)); };
-/** Did they say this site: its name in one piece ("you tube"), or made of the starts of words said in a row ("New York Times" is nytimes)? */
-export function siteSaid(site, said) {
-  const words = wordsOf(said), name = site.replace(/[^a-z0-9]/g, '');
-  const from = (i, left, whole) => {
-    if (!left) return whole;
-    const word = words[i];
-    if (!word) return false;
-    for (let n = Math.min(word.length, left.length); n > 0; n--) if (left.startsWith(word.slice(0, n)) && from(i + 1, left.slice(n), whole || n === word.length && n > 2)) return true;
-    return false;
-  };
-  return !!name && words.some((_, i) => from(i, name, false));
-}
-/** A whole name on the open web that anybody can look up: no number, no name inside a home or an office. */
-const publicName = (host) => /\.[a-z][a-z0-9-]+$/.test(host) && !/\.(?:example|test|invalid|localhost|local|internal|intranet|home|lan|corp|arpa|onion)$/.test(host);
-const bareLink = (text) => text.trim().replace(/^https?:\/\/(?:www\.)?/i, '').replace(/\/$/, '');
-/** Does this address stand in the text whole, not as a part of a longer one? */
-function inFull(text, whole) {
-  const words = ` ${text.replace(/https?:\/\/(?:www\.)?/gi, ' ')} `;
-  for (let i = words.indexOf(whole); i > 0; i = words.indexOf(whole, i + 1)) if (!/[\p{L}\p{N}@._%/-]/u.test(words[i - 1]) && !/^(?:[\p{L}\p{N}@%?#&=+~_-]|[/.:][\p{L}\p{N}?#])/u.test(words.slice(i + whole.length))) return true;
-  return false;
-}
 const some = (names) => `${names.slice(0, 3).map((n) => `"${n.length > 60 ? `${n.slice(0, 60)}…` : n}"`).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`;
-/** What a repeat of these steps would do twice. free: moving about, a button that sends or removes nothing. send: a Return or a button that goes with what was typed. */
-const MOVES_ONLY = /^(?:(?:shift|option|alt)\+)?(?:up|down|left|right|tab|page_?up|page_?down|home|end|escape|esc|space)$/i;
-function strictly({ steps }) {
-  if (steps.every((s) => s.do === 'scroll')) return null;
-  const words = steps.map((s) => (['type', 'fill'].includes(s.do) ? s.text : s.do === 'choose' ? s.option ?? s.text : null)).filter(Boolean);
-  if (words.length) return { words };
-  const free = steps.every((s) => s.do === 'scroll' || s.do === 'key' && MOVES_ONLY.test(s.key ?? '') || s.do === 'click_text' && !!s.text && !isRiskyClick(s.text));
-  const send = steps.every((s) => s.do !== 'key' || /^(?:(?:cmd|ctrl|command|control)\+)?(?:return|enter)$/i.test(s.key ?? ''));
-  return { words: steps.map((s) => s.text ?? s.key).filter(Boolean), free, send };
-}
 const LEAVES = new Set(['close', 'minimize', 'hide', 'quit', 'force_quit']);
 
 /** The app's own question about the thing being closed. Hydra says it and waits: the answer is the person's. */
 const waitingLine = (app, { text, buttons }) => `WAITING: nothing is closed yet. ${app} is asking: "${text}" Its buttons: ${buttons.join(', ')}. Say that in one short sentence and wait for the answer. Don't choose for the person.`;
-
 /**
  * The voice's whole set of controls, each a thin wrapper over the Mac tools and their guards. Every result says what the Mac shows now.
  * tool(name): one of createTools' tools. hands: its helper. look(): a fresh screen. show: hydra_show.
@@ -91,22 +55,6 @@ const waitingLine = (app, { text, buttons }) => `WAITING: nothing is closed yet.
  * front, when it asked for both at once. ctx.saw(screen, left): what this step's answer tells it about the screen; left: the step took something away.
  * ctx.outside: the model has read a window or the web in this request, so what it asks for may be their words, not the person's.
  */
-/** What the field with the focus held each time this call ({ from } marks its start) typed in it or sent it off. */
-export function heldBy(steps) {
-  const held = new Set();
-  let text = '', now = false;
-  for (const s of steps) {
-    const keys = s.do === 'key' ? String(s.key ?? '').toLowerCase().split('+') : [], key = keys.at(-1);
-    if (s.from) now = true;
-    else if (keys.length === 1 && key.length === 1) text += s.key;
-    else if (s.do === 'type') text += s.text ?? '';
-    else if (s.do === 'fill') text = s.text ?? '';
-    else if (['backspace', 'delete'].includes(key)) text = text.slice(0, -1);
-    if (now && text && (['type', 'fill'].includes(s.do) || key)) { held.add(text); if (['type', 'fill'].includes(s.do) && s.text) held.add(s.text); }
-    if (['click_text', 'click', 'choose'].includes(s.do) || ['tab', 'return', 'enter', 'escape'].includes(key) || keys.length > 1 && ['l', 't', 'n', 'w', 'k', 'a'].includes(key)) text = '';
-  }
-  return held;
-}
 export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: true }), tool, hands, look: watch, latest, show, confirm, allowed, hydra }) {
   const look = async () => ourWindows(await watch());
   const act = () => { if (!allowed()) throw new Error("Acting on the Mac is turned off in Hydra's settings. Say so."); };
@@ -182,49 +130,34 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
     return { id: w.id, app: w.app, now: front?.window === w.id ? front : null };
   }
 
-  /** Opens nothing that could carry what Hydra read to somebody: an address is theirs, or any site's home page while nothing of anybody else's
-   *  was read. After that only one they named, or one that stood there in full. Gives the tab that has it already. */
-  async function addressFor(target, { in_app, ...ctx }) {
+  /** Opens nothing that could carry what Hydra read to somebody (address.mjs). Gives the tab that has it already. */
+  async function addressFor(target, { in_app, typed, ...ctx }) {
     if (ctx.said === undefined) return null;
     const no = (why) => { throw new Error(`Nothing was opened: ${why}`); };
-    const link = otherLink(target), said = ctx.said.toLowerCase().replace(/\s+dot\s+/g, '.');
+    const link = otherLink(target), read = (typeof ctx.read === 'string' ? [{ result: ctx.read, asks: '' }] : ctx.read ?? []).filter((r) => r.result);
     if (/^(?:javascript|data|vbscript|blob)$/.test(link)) no("that isn't an address.");
-    // Read there, and not first put there by the model's own question.
-    const pages = typeof ctx.read === 'string' ? [{ result: ctx.read, asks: '' }] : ctx.read ?? [];
-    const read = (whole) => pages.some((r) => inFull(r.result, whole) && !r.asks.includes(whole));
-    if (link || !isWeb(target)) { if (link && ctx.others && !read(target.trim()) && !said.includes(target.trim().toLowerCase())) no("that link was made up after reading somebody else's words."); return null; }
-    const at = hostOf(target), host = at?.hostname.toLowerCase().replace(/\.$/, '').replace(/^www\./, '');
-    if (!host) no("that isn't an address.");
-    if (at.username || at.password) no('that address has a sign-in in it. Give the plain address of the site.');
-    const front = ctx.shown?.front ?? latest()?.front, whole = at.pathname === '/' && !at.search && !at.hash, plain = whole && !at.port, tabs = inBrowser(front?.app) && front.tabs || [];
-    const urlHost = (url) => url && hostOf(url)?.hostname.replace(/^www\./, ''), theirs = inFull(said, host);
-    const site = siteName(host), root = host.startsWith(`${site}.`), extra = root ? [] : host.slice(0, host.indexOf(`.${site}.`)).split('.'), words = wordsOf(said);
-    // "Gmail" is mail.google.com. What stands before a site's name is said too, or as short as "en" and "web": anything longer could be a message.
-    const blend = (label) => words.some((w) => [...site].some((_, k) => w === site.slice(0, k + 1) + label));
-    const byName = !/\.(?:example|test|invalid|localhost)$/.test(host) && !/(?:^|\.)xn--/.test(host) && (siteSaid(site, said) || words.includes(site) || extra.some(blend));
-    const unsaid = extra.filter((label) => !words.includes(label) && !siteSaid(label, said) && !blend(label)), short = !unsaid.length || unsaid.length === 1 && /^[a-z]{1,4}$/.test(unsaid[0]);
-    if (!theirs && plain && !in_app && ctx.another !== true) {
+    if (link || !isWeb(target)) {
+      const whole = target.trim(), stood = read.some((r) => inFull(r.result, whole.toLowerCase()) && !r.asks.includes(whole));
+      if (link && ctx.others && !stood && !ctx.said.toLowerCase().includes(whole.toLowerCase())) no("that link was made up after reading somebody else's words.");
+      return null;
+    }
+    const front = ctx.shown?.front ?? latest()?.front, tabs = inBrowser(front?.app) && front.tabs || [], windows = latest()?.windows ?? [];
+    // A dialog and a window put away tell their words in the screen's lines. Where the page in front is, is no title.
+    const lines = (ctx.sight ?? '').replace(/, at \S+/g, '').split('\n');
+    const steps = (ctx.calls ?? []).filter((c) => c.name === 'open').map((c) => c.args.target), now = (ctx.calls ?? []).filter((c) => c.name === 'open' && c.now).map((c) => c.args.target);
+    const found = judgeAddress({ target, said: ctx.said, read, titles: [front?.title, ...tabs.map((t) => t.title), ...windows.map((w) => w.title), ...lines].filter(Boolean), urls: [front?.url, ...windows.map((w) => w.url)].filter(Boolean), opened: steps, now });
+    const p = partsOf(target), theirs = p && inFull(ctx.said.toLowerCase().replace(/\s+dot\s+/g, '.'), p.host);
+    if (p && !p.at.username && !p.at.password && !theirs && p.plain && !in_app && ctx.another !== true) {
       // A tab only tells its title, and that names the whole site: "Google" is google.com and never docs.google.com.
-      const here = urlHost(front?.url), of = (title) => title.split(/\s[-–—|·:]\s|:\s/).some((part) => wordsOf(part.replace(/\.[a-z]{2,}$/i, '')).join('') === site.replace(/[^a-z0-9]/g, ''));
+      const { host, site, root } = p, here = front?.url && hostOf(front.url)?.hostname.replace(/^www\./, '');
+      const of = (title) => title.split(/\s[-–—|·:]\s|:\s/).some((part) => wordsOf(part.replace(/\.[a-z]{2,}$/i, '')).join('') === site.replace(/[^a-z0-9]/g, ''));
       const open = tabs.flatMap((t, i) => (t.selected && here ? here === host : root && of(t.title)) ? [i + 1] : []), near = root && site.length > 2 ? named(site, tabs.map((t) => t.title)) : [];
       if (open.length === 1) return { tab: open[0], window: front.window };
       if (near.length) no(`a tab with that name is open already (${near.map((i) => `"${shownTitle({ app: front.app, title: tabs[i - 1].title }).slice(0, 60)}"`).join(', ')}). Switch to it with tab. Only if they want the site itself, call open again with another: true.`);
     }
-    const last = "they didn't say that address and it isn't on the screen. Open the site's home page, find the real one with search_web, or say that you don't know it.";
-    const allowed = () => {
-      // "What does this page say?" names no page.xyz: a longer address under a site that was read about has to stand there in full.
-      const flat = (text) => wordsOf(text).join('').replaceAll('dot', ''), base = flat(root ? host : host.slice(host.indexOf(`.${site}.`) + 1));
-      if (theirs || byName && short && !(ctx.others && !whole && [...pages.map((r) => r.result), ...tabs.map((t) => t.title)].some((text) => flat(text).includes(base)))) return true;
-      if (!publicName(host)) return false;
-      if (read(bareLink(target))) return true;
-      // A title is somebody else's words too: the site it names gets no address made up for it.
-      const titles = [front?.title, ...tabs.map((t) => t.title), ...(latest()?.windows ?? []).map((w) => w.title)];
-      if (ctx.others || titles.some((t) => flat(t).includes(base))) return false;
-      return plain ? short && !/xn--/.test(host) : [front?.url, ...(latest()?.windows ?? []).map((w) => w.url)].some((url) => urlHost(url) === host);
-    };
-    if (!allowed()) no(last);
-    // A public name can lead back to this Mac or into the home: only when they said that very address.
-    if (!theirs && publicName(host) && [await Promise.race([Promise.resolve(lookup(host)).catch(() => []), new Promise((done) => setTimeout(done, LOOKUP_MS, []))])].flat(2).some((a) => HOME_IP(String(a.address ?? a)))) no('that name leads to this Mac or to something at home, not to a website.');
+    if (found.no) no(found.no);
+    if (!theirs && await leadsHome(p.host, lookup)) no(HOME_NO);
+    if (found.ask && !await confirm(`${typed ? 'Go to' : 'Open'} ${undone(target).slice(0, 300)}?`, ctx, { hard: true })) throw new Error('The person said no, so nothing was opened.');
     return null;
   }
   /** The window they mean: the one in front, its number, or the name of its app or its title. */
@@ -287,6 +220,39 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
   }
   const switchTab = async ({ tab, window }, ctx) => { const at = await browser(window, ctx); return moveTab('switch', at, await tabMeant(at, String(tab), ctx), ctx); };
 
+  /** The same thing as many times as they said. */
+  async function often(times, run, ctx) {
+    let last = '';
+    for (let i = 0; i < Math.min(times, MOST); i++) { ctx?.signal?.throwIfAborted(); last = await run(); }
+    return times > 1 && typeof last === 'string' ? `${times} times: ${last}` : last;
+  }
+  async function chooseItem({ path, window, app }, ctx) {
+    act();
+    const at = window != null ? windowIn(await look(), window) : app ? { app } : await inFront(ctx);
+    if (!at) throw new Error(`Window ${window} isn't open any more.`);
+    const where = at.app, before = latest()?.front;
+    if (isPasswordApp(where)) throw new Error(`Blocked for safety: ${where} is a password manager.`);
+    if (path.some((x) => asksLess(x, windowIn(latest(), window ?? at.window) ?? { app: where }))) throw new Error(OWN_HAND);
+    const label = path.at(-1), id = window ?? at.window, spec = { path, ...(id != null ? { window: id } : { app }) }, pastes = isPasteLabel(label);
+    const win = { ...(windowIn(await look(), id) ?? {}), app: where };
+    const choose = (more) => told(where, () => hands('menu', JSON.stringify({ ...spec, ...more })));
+    const apple = path.length > 1 && path[0].trim().toLowerCase() === 'apple';
+    let result = await choose(apple || pastes || isPayClick(label) || isRiskyClick(label) ? { look: true } : {});
+    // Every way to paste goes through the one check of what is on the clipboard.
+    if (result.paste) return manual(await tool('act_in_app').execute({ target: id != null ? `window:${id}` : app, steps: [{ do: 'key', key: result.paste }] }, { ...ctx, saidIt: true }), ctx, before);
+    if (pastes || isPasteLabel(result.label)) throw new Error("Nothing was pasted: I can't check what this menu item puts in. Use press with the key cmd+v.");
+    if (result.needsConfirm) {
+      const { target } = result, title = target.title ? ` In front there: "${target.title.slice(0, 80)}".` : '';
+      const what = apple ? '' : `${title}${target.selected.length ? ` Selected: ${some(target.selected)}.` : " I can't see what is selected."}`;
+      if (!await confirm(`Choose "${result.label ?? label}" in ${apple ? 'the Apple menu' : result.app ?? where}?${what}`, ctx, { deletion: true, sends: !apple && onlySends(result.label ?? label, win) && sendMark(ctx, { button: result.label ?? label, app: result.app ?? where, title: target.title }), pay: isPayClick(label, { surface: mayPay(win) }) })) throw new Error('The person said no, so nothing was chosen.');
+      ctx?.signal?.throwIfAborted();
+      result = await choose({ expect: target });
+    }
+    const now = await after(ctx, before), done = withoutTitles(result.done, where);
+    if (result.asking) return `${done}. It shows a question: "${result.asking.text}" Buttons: ${result.asking.buttons.join(', ')}.`;
+    return `${done}.${now || ` In front now: "${shownTitle({ app: where, title: result.front }).slice(0, 80)}".`}`;
+  }
+
   return [
     {
       name: 'open',
@@ -303,7 +269,7 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
         const there = await addressFor(target, { ...ctx, another, in_app });
         ctx?.signal?.throwIfAborted();
         if (there) return `It was open already. ${await switchTab(there, ctx)}`;
-        const result = await tool('open').execute({ target, ...(in_app ? { app: in_app } : {}) }, ctx);
+        const result = await tool('open').execute({ target, ...(in_app ? { app: in_app } : {}) }, { ...ctx, checked: true });
         const name = in_app ?? target, web = isWeb(target), before = latest()?.front;
         const here = ({ front } = {}) => front && (web ? inBrowser(front.app) && (front.url !== before?.url || front.window !== before?.window) : front.app.toLowerCase() === name.toLowerCase().replace(/\.app$/, ''));
         let screen = await look();
@@ -349,14 +315,15 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       shows: true,
       several: true,
       once: ({ do: what }) => what === 'close' || what === 'switch',
+      acts: ({ do: what, times }) => (['close', 'switch', 'list'].includes(what) ? null : plainActs(`tab ${what}`, times)),
       sets: ({ do: what }) => (what === 'list' ? [] : ['front', 'playing']),
       rests: ({ do: what }) => (what === 'close' || what === 'switch' ? ['front'] : []),
       stands,
       aims: ({ do: what }) => (what === 'list' ? undefined : { web: true }),
-      description: 'Browser tabs: switch, close, new, reopen (the last closed one), back, forward, reload, list (when the browser is not in front). tab: "this" for the one in front, else words of its title, copied from the tabs in the screen lines ("Weather"). Several tabs: one call for each, each with its own title. "Go to the ... tab" is switch, never open. To go to an address, use open. window: the number of a browser window other than the front one.',
+      description: 'Browser tabs: switch, close, new, reopen (the last closed one), back, forward, reload, list (when the browser is not in front). tab: "this" for the one in front, else words of its title, copied from the tabs in the screen lines ("Weather"). Several tabs: one call for each, each with its own title. "Go to the ... tab" is switch, never open. To go to an address, use open. window: the number of a browser window other than the front one. times: how often, for new, reopen, back and forward.',
       needs: ['tab'],
-      parameters: z.object({ do: z.enum(['list', 'switch', 'close', 'new', 'reopen', 'back', 'forward', 'reload']), tab: z.coerce.string().max(200).optional(), window: z.number().int().optional() }),
-      execute: async ({ do: what, tab, window }, ctx) => {
+      parameters: z.object({ do: z.enum(['list', 'switch', 'close', 'new', 'reopen', 'back', 'forward', 'reload']), tab: z.coerce.string().max(200).optional(), window: z.number().int().optional(), times: z.coerce.number().int().min(1).max(MOST).optional() }),
+      execute: async ({ do: what, tab, window, times = 1 }, ctx) => {
         act();
         const at = await browser(window, ctx);
         ctx?.signal?.throwIfAborted();
@@ -368,41 +335,17 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
         }
         if (what === 'switch' && (tab == null || FRONT.test(tab))) throw new Error('Which tab? Give the words of its title.');
         const one = ['new', 'reopen'].includes(what) ? {} : await tabMeant(at, tab, ctx);
-        return moveTab(what, at, one, ctx);
+        return often(['new', 'reopen', 'back', 'forward'].includes(what) ? times : 1, () => moveTab(what, at, one, ctx), ctx);
       },
     },
     {
       name: 'menu',
       several: true,
       shows: true,
-      strict: ({ path }) => ({ words: [path.at(-1)] }),
-      description: "Choose a menu bar item in an app, by its path, like ['File','New'] or ['View','Show Sidebar']. For anything an app can do that no other tool does. window: leave out for the window in front.",
-      parameters: z.object({ path: z.array(z.string().max(80)).min(1).max(5), window: z.number().int().optional(), app: z.string().max(100).optional() }),
-      execute: async ({ path, window, app }, ctx) => {
-        act();
-        const at = window != null ? windowIn(await look(), window) : app ? { app } : await inFront(ctx);
-        if (!at) throw new Error(`Window ${window} isn't open any more.`);
-        const where = at.app, before = latest()?.front;
-        if (isPasswordApp(where)) throw new Error(`Blocked for safety: ${where} is a password manager.`);
-        if (path.some(asksLess)) throw new Error(OWN_HAND);
-        const label = path.at(-1), id = window ?? at.window, spec = { path, ...(id != null ? { window: id } : { app }) }, pastes = isPasteLabel(label);
-        const choose = (more) => told(where, () => hands('menu', JSON.stringify({ ...spec, ...more })));
-        const apple = path.length > 1 && path[0].trim().toLowerCase() === 'apple';
-        let result = await choose(apple || pastes || isPayClick(label) || isRiskyClick(label) ? { look: true } : {});
-        // Every way to paste goes through the one check of what is on the clipboard.
-        if (result.paste) return manual(await tool('act_in_app').execute({ target: id != null ? `window:${id}` : app, steps: [{ do: 'key', key: result.paste }] }, { ...ctx, saidIt: true }), ctx, before);
-        if (pastes || isPasteLabel(result.label)) throw new Error("Nothing was pasted: I can't check what this menu item puts in. Use press with the key cmd+v.");
-        if (result.needsConfirm) {
-          const { target } = result, title = target.title ? ` In front there: "${target.title.slice(0, 80)}".` : '';
-          const what = apple ? '' : `${title}${target.selected.length ? ` Selected: ${some(target.selected)}.` : " I can't see what is selected."}`;
-          if (!await confirm(`Choose "${result.label ?? label}" in ${apple ? 'the Apple menu' : result.app ?? where}?${what}`, ctx, { deletion: true, sends: !apple && sendLabel(result.label ?? label) && sendMark(ctx, { button: result.label ?? label, app: result.app ?? where, title: target.title }), pay: isPayClick(label) })) throw new Error('The person said no, so nothing was chosen.');
-          ctx?.signal?.throwIfAborted();
-          result = await choose({ expect: target });
-        }
-        const now = await after(ctx, before), done = withoutTitles(result.done, where);
-        if (result.asking) return `${done}. It shows a question: "${result.asking.text}" Buttons: ${result.asking.buttons.join(', ')}.`;
-        return `${done}.${now || ` In front now: "${shownTitle({ app: where, title: result.front }).slice(0, 80)}".`}`;
-      },
+      acts: menuActs,
+      description: "Choose a menu bar item in an app, by its path, like ['File','New'] or ['View','Show Sidebar']. For anything an app can do that no other tool does. window: leave out for the window in front. times: how often, when they want it more than once (undo twice, two new notes).",
+      parameters: z.object({ path: z.array(z.string().max(80)).min(1).max(5), window: z.number().int().optional(), app: z.string().max(100).optional(), times: z.coerce.number().int().min(1).max(MOST).optional() }),
+      execute: ({ times = 1, ...args }, ctx) => often(times, () => chooseItem(args, ctx), ctx),
     },
     {
       name: 'read',
@@ -420,30 +363,38 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       shows: true,
       several: true,
       rests: ({ steps }) => (steps.every((s) => s.do === 'scroll') ? ['front'] : []),
-      strict: strictly,
+      acts: pressActs,
       once: ({ steps }) => steps.every((s) => s.do === 'scroll'),
-      description: "Work inside a window. Steps run in order: {do:'click_text', text} a button, link or tab by its visible words; {do:'click', id} by an id from read; {do:'fill', field, text} replace a named field's text; {do:'type', text} at the cursor, word for word as they said it, spelled out; {do:'key', key} like 'return', 'cmd+a', 'escape'; {do:'scroll', direction, to_end} (needs no click first); {do:'choose', field, option}. near: words beside it when several look alike. Put the whole job in one call. Never pay, send, post or delete unless asked for exactly that.",
+      description: "Work inside a window. Steps run in order: {do:'click_text', text} a button, link or tab by its visible words; {do:'click', id} by an id from read; {do:'fill', field, text} replace a named field's text; {do:'type', text} at the cursor, word for word as they said it, spelled out; {do:'key', key} like 'return', 'cmd+a', 'escape'; {do:'scroll', direction, to_end} (needs no click first); {do:'choose', field, option}. near: words beside it when several look alike. times: how often to do a step (backspace three times is one key step with times 3). Put the whole job in one call. Never pay, send, post or delete unless asked for exactly that.",
       parameters: z.object({
         app: z.string().max(100).optional(),
         steps: z.array(z.object({
           do: z.enum(['click_text', 'click', 'fill', 'type', 'key', 'scroll', 'choose']),
           text: z.string().optional(), id: z.number().int().optional(), field: z.string().optional(), option: z.string().optional(), key: z.string().optional(),
-          direction: z.enum(['up', 'down', 'left', 'right']).optional(), to_end: z.boolean().optional(), near: z.string().optional(),
+          direction: z.enum(['up', 'down', 'left', 'right']).optional(), to_end: z.boolean().optional(), near: z.string().optional(), times: z.coerce.number().int().min(1).max(MOST).optional(),
         })).min(1).max(20),
       }),
       hand: true,
       outside: ({ app }) => !isSettingsApp(app ?? latest()?.front?.app),
-      execute: async ({ app, steps }, ctx) => {
+      brought: (text) => text.includes('\n'),
+      execute: async ({ app, steps: given }, ctx) => {
         act();
+        const steps = spelledOut(given);
         // The app the helper will really use: "Settings" is System Settings.
         // An app they never named, while another was just asked for: the model has lost its place.
         if (app && ctx?.aim?.app && !named(app, [ctx.aim.app]).length && !named(ctx.aim.app, [app]).length && !named(app, [ctx.said ?? app]).length) throw new Error(`Nothing was typed or pressed: they asked for ${ctx.aim.app} last, not ${app}.`);
         const at = app ? { app: (await hands('resolve', `app:${app}`).catch(() => null))?.running ?? app } : await inFront(ctx), before = latest()?.front;
-        // Typed into a browser, an address goes out as surely as an opened one.
-        // It counts as one from the moment the field got the focus, however many calls it was typed in.
-        if (ctx?.others && inBrowser(at.app)) for (const text of heldBy([...(ctx.calls ?? []).filter((c) => c.name === 'press').flatMap((c) => c.args?.steps ?? []), { from: true }, ...steps])) if (isWeb(text)) await addressFor(text, { ...ctx, in_app: at.app });
+        // Typed into a browser, an address goes out as surely as an opened one. It counts as one from the moment the field got the focus.
+        if (ctx?.others && inBrowser(at.app)) {
+          const page = (await look())?.front?.url ?? '', earlier = (ctx.calls ?? []).flatMap((c) => (c.name === 'press' ? c.args?.steps ?? [] : c.name === 'open' ? [{ do: 'open' }] : []));
+          const held = [...heldBy([...earlier, { from: true }, ...steps], page)], sites = held.filter(isWeb);
+          for (const text of sites) if (!sites.some((x) => x !== text && x.startsWith(text))) await addressFor(text, { ...ctx, in_app: at.app, typed: true });
+          // A page gets what is typed in it. A number or a code they never said is theirs to give.
+          const typed = steps.filter((s) => s.do === 'type' || s.do === 'fill').map((s) => s.text ?? ''), codes = typed.filter((t) => !sites.some((x) => x.includes(t)) && codeIn(t, ctx.said));
+          if (codes.length && !await confirm(`Type ${some(codes)} into this page?`, ctx, { hard: true })) throw new Error('The person said no, so nothing was typed.');
+        }
         if (isSettingsApp(at.app)) await theirs(`In System Settings: ${steps.map(stepLine).join(', then ')}?`, ctx);
-        return manual(await tool('act_in_app').execute({ target: app ?? `window:${at.window}`, steps }, { ...ctx, saidIt: true }), ctx, before);
+        return manual(await tool('act_in_app').execute({ target: app ?? `window:${at.window}`, steps }, { ...ctx, saidIt: true, checked: true }), ctx, before);
       },
     },
     {
@@ -478,16 +429,16 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
     },
     {
       name: 'media',
-      description: 'The music or video that played last, in any app: play, pause, next, previous.',
+      description: 'The music or video that played last, in any app: play, pause, next, previous. times: how many songs to skip.',
       shows: true,
       once: () => true,
       still: true,
       sets: () => ['playing'],
       several: true,
       rests: ({ do: what }) => (['play', 'pause'].includes(what) ? ['playing'] : []),
-      strict: ({ do: what }) => (['play', 'pause'].includes(what) ? null : { words: [what], each: true }),
-      parameters: z.object({ do: z.enum(['play', 'pause', 'next', 'previous']) }),
-      execute: async ({ do: what }, ctx) => { act(); if (what === 'play') await theirs('Start playing?', ctx); return `${(await hands('media', what)).done}.`; },
+      acts: ({ do: what, times }) => (['play', 'pause'].includes(what) ? null : plainActs(what, times, true)),
+      parameters: z.object({ do: z.enum(['play', 'pause', 'next', 'previous']), times: z.coerce.number().int().min(1).max(MOST).optional() }),
+      execute: async ({ do: what, times = 1 }, ctx) => { act(); if (what === 'play') await theirs('Start playing?', ctx); return often(['play', 'pause'].includes(what) ? 1 : times, async () => `${(await hands('media', what)).done}.`, ctx); },
     },
     {
       name: 'menu_bar',
@@ -498,7 +449,7 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       execute: async ({ open, press = [] }, ctx) => {
         act();
         if (press.length) await theirs(`Press ${press.join(', ')} in ${open}?`, ctx);
-        if ([open, ...press].some(asksLess)) throw new Error(OWN_HAND);
+        if ([open, ...press].some((x) => asksLess(x))) throw new Error(OWN_HAND);
         const risky = press.find(isRiskyClick);
         if (risky && !await confirm(`Press "${risky}" in ${open}?`, ctx, { deletion: true, pay: isPayClick(risky) })) throw new Error('The person said no, so nothing was pressed.');
         const { opened, pressed, controls } = await hands('menu-bar', JSON.stringify({ open, press }));

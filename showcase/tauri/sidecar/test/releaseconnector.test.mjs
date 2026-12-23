@@ -42,8 +42,8 @@ assert.equal(asked.length, 0, 'reads never ask');
 const sk = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
 const cg = sk.slice(sk.indexOf('async function connectorGate('), sk.indexOf('// Mac tools that only look'));
 const relayAsk = new AsyncLocalStorage();
-const macGate = new Function('relayAsk', 'localRequestPair', 'pairingLife', 'notePairing', 'connectorTool', 'connectorGroup', 'connectorLevel', 'credentialArgs', 'credentialTurn', 'SAFE', 'logLine', 'turnIntent', `${cg}\nreturn connectorGate;`)(
-  relayAsk, new AsyncLocalStorage(), new AbortController(), () => 'fixture-pairing', connectorTool, connectorGroup, connectorLevel, credentialArgs, credentialTurn, SAFE, () => {}, '(Read my verification code from the email)',
+const macGate = new Function('relayAsk', 'localRequestPair', 'pairingLife', 'notePairing', 'connectorTool', 'connectorGroup', 'connectorLevel', 'credentialArgs', 'credentialTurn', 'SAFE', 'logLine', 'turnIntent', 'talkNow', `${cg}\nreturn connectorGate;`)(
+  relayAsk, new AsyncLocalStorage(), new AbortController(), () => 'fixture-pairing', connectorTool, connectorGroup, connectorLevel, credentialArgs, credentialTurn, SAFE, () => {}, '(Read my verification code from the email)', () => null,
 );
 assert.equal(await macGate(readName, { query: 'inbox' }), false, 'parentheses do not remove the local owner request');
 const ordinary = { live: true, pairBinding: 'fixture-pairing', ownerWords: () => 'Find the 1Password invoice', alive: async () => true };

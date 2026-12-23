@@ -1,4 +1,5 @@
 import { brainSystem, createVoiceBrain, hasWords } from '../voice-brain.mjs';
+import { createTalk, withTalk } from '../talk.mjs';
 import { createVoiceTools } from '../voice-tools.mjs';
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -22,7 +23,6 @@ import { createMoviePlayerBridge, relayMoviePlayback } from '../movieplayback.mj
 import { ClaudeCodeAgent, connectorTool } from '../claudecode.mjs';
 import { credentialTurn } from '../hardlimits-core.mjs';
 import { sendMark } from '../sendto.mjs';
-import { createTalk, withTalk } from '../talk.mjs';
 import { createLimits, firstFree, limitFrom, untilWords } from '../limits.mjs';
 import { cleanEvent, connectorGroup, connectorLevel, createLocalSync, createRelay, INPUT_PREFIX, isSubturn, moneyTools, moneyTurn, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt } from '../relay.mjs';
 import { relayBatchSchema } from '../relayschema.mjs';

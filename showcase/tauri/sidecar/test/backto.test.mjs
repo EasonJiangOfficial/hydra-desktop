@@ -98,6 +98,7 @@ const tab = (name) => ['tab', { do: 'switch', tab: name }], look = (window) => [
 const type = (text, asked) => ['press', { steps: [{ do: 'type', text }] }, asked], down = ['press', { steps: [{ do: 'scroll', direction: 'down' }] }];
 const enter = ['press', { steps: [{ do: 'key', key: 'return' }] }], send = (text) => ['press', { steps: [{ do: 'type', text }, { do: 'key', key: 'return' }] }];
 const volume = (level) => ['mac', { setting: 'volume', level }], M = 'switch Mail', N = 'switch Notes', C = 'switch Calendar';
+const press = (key, times) => ['press', { steps: [{ do: 'key', key, ...(times ? { times } : {}) }] }];
 const SENTENCES = [
   ['Open Mail, then Notes, then back to Mail and type hello.', [app('Mail'), app('Notes'), app('Mail'), type('hello')], [M, N, M, 'hello in Mail']],
   ['Go to Mail, check Notes, go back and type hello.', [app('Mail'), app('Notes'), app('Mail'), type('hello')], [M, N, M, 'hello in Mail']],
@@ -110,6 +111,10 @@ const SENTENCES = [
   ['Weather tab, then Notes, then the weather tab again.', [tab('Weather'), app('Notes'), tab('Weather')], ['switch Weather', N, 'switch Weather']],
   ['Bring up the Mail window, then Notes, then the Mail window again and type yes.', [look('Mail'), look('Notes'), look('Mail'), type('yes')], [M, N, M, 'yes in Mail']],
   ['Type hello in Mail, go to Notes and type hello there too.', [app('Mail'), type('hello', 2), app('Notes'), type('hello', 2)], [M, 'hello in Mail', N, 'hello in Notes']],
+  ['Type thanks in Notes and in Mail.', [app('Notes'), type('thanks'), app('Mail'), type('thanks')], [N, 'thanks in Notes', M, 'thanks in Mail']],
+  ['Copy this and paste it into Notes and Mail.', [press('cmd+c'), app('Notes'), press('cmd+v'), app('Mail'), press('cmd+v')], ['cmd+c in Safari', N, 'cmd+v in Notes', M, 'cmd+v in Mail']],
+  ['Press backspace three times.', [press('delete', 3)], ['delete in Safari', 'delete in Safari', 'delete in Safari']],
+  ['Undo that twice.', [press('cmd+z'), press('cmd+z'), press('cmd+z', 2)], ['cmd+z in Safari', 'cmd+z in Safari']],
   ['Go to Mail and type one, go to Notes and type two, then back to Mail and type three.', [app('Mail'), type('one'), app('Notes'), type('two'), app('Mail'), type('three')], [M, 'one in Mail', N, 'two in Notes', M, 'three in Mail']],
   ['Go to Mail and type hello, look at Notes, go back to Mail and type hello again.', [app('Mail'), type('hello', 2), app('Notes'), app('Mail'), type('hello', 2)], [M, 'hello in Mail', N, M, 'hello in Mail']],
   ['Mail, Notes, Calendar, then back to Notes, then back to Mail.', [app('Mail'), app('Notes'), app('Calendar'), app('Notes'), app('Mail')], [M, N, C, N, M]],
@@ -136,6 +141,10 @@ const REPEATS = [
   ['one tab closed, going round', 'Close this tab and go to Mail.', [['tab', { do: 'close' }], app('Mail'), app('Safari'), ['tab', { do: 'close' }]], ['close News', M, 'switch Safari']],
   ['opened once', 'Open Notes.', [open('Notes'), open('Notes')], ['open Notes']],
   ['typed once, after going around once more', 'Open Mail, type hello and open Notes.', [app('Mail'), type('hello'), app('Notes'), app('Mail'), type('hello'), app('Notes')], [M, 'hello in Mail', N, M, N]],
+  ['pressed twice in later answers, with no count', 'Undo that.', [['press', { steps: [{ do: 'key', key: 'cmd+z' }] }], ['press', { steps: [{ do: 'key', key: 'cmd+z' }] }]], ['cmd+z in Safari']],
+  ['a song skipped once, in whatever app', 'Next song, then go to Notes.', [media('next'), app('Notes'), media('next')], ['next', N]],
+  ['sent once, not in the next app too', 'In Mail type yes and press return, then open Notes.', [app('Mail'), send('yes'), app('Notes'), enter], [M, 'yes in Mail', 'return in Mail', N]],
+  ['closed by a key once, not the next window too', 'Close this and go to Notes.', [press('cmd+w'), app('Notes'), press('cmd+w')], ['cmd+w in Safari', N]],
   ['round and round', 'Open Mail and then Notes.', [app('Mail'), app('Notes'), app('Mail'), app('Notes'), app('Mail'), app('Notes'), app('Mail')], [M, N, M, N]],
   ['one window closed', 'Close this window.', [['window', { do: 'close' }], ['window', { do: 'close' }], ['window', { do: 'close', window: 'Mail' }]], ['close Safari']],
   ['one window closed, though it went elsewhere in between', 'Close this window and go to Notes.', [['window', { do: 'close' }], app('Notes'), ['window', { do: 'close' }]], ['close Safari', N]],

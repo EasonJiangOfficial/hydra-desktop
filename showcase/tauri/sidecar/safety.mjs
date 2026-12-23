@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
 import { isHydraPlayerUrl } from './movieplayback.mjs';
-import { KEY_NAME, SECRET_FILE, WEB_SECRET_FILE, cardNumber, clearlyNotMoney, codeBox, credentialLabel, foldHard, hardMatch, inBrowser, moneyLabel, moneyStop, preciseTyped, showsAmount, typedCredential } from './hardlimits-core.mjs';
+import { KEY_NAME, SECRET_FILE, WEB_SECRET_FILE, cardNumber, clearlyNotMoney, codeBox, credentialLabel, foldHard, hardMatch, inBrowser, moneyLabel, moneyStop, moneySurface, preciseTyped, showsAmount, typedCredential } from './hardlimits-core.mjs';
 // Rules work on forward-slash paths everywhere, so a Windows path (C:\Users\ken\.ssh) meets the same checks.
 const path = nodePath.posix;
 const slash = (p) => String(p ?? '').replace(/\\/g, '/');
@@ -966,14 +966,25 @@ export const goesUnasked = (on, opts) => (opts?.deletion === false || opts?.send
 const SENDS = /^(?:send(?: (?:now|message|email|e-mail|mail|reply))?|post(?: now)?|reply(?: all)?|tweet|publish(?: now)?|repost|retweet|forward)$/i;
 /** A button that only sends or posts. */
 export const sendLabel = (label) => SENDS.test(String(label ?? '').normalize('NFKC').trim().replace(/[\s.…!]+$/u, ''));
+/** A window where money can move: by its app or site, or by the name of one in its title ("Send | MetaMask"). A browser page whose address isn't known can be one. */
+export const mayPay = (win) => !!moneySurface(win) || String(win?.title ?? '').split(/\s+[-–—|·:•]\s+|\s*[|·•]\s*/).some((part) => !!part.trim() && !inBrowser(part) && !!moneySurface({ app: part })) || inBrowser(win?.app) && !win?.url;
+/** Pressing this here sends or posts, and moves no money. */
+export const onlySends = (label, win) => sendLabel(label) && !mayPay(win);
 const SEND_VERB = /^(?:send|reply|forward|post|publish|tweet)$/;
-/** A connected server's call that only sends or posts: by its name, unless that also names something riskier or the server says it destroys. */
+// What a message is called, and the words that go with sending one. Anything else in a call's name can be money or a deletion, so it asks.
+const MESSAGE = new Set(['email', 'mail', 'gmail', 'message', 'messages', 'msg', 'sms', 'imessage', 'text', 'dm', 'chat', 'slack', 'discord', 'telegram', 'whatsapp', 'linkedin', 'instagram', 'facebook', 'threads', 'bluesky', 'twitter', 'x', 'tiktok', 'comment', 'thread', 'channel', 'group', 'story', 'reel', 'photo', 'video', 'page', 'draft', 'note', 'create', 'add', 'new', 'direct', 'all', 'now', 'to', 'in', 'a', 'the', 'user', 'me', 'on', 'with', 'attachment', 'scheduled', 'conversations']);
+/** A connected server's call that only sends or posts: every word of its name says so, and the server doesn't say it destroys. */
 export const sendsCall = ({ name, annotations } = {}) => {
-  const words = snake(name).split('_'), rest = words.filter((w) => !SEND_VERB.test(w)).join('_');
-  return annotations?.destructiveHint !== true && rest !== words.join('_') && !MCP_RISKY.test(rest) && !MCP_OVERWRITE.test(rest);
+  const words = snake(name).split('_').filter(Boolean);
+  return annotations?.destructiveHint !== true && words.some((w) => SEND_VERB.test(w)) && words.every((w) => SEND_VERB.test(w) || MESSAGE.has(w));
 };
 /** The controls that make Hydra ask less: the owner's hand only, never the voice's or an agent's. */
-export const asksLess = (label) => /without asking|approve (?:everything|all\b)/i.test(String(label ?? '').normalize('NFKC').replace(/\s+/g, ' '));
+export const asksLess = (label, win) => {
+  const text = String(label ?? '').normalize('NFKC').replace(/\s+/g, ' ');
+  return /without asking|approve everything/i.test(text) || /approve all\b/i.test(text) && mayBeHydra(win);
+};
+/** Hydra's own window or page. Not known, or a page whose address can't be seen: it may be. */
+const mayBeHydra = (win) => !win?.app || /^hydra\b/i.test(win.app) || inBrowser(win.app) && (!win.url || /hydra/i.test(`${win.title ?? ''} ${win.url}`));
 export const OWN_HAND = 'Nothing was pressed: only the person turns that on or off, by hand. Tell them where it is.';
 // Every string in a call's arguments at any depth, each line of it on its own too (V8-6: nothing is skipped). More than
 // LIMIT strings, or one line longer than MAX_ARG, is too much to check: such a call is never SAFE.

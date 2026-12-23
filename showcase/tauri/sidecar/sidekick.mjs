@@ -1714,7 +1714,7 @@ const activity = createActivity();
 // reach the model through the live section, which is refreshed before every call.
 let agentStale = false;
 let session = null;
-// What was said and read in each conversation, for who a send may go to (sendto.mjs). A relay turn has its own.
+// What was said and read in each conversation, for who a send may go to (sendto.mjs) and where an address may (address.mjs). A relay turn has its own.
 const talks = new WeakMap();
 function talkNow() {
   const relayed = relayAsk.getStore();
@@ -3186,7 +3186,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     if (ending.line && cutOff) { endLine = ending.line; logLine('turn_note', { turn, how }); }
     ui({ kind: 'agent', e: ending.line && cutOff ? { type: 'error', message: ending.line, speech: (ending.spoken && !voiceInterrupted() && sayAside(ending.line)) || (voice?.id ?? null) } : { type: 'done', speech: voice?.id ?? null, ...(listen ? { listen } : {}), ...(rate ? { rate } : {}) } });
     logUsage({ ...use, ms: Date.now() - use.t });
-    if (byVoice && own && answered && !cutOff) { const told = stripEmotes(lastReply).replace(/\s+/g, ' ').trim(); if (safe(text) && !secretSaid(told)) voiceBrain?.note(text, told.slice(0, 400)); }
+    if (byVoice && own && answered && !cutOff) { const told = stripEmotes(lastReply).replace(/\s+/g, ' ').trim(); if (safe(text) && !secretSaid(told)) voiceBrain?.note(text, told.slice(0, 400), talkNow()?.now.read); }
     learnAfter = !config.lite && shouldLearn({ on: config.learnSkills !== false, okTools: learn.ok, errors: learn.bad, aborted: stalled || controller.signal.aborted, system: !turnWords, saved: learn.saved });
     logLine('request_done', { turn, ms: Date.now() - use.t, calls: use.calls, tools: use.tools, in: use.in, cacheRead: use.cacheRead, cacheWrite: use.cacheWrite, out: use.out });
   } catch (err) {

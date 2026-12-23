@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createTalk, withTalk } from '../talk.mjs';
 import { test } from 'node:test';
 import { mkdtempSync, statSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
@@ -125,6 +126,8 @@ function sidekickFunction(name, next, scope, close = '') {
   assert.ok(start >= 0 && end > start);
   scope.takenOut ??= createTakenOut();
   scope.knowsItsStep ??= (tool) => tool;
+  Object.assign(scope, { withTalk, createTalk });
+  scope.talkNow ??= () => null;
   if (!/resetAgentFromSession/.test(name)) scope.resetAgentFromSession ??= sidekickFunction('function resetAgentFromSession(', '\n}\n', scope, '\n}');
   return new Function('scope', `with (scope) { ${sidekick.slice(start, end)}${close}; return ${name.match(/function (\w+)/)[1]}; }`)(scope);
 }
