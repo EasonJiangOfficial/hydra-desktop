@@ -13,7 +13,7 @@ function fixture(detached = false) {
     clearTimeout, setTimeout, TRAY: 'menu bar', MAC: true, orbDetached: () => detached, onboarding: false,
     pending: new Map(), yesNoOpen: new Map(), busy: true, voiceMuted: false, turnVoice: { progress: () => 'mark' },
     askTake: null, askTakeEnd() {}, power: { busy() {} }, syncVoiceApproval() {}, pendingNow() {}, logLine() {},
-    refreshPanelSettings() {}, ASK_DEADLINE_MS: 60000, trackAsk: (o) => trackAsk({ ...o, setTimer: (fn) => { expire = fn; } }),
+    keyDoor: { retry: async () => {} }, refreshPanelSettings() {}, ASK_DEADLINE_MS: 60000, trackAsk: (o) => trackAsk({ ...o, setTimer: (fn) => { expire = fn; } }),
   };
   const app = runInNewContext(`
     let askSeq = 0;
