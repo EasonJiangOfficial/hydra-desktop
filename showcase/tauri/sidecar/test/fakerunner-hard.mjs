@@ -6,7 +6,7 @@ import fs from 'node:fs';
 let seq = 0;
 const waiting = new Map();
 const send = (m, cb) => process.send(m, cb);
-const ask = (question, hard) => new Promise((resolve) => { const id = ++seq; waiting.set(id, resolve); send({ t: 'ask', id, question, always: true, deletion: true, hard }); });
+const ask = (question, hard, marks = { deletion: false }) => new Promise((resolve) => { const id = ++seq; waiting.set(id, resolve); send({ t: 'ask', id, question, always: true, hard, ...marks }); });
 process.on('message', async (m) => {
   if (m?.t === 'reply') { const r = waiting.get(m.id); waiting.delete(m.id); r?.(m.value ?? null); return; }
   if (m?.t !== 'start') return;

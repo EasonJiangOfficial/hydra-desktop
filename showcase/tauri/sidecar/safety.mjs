@@ -960,6 +960,21 @@ export const approveAllSays = (approveAll, opts) => {
   if (!text.some((c) => /^(allow|yes|install|remember)$/i.test(c))) return false;
   return text.length === 1 || text.some((c) => /^don['’]t\b/i.test(c) || /^no$/i.test(c));
 };
+/** The owner's standing yes ("approve everything", Settings on the web): a step marked as no deletion, or as a plain send or post.
+ *  A deletion, money, a sign-in and a question that carries no mark still ask. */
+export const goesUnasked = (on, opts) => (opts?.deletion === false || opts?.sends === true) && approveAllSays(on, opts);
+const SENDS = /^(?:send(?: (?:now|message|email|e-mail|mail|reply))?|post(?: now)?|reply(?: all)?|tweet|publish(?: now)?|repost|retweet|forward)$/i;
+/** A button that only sends or posts. */
+export const sendLabel = (label) => SENDS.test(String(label ?? '').normalize('NFKC').trim().replace(/[\s.…!]+$/u, ''));
+const SEND_VERB = /^(?:send|reply|forward|post|publish|tweet)$/;
+/** A connected server's call that only sends or posts: by its name, unless that also names something riskier or the server says it destroys. */
+export const sendsCall = ({ name, annotations } = {}) => {
+  const words = snake(name).split('_'), rest = words.filter((w) => !SEND_VERB.test(w)).join('_');
+  return annotations?.destructiveHint !== true && rest !== words.join('_') && !MCP_RISKY.test(rest) && !MCP_OVERWRITE.test(rest);
+};
+/** The controls that make Hydra ask less: the owner's hand only, never the voice's or an agent's. */
+export const asksLess = (label) => /without asking|approve (?:everything|all\b)/i.test(String(label ?? '').normalize('NFKC').replace(/\s+/g, ' '));
+export const OWN_HAND = 'Nothing was pressed: only the person turns that on or off, by hand. Tell them where it is.';
 // Every string in a call's arguments at any depth, each line of it on its own too (V8-6: nothing is skipped). More than
 // LIMIT strings, or one line longer than MAX_ARG, is too much to check: such a call is never SAFE.
 const MAX_ARG = 4096, LIMIT = 2000;

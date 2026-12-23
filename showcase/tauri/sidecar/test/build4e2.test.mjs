@@ -24,20 +24,23 @@ const { createMcpTools } = await import('../mcp.mjs');
 const { brainGate } = await import('../brain-server.mjs');
 const { CAPABILITIES_HEADER, capabilitiesSchema, relayApprovalSchema } = await import('../relayschema.mjs');
 
-// ---- The setting: approveAll (camelCase or snake_case), a boolean, default off; anything else keeps the last value.
+// ---- The setting: approveEverything (camelCase or snake_case), a real true, else off. The old approve_all is not read.
 {
-  assert.equal(SETTINGS_DEFAULTS.approveAll, false, 'off until the owner turns it on');
-  assert.equal(cleanSettings({ settings: { approve_all: true } }).approveAll, true);
-  assert.equal(cleanSettings({ settings: { approveAll: true } }).approveAll, true, 'camelCase too');
-  for (const bad of ['true', 1, null, {}]) assert.equal(cleanSettings({ settings: { approve_all: bad } }, { ...SETTINGS_DEFAULTS, approveAll: true }).approveAll, true, `${JSON.stringify(bad)} keeps the last`);
-  assert.equal(cleanSettings({ settings: {} }).approveAll, false, 'an older server sends none: off');
+  assert.equal(SETTINGS_DEFAULTS.approveEverything, false, 'off until the owner turns it on');
+  assert.equal(cleanSettings({ settings: { approve_everything: true } }).approveEverything, true);
+  assert.equal(cleanSettings({ settings: { approveEverything: true } }).approveEverything, true, 'camelCase too');
+  const on = { ...SETTINGS_DEFAULTS, approveEverything: true };
+  for (const bad of ['true', 1, null, {}]) assert.equal(cleanSettings({ settings: { approveEverything: bad } }, on).approveEverything, false, `${JSON.stringify(bad)} is off`);
+  assert.equal(cleanSettings({ settings: {} }, on).approveEverything, false, 'a server that sends none: off');
+  const old = cleanSettings({ settings: { approveAll: true, approve_all: true } });
+  assert.ok(!old.approveEverything && !old.approveAll, 'the old switch says nothing');
   // The watch reads it from GET /api/agent/state and tells the change.
   const changes = [];
-  let body = { settings: { approve_all: true } };
-  const w = createSettingsWatch({ api: { req: async () => ({ ok: true, json: async () => body }) }, onChange: (n, b) => changes.push([b.approveAll, n.approveAll]), setTimer: () => 1, clearTimer: () => {} });
+  let body = { settings: { approveEverything: true } };
+  const w = createSettingsWatch({ api: { req: async () => ({ ok: true, json: async () => body }) }, onChange: (n, b) => changes.push([b.approveEverything, n.approveEverything]), setTimer: () => 1, clearTimer: () => {} });
   await w.start();
-  assert.equal(w.current.approveAll, true);
-  body = { settings: { approve_all: false } };
+  assert.equal(w.current.approveEverything, true);
+  body = { settings: {} };
   await w.refresh();
   assert.deepEqual(changes, [[false, true], [true, false]]);
   w.stop();
@@ -47,11 +50,9 @@ const { CAPABILITIES_HEADER, capabilitiesSchema, relayApprovalSchema } = await i
 {
   const src = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
   // build4efix.test.mjs exercises the actual local, guide, and relay approval paths.
-  assert.match(src, /if \(!opts\.deletion && approveAllSays\(approveAll\(\), opts\)\) return true;/);
-  assert.match(src, /const approveAll = \(\) => agentSettings\.current\.approveAll === true;/);
-  assert.match(src, /approveAll: \(\) => approveAll\(\),/, 'the background agents get it');
+  assert.match(src, /approveEverything: \(\) => approveEverything\(\),/, 'the background agents get it');
   assert.match(src, /confirm: async \(question, signal\) => isYes\(await ask\(\{ placeholder: question, choices: \['Allow', "Don't allow"\], always: true, deletion: false \}, signal\)\),/, 'starting or copying from an agent is not a deletion');
-  assert.match(src, /askSummary\(app, c\.tool, input\), choices: \['Allow', "Don't allow"\], always: true, deletion: deletesCall\(\{ name: c\.tool \}\), pay: moneyCall\(\{ server: c\.server, name: c\.tool, args: input \}\) \}/, 'a connector call carries its tags');
+  assert.match(src, /askSummary\(app, c\.tool, input\), choices: \['Allow', "Don't allow"\], always: true, deletion: deletesCall\(\{ name: c\.tool \}\), sends: sendsCall\(\{ name: c\.tool \}\), pay: moneyCall\(\{ server: c\.server, name: c\.tool, args: input \}\) \}/, 'a connector call carries its tags');
   // Typed prompts never: the FORGET ask, keys, codes.
   assert.equal(approveAllSays(true, { placeholder: 'Type FORGET to erase everything I remember' }), false);
   assert.equal(approveAllSays(true, { prompt: 'Paste your API key', mask: true, deletion: false }), false);
@@ -145,8 +146,8 @@ const { CAPABILITIES_HEADER, capabilitiesSchema, relayApprovalSchema } = await i
   assert.deepEqual(got.map((a) => a.deletion), [true, true], JSON.stringify(got));
 }
 
-// ---- A background agent's own asks (its process, the real worker): Approve all answers every one, including the
-// overwrite. Off: every one waits.
+// ---- A background agent's own asks (its process, the real worker): the standing yes answers what loses nothing.
+// The overwrite waits. Off: every one waits.
 {
   const { agentsRoot, createAgents } = await import('../agents.mjs');
   async function runOne(approveAll) {
@@ -155,7 +156,7 @@ const { CAPABILITIES_HEADER, capabilitiesSchema, relayApprovalSchema } = await i
     fs.writeFileSync(process.env.FAKE_LOG, '');
     const mgr = createAgents({
       fork, root: agentsRoot(), userName: 'Ken', home: tmp, runner: fileURLToPath(new URL('../agentrun.mjs', import.meta.url)), safety: { checkRead, checkWrite, checkOpen },
-      config: { model: async () => ({ provider: 'anthropic', model: 'fake', route: 'api' }), creds: async () => ({}), allowActions: () => true, image: () => null, open: async () => {}, reveal: async () => {}, approveAll: () => approveAll },
+      config: { model: async () => ({ provider: 'anthropic', model: 'fake', route: 'api' }), creds: async () => ({}), allowActions: () => true, image: () => null, open: async () => {}, reveal: async () => {}, approveEverything: () => approveAll },
       ui: ({ e }) => {
         if (!e) return;
         events.push(e);
@@ -170,7 +171,7 @@ const { CAPABILITIES_HEADER, capabilitiesSchema, relayApprovalSchema } = await i
     return { a, asks: events.filter((x) => x.type === 'ask').map((x) => x.agent.ask.question) };
   }
   const on = await runOne(true);
-  assert.deepEqual(on.asks, [], 'on: nothing waits, including the overwrite');
+  assert.deepEqual(on.asks, [`Overwrite ${path.join(on.a.dir, 'files', 'index.html')}?`], 'on: only the overwrite waits');
   assert.equal(fs.readFileSync(path.join(on.a.dir, 'files', 'index.html'), 'utf8'), '<h1>Woof Co</h1>');
   const off = await runOne(false);
   assert.deepEqual(off.asks, [`Create ${path.join(off.a.dir, 'files', 'index.html')}?`, `Overwrite ${path.join(off.a.dir, 'files', 'index.html')}?`, `Create ${path.join(off.a.dir, 'work', 'build.sh')}?`], 'off: every one waits');

@@ -9,7 +9,7 @@ import path from 'node:path';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
-import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead, movesCaret, checkFetch, checkMcpServer, checkOpen, checkRead, checkTyped, checkWrite, isPasteKey, isPasteLabel, isRiskyClick, keyChar, riskyKey, isPasswordApp, isYes, emptyDraftPlan, planDeletion, NO_CREDENTIALS, credentialField, codeField, hasCardNumber, isPayClick, parseKey } from './safety.mjs';
+import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead, movesCaret, checkFetch, checkMcpServer, checkOpen, checkRead, checkTyped, checkWrite, isPasteKey, isPasteLabel, isRiskyClick, keyChar, riskyKey, isPasswordApp, isYes, emptyDraftPlan, planDeletion, NO_CREDENTIALS, credentialField, codeField, hasCardNumber, isPayClick, parseKey, sendLabel, asksLess, OWN_HAND } from './safety.mjs';
 import { pressCheck, pressNote } from './button-names.mjs';
 import { KEY_NAME, SEARCH_FIELD, SECRET_NAME_END, piecesCredential, TERMINALS, checkoutText, confirmWord, inBrowser, membershipPage, payStepPage, moneySurface, ordinaryPage, storePage, passwordLike, passwordPrompt, revealLabel, signinPage, strongSecret, toCheckout, typedCredential } from './hardlimits-core.mjs';
 import { CARDS, DrawArgs, drawModelSchema, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, pickTextMatch, quizNote, readSecs, resolveTargets } from './draw.mjs';
@@ -591,13 +591,13 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
     if (!res.controls.length) return `${head}\n${res.note}`;
     return `${head}\n${controlList(res.controls, res.texts)}${res.elsewhere?.length ? `\nElsewhere on the page (scrolled out of view): ${res.elsewhere.join(' | ')}` : ''}`;
   }
-  async function confirm(question, ctx, { routine = false, deletion = false, pay = false, secret = false, approvalTarget } = {}) {
+  async function confirm(question, ctx, { routine = false, deletion = false, sends = false, pay = false, secret = false, approvalTarget } = {}) {
     if (ctx?.signal?.aborted) return false;
     if (routine && !deletion && !pay && !secret && !remote() && localOwner()) {
       if (voiceFloor && ctx?.signal) await voiceFloor.dispatch(ctx.signal, () => {});
       return !ctx?.signal?.aborted && !remote() && localOwner();
     }
-    const answer = await ask({ placeholder: question, choices: ['Allow', "Don't allow"], always: true, deletion, pay, secret, ...(approvalTarget ? { approvalTarget } : {}) }, ctx?.signal);
+    const answer = await ask({ placeholder: question, choices: ['Allow', "Don't allow"], always: true, deletion, sends, pay, secret, ...(approvalTarget ? { approvalTarget } : {}) }, ctx?.signal);
     return isYes(answer);
   }
   // Owner's hard limit (fixed, not a setting): a password manager's window is never read, looked at or acted in.
@@ -1349,6 +1349,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
           // What each step needs said in the question: a click that could delete, pay, send or sign out, a key that quits,
           // deletes or sends, a hidden path typed, a paste of what can't be read.
           const notes = [], unnamedPresses = [];
+          let sending = 0; // the notes that are only about a Send or Post button
           for (const s of mapped) {
             // What it types is checked first: no file: or other odd links, no secret paths (F2). Key steps type too:
             // characters pressed one by one, and cmd+v pastes the clipboard (V9-6).
@@ -1390,7 +1391,8 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
             // Named in the question too; the helper still stops at each one and asks again with what it really hits.
             // A money word alone (Short, Trade, a price) is judged as money below, not named as a deletion (round 6).
             const on = pressed.get(s), unread = !label && !on ? null : pressCheck(label ?? '', { role: on?.role, tab: on?.tab });
-            if (unread) notes.push(pressNote(label, unread));
+            if (asksLess(label) || asksLess(on?.label)) throw new Error(OWN_HAND);
+            if (unread) { notes.push(pressNote(label, unread)); if (sendLabel(label)) sending++; }
             if (unread && unread !== 'risky' && on) unnamedPresses.push([s, label ?? '', on.mark]);
             const keyDoes = s.do === 'key' ? riskyKey(s.key) : null;
             if (keyDoes) notes.push(`${s.key} ${keyDoes}.`);
@@ -1471,7 +1473,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
             plan.window = draft.window;
             delete plan.app;
           }
-          if (!(await confirm(question, ctx, { deletion: tagged, pay, routine: true }))) throw new Error(`${userName} said no, so nothing ran.`);
+          if (!(await confirm(question, ctx, { deletion: tagged, sends: !!sending && sending === notes.length && !planDeletion(mapped, [inWhat, appName]), pay, routine: true }))) throw new Error(`${userName} said no, so nothing ran.`);
           for (const [s, label, mark] of unnamedPresses) Object.assign(s, { confirmed: true, confirmedLabel: label, ...(mark && { confirmedMark: mark }) });
           // The helper stops before a risky step it only sees there (a click at a spot on a Delete button, Return on a
           // dialog whose default button sends or deletes): ask, then go on from that step. A no stops the plan.
@@ -1559,7 +1561,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
               }
               const step = plan.steps[r.step], moved = (step.moved ?? 0) + (step.confirmed ? 1 : 0);
               if (moved > 1) throw new Error(`${r.wordsChanged ? 'The text next to that button keeps changing' : 'That button keeps moving'}, so I didn't press it.${before.length ? ` (done first: ${told(before)})` : ''} Nothing after it ran.`);
-              if (!(await confirm(`${r.why || `That step could delete, send or quit.`} Go ahead?`, ctx, { deletion: true, pay: pay || payNow }))) {
+              if (!(await confirm(`${r.why || `That step could delete, send or quit.`} Go ahead?`, ctx, { deletion: true, sends: !keyStep && sendLabel(r.label), pay: pay || payNow }))) {
                 throw new Error(`${userName} said no, so I stopped before it${before.length ? ` (done first: ${told(before)})` : ''}. Nothing after it ran.`);
               }
               plan.steps = [{ ...step, moved, confirmed: true, confirmedLabel: r.label ?? '', confirmedMark: r.mark }, ...plan.steps.slice(r.step + 1)];

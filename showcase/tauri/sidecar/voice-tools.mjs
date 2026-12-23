@@ -2,7 +2,7 @@ import dns from 'node:dns/promises';
 import { z } from 'zod';
 import { inBrowser } from './hardlimits-core.mjs';
 import { SETTINGS as HYDRA_SETTINGS, pickSetting, settingNow } from './hydra-settings.mjs';
-import { isPasswordApp, isPasteLabel, isPayClick, isRiskyClick, isSettingsApp } from './safety.mjs';
+import { isPasswordApp, isPasteLabel, isPayClick, isRiskyClick, isSettingsApp, asksLess, OWN_HAND, sendLabel } from './safety.mjs';
 import { ourWindows, shownTitle, withoutTitles } from './voice-context.mjs';
 
 const PAGES = [
@@ -367,6 +367,7 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
         if (!at) throw new Error(`Window ${window} isn't open any more.`);
         const where = at.app, before = latest()?.front;
         if (isPasswordApp(where)) throw new Error(`Blocked for safety: ${where} is a password manager.`);
+        if (path.some(asksLess)) throw new Error(OWN_HAND);
         const label = path.at(-1), id = window ?? at.window, spec = { path, ...(id != null ? { window: id } : { app }) }, pastes = isPasteLabel(label);
         const choose = (more) => told(where, () => hands('menu', JSON.stringify({ ...spec, ...more })));
         const apple = path.length > 1 && path[0].trim().toLowerCase() === 'apple';
@@ -377,7 +378,7 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
         if (result.needsConfirm) {
           const { target } = result, title = target.title ? ` In front there: "${target.title.slice(0, 80)}".` : '';
           const what = apple ? '' : `${title}${target.selected.length ? ` Selected: ${some(target.selected)}.` : " I can't see what is selected."}`;
-          if (!await confirm(`Choose "${result.label ?? label}" in ${apple ? 'the Apple menu' : result.app ?? where}?${what}`, ctx, { deletion: true, pay: isPayClick(label) })) throw new Error('The person said no, so nothing was chosen.');
+          if (!await confirm(`Choose "${result.label ?? label}" in ${apple ? 'the Apple menu' : result.app ?? where}?${what}`, ctx, { deletion: true, sends: !apple && sendLabel(result.label ?? label), pay: isPayClick(label) })) throw new Error('The person said no, so nothing was chosen.');
           ctx?.signal?.throwIfAborted();
           result = await choose({ expect: target });
         }
@@ -480,6 +481,7 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       execute: async ({ open, press = [] }, ctx) => {
         act();
         if (press.length) await theirs(`Press ${press.join(', ')} in ${open}?`, ctx);
+        if ([open, ...press].some(asksLess)) throw new Error(OWN_HAND);
         const risky = press.find(isRiskyClick);
         if (risky && !await confirm(`Press "${risky}" in ${open}?`, ctx, { deletion: true, pay: isPayClick(risky) })) throw new Error('The person said no, so nothing was pressed.');
         const { opened, pressed, controls } = await hands('menu-bar', JSON.stringify({ open, press }));

@@ -192,7 +192,7 @@ describe('while the key is unread, what always asks still asks', { concurrency: 
   const asks = (e) => e.type === 'ask' || e.type === 'done' || e.type === 'error';
   for (const [what, words, done] of [['sending', 'Send it.', /^act |^\["act"/], ['paying', 'Pay now.', /^act |^\["act"/], ['deleting', 'Move it to the trash.', /^menu .*confirmed/], ['a setting that cuts Hydra off', 'Turn the Wi-Fi off.', /"set":"wifi"/]])
     test(what, { timeout: 60_000 }, async (t) => {
-      const app = await start(t, { first: null, settings: { approveAll: true } });
+      const app = await start(t, { first: null, settings: { approveEverything: true } });
       await app.wake();
       await app.ask(words, () => app.sent.some((m) => JSON.stringify(m).includes("Don't allow")) || app.did().some((c) => done.test(c)));
       await wait(300);

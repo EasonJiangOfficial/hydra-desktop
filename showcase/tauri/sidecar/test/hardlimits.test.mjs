@@ -147,7 +147,7 @@ const refused = (x, label) => {
   const run = fs.readFileSync(new URL('../agentrun.mjs', import.meta.url), 'utf8');
   const agents = fs.readFileSync(new URL('../agents.mjs', import.meta.url), 'utf8');
   assert.match(run, /hard: hardAsk\(opts\)/, 'agentrun sends the hard tag');
-  assert.match(agents, /config\.approveAll\?\.\(\) === true && m\.hard !== true/, 'agents.mjs checks it before Approve all');
+  assert.match(agents, /config\.approveEverything\?\.\(\) === true && m\.hard === false/, 'agents.mjs checks it before the standing yes');
 }
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('hard limits under Approve all (no credentials typed, no vault read, money always asks): ok');

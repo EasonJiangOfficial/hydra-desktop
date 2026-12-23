@@ -54,10 +54,10 @@ const res = (status, body) => ({ status, ok: status >= 200 && status < 300, head
 // ---- 1. Shared settings.
 {
   // clapSensitivity (W6): null until Hydra sends one, so the Mac keeps its own (an older server sends none).
-  assert.deepEqual(SETTINGS_DEFAULTS, { wakePhrase: 'Hey Hydra', sleepWord: null, clapSensitivity: null, model: 'claude-opus-5-5', effortLive: 'low', effortRoutine: 'medium', approveAll: false }, 'the contract\'s defaults');
+  assert.deepEqual(SETTINGS_DEFAULTS, { wakePhrase: 'Hey Hydra', sleepWord: null, clapSensitivity: null, model: 'claude-opus-5-5', effortLive: 'low', effortRoutine: 'medium', approveEverything: false }, 'the contract\'s defaults');
   assert.deepEqual(MODELS, ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.2-astra', 'gpt-6.2-sol', 'grok-4.7', 'qwen-3.5-4b-vps']);
   const snake = cleanSettings({ settings: { wake_phrase: '  Okay   Computer ', sleep_word: 'Goodnight Hydra', model: 'claude-sonnet-5-5', effort_live: 'high', effort_routine: 'low' } });
-  assert.deepEqual(snake, { wakePhrase: 'Okay Computer', sleepWord: 'Goodnight Hydra', clapSensitivity: null, model: 'claude-sonnet-5-5', effortLive: 'high', effortRoutine: 'low', approveAll: false });
+  assert.deepEqual(snake, { wakePhrase: 'Okay Computer', sleepWord: 'Goodnight Hydra', clapSensitivity: null, model: 'claude-sonnet-5-5', effortLive: 'high', effortRoutine: 'low', approveEverything: false });
   assert.deepEqual(cleanSettings({ settings: { wakePhrase: 'Hey Jarvis', model: 'claude-haiku-5-5', effortLive: 'medium' } }).model, 'claude-haiku-5-5', 'camelCase too');
   const bad = cleanSettings({ settings: { wake_phrase: 'x', model: 'gpt-9', effort_live: 'ultra', effort_routine: 3 } }, snake);
   assert.deepEqual(bad, snake, 'values out of range keep what was there');
@@ -114,21 +114,21 @@ const res = (status, body) => ({ status, ok: status >= 200 && status < 300, head
   const pending = [];
   const w = createSettingsWatch({ api: { req: () => new Promise((resolve) => pending.push(resolve)) }, setTimer: () => 1, clearTimer: () => {} });
   const a = w.start();
-  pending.shift()(res(200, { settings: { approve_all: true } }));
+  pending.shift()(res(200, { settings: { approve_everything: true } }));
   await a;
-  assert.equal(w.current.approveAll, true);
+  assert.equal(w.current.approveEverything, true);
   const oldRead = w.refresh();
-  const oldPatch = w.patch({ approveAll: true });
+  const oldPatch = w.patch({ approveEverything: true });
   w.stop({ reset: true });
-  assert.equal(w.current.approveAll, false);
+  assert.equal(w.current.approveEverything, false);
   const newRead = w.start();
   assert.equal(pending.length, 3, 'the new account gets its own request');
-  pending.pop()(res(200, { settings: { approve_all: false } }));
+  pending.pop()(res(200, { settings: { approve_everything: false } }));
   await newRead;
-  for (const finish of pending) finish(res(200, { settings: { approve_all: true } }));
+  for (const finish of pending) finish(res(200, { settings: { approve_everything: true } }));
   await oldRead;
   assert.equal((await oldPatch).ok, false);
-  assert.equal(w.current.approveAll, false);
+  assert.equal(w.current.approveEverything, false);
   w.stop();
 }
 

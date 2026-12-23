@@ -27,12 +27,12 @@ let onEnd = null;
 const mgr = createAgents({
   fork, root: agentsRoot(), userName: 'Ken', home: tmp, runner: fileURLToPath(new URL('../agentrun.mjs', import.meta.url)), safety: { checkRead, checkWrite, checkOpen },
   log: (ev, d) => { if (ev === 'agent_ask_auto') autos.push(d.question); },
-  config: { approveAll: () => true, model: async () => ({ provider: 'anthropic', model: 'fake', route: 'api' }), creds: async () => ({}), allowActions: () => true, image: () => null, open: async () => {}, reveal: async () => {} },
+  config: { approveEverything: () => true, model: async () => ({ provider: 'anthropic', model: 'fake', route: 'api' }), creds: async () => ({}), allowActions: () => true, image: () => null, open: async () => {}, reveal: async () => {} },
   ui: ({ e }) => {
     if (!e) return;
     events.push(e);
     // The owner's no, on the row's Don't allow button.
-    if (e.type === 'ask') setTimeout(() => mgr.answer(e.agent.id, false), 50);
+    if (e.type === 'ask') setTimeout(() => mgr.answer(e.agent.id, /^Overwrite /.test(e.agent.ask.question)), 50);
     if (e.type === 'done' || e.type === 'fail' || e.type === 'gone') onEnd?.(e);
   },
 });
@@ -44,15 +44,15 @@ const a = await mgr.start({ type: 'maker', title: 'Hard asks', brief: 'Write a n
 const end = await done;
 const log = fs.readFileSync(process.env.FAKE_LOG, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 assert.equal(end.type, 'done', `${end.agent.reason}\n${JSON.stringify(log, null, 1)}`);
-// Approve all answered the ordinary asks at once: the create and the overwrite in its own folder, and the dotfile read
+// The standing yes answered the create in its own folder and the dotfile read; the overwrite waited
 // (round 1 L12: a hidden file is an ordinary ask, never a hard one). (The log keeps a question's first 120 characters.)
-assert.deepEqual(autos, [`Create ${path.join(a.dir, 'files', 'a.txt')}?`, `Overwrite ${path.join(a.dir, 'files', 'a.txt')}?`, `Read ${path.join(tmp, '.zshrc')}? It's a hidden or app-data file, which can hold sign-ins.`].map((q) => q.slice(0, 120)), JSON.stringify(autos));
+assert.deepEqual(autos, [`Create ${path.join(a.dir, 'files', 'a.txt')}?`, `Read ${path.join(tmp, '.zshrc')}? It's a hidden or app-data file, which can hold sign-ins.`].map((q) => q.slice(0, 120)), JSON.stringify(autos));
 assert.equal(fs.readFileSync(path.join(a.dir, 'files', 'a.txt'), 'utf8'), 'two');
 const reads = log.filter((l) => l.name === 'read_file');
 assert.equal(reads[0].isError, false, JSON.stringify(reads[0]));
 assert.match(reads[0].result, /export PATH/);
-// The sign-in store (~/.config/hydra) is refused in the worker, never asked: the owner saw no ask at all.
-assert.deepEqual(events.filter((e) => e.type === 'ask').map((e) => e.agent.ask.question), []);
+// The sign-in store (~/.config/hydra) is refused in the worker, never asked.
+assert.deepEqual(events.filter((e) => e.type === 'ask').map((e) => e.agent.ask.question), [`Overwrite ${path.join(a.dir, 'files', 'a.txt')}?`]);
 assert.equal(reads[1].isError, true, JSON.stringify(reads[1]));
 assert.match(reads[1].result, /holds passwords or keys, so I never read it/);
 assert.doesNotMatch(JSON.stringify(log), /token=abc/, 'the sign-in store was never read');
@@ -68,7 +68,7 @@ mgr.stopAll();
   const mgr2 = createAgents({
     fork, root: agentsRoot(), userName: 'Ken', home: tmp, runner: fileURLToPath(new URL('./fakerunner-hard.mjs', import.meta.url)), safety: { checkRead, checkWrite, checkOpen },
     log: (ev, d) => { if (ev === 'agent_ask_auto') autos2.push(d.question); },
-    config: { approveAll: () => true, model: async () => ({ provider: 'anthropic', model: 'fake', route: 'api' }), creds: async () => ({}), allowActions: () => true, image: () => null, open: async () => {}, reveal: async () => {} },
+    config: { approveEverything: () => true, model: async () => ({ provider: 'anthropic', model: 'fake', route: 'api' }), creds: async () => ({}), allowActions: () => true, image: () => null, open: async () => {}, reveal: async () => {} },
     ui: ({ e }) => {
       if (!e) return;
       ev2.push(e);
