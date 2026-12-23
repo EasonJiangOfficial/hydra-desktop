@@ -2955,6 +2955,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     const asked = handoff ? `${toAgent}\n${handoffNote({ userName, assistant: lookName(), reason: handoff.reason, from: handoff.from, kind: handoff.kind, words: turnWords, untilText: handoff.untilText, because: handoff.because, fix: handoff.fix })}` : toAgent;
     const handled = didByVoice.length ? `\n(Already done for this request, never repeat it: ${JSON.stringify(didByVoice.map(({ name, args, result }) => [name, args, result.slice(0, 200)]))})` : '';
     const earlier = spokenBefore.length ? `\n(Said and done earlier in this call, for reference only: ${JSON.stringify(spokenBefore.slice(-6).map(({ text: said, steps, reply }) => ({ said, did: steps.map((x) => `${x.name}: ${x.result.slice(0, 160)}`), reply })))})` : '';
+    if (didByVoice.length || spokenBefore.length) talkNow()?.told({ said: spokenBefore.map((t) => t.text), ...voiceBrain.read });
+    if (along) talkNow()?.told({ read: [{ result: along, asks: '' }] });
+    talkNow()?.sees(frontNow);
+    if (news || image) talkNow()?.missed(); // what an agent found, or a picture: its words are not seen here
     const goesOn = request?.goesOn ? '\n(You had started on this and were stopped for a moment. What you already did is above: go on from there, and never repeat a step that was done.)' : '';
     const sent = `${brief ? `${asked}\n(${brief.note})` : asked}${cutNote}${handled}${earlier}${goesOn}`;
     // An area snap rides along as an image in the same message.
@@ -3181,7 +3185,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     if (ending.line && cutOff) { endLine = ending.line; logLine('turn_note', { turn, how }); }
     ui({ kind: 'agent', e: ending.line && cutOff ? { type: 'error', message: ending.line, speech: (ending.spoken && !voiceInterrupted() && sayAside(ending.line)) || (voice?.id ?? null) } : { type: 'done', speech: voice?.id ?? null, ...(listen ? { listen } : {}), ...(rate ? { rate } : {}) } });
     logUsage({ ...use, ms: Date.now() - use.t });
-    if (byVoice && own && answered && !cutOff) { const told = stripEmotes(lastReply).replace(/\s+/g, ' ').trim(); if (safe(text) && !secretSaid(told)) voiceBrain?.note(text, told.slice(0, 400), talkNow()?.now.read); }
+    if (byVoice && own && answered && !cutOff) { const told = stripEmotes(lastReply).replace(/\s+/g, ' ').trim(); if (safe(text) && !secretSaid(told)) voiceBrain?.note(text, told.slice(0, 400), talkNow()?.now.read, talkNow()?.now.unseen); }
     learnAfter = !config.lite && shouldLearn({ on: config.learnSkills !== false, okTools: learn.ok, errors: learn.bad, aborted: stalled || controller.signal.aborted, system: !turnWords, saved: learn.saved });
     logLine('request_done', { turn, ms: Date.now() - use.t, calls: use.calls, tools: use.tools, in: use.in, cacheRead: use.cacheRead, cacheWrite: use.cacheWrite, out: use.out });
   } catch (err) {

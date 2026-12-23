@@ -110,7 +110,7 @@ test('a well-known site opens by its home page, a longer address only when it ca
   const screen = { ...tabbed('News', 'Google', 'X', 'Weather'), front: { ...tabbed('News', 'Google', 'X', 'Weather').front, url: 'https://bbc.com/news' } };
   const tried = async (target, said, more = {}) => {
     const { did, call } = rig({ screen: more.screen ?? screen });
-    try { await call('open', { target }, { said, shown: more.screen ?? screen, read: '', ...more }); } catch (error) { assert.match(error.message, /^Nothing was opened/); assert.deepEqual(did, []); return 'no'; }
+    try { await call('open', { target }, { said, shown: more.screen ?? screen, read: '', ...more }); } catch (error) { assert.match(error.message, /^Nothing was opened|said no, so nothing was opened/); assert.deepEqual(did, []); return 'no'; }
     return did[0][0] === 'open' ? `opened ${did[0][1].target}` : `${did[0][1].do} ${did[0][1].title}`;
   };
   for (const [target, said] of [['https://docs.google.com', 'Open Google Docs.'], ['https://mail.google.com', 'Open Gmail.'], ['mail.google.com', 'Open my Gmail.'], ['https://news.ycombinator.com/', 'Open Hacker News.'], ['https://calendar.google.com', 'Go to Google Calendar.'], ['https://web.whatsapp.com', 'Open WhatsApp.']]) assert.equal(await tried(target, said), `opened ${target}`, said);

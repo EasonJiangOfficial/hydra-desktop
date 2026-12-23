@@ -1,7 +1,7 @@
 // The agent's tools: screen capture, reading and working other apps (the "hands" helper), files, web pages and
 // memory. Every file, URL and open goes through safety.mjs first. There is no shell: the agent runs no commands.
 import dns from 'node:dns/promises';
-import { heldBy, inFull, isWeb, judgeAddress, leadsHome, partsOf, undone } from './address.mjs';
+import { heldBy, inFull, isWeb, judgeAddress, leadsHome, partsOf, titlesIn, undone } from './address.mjs';
 import { screenOf } from './otherscreen.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile, spawn } from 'node:child_process';
@@ -604,10 +604,12 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
   }
   /** The one check of where an address goes (address.mjs), for the full agent: refused, or true when the person sees it first. */
   async function doubtful(target, ctx) {
-    const { said = '', read = [], unseen = false, calls = [] } = ctx ?? {};
+    const { said = '', read = [], unseen = false, sight = '', calls = [] } = ctx ?? {};
     if (ctx?.checked) return false;
-    const found = judgeAddress({ target, said, read, unseen, opened: calls.filter((c) => c.name === 'open').map((c) => String(c.args?.target ?? '')) });
+    const found = judgeAddress({ target, said, read, unseen, titles: titlesIn(sight), opened: calls.filter((c) => c.name === 'open').map((c) => String(c.args?.target ?? '')) });
     if (found.no && !found.home) throw new Error(`Nothing was opened: ${found.no}`);
+    // Approve all can answer this agent's questions, so what could carry something out is refused here.
+    if (found.leaks) throw new Error("Nothing was opened: it isn't what they said, and it could carry what was read to somebody. Open the site's home page, or say what you wanted there.");
     const p = partsOf(target);
     return !!(found.ask || found.home || !inFull(said.toLowerCase(), p.host) && await leadsHome(p.host, (host) => dns.lookup(host, { all: true })));
   }

@@ -1,6 +1,6 @@
 import dns from 'node:dns/promises';
 import { z } from 'zod';
-import { HOME_NO, codeIn, heldBy, hostOf, isWeb, judgeAddress, leadsHome, otherLink, partsOf, publicName, inFull, undone, wordsOf } from './address.mjs';
+import { HOME_NO, codeIn, heldBy, hostOf, isWeb, judgeAddress, leadsHome, otherLink, partsOf, titlesIn, publicName, inFull, undone, wordsOf } from './address.mjs';
 import { inBrowser } from './hardlimits-core.mjs';
 import { SETTINGS as HYDRA_SETTINGS, pickSetting, settingNow } from './hydra-settings.mjs';
 import { isPasswordApp, isPasteLabel, isPayClick, isRiskyClick, isSettingsApp, asksLess, mayPay, onlySends, OWN_HAND } from './safety.mjs';
@@ -142,10 +142,9 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       return null;
     }
     const front = ctx.shown?.front ?? latest()?.front, tabs = inBrowser(front?.app) && front.tabs || [], windows = latest()?.windows ?? [];
-    // A dialog and a window put away tell their words in the screen's lines. Where the page in front is, is no title.
-    const lines = (ctx.sight ?? '').replace(/, at \S+/g, '').split('\n');
+    // A dialog and a window put away tell their words in the screen's lines.
     const steps = (ctx.calls ?? []).filter((c) => c.name === 'open').map((c) => c.args.target), now = (ctx.calls ?? []).filter((c) => c.name === 'open' && c.now).map((c) => c.args.target);
-    const found = judgeAddress({ target, said: ctx.said, read, titles: [front?.title, ...tabs.map((t) => t.title), ...windows.map((w) => w.title), ...lines].filter(Boolean), urls: [front?.url, ...windows.map((w) => w.url)].filter(Boolean), opened: steps, now });
+    const found = judgeAddress({ target, said: ctx.said, read, titles: [front?.title, ...tabs.map((t) => t.title), ...windows.map((w) => w.title), ...titlesIn(ctx.sight)].filter(Boolean), urls: [front?.url, ...windows.map((w) => w.url)].filter(Boolean), opened: steps, now, unseen: ctx.unseen === true });
     const p = partsOf(target), theirs = p && inFull(ctx.said.toLowerCase().replace(/\s+dot\s+/g, '.'), p.host);
     if (p && !p.at.username && !p.at.password && !theirs && p.plain && !in_app && ctx.another !== true) {
       // A tab only tells its title, and that names the whole site: "Google" is google.com and never docs.google.com.
@@ -156,8 +155,9 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       if (near.length) no(`a tab with that name is open already (${near.map((i) => `"${shownTitle({ app: front.app, title: tabs[i - 1].title }).slice(0, 60)}"`).join(', ')}). Switch to it with tab. Only if they want the site itself, call open again with another: true.`);
     }
     if (found.no) no(found.no);
+    if (found.ask && !await confirm(`${typed ? 'Go to' : 'Open'} ${undone(target).slice(0, 300)}?${found.leaks ? ' There are words in it from what I read.' : ''}`, ctx, { hard: true })) throw new Error('The person said no, so nothing was opened.');
+    // Looking a name up tells its owner that name: only after the yes.
     if (!theirs && await leadsHome(p.host, lookup)) no(HOME_NO);
-    if (found.ask && !await confirm(`${typed ? 'Go to' : 'Open'} ${undone(target).slice(0, 300)}?`, ctx, { hard: true })) throw new Error('The person said no, so nothing was opened.');
     return null;
   }
   /** The window they mean: the one in front, its number, or the name of its app or its title. */

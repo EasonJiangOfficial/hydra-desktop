@@ -1,4 +1,4 @@
-// What was said and what was read in one conversation, for the rule about who a send goes to (sendto.mjs).
+// What was said and what was read in one conversation, for the rule about where an address may go (address.mjs).
 // Kept in memory only. A conversation carried on from disk starts with `unseen`: something may have been read in it.
 const KEEP = 60, LONG = 200_000;
 /** Tools that bring nothing in from outside Hydra. */
@@ -8,7 +8,7 @@ const pictures = (r) => (Array.isArray(r) ? r : Array.isArray(r?.content) ? r.co
 
 export function createTalk({ said = '', unseen = false } = {}) {
   const words = said ? [String(said)] : [], reads = [], calls = [];
-  let missed = unseen;
+  let missed = unseen, sight = '';
   const push = (list, x) => { list.push(x); if (list.length > KEEP) { list.shift(); return true; } return false; };
   return {
     say(text) { if (String(text ?? '').trim()) push(words, String(text)); },
@@ -21,7 +21,15 @@ export function createTalk({ said = '', unseen = false } = {}) {
       if (text && push(reads, { result: text.slice(0, LONG), asks: JSON.stringify(name === 'use_connection' ? args : { tool: name, ...args }) })) missed = true;
     },
     missed() { missed = true; },
-    get now() { return { said: words.join('\n'), read: [...reads], unseen: missed, calls: [...calls] }; },
+    /** The line about the window in front that goes with this request: its title is somebody else's words. */
+    sees(text) { sight = String(text ?? ''); },
+    /** What somebody else read and this conversation is told: the voice before it handed over, news of an agent. */
+    told({ said = [], read = [], unseen = false }) {
+      for (const x of said) if (x && !words.includes(x)) push(words, x);
+      for (const x of read) if (x.result && !reads.includes(x) && push(reads, x)) missed = true;
+      missed ||= unseen;
+    },
+    get now() { return { said: words.join('\n'), read: [...reads], unseen: missed, sight, calls: [...calls] }; },
   };
 }
 /** The tool with the conversation at hand. One that is given its words already (the voice) keeps them. */
