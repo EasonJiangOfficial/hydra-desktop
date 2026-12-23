@@ -1,0 +1,271 @@
+import { asciiDigits, cardNumber } from './hardlimits-core.mjs';
+
+/**
+ * What a screen, a note or a tool found, decided one whole block at a time: a note, a message, a mail, a table, the text of a window. A block that
+ * names a secret and holds anything that could be its value stays on this Mac as a whole. Nothing is cut before that decision. Only a block that
+ * names nothing is read for the shapes of card numbers, codes and keys, and loses just those.
+ */
+export const TAKEN_OUT = '[kept on this Mac]';
+
+const START = String.raw`(?<![\p{L}\p{M}])`, END = String.raw`(?![\p{L}\p{M}])`;
+const GIVES = String.raw`["”']?\s*(?:[:=：→]|(?:is|are|was|ist|lautet|es|est|è|é|to|jest|er|är|là)${END})`;
+const PASS = String.raw`(?:pass[ -]?(?:words?|codes?|phrases?)|passwd|pwd|${START}pw${END}|${START}pass(?=["”']?\s*[:=])|contrase(?:ñ|n)as?|mots? de passe|passw(?:orte?|örter)|kennw(?:ort|örter)|wachtwoord(?:en)?|lösenord(?:et)?|kodeord\p{L}*|mật khẩu|парол\p{L}+|şifre\p{L}*|パスワード|暗証番号|合言葉|비밀번호|암호|密码|密碼|口令|पासवर्ड|كلمة (?:المرور|السر)|الباسورد|סיסמ[הא]|รหัสผ่าน|κωδικ\p{L}+|${START}(?:clave|senhas?|hasł[oa]|parola\p{L}*|adgangskoden?|passord(?:et)?|salasana|heslo|jelszó|kata (?:sandi|laluan)|sandi)${END})`;
+const OTHER_CODE = String.raw`(?:zip|post|postal|area|country|error|status|exit|promo|discount|coupon|voucher|dress|colou?r|source|http|product|qr|bar|airport|course|morse|response|sample|clean|studio|claude|vs|your own|open|legacy|dead|machine)`;
+const NO_CODE = String.raw`(?<!${OTHER_CODE} )`, NOT_CODE = String.raw`(?! (?:review|editor|base|block|sample|line|owner|change|snippet|quality|of conduct)s?${END})`;
+/** The names a secret goes by, with the word Hydra uses for it. */
+const NAMES = [
+  ['password', PASS],
+  ['password', String.raw`${START}credentials?(?=["”']?\s*[:=])|${START}(?:log-?in|user(?:name)?|account)\s*[:=]\s*[^\s|]+\s*(?:[/,;]\s*|\s+pass${END})[^\s|]|[^\s@|]+@[^\s@|]+\s*/\s*[^\s|]|(?<![^\n|"])\p{L}+ / (?=\S*\p{N})(?=\S*\p{L})\S{6,}`],
+  ['PIN', String.raw`(?-i:${START}PINs?${END})|${START}pins?${END}(?=[ -]?(?:codes?|numbers?|nummer|n[úu]mero)?(?:${GIVES}|["”']?\s*\p{N}))|${START}(?:bank|card|sim|door|phone|atm|gate|alarm|safe|my|your) pins?${END}|${START}(?:пин(?:-?код)?|geheimzahl)${END}`],
+  ['code', String.raw`${START}(?:otp|cv[vc]2?|csc|mnemonic)${END}|${START}(?:backup|recovery|security|verification|access|log-?in|sign-?in|one-?time|door|gate|entry|unlock|confirmation|auth\p{L}*|2fa|sms|reset|bestätigungs|sicherheits|pairing|alarm)[ -]?codes?${END}`],
+  ['code', String.raw`${START}${NO_CODE}(?:codes?|код\p{L}*|kod\p{L}*|c[óo]digo|codice|kode|mã)${END}${NOT_CODE}(?:(?: (?:for|to|of)(?: [\p{L}'’-]+){1,4})?(?:${GIVES}|\s*[—–-]\s|\s*\(| (?:below|expires?)${END})| \p{N})|(?:コード|코드|验证码|驗證碼|رمز|קוד)(?=["”']?\s*(?:[:=：]|[はは는은是]))`],
+  ['code', String.raw`${START}(?:is|as) (?:your|the|my|our)(?: [^\s|]+){0,3} ${NO_CODE}codes?${END}|${START}(?:enter|use|with|type)(?: in)? (?:the|this|that|your)(?: [\p{L}\p{N}-]+){0,3} ${NO_CODE}codes?${END}${NOT_CODE}|${START}${NO_CODE}codes? (?:we|they|i|that was) (?:just |have )?(?:sent|texted|emailed)|(?<![^\n|"])(?:(?:your|new|door|gate|wi-?fi|\p{Lu}\p{L}+) ){0,2}${NO_CODE}codes?(?![^\n|"])`],
+  ['code', String.raw`${START}(?:use|enter|type) \S*\p{N}\S* to (?:sign|log) ?in|${START}(?:sign|log) ?in (?:with|using) \S*\p{N}{2}|get (?:you )?signed in|(?<![^\n|"])(?:\p{L}+ ){0,3}verification(?: \p{N}+)?(?![^\n|"])`],
+  ['key', String.raw`${START}(?:api|secret|private|access|setup|licen[sc]e|product|encryption|recovery|security|master|signing|ssh|activation|session|auth|shared|wep|wpa2?|bearer)[ _-]?(?:keys?|tokens?)${END}|${START}(?:seed|recovery|secret|backup|mnemonic)[ -](?:phrases?|words)${END}|${START}client secret${END}`],
+  ['key', String.raw`${START}(?:my|your|new) (?:[\p{L}]+ )?(?:keys?|tokens?|secrets?)${END}|${START}(?:keys?|secrets?|tokens?|ключ|klucz|clé|schlüssel|llave|chiave|chave|anahtar|sleutel|nyckel|khóa)${END}(?=["”']?\s*[:=：])(?!\s*:\s*[A-G][#♭b]?\s*(?:major|minor))|(?:密钥|密鑰|秘钥|秘密鍵|キー|키)(?=\s*[:=：])`],
+  ['number', String.raw`${START}(?:valid (?:thru|through)|good thru|exp(?:iry|ires?)?(?: date)?)["”']?[\s:|]*\p{N}{1,2} ?/ ?\p{N}{2,4}(?!\p{N})|${START}(?:ssn|iban|social security(?: number)?|sort code|routing(?: number)?|(?:account|passport)(?: (?:number|no\.?))?)["”']?[\s:#|=]*[A-Z]{0,2}\p{N}[\p{N}\s-]{3,}`],
+  ['code', String.raw`${START}(?:gate|alarm|locker|safe|combination|combo|lock ?box|keypad|padlock|lock)(?: (?:opens?|code|number|is|with|to)){0,3}["”']?[\s:#|=]*\p{N}[\s-]?\p{N}[\s-]?\p{N}`],
+].map(([what, source]) => [what, new RegExp(source, 'iu')]);
+/** Cheap: a piece without any of these can't name a secret. */
+const MAY_NAME = /pass|pwd|\bpw\b|cod[ei]|код|kod|mã|\bpin|пин|geheim|\botp|cv[vc]|\bcsc|mnemonic|verif|sign|log ?-?in|user|account|credential|@|\/|key|token|secret|phrase|words|ключ|klucz|clé|schlüssel|llave|chiave|chave|anahtar|sleutel|nyckel|khóa|valid|thru|exp|ssn|iban|social|routing|gate|alarm|locker|safe|combin|combo|lock|keypad|contrase|kennw|wachtw|lösen|khẩu|парол|şifre|clave|senha|hasł|parola|adgang|salasana|heslo|jelszó|sandi|laluan|κωδ|[\u0590-\u06ff\u0900-\u097f\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
+
+const LOOSE = String.raw`(?!["”']?\s*[:=：(—–]|["”']?\s+(?:below|is|are|here|was)${END}|\s+(?!(?:twice|again|now|today|online|everywhere|anywhere|instead|often)[?.!]*$)\S+$)`;
+/** Plain talk that has the word in it and gives nothing. Anything that isn't here counts as a name. */
+const ABOUT = [
+  String.raw`(?<![^\n|"])(?:[•·*-] )?(?:how (?:to|do|can|long|often)|why|what (?:is|makes) (?:a|an))${END}[^\n|":]*?${PASS}[^\n|"]*`,
+  String.raw`(?<![^\n|"])(?:did you )?(?:forgot(?:ten)?|lost|reset|change|update|set|create|choose|pick|confirm|show|hide|enter|need|remember|save|manage|saved)(?: (?:your|my|the|a|an|new|old|current|strong|different|another|account|up))* (?:${PASS}|pin)${LOOSE}[?.!…]*(?![^\n|"])`,
+  String.raw`${PASS} (?:managers?|resets?|protect(?:ion|ed)|polic(?:y|ies)|strength|hints?|generators?|requirements?|rules|settings|options|fields?|recovery|apps?|security|sharing|must|should|can${END}|expired|changed|updated|incorrect)`,
+  String.raw`${PASS} (?:is|was|has been|have been|were|are) (?:changed|updated|reset|expired|incorrect|wrong|required|too|weak|strong|not|saved|protected|stolen|leaked)${END}`,
+  String.raw`${START}(?:strong|stronger|weak|good|better|secure|safe|stolen|leaked|unique|same|long|random|reused|common|many|of|their|these|any|no|without) ${PASS}${LOOSE}`,
+  String.raw`${START}use (?:(?:the|our|promo|coupon|discount) )*code \S+ (?:at checkout|for \d|to (?:get|save))`,
+  String.raw`touch id (?:&|and) passwords?|passwords? (?:&|and) (?:security|keychain|autofill|passkeys)(?!\s*:)`,
+  String.raw`${START}(?:access|session|api|auth|security) (?:tokens?|keys?) (?:expires?|must|will|should|can)${END}|use (?:a|your) security key`,
+  String.raw`contraseña olvidada|olvid\p{L}+ (?:tu|la|mi|su) contraseña|passwort vergessen|mots? de passe oublié|senha esquecida|esquec\p{L}+ (?:a|sua|minha) senha|password dimenticata|パスワードを(?:お)?忘れ|忘记(?:了)?密码|忘記(?:了)?密碼|비밀번호(?:를)? (?:찾기|잊)|забыли пароль|wachtwoord vergeten`,
+].map((source) => new RegExp(source, 'giu'));
+
+/** Words around a sign-in field, which are no value. After "Password:" only the first list is none. */
+const set = (words) => new Set(words.trim().split(/\s+/));
+const FIELD = set(`show hide copy copied reveal required optional forgot forgotten change reset at least characters letters must be or and is not incorrect wrong invalid edit your the a new current confirm enter again never shared saved`);
+const PLAIN = new Set([...FIELD, ...set(`cancel ok log login in sign signin up out my an old confirmation remember me continue next back submit save done with button textfield securetextfield statictext text field link checkbox image group static focused selected
+  manager managers settings create username user email e mail phone number name first last account accounts help need use using google apple facebook microsoft passkey passkeys options more on off to for this site verify send resend have don't already here register join
+  keep signed stay forgot? welcome privacy terms policy cookies contact us two factor authentication authenticator app security code codes password passwords pin key keys digit digits read am pm label address i trust device computer hello hi`)]);
+const NOT_WORDS = /\[kept on this Mac\]|[^\s@|]+@[^\s@|]+\.\p{L}+|https?:\/\/\S+|©[^|\n]*|(?<!\p{N})\p{N}{1,2} (?:characters?|letters?|digits?|numbers?|symbols?)|(?<!\p{N})(?:[01]?\p{N}|2[0-3]):[0-5]\p{N}(?!\p{N})/giu, TIME = /(?<!\p{N})\p{N}{1,2}:\p{N}\p{N}(?!\p{N})/u;
+const wordsIn = (text) => text.replace(NOT_WORDS, ' ').replace(/’/g, "'").toLowerCase().match(/[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N}']*/gu) ?? [];
+const given = (text, plain = PLAIN) => wordsIn(text).some((word) => !plain.has(word));
+
+/** What the piece names, or null. says: the sentence rules of leaves-mac.mjs, which know more ways to say it. */
+function nameIn(piece, says) {
+  if (!MAY_NAME.test(piece.toLowerCase())) return null;
+  const left = ABOUT.reduce((text, about) => text.replace(about, ' '), piece);
+  for (const [what, name] of NAMES) if (name.test(left)) return what;
+  return left === piece && says(EVERYDAY.reduce((text, plain) => text.replace(plain, ' '), piece)) ? 'password' : null;
+}
+const AFTER_NAME = new RegExp(`(?:${PASS}|${START}(?:pin|code|key|token|secret)${END})["”']?\\s*(?:[:=：→]|is${END})\\s*(.+)`, 'iu');
+/** A name with a value right behind it, where even a common word is one: "Password: google". */
+const givenAtOnce = (piece) => { const value = AFTER_NAME.exec(piece)?.[1]; return !!value && given(value, FIELD); };
+
+const PIECES = /\n|\\n| \| /, MASK = /^[•*●·\s]{3,}$/;
+const piecesOf = (text) => text.split(PIECES).map((piece) => piece.trim()).filter(Boolean);
+const LABEL = new RegExp(`^(?:enter )?(?:your )?(?:new |current |confirm |repeat )?${PASS}\\s*[:*]?$`, 'iu');
+/** What is kept in these pieces, or null: they belong together, and context (a title, a label) counts for all of them. */
+function keeps(pieces, { says, context = [], field = false }) {
+  let what = cardNumber(pieces.filter((piece) => /\p{N}{3}/u.test(piece)).join('\n')) ? 'card number' : null;
+  for (const [at, piece] of pieces.entries()) {
+    if (!MAY_NAME.test(piece.toLowerCase())) continue;
+    // The label of a password field that is empty or hidden, with nothing but the form behind it.
+    if (LABEL.test(piece) && (pieces[at + 1] === undefined ? field : MASK.test(pieces[at + 1]) || field && !given(pieces[at + 1]))) continue;
+    const named = nameIn(piece, says);
+    if (named && (givenAtOnce(piece) || TIME.test(piece))) return named;
+    what ??= named;
+  }
+  for (const title of context) what ??= nameIn(title, says);
+  return what && pieces.some((piece) => given(piece)) ? what : null;
+}
+
+const MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?', YEAR = '(?:19|20)\\d\\d', ALONE = '(?<![\\p{L}\\p{N}_-])(?<!\\p{N}\\s)';
+const MONEY = '\\d{1,3}(?:[,.]\\d{3})+(?:[.,]\\d\\d)?|\\d{1,7}(?:[.,]\\d\\d)?', CURRENCY = 'USD|EUR|GBP|CAD|AUD|CHF|JPY';
+const DATES = [
+  new RegExp(`(?<![\\p{L}\\p{N}_-])${YEAR}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])(?:T(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d{1,6})?)?(?:Z|[+-]\\d\\d:\\d\\d)?)?(?![\\p{L}\\p{N}_-])`, 'gu'),
+  /(?<![\p{L}\p{N}:.-])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?![\p{N}:-])/gu,
+];
+/** Numbers that say themselves what they are: a day, a price, a phone number, an address, a count, a room, an order. */
+const EVERYDAY = [
+  ...DATES,
+  new RegExp(`(?<![\\p{L}\\p{N}])${MONTH} (?:[12]?\\d|3[01])(?:st|nd|rd|th)?,? ${YEAR}(?![\\p{L}\\p{N}_-])`, 'giu'),
+  new RegExp(`(?<![\\p{L}\\p{N}])(?:[12]?\\d|3[01])\\.? ${MONTH} ${YEAR}(?![\\p{L}\\p{N}_-])`, 'giu'),
+  new RegExp(`(?<![\\p{N}/.-])(?:0?[1-9]|[12]\\d|3[01])([/.])(?:0?[1-9]|[12]\\d|3[01])\\1${YEAR}(?![\\p{N}/.-])`, 'gu'),
+  new RegExp(`(?<![\\p{L}\\p{N}])(?:[$€£¥₹]|(?:${CURRENCY})) ?(?:${MONEY})(?![\\p{N}\\p{L}])(?![\\s\\p{Pd}]\\p{N})`, 'gu'),
+  new RegExp(`${ALONE}(?:${MONEY}) ?(?:[€£¥₹]|(?:${CURRENCY}|dollars?|euros?)(?!\\p{L}))(?![\\s\\p{Pd}]?\\p{N})`, 'gu'),
+  /(?<![\p{L}\p{N}])\+\d{1,3}[ .-]?\(?\d{1,4}\)?(?:[ .-]?\d{2,4}){2,4}(?![\p{L}\p{N}])/gu,
+  /(?<![\p{L}\p{N}])(?:\(\d{3}\) ?\d{3}[ .-]\d{4}|\d{3}([ .-])\d{3}\1\d{4})(?![\p{N}-])/gu,
+  /(?<![\p{L}\p{N}])\d{1,5}(?:-\d{1,5})? (?:[NSEW]\.? )?(?:\p{Lu}[\p{L}'’.]+ ){1,4}(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Boulevard|Parkway|Pkwy|Dr|Drive|Ln|Lane|Way|Ct|Court|Pl|Place|Sq|Square|Hwy|Highway)(?!\p{L})/gu,
+  /(?<![\p{L}])[A-Z]{2} \d{5}(?:-\d{4})?(?![\p{N}-])/gu,
+  /(?<!\p{L})(?:zip(?: code)?|postal code|room|rooms|suite|apt|page|pages|pp?\.|lines?|ln|col|highway|hwy|route|flight|train|bus|order(?: (?:number|no\.?|id))?|tracking(?: (?:number|no\.?|id))?|invoice|ticket|issue|pr|pull request|isbn(?:-1[03])?|version|build|chapter|population|unread|score|error(?: code)?|status(?: code)?|port|model|part|sku|item|no\.)[ :]{0,2}\(?#?\p{L}{0,2}\d[\p{L}\d]*(?:(?: ?[\p{Pd}] ?)\d+)*\)?/giu,
+  /(?<!\p{L})(?:unread|inbox|reviews?|comments?|messages?|photos?|results?|all|spam|drafts?|sent|follow(?:ing|ers)|likes?|mail) \(\d{1,6}\)/giu,
+  /(?<!\p{L})(?:RTX|GTX|RX|Ryzen|Core|Radeon|GeForce|Galaxy|Boeing|Airbus|Windows|macOS|iOS|Android) \d{1,4}(?:[ .]\d{1,3})?(?![\p{L}\p{N}])/gu,
+  /(?<![\p{L}\p{N}&])#\d{1,6}(?![\p{L}\p{N}-])/gu,
+  /(?<![\p{L}\p{N}.,-])\d{4,9} (?=(?:people|users|customers|followers|subscribers|members|likes|views|comments|ratings|reviews|replies|results|photos|files|lines|rows|items|copies|words|pages|steps|calories|kcal|cal|tokens|points|miles|km|meters|metres|m|ft|feet|kg|g|ml|mg|lb|lbs|gb|mb|tb|kb|px|hours|minutes|days|seconds|ms|sold|votes|songs|tracks|episodes|percent)(?!\p{L}))/giu,
+];
+/** A counted number with its commas, or a decimal, is a figure as long as something stands next to it that it counts. */
+const FIGURE = /(?<![\p{L}\p{N}.,-])[+−-]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,6}\.\d{1,8})(?=[%KMBkm]?(?![\p{N}.-]|,\p{N}))/gu;
+const YEARS = new RegExp(`(?<![\\p{L}\\p{N}_])(?<!\\p{N}[\\s-])${YEAR}(?:[–-](?:${YEAR}|\\d\\d)(?!\\p{N}))?(?![\\p{L}\\p{N}_-])(?!\\s\\p{N})`, 'gu');
+/** "1999 – Uber", "Uber: 1999": with one name and nothing else beside it, a year is no year. */
+const YEAR_ALONE = new RegExp(`^\\W*(?:${YEAR}\\s*[–—:|-]\\s*\\p{L}+|\\p{L}+\\s*[–—:|-]\\s*${YEAR}|${YEAR})\\W*$`, 'u');
+const CODE_NEAR = new RegExp(`${START}${NO_CODE}codes?${END}${NOT_CODE}|\\bpins?\\b|\\botp\\b|код|kod|código|codice|kode|mã|コード|코드|码|碼|कोड|رمز|كود|קוד|пин`, 'iu');
+
+const LETTER = String.raw`[[\p{L}\p{M}\p{N}]--[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\p{sc=Thai}]]`;
+const TOKEN = new RegExp(`${LETTER}(?:${LETTER}|[_\\-](?=${LETTER}))*`, 'gv');
+const DIGIT_RUN = /\p{N}(?:[\s\p{Pd}·•‧]{0,3}\p{N}){3,}|(?<!\p{N})\p{N}(?:[^\p{L}\p{N}\n]{1,3}\p{N}(?!\p{N})){3,}|(?<![\p{N}.:])\p{N}{2,3}(?:[.:]\p{N}{2,3}){2,}(?![\p{N}.:])/gu;
+const KEY_BLOCK = /-*[ \t]*BEGIN [A-Z0-9 ]*PRIVATE KEY(?:[^]*?END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-*|[^]*$)/g;
+const IBAN = /(?<![\p{L}\p{N}])[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,}(?: ?[A-Z0-9]{1,4})?(?![\p{L}\p{N}])/gu;
+
+const ONSET = set('b bl br c ch chr cl cr d dr dw f fl fr g gh gl gn gr h j k kh kl kn kr l m n p ph pl pr ps qu r rh s sc sch scr sh shr sk sl sm sn sp spl spr squ st str sw t th thr tr tw v w wh wr x y z');
+const CODA = set('b c ch ck ct d dd dge ds f ff ft g gg gh ght gn gs k ks l lb ld lds lf lk ll lls lm lp ls lt lth lts m mb mn mp mps ms n nc nch nd nds ng ngs ngth nk nks nn ns nt nth nts p pp ps pt pts r rb rc rch rd rds rf rg rk rks rl rld rls rm rms rn rns rp rr rs rst rt rth rts s sh sk sks sm sp ss st sts t tch th ths ts tt tts v w wl wn ws x xt y z zz');
+/** Letters that could be a word somewhere: every group of consonants is one that words have. */
+function sayable(letters) {
+  const word = letters.toLowerCase();
+  if (/[^a-z]/.test(word)) return true;
+  const runs = word.split(/[aeiouy]+/);
+  if (runs.length === 1) return false;
+  return runs.every((run, i) => !run || (i === 0 ? ONSET.has(run) : i === runs.length - 1 ? CODA.has(run) : ONSET.has(run) || CODA.has(run) || Array.from({ length: run.length - 1 }, (_, cut) => CODA.has(run.slice(0, cut + 1)) && ONSET.has(run.slice(cut + 1))).some(Boolean)));
+}
+/** A string nobody writes by hand: letters and digits mixed, or letters in no order a word has. alone: nothing else stands beside it. */
+function looksMade(token, alone) {
+  const bare = token.replace(/[_-]/g, ''), digits = bare.match(/\p{N}/gu)?.length ?? 0, letters = bare.length - digits, humps = bare.match(/\p{Ll}\p{Lu}|\p{Lu}{2}\p{Ll}/gu)?.length ?? 0;
+  if (letters && alone && bare.length >= 8 && (humps >= 3 || humps >= 2 && !sayable(bare.replace(/\p{N}/gu, '')) || humps && digits)) return true;
+  if (letters && digits && (/^(\p{Lu}|\p{N}){3,6}(?:-(\p{Lu}|\p{N}){3,6})+$/u.test(token) && new Set(token.split('-').map((part) => part.length)).size === 1 || bare.length >= 16 && /-.*-/.test(token) && humps)) return true;
+  if (alone && digits && /^[A-Z\d]{6}$/.test(token) && !/^[A-Z]{2}\d{4}$/.test(token)) return true;
+  if (!digits) {
+    if (bare.length >= 24 && (bare.match(/\p{Ll}\p{Lu}/gu)?.length ?? 0) >= 4 || bare.length >= 16 && bare === token && bare === bare.toUpperCase() && bare !== bare.toLowerCase()) return true;
+    const parts = token.split(/[_-]/), codeLike = parts.length > 1 && parts.every((part) => part.length >= 3 && part.length <= 6 && part.length === parts[0].length);
+    return (codeLike && (alone || bare === bare.toUpperCase()) || alone && (parts.length === 1 && bare.length >= 6 && (bare === bare.toUpperCase() || /\p{Ll}\p{Lu}/u.test(bare)) || bare.length >= 12)) && parts.some((part) => !sayable(part));
+  }
+  if (!letters || /^(?:\d+[hms])+$/i.test(bare)) return false;
+  const turns = bare.match(/\p{N}(?=\P{N})|\P{N}(?=\p{N})/gu)?.length ?? 0;
+  if (turns === 1 && /^\p{L}/u.test(bare)) return digits >= 5 || bare.length >= 9 && digits >= 2 && bare === token || alone && letters >= 5 && !sayable(bare.replace(/\p{N}/gu, ''));
+  if (/\p{N}{4}/u.test(token) || /\p{N}(?:[_-]?\p{N}){3}/u.test(token)) return turns > 1 || digits >= 5;
+  return bare.length >= 5 && turns >= 2 || bare.length >= 6 && digits >= 3 || alone && bare.length >= 6 && !sayable(bare.replace(/\p{N}/gu, ''));
+}
+
+/** RTX5090, UA1492, 24H2, 16GB: a name or a measure with a number in it. */
+const NAMED_NUMBER = /^(?:\p{Lu}{2,5}[-_]?\d{1,4}|\p{L}+[-_]?\d{1,3}|\d{1,3}\p{L}{1,3}\d?|\p{L}\d{1,3}\p{L}?)$/u;
+/** Words with spaces between them, none of them long or in groups of capitals. */
+const PROSE = /^(?!.*(?:\S{12}|\p{Lu}{3}-\p{Lu}{3}))\s*\S+\s+\S/u;
+const HOLD = '\uFDD0', put = /\uFDD0(.)\uFDD1/gu;
+/** Numbers given in small pieces, one below or beside the other: the boxes of a code, the groups of a card. */
+function inPieces(pieces) {
+  const kept = new Map(), runs = [];
+  for (let from = 0; from < pieces.length; from++) {
+    const digits = (at) => /^\D{0,2}(\p{N}{1,4})\s*[\p{Pd}·]?$/u.exec(pieces[at] ?? '')?.[1];
+    let to = from, joined = '';
+    const groups = [];
+    for (let d = digits(to); d; d = digits(++to)) { joined += asciiDigits(d); groups.push(Number(asciiDigits(d))); }
+    if (groups.length < 2) continue;
+    const counting = groups.length >= 5 && groups.slice(1).filter((n, i) => n === groups[i] + 1).length >= groups.length - 2;
+    runs.push(groups.length);
+    if (!counting && (joined.length >= 4 && joined.length <= 8 || cardNumber(joined))) for (let at = from; at < to; at++) kept.set(at, groups.length);
+    from = to;
+  }
+  // Rows of a table have the same number of figures, again and again.
+  return new Set([...kept].filter(([, size]) => size < 3 || runs.filter((other) => other === size).length < 2).map(([at]) => at));
+}
+
+/** A block that names nothing loses the numbers and strings that look like a card, a code or a key, and nothing else. */
+function shapes(text, { ours, says, loud }) {
+  const held = [], hold = (value) => `${HOLD}${String.fromCodePoint(0xF0000 + held.push(value) - 1)}\uFDD1`;
+  const back = (value) => value.replace(put, (_, at) => held[at.codePointAt(0) - 0xF0000]);
+  const parts = ours(text.replace(KEY_BLOCK, TAKEN_OUT), hold).replace(IBAN, TAKEN_OUT).split(/(\n|\\n| \| )/), pieces = parts.filter((_, i) => i % 2 === 0);
+  const apart = inPieces(pieces.map((piece) => piece.trim())), wordy = /\p{L}/u.test(text);
+  return back(parts.map((piece, i) => {
+    if (i % 2 || !piece.trim() || piece.trim() === TAKEN_OUT) return piece;
+    if (apart.has(i / 2)) return piece.replace(/\S(?:[^]*\S)?/, TAKEN_OUT);
+    if (/^\s*\p{L}+\p{N}{1,4}[!@#$%^&*]+\s*$/u.test(piece)) return TAKEN_OUT;
+    let out = piece;
+    const figures = /\p{N}/u.test(piece);
+    if (figures) {
+      const near = CODE_NEAR.test(piece);
+      for (const plain of near ? DATES : EVERYDAY) out = out.replace(plain, hold);
+      if (!near && wordy) out = out.replace(FIGURE, hold);
+      if (!near && !YEAR_ALONE.test(piece) && (out.match(/\p{L}/gu)?.length ?? 0) >= 3) out = out.replace(YEARS, hold);
+    }
+    if (loud(out.replace(put, ' '))) return piece.replace(/\S(?:[^]*\S)?/, TAKEN_OUT);
+    if (!figures && PROSE.test(piece)) return out;
+    const whole = out.trim();
+    return out.replace(TOKEN, (token) => (looksMade(token, token === whole) ? TAKEN_OUT : NAMED_NUMBER.test(token) ? hold(token) : token)).replace(DIGIT_RUN, TAKEN_OUT);
+  }).join(''));
+}
+
+const CONTROL = /^(\s*\[?\d{1,4}\]? )([\p{L}][\p{L} ]*?)(?: "((?:[^"\n]|"(?! = "|\s*(?:\(focused\))?\n|\s*(?:\(focused\))?$))*)")?(?: = "([^]*?)")?( \(focused\))?$(?=\n\s*\[?\d{1,4}\]? \p{L}|\n(?:Further down|Text on screen|Elsewhere on the page)|(?![^]))/gmu;
+/** Its label is a name to press, and says nothing about the words beside it. */
+const PRESSED = /button|link|tab|menu|row|check|radio|switch|toggle|slider|pop|disclosure/i;
+
+/**
+ * text → { text, kept }: what may leave, and what kind of secret made a block of it stay ("password", "code", ...), or null.
+ * says(piece): it says a secret as a sentence does. loud(piece): it has a card number or a spoken code in it. ours(text, hold): Hydra's own numbers, held out of the way.
+ */
+export function judge(text, { says, loud, ours, shape = (value) => shapes(value, { says, loud, ours }) }) {
+  let kept = null;
+  const block = (value, context = []) => {
+    if (!/\p{L}/u.test(value) && (EVERYDAY.reduce((left, plain) => left.replace(plain, ''), value).match(/\p{N}/gu)?.length ?? 0) >= 4) return TAKEN_OUT;
+    const what = keeps(piecesOf(value), { says, context }); if (what) { kept ??= what; return TAKEN_OUT; } return shape(value); };
+
+  /** Every row of a list is one block, with the titles above it. */
+  function data(value, context) {
+    if (Array.isArray(value)) return value.map((row) => (row && typeof row === 'object' ? data(row, context) : row));
+    const pieces = [], leaves = (part, key) => {
+      if (Array.isArray(part) && part.some((row) => row && typeof row === 'object')) return;
+      if (part && typeof part === 'object') for (const [k, v] of Object.entries(part)) leaves(v, k);
+      else if (typeof part === 'string' || typeof part === 'number') { if (!ours(String(part), () => '').trim()) return; pieces.push(...piecesOf(String(part)).map((piece, i) => (i || /^(?:title|name|text|content|body|preview|note|id)$/i.test(key) || Array.isArray(value) ? piece : `${key}: ${piece}`))); }
+    };
+    for (const [k, v] of Object.entries(value)) leaves(v, k);
+    const what = keeps(pieces, { says, context });
+    if (what) { kept ??= what; return { ...(value.id !== undefined && { id: value.id }), kept: TAKEN_OUT }; }
+    const titles = [...context, ...pieces.filter((piece) => piece.length <= 80)];
+    const walk = (part, key) => (Array.isArray(part) ? part.map((row) => (row && typeof row === 'object' ? data(row, titles) : walk(row, key))) : part && typeof part === 'object' ? Object.fromEntries(Object.entries(part).map(([k, v]) => [k, walk(v, k)]))
+      : typeof part === 'string' ? shape(part) : typeof part === 'number' && shape(`${key}: ${part}`).includes(TAKEN_OUT) ? TAKEN_OUT : part);
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v, k)]));
+  }
+
+  function page(value) {
+    const cut = value.search(/\n(?:Text on screen|Elsewhere on the page[^\n:]*): /), top = cut < 0 ? value : value.slice(0, cut), sections = cut < 0 ? [] : value.slice(cut + 1).split(/\n(?=(?:Text on screen|Elsewhere on the page[^\n:]*): )/);
+    const lineEnd = /^\s*\[?\d{1,4}\]? \p{L}[\p{L} ]*?(?: "| = ")/u.test(top) ? -1 : top.indexOf('\n'), headless = lineEnd < 0 && top.includes('"'), title = headless ? '' : lineEnd < 0 ? top : top.slice(0, lineEnd), rest = headless ? top : lineEnd < 0 ? '' : top.slice(lineEnd + 1);
+    const [shown, below = ''] = rest.split(/\n(?=Further down \()/), controls = [...shown.matchAll(CONTROL)];
+    const secure = (role, label) => /secure/i.test(role) || new RegExp(PASS, 'iu').test(label ?? '');
+    const field = controls.some(([, , role, label, given]) => secure(role, label) && (!given || MASK.test(given)));
+    const loose = [], names = [title];
+    for (const [, , role, label = '', given] of controls) {
+      if (PRESSED.test(role)) { if (/^copy .*(?:password|pin|key|token)|(?:wi-?fi|door|gate|guest|temporary|new) (?:password|code|key)/i.test(label)) names.push(label); }
+      else if (!label && given) loose.push(given);
+      else if (!given && !secure(role, label) && label) loose.push(label);
+    }
+    const parts = sections.map((section) => { const at = section.indexOf(': ') + 2; return [section.slice(0, at), section.slice(at)]; });
+    const what = keeps([...loose.flatMap(piecesOf), ...parts.flatMap(([, body]) => piecesOf(body))], { says, context: names, field });
+    const boxes = inPieces(controls.map(([, , , , given]) => given ?? '')), singles = controls.map(([, , role, label, given]) => (PRESSED.test(role) ? '' : given ?? label ?? '')).map((one) => (/^[\p{L}\p{N}]$/u.test(one) ? one : ''));
+    const boxed = (at) => { let from = at, to = at; if (!singles[at]) return false; while (singles[from - 1]) from--; while (singles[to + 1]) to++; return to - from >= 2; };
+    let at = -1;
+    const lines = shown.replace(CONTROL, (line, id, role, label, given, focused = '') => {
+      at++;
+      const plain = PRESSED.test(role), own = label && given ? keeps([`${label}: ${given.split(PIECES)[0]}`, ...piecesOf(given).slice(1)], { says }) && !MASK.test(given) : null;
+      const say = (words) => (what && !plain && (given !== undefined ? !label : true) && !(secure(role, label) && !given) ? TAKEN_OUT : block(words));
+      if (own) kept ??= own;
+      return `${id}${role}${label === undefined ? '' : ` "${boxed(at) && !given ? TAKEN_OUT : given !== undefined && label ? shape(label) : say(label)}"`}${given === undefined ? '' : ` = "${own || boxes.has(at) || boxed(at) ? TAKEN_OUT : MASK.test(given) ? given : say(given)}"`}${focused}`;
+    });
+    if (what) kept ??= what;
+    const untouched = shown.replace(CONTROL, '').trim() ? block(lines) : lines;
+    return [...(headless ? [] : [block(title)]), ...(rest ? [untouched] : []), ...(below ? [below.replace(/"([^"]*)"/g, (_, label) => `"${block(label)}"`)] : []),
+      ...parts.map(([head, body]) => `${head}${what && piecesOf(body).some((piece) => given(piece)) ? TAKEN_OUT : shape(body)}`)].join('\n');
+  }
+
+  /** Lines that each stand for one thing: the tasks and events, the windows, what was said earlier in the call. */
+  const eachLine = (value) => value.split('\n').map((line) => (/^(?:They|You) said: /.test(line) ? (says(line) ? `${line.slice(0, line.indexOf(':'))}: ${TAKEN_OUT}` : shape(line))
+    : line.replace(/"((?:[^"\\]|\\.)*)"/g, (_, title) => `"${block(title)}"`)).replace(/^[^"]*$/, (all) => block(all))).join('\n');
+
+  const start = text.trimStart();
+  if (/^[[{]/.test(start)) try {
+    const value = JSON.parse(text), out = data(value, []);
+    return { text: JSON.stringify(out) === JSON.stringify(value) ? text : JSON.stringify(out), kept };
+  } catch { /* cut short: read as words */ }
+  if (/^(?:Tasks (?:open|done)|Events [\d-]+ to [\d-]+): \d+$/m.test(start.split('\n')[0]) || /^(?:Now: |In front: |Earlier in this call:|Behind it, nearest first: |Minimized: |Screen: )/.test(start)) return { text: eachLine(text), kept };
+  if (/\n(?:Text on screen|Elsewhere on the page[^\n:]*): /.test(text) || /^\s*\[?\d{1,4}\]? \p{L}[\p{L} ]*?(?: "| = ")/mu.test(text)) return { text: page(text), kept };
+  return { text: block(text), kept };
+}

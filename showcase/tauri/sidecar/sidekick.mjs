@@ -100,7 +100,7 @@ import { createTurnState } from './turnstate.mjs';
 import { createLocalWarm, ollamaTag } from './ollama-live.mjs';
 import { createOpenTurn, leftOverLine, leftOverMessages } from './openturn.mjs';
 import { createChanging, NOT_DONE_RULE, stepReport } from './changing.mjs';
-import { KEPT_HERE, STOPPED_HERE, createSplitSecrets, createTakenOut, mayGoEarly, safe, secretSaid, withoutSaid } from './leaves-mac.mjs';
+import { KEPT_HERE, STOPPED_HERE, createSplitSecrets, createTakenOut, mayGoEarly, readFirst, safe, secretSaid, withoutSaid } from './leaves-mac.mjs';
 
 import { openOwnerFinder } from './owner-finder.mjs';
 import { createPhoneViewConsent } from './phoneview-consent.mjs';
@@ -1200,17 +1200,22 @@ const localWarm = createLocalWarm({ log: (what, data) => logLine('local_warm', {
 const localPick = () => config.provider === 'local' && ollamaTag(config.model) ? config.model : null;
 function warmLocalPick() { const model = localPick(); if (model) void localWarm.warm(model); }
 const liveUp = () => !!liveKey && !['refused', 'billing', 'no_model'].includes(liveState);
+/** This Mac's own model. It can be ready without ever being picked, and then its address was never saved. */
+function macRoute() {
+  const saved = (m) => credentialsForModel({ provider: 'local', model: m, chatgptPlan: false });
+  const credsFor = (m) => saved(m).catch((error) => { if (error instanceof NotLoggedInError) return { accessToken: 'ollama', baseUrl: OLLAMA.baseUrl }; throw error; });
+  return { provider: 'local', model: MAC_QWEN_MODEL, cc: null, chatgptPlan: false, credsFor, cwd: WORKDIR, chatThinking: CHAT_THINKING };
+}
 // What the voice thinks with: Google's live voice when its free key works, then the chosen model's sign-in, then the other one when it is
 // connected. Behind Google, this Mac's own model stays alone, and it stands in for a model that is paid by use: a free limit that runs out
 // must never start a bill. A hosted model that can only chat can't act, so the sign-ins do.
 async function brainRoutes() {
   const live = { provider: 'gemini-live', model: GEMINI_LIVE, live: geminiLive, onFailure: liveFailed }, first = liveUp() ? [live] : [];
   const hosted = hostedLiveModel(agentSettings.current), pick = hosted ? null : await sideRoute(), out = pick ? [pick] : [];
-  const mac = { provider: 'local', model: MAC_QWEN_MODEL, cc: null, chatgptPlan: false, credsFor: (m) => credentialsForModel({ provider: 'local', model: m, chatgptPlan: false }), cwd: WORKDIR, chatThinking: CHAT_THINKING };
   if (localPick() && !hosted) return first.length && pick.model === MAC_QWEN_MODEL && macModel.state !== 'ready' ? first : [...first, ...out];
   // Signed in to ChatGPT, the voice uses that plan and nothing else: the plain OpenAI slot can hand out a saved key that is paid by use.
   if (pick?.provider === 'openai' && !pick.chatgptPlan && oauthOn.get('openai')) out[0] = { ...pick, chatgptPlan: true, credsFor: chatgptCredentials };
-  else if (liveKey && pick && pick.provider !== 'local' && !pick.chatgptPlan && !pick.cc && !oauthOn.get(pick.provider)) out.splice(0, 1, ...(macModel.state === 'ready' ? [mac] : []));
+  else if (liveKey && pick && pick.provider !== 'local' && !pick.chatgptPlan && !pick.cc && !oauthOn.get(pick.provider)) out.splice(0, 1, ...(macModel.state === 'ready' ? [macRoute()] : []));
   out.unshift(...first);
   for (const provider of ['openai', 'anthropic']) {
     if (out.some((r) => r.provider === provider) || !oauthOn.get(provider) || out.some((r) => !r.live) && !config.voiceSubscriptionFallback) continue;
@@ -4287,7 +4292,7 @@ let macApps = null;
 const appsHere = () => (macApps ??= ['/Applications', '/System/Applications', '/System/Applications/Utilities', path.join(os.homedir(), 'Applications')]
   .flatMap((dir) => { try { return fs.readdirSync(dir); } catch { return []; } }).filter((name) => name.endsWith('.app')).map((name) => name.slice(0, -4)));
 const voiceBrain = MAC ? createVoiceBrain({
-  routes: brainRoutes, context: brainContext, names: () => [...appsHere(), ...screenNames(screenWatch?.latest)], system: brainSystem(userName), limits: voiceLimits,
+  routes: brainRoutes, onMac: () => (macModel.state === 'ready' ? macRoute() : null), context: brainContext, names: () => [...appsHere(), ...screenNames(screenWatch?.latest)], system: brainSystem(userName), limits: voiceLimits,
   tools: () => { const own = voiceHydra.tools(); if (voiceControls[1] !== own) voiceControls = [[...voiceMac, ...own], own]; return voiceControls[0]; },
   log: (what, data) => logLine(`voice_${what}`, data),
 }) : null;
@@ -4331,16 +4336,19 @@ async function brainTurn(text, { signal, drawPair, listenEpoch, request, pairing
   if (voice) heardTrack.start(voice.id);
   const lines = voice && new SpeechText((line) => { heardTrack.line(line); voice.say(line); }, speech.localOpts?.());
   const progress = turnProgress = startProgress({ voice, live: () => busy && turnVoice === voice, muted: () => voiceMuted || voiceBusy, waiting: () => yesNoOpen.size > 0 || approvalOpen > 0, ms: BRAIN_BEAT_MS });
-  let result = null;
+  let result = null, onScreen = false;
   try {
     result = await voiceBrain.finish(text, { id: request.frontSoon.sentence, signal: life, on: {
-      text(piece, { voiced } = {}) {
+      text(piece, { voiced, here } = {}) {
         turnTrace.mark('first_token');
         progress.touch();
         lastReply += piece;
         ui({ kind: 'agent', e: { type: 'text', text: piece } });
         if (voiced && liveState === 'limit') liveNow('works');
-        if (voiced) { if (voice?.sound) heardTrack.line(piece); } else lines?.push(piece);
+        if (voiced) { if (voice?.sound) heardTrack.line(piece); }
+        // A voice service would hear the secret: only a voice made on this Mac says it.
+        else if (here && speech.provider !== 'voicestudio') { if (!onScreen) lines?.push(" It's on your screen."); onScreen = true; }
+        else lines?.push(piece);
       },
       audio(pcm) { if (!voiceMuted) voice?.sound?.(pcm, 24_000); },
       step({ id, name, args }) {
@@ -6146,6 +6154,7 @@ if (oauthOn.get('anthropic')) claudeCode.start();
 // Before ensureModel, so a local model that's picked is still there (and an OpenRouter or OpenCode one).
 if (signedIn.get('local')) await syncLocal();
 if (MAC) void macModel.look();
+if (MAC) setImmediate(readFirst);
 await catalogs.load();
 ensureModel();
 refreshCatalogs();

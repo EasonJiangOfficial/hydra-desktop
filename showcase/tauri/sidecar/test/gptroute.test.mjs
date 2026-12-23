@@ -84,7 +84,7 @@ function sidekick(stubs) {
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
   const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function macSelected', 'function useMacModel', 'function useAccountModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'async function routeSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
-  signatures.push('function resetAgentFromSession', 'function takeOutSaid', 'function tellLeftOver', 'function knowsItsStep', 'function stepAsks', 'function leaveOut', 'function judge', 'function stopForHeld', 'function liveCall', 'function startBrain', 'async function brainTurn', 'async function brainRoutes', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
+  signatures.push('function resetAgentFromSession', 'function takeOutSaid', 'function tellLeftOver', 'function knowsItsStep', 'function stepAsks', 'function leaveOut', 'function judge', 'function stopForHeld', 'function liveCall', 'function startBrain', 'async function brainTurn', 'async function brainRoutes', 'function macRoute', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
   const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};'), source('const resultText =', '\n};'), source('const mayThinkEarly =', ';'), source('const brainFree =', ';'), source('const liveUp =', ';'), source('const BRAIN_BEAT_MS =', ';')].join('\n');
@@ -3893,6 +3893,21 @@ test('a live voice plays its own sound instead of being read out, and the microp
   await f.st.running;
   assert.deepEqual([played, lines], [[['AAAA', 24_000]], []]);
   assert.equal(textOf(f.ui), 'Hi Sam.');
+});
+
+test('an answer this Mac kept to itself is shown, and only a voice made on this Mac says it', async () => {
+  for (const [provider, spoken] of [['fish', "It's on your screen."], ['gemini', "It's on your screen."], ['voicestudio', 'It is hunter22. That is all.']]) {
+    const { f, finish, lines } = call({});
+    f.st.speech.provider = provider;
+    f.st.voiceBrain = { busy: false, turns: [], ready: noop, feed: noop, clear: noop, heard: noop, takeover: () => false, dropTake: noop,
+      finish: async (_text, { on }) => { on.text('I read it on this Mac. ', { voiced: false, here: false }); on.text('It is hunter22. ', { voiced: false, here: true }); on.text('That is all.', { voiced: false, here: true }); return { reply: 'It is hunter22.', failed: false, steps: [], silent: false }; } };
+    f.onVoice({ type: 'voice_take_started', take: 'take-1' });
+    f.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'orb', take: 'take-1' });
+    finish('take-1', 'Read the router note.');
+    await f.st.running;
+    assert.equal(lines.map((line) => line.trim()).join(' '), `I read it on this Mac. ${spoken}`, provider);
+    assert.equal(textOf(f.ui), 'I read it on this Mac. It is hunter22. That is all.');
+  }
 });
 
 test('a Gemini key puts the live voice first, and a refused one is passed over', async () => {

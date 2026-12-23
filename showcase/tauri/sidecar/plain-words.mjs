@@ -33,7 +33,9 @@ export function onlyControls(words, names = []) {
 }
 
 /** What people say about a password without saying it, in the languages the sentences are read in. */
-const ABOUT = set(`forgot forget forgotten lost lose reset change changed changing update updated set create need want have has had wrong incorrect correct working work works doesn't don't didn't isn't can't cannot won't it'll strong weak safe secure expired expire expires old
+const ABOUT = set(`resend resent email emails emailed way sent send get got give gives given she he his her him they their out soon later enough article summarize leaked office house door gate printer everyone team family kids know knows find search use used uses if see like love hate
+  touch id face fingerprint finde suche brauche gerade busco necesito cherche
+  forgot forget forgotten lost lose reset change changed changing update updated set create need want have has had wrong incorrect correct working work works doesn't don't didn't isn't can't cannot won't it'll strong weak safe secure expired expire expires old
   saved save stored store manager managers field box page screen prompt settings help why who whose remember find look help tell know about protected protect protection policy hint strength generator generate required asking asks asked keeps keep saying says wants login log sign signin
   remind add task keychain vault 1password bitwarden lastpass dashlane password passwords passcode bank work school computer laptop mac phone iphone ipad router internet network guest fridge desk paper drawer same different twice times too short long should be been being if still never always any
   anyone else please somewhere paste copy type enter fill for netflix's reuse reused leaked hacked shared share stolen

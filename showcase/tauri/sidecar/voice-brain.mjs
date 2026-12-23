@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { z } from 'zod';
 import { becauseOf, limitFrom } from './limits.mjs';
 import { mayLeaveUnfinished } from './cloudgate.mjs';
-import { forCloud } from './leaves-mac.mjs';
+import { forCloud, mayLeave } from './leaves-mac.mjs';
 import { MISSING_LINE, OFFLINE_LINE, SLOW_LINE } from './ollama-live.mjs';
 import { runTurn, warmModel } from './voice-models.mjs';
 
@@ -48,9 +48,16 @@ const plain = (text) => String(text ?? '').toLowerCase().normalize('NFKC').repla
 export const hasWords = (text) => /[\p{L}\p{N}]/u.test(text);
 const textOf = (result) => (typeof result === 'string' ? result : (Array.isArray(result?.content) ? result.content.map((p) => p.text ?? '').join('\n') : String(result?.content ?? '')));
 
-const cleaned = (result) => (typeof result === 'string' ? forCloud(result) : Array.isArray(result?.content) ? { ...result, content: result.content.map((p) => (typeof p.text === 'string' ? { ...p, text: forCloud(p.text) } : p)) } : typeof result?.content === 'string' ? { ...result, content: forCloud(result.content) } : result);
+const cleaned = (result, from) => { const clean = (text) => forCloud(text, from); return typeof result === 'string' ? clean(result) : Array.isArray(result?.content) ? { ...result, content: result.content.map((p) => (typeof p.text === 'string' ? { ...p, text: clean(p.text) } : p)) } : typeof result?.content === 'string' ? { ...result, content: clean(result.content) } : result; };
+
+const SECRETS = { PIN: 'a PIN', number: 'a private number' }, called = (kind) => SECRETS[kind] ?? `a ${kind}`;
+/** Said when something they asked about holds a secret: the model on this Mac reads it, and no other one. */
+export const keptLine = (kind) => `That one has ${called(kind)} in it, so I read it on this Mac.`;
+export const keptOffLine = (kind) => `That one has ${called(kind)} in it, so it stays on this Mac, and the model on this Mac is off. Open Ollama and ask me again.`;
+const KEPT_REPLY = '(answered on this Mac: it had a secret in it)';
 
 const handOff = { name: 'hand_off', description: "Give this request to Hydra's full agent. It hears the same words and answers.", parameters: z.object({ why: z.string().max(200).optional() }) };
+const answerHere = { name: 'answer_on_this_mac', description: 'When what they asked for is marked [kept on this Mac]: the model on this Mac reads the whole text and answers them. Use it alone and say nothing.', parameters: z.object({}) };
 const NAMES = { openai: 'ChatGPT', anthropic: 'Claude', local: 'The model on this Mac', gemini: 'Gemini', 'gemini-live': 'Gemini', xai: 'Grok', openrouter: 'OpenRouter' };
 const FIX = { limit: 'Wait for it to reset, or pick another model in Settings.', credit: 'Add credit, or pick another model in Settings.', auth: 'I opened Settings so you can sign in again.',
   missing: 'Pick another model in Settings.', busy: 'Try again in a minute.', down: 'Check the internet connection.' };
@@ -75,8 +82,9 @@ export const fellBackLine = ({ provider, kind, by }) => `${provider === 'gemini-
  * routes(): the connected models in order. tools: createVoiceTools. context(): the screen now, { text, screen }: what the model reads, and the
  * same look for the tools, so that "it" stays what was there when they spoke. id: which sentence it is.
  * names(): the apps on this Mac and the names on the screen now, which may be said before the sentence is over.
+ * onMac(): the route of the model on this Mac, or null while it is off. It answers from what may not leave.
  */
-export function createVoiceBrain({ routes, tools, context, names = () => [], system, limits, run = runTurn, warm = warmModel, log = () => {}, now = Date.now, settleMs = SETTLE_MS, liveSettleMs = LIVE_SETTLE_MS, firstMs = FIRST_MS, aloneMs = ALONE_MS }) {
+export function createVoiceBrain({ routes, tools, context, names = () => [], onMac = () => null, system, limits, run = runTurn, warm = warmModel, log = () => {}, now = Date.now, settleMs = SETTLE_MS, liveSettleMs = LIVE_SETTLE_MS, firstMs = FIRST_MS, aloneMs = ALONE_MS }) {
   let turns = [], lastAt = 0, active = null, guess = null, guesses = 0, timer = null, order = null;
   let lead = null, pageRead = false;
   const told = new Map(); // provider -> why it was down when they were told. Said once, until it answers again.
@@ -89,7 +97,8 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
     const now = typeof tools === 'function' ? tools() : tools;
     if (now !== given) {
       given = now;
-      all = [...now, { ...handOff, execute: async () => { active.handedOff = true; active.think.abort(); return 'Handed over.'; } }]
+      all = [...now, { ...handOff, execute: async () => { active.handedOff = true; active.think.abort(); return 'Handed over.'; } },
+        { ...answerHere, execute: async () => { const mac = onMac(); active.kept ??= { kind: 'number', after: active.steps.length }; if (!mac) return keptOffLine(active.kept.kind); active.goHere(mac); return 'The model on this Mac answers.'; } }]
         .map((tool) => ({ ...tool, executionMode: 'sequential', execute: (args, ctx) => step(tool, args, ctx) }));
     }
     return all;
@@ -118,19 +127,25 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
       // An app or window step that has begun is let finish when the person goes on talking; clicking and typing is not.
       const signal = AbortSignal.any([turn.signal, ...(hand ? [hand.signal, turn.think.signal] : [])]);
       const entry = { id: `v${turn.no}_${turn.steps.length + 1}`, name: tool.name, args, result: 'It was stopped partway. Look before doing it again.', ok: false, outside: tool.outside?.(args) || false, key };
-      if (tool.name !== handOff.name) turn.steps.push(entry);
+      if (![handOff.name, answerHere.name].includes(tool.name)) turn.steps.push(entry);
       turn.hand = hand;
       turn.hands = true;
       turn.on.step?.(entry);
       const started = performance.now();
       try {
-        const result = cleaned(await turn.within(() => tool.execute(args, { ...ctx, signal, outside, strangers, shown, made: () => turn.made, saw: (screen, left = false) => { if (screen) { turn.next = screen; turn.made = left ? null : screen; } } })));
+        const raw = await turn.within(() => tool.execute(args, { ...ctx, signal, outside, strangers, shown, made: () => turn.made, saw: (screen, left = false) => { if (screen) { turn.next = screen; turn.made = left ? null : screen; } } })), result = cleaned(raw, tool.name);
         entry.result = textOf(result);
         entry.ok = true;
-        return result;
+        const cut = entry.result !== textOf(raw), kept = cut ? mayLeave(textOf(raw)).kept : null;
+        if (cut) turn.whole.set(entry.id, textOf(raw));
+        if (kept || cut && turn.here) turn.kept = { kind: kept ?? 'number', after: turn.steps.length };
+        if (turn.here) return raw;
+        const mac = kept && onMac();
+        if (mac) turn.goHere(mac);
+        return kept && !mac ? `${entry.result}\n(If the kept part is what they asked for, say: ${keptOffLine(kept)})` : result;
       } catch (error) {
-        const why = forCloud(error?.message ?? error);
-        if (!signal.aborted) entry.result = why;
+        const why = turn.here ? String(error?.message ?? error) : forCloud(error?.message ?? error);
+        if (!signal.aborted) entry.result = forCloud(why);
         throw why === error?.message ? error : new Error(why);
       } finally {
         entry.ended = true;
@@ -146,11 +161,11 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
   }
 
   const recall = () => { if (now() - lastAt <= KEEP_MS) return turns.slice(-KEEP_TURNS); if (!active?.live) pageRead = false; return []; };
-  const messagesOf = ({ text, steps, reply }, old = false) => [
+  const messagesOf = ({ text, steps, reply, whole }, old = false) => [
     { role: 'user', content: text },
     ...steps.flatMap(({ id, name, args, result, ok }) => [
       { role: 'assistant', content: [{ type: 'tool_call', id, name, args }] },
-      { role: 'tool', content: [{ type: 'tool_result', toolCallId: id, content: old ? result.slice(0, OLD_RESULT) : result, ...(ok ? {} : { isError: true }) }] },
+      { role: 'tool', content: [{ type: 'tool_result', toolCallId: id, content: old ? result.slice(0, OLD_RESULT) : whole?.get(id) ?? result, ...(ok ? {} : { isError: true }) }] },
     ]),
     ...(reply === null ? [] : [{ role: 'assistant', content: reply || '.' }]),
   ];
@@ -164,7 +179,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
 
   let count = 0;
   function start(text, id) {
-    const turn = { no: ++count, text, sentence: id, record: sentenceOf(id), shown: undefined, next: null, made: null, open: 0, steps: [], said: '', handedOff: false, think: new AbortController(), stop: new AbortController(), confirmed: Promise.withResolvers(), queue: Promise.resolve(), on: {}, within: (fn) => fn(), hand: null, hands: false, held: [], sound: [] };
+    const turn = { no: ++count, text, sentence: id, record: sentenceOf(id), shown: undefined, next: null, made: null, open: 0, steps: [], said: '', handedOff: false, kept: null, here: false, whole: new Map(), goHere: () => {}, think: new AbortController(), stop: new AbortController(), confirmed: Promise.withResolvers(), queue: Promise.resolve(), on: {}, within: (fn) => fn(), hand: null, hands: false, held: [], sound: [] };
     turn.confirmed.promise.catch(() => {});
     turn.signal = turn.stop.signal;
     active = turn;
@@ -179,7 +194,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
   function words(turn, text) {
     if (!turn.live) { turn.held.push(text); return; }
     turn.said += text;
-    if (hasWords(turn.said)) { turn.on.text?.(turn.spoke ? text : turn.said, { voiced: turn.voiced }); turn.spoke = true; }
+    if (hasWords(turn.said)) { turn.on.text?.(turn.spoke ? text : turn.said, { voiced: turn.voiced, here: turn.here && !!turn.kept }); turn.spoke = true; }
   }
 
   /** The model answers again: from here on it has read what its last steps said. */
@@ -197,7 +212,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
     const moved = !live && !!was?.window && was.window !== front?.window;
     turn.shown = seen.screen && moved ? { ...seen.screen, moved: was } : seen.screen;
     const screen = moved ? `${seen.text}\nWhen they started to speak, in front was: ${was.app}, window ${was.window}. "This" and "it" can mean that one: use its number.` : seen.text;
-    const request = `${screen}\n\nThey said: ${turn.text}`, before = recall().flatMap((t) => messagesOf(t, true));
+    const requestFor = (route) => `${route.live || route.provider === 'local' ? screen : forCloud(screen)}\n\nThey said: ${turn.text}`, before = recall().flatMap((t) => messagesOf(t, true));
     for (const [index, route] of open.entries()) {
       for (let tries = 0; tries < 2 && !gone(); tries++) {
         const attempt = new AbortController(), signal = AbortSignal.any([attempt.signal, turn.think.signal, turn.signal]);
@@ -210,9 +225,12 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
         const started = performance.now(), had = turn.steps.length;
         let first = 0;
         turn.voiced = !!route.live;
+        turn.here = route.provider === 'local';
+        turn.goHere = (mac) => attempt.abort(Object.assign(new Error('it stays on this Mac'), { code: 'kept', mac }));
         try {
+          const request = requestFor(route);
           const content = had ? 'Go on with that request. The steps above are done: never repeat one.' : request;
-          const messages = had ? [...before, ...messagesOf({ ...turn, text: request, reply: null })] : before;
+          const messages = had ? [...before, ...messagesOf({ ...turn, whole: turn.here ? turn.whole : null, text: request, reply: null })] : before;
           for await (const event of run(route, { system: route.live ? liveSystem(system) : system, tools: offered(), messages, content, signal, ...(route.live ? { text: had ? content : turn.text, screen, earlier: earlier(), sentence: turn.sentence } : {}) })) {
             if (gone()) break;
             if (!first && ['text_delta', 'audio', 'thinking_delta', 'toolcall_delta', 'tool_call_start', 'message_start'].includes(event.type)) first = performance.now() - started;
@@ -233,6 +251,14 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
           return { ...finished(turn), fellBack: refused ? { ...refused, by: route.provider } : null };
         } catch (error) {
           if (gone()) break;
+          if (attempt.signal.aborted && attempt.signal.reason?.code === 'kept') {
+            await turn.queue;
+            log('kept_on_mac', { provider: route.provider, kind: turn.kept.kind });
+            turn.voiced = false;
+            words(turn, `${keptLine(turn.kept.kind)} `);
+            open.splice(index + 1, open.length, attempt.signal.reason.mac);
+            break;
+          }
           const cause = attempt.signal.aborted ? attempt.signal.reason : error, limit = limitFrom(cause), kind = kindOf(cause);
           log('model_failed', { provider: route.provider, kind, code: String(cause?.cause?.code ?? cause?.code ?? cause?.name ?? '').slice(0, 40), status: cause?.statusCode, ms: Math.round(performance.now() - started) });
           attempt.abort();
@@ -242,6 +268,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
           failures.push({ provider: route.provider, kind });
           route.onFailure?.(cause, kind);
           if (limit && kind !== 'down' && kind !== 'busy') limits?.mark(kind === 'missing' ? `${route.provider}:${route.model}` : route.provider, limit.until, kind);
+          if (turn.here && turn.kept) return { ...finished(turn), failed: true, reply: keptOffLine(turn.kept.kind) };
           if (turn.spoke) return finished(turn);
           turn.held = [];
           break;
@@ -252,7 +279,12 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
     if (gone()) { await turn.queue; return finished(turn); }
     return { ...finished(turn), failed: true, reply: unavailableLine(failures), signIn: failures.find((f) => f.kind === 'auth')?.provider ?? null };
   }
-  const finished = (turn) => ({ reply: turn.said.trim(), failed: false, steps: turn.steps, handedOff: turn.handedOff });
+  /** It read what stays here, had nobody on this Mac to answer from it, and said and did nothing more: then it says that. */
+  function finished(turn) {
+    if (turn.kept && !turn.here && !hasWords(turn.said) && !turn.handedOff && turn.steps.length === turn.kept.after) { turn.voiced = false; words(turn, keptOffLine(turn.kept.kind)); }
+    return done(turn);
+  }
+  const done = (turn) => ({ reply: turn.said.trim(), failed: false, steps: turn.steps, handedOff: turn.handedOff });
 
   return {
     get busy() { return !!active?.live; },
@@ -317,7 +349,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
       try {
         const result = await turn.done;
         if (!turn.handedOff) {
-          turns = [...recall(), { text, steps: turn.steps, reply: result.failed ? result.reply : turn.cut ? `${result.reply} (cut off here by their next words)` : result.reply }].slice(-KEEP_TURNS);
+          turns = [...recall(), { text, steps: turn.steps, reply: turn.here && turn.kept ? KEPT_REPLY : result.failed ? result.reply : turn.cut ? `${result.reply} (cut off here by their next words)` : result.reply }].slice(-KEEP_TURNS);
           lastAt = now();
         }
         return { ...result, cancelled: !!turn.stopped, silent: !!turn.yielded || !!turn.cut || !result.failed && !hasWords(result.reply) };
