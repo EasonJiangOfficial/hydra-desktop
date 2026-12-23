@@ -22,6 +22,8 @@ function refused(message = '', code = '') {
  * to say after it. Without it, what the model says once the action worked is dropped.
  */
 const SPEAK = 'then_answer', SPEAK_ABOUT = 'true only when they also asked a question that you will answer aloud after this action.';
+/** Now and then the model's thinking runs into a field (seen on 2026-12-22: "thursday<ctrl94>thought ..."). What it meant is not known then. */
+const garbled = (args) => /<ctrl\d+>/.test(JSON.stringify(args));
 const shows = (tool, args) => (typeof tool?.shows === 'function' ? tool.shows(args) : !!tool?.shows);
 const told = (tool, args, result) => (shows(tool, args) && !result.startsWith('WAITING') ? `Done: ${result}` : result);
 
@@ -144,7 +146,7 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
     return take ? take.starting ??= starting(take, setup, screen) : Promise.resolve();
   }
   async function starting(mine, setup, screen) {
-    if (link && (link.leaving || link.level !== thinking())) drop('new session');
+    if (link && (link.leaving || link.level !== thinking() || link.setup?.tools !== setup.tools)) drop('new session');
     await open(setup);
     if (take !== mine) return;
     // The screen has to be there before the voice: an update sent during the sentence is not used for it.
@@ -176,7 +178,7 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
       try {
         if (said?.size) { said.held = false; await begin(setup, screen); }
         else {
-          if (link && (link.leaving || link.level !== thinking())) drop('new session');
+          if (link && (link.leaving || link.level !== thinking() || link.setup?.tools !== setup.tools)) drop('new session');
           await open(setup);
           link.send({ event_type: 'interaction.update', system_instruction: `${system}\n\nThe screen as they started to speak:\n${screen}` });
         }
@@ -204,7 +206,7 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
             const { [SPEAK]: more, ...args } = event.arguments ?? {};
             const tool = tools.find((t) => t.name === event.name);
             yield { type: 'tool_call_start', name: event.name };
-            void Promise.resolve().then(() => { if (!tool) throw new Error(`There is no tool ${event.name}.`); return tool.execute(tool.parameters.parse(args), { signal }); })
+            void Promise.resolve().then(() => { if (!tool) throw new Error(`There is no tool ${event.name}.`); if (garbled(args)) { log('live_garbled', { tool: event.name }); throw new Error('Nothing was done: that call came through garbled. Make the same call again, with only the values.'); } return tool.execute(tool.parameters.parse(args), { signal }); })
               .then((r) => ({ result: told(tool, args, typeof r === 'string' ? r : (r?.content ?? []).map?.((p) => p.text ?? '').join('\n') ?? String(r)) }), (error) => ({ is_error: true, result: String(error?.message ?? error) }))
               .then(({ is_error = false, result }) => { calls--; acted = true; mute = shows(tool, args) && !is_error && !more && !result.startsWith('WAITING'); if (!on.gone) on.send({ event_type: 'function_result', call_id: event.call_id, name: event.name, is_error, result: { result } }); push({ answered: true }); });
           }

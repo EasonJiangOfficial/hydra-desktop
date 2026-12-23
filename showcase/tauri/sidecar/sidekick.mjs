@@ -90,7 +90,8 @@ import { createMcp, createMcpTools } from './mcp.mjs';
 // device key and the log are read when used.
 import { createViewGate, guardPhoneMacTool, nativeToolNeedsMac } from './viewgate.mjs';
 import { createRemoteView } from './remoteview.mjs';
-import { createBattery, createScreenWatch, screenText } from './voice-context.mjs';
+import { createBattery, createScreenWatch, screenText, todayLine } from './voice-context.mjs';
+import { createVoiceHydra } from './voice-hydra.mjs';
 import { createVoiceTools } from './voice-tools.mjs';
 import { fellBackLine, brainSystem, createVoiceBrain, hasWords } from './voice-brain.mjs';
 import { createTurnTrace } from './turntrace.mjs';
@@ -4196,18 +4197,26 @@ const screenWatch = MAC && HANDS_OK ? createScreenWatch({ command: process.env.R
 async function brainContext() {
   const screen = await screenWatch?.soon(), power = battery.now();
   return [
-    `Now: ${stampNow()}.${power ? ` Battery ${power.percent} percent${power.charging ? ', charging' : ''}.` : ''} On their list: ${heldCounts.list()} open, ${heldCounts.reminders()} of them reminders. Agents working: ${heldCounts.agents()}.`,
+    `Now: ${stampNow()}. ${todayLine()}${power ? ` Battery ${power.percent} percent${power.charging ? ', charging' : ''}.` : ''} On their list: ${heldCounts.list()} open, ${heldCounts.reminders()} of them reminders. Agents working: ${heldCounts.agents()}.`,
     hydraPage.context().trim(), screenText(screen),
   ].filter(Boolean).join('\n');
 }
-const voiceBrain = MAC ? createVoiceBrain({
-  routes: brainRoutes, context: brainContext, system: brainSystem(userName), limits: voiceLimits,
-  tools: createVoiceTools({
+const voiceConfirm = async (question, ctx, kind) => isYes(await ask({ placeholder: question, choices: ['Allow', "Don't allow"], always: true, ...kind }, ctx?.signal));
+const voiceHydra = MAC ? createVoiceHydra({
+  source: localHydraTools, quiet: () => (hydraKey ? hydraTools.tools() : []), revision: () => (hydraKey ? hydraTools.revision : -1),
+  seen: () => { const { front, windows = [] } = screenWatch?.latest ?? {}; return !!hydraPage.route() && (front?.app === 'Hydra' || windows.some((w) => w.app === 'Hydra')); },
+  confirm: voiceConfirm, log: (what, data) => logLine(`voice_${what}`, data),
+}) : null;
+const voiceMac = MAC ? createVoiceTools({
     tool: (name) => macTools.find((t) => t.name === name), hands, look: () => screenWatch?.refresh(), latest: () => screenWatch?.latest,
     show: () => showTool({ onUi: pushWindowUi }), allowed: () => config.allowActions && HANDS_OK,
     hydra: { state: () => ({ ...panelState(true), voiceMuted, deafened: config.voiceDeafened === true }), apply: (id) => onMenu(id) },
-    confirm: async (question, ctx, kind) => isYes(await ask({ placeholder: question, choices: ['Allow', "Don't allow"], always: true, ...kind }, ctx?.signal)),
-  }),
+    confirm: voiceConfirm,
+}) : [];
+let voiceControls = [voiceMac, null];
+const voiceBrain = MAC ? createVoiceBrain({
+  routes: brainRoutes, context: brainContext, system: brainSystem(userName), limits: voiceLimits,
+  tools: () => { const own = voiceHydra.tools(); if (voiceControls[1] !== own) voiceControls = [[...voiceMac, ...own], own]; return voiceControls[0]; },
   log: (what, data) => logLine(`voice_${what}`, data),
 }) : null;
 let brainPair = null;
@@ -4217,10 +4226,11 @@ const brainFree = () => !power.asleep && !hydraRevoked && !config.lite && !intro
 function startBrain(take) {
   if (!voiceBrain || !HANDS_OK || !take.pairBinding || take.pairBinding !== notePairing() || !brainFree()) return null;
   if (!busy && !queued) { syncSharedModel(); voiceBrain.dropTake(); }
-  if (brainPair !== take.pairBinding) { voiceBrain.clear(); brainPair = take.pairBinding; }
+  if (brainPair !== take.pairBinding) { voiceBrain.clear(); voiceHydra.clear(); brainPair = take.pairBinding; }
   battery.refresh();
   screenWatch.start();
   void screenWatch.refresh();
+  voiceHydra.warm();
   voiceBrain.ready();
   for (const pcm of take.mic?.splice(0) ?? []) voiceBrain.hear(pcm);
   return true;
@@ -5063,7 +5073,7 @@ async function onSpoken(text, area, { pairBinding = notePairing(), pairingSignal
     addOnTake = false;
     if (owner && pendingLocalStop?.turns.has(owner)) {
       // The voice's own turn hears about the new sentence and lets a window step end. Hydra's full agent is stopped.
-      const mine = owner === pendingLocalStop.active && voiceBrain?.busy && !yesNoOpen.size;
+      const mine = owner === pendingLocalStop.active && voiceBrain?.busy && !yesNoOpen.size && !approvalOpen;
       if (mine) voiceBrain.cut();
       else owner.abort();
       if (owner === pendingLocalStop.active) {

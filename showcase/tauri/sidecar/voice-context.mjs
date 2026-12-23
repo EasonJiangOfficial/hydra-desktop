@@ -16,6 +16,14 @@ const address = (url) => {
   return !at || !/^https?:$/.test(at.protocol) ? '' : (at.host + (at.pathname === '/' ? '' : at.pathname) + (secretAddress.test(url) ? '' : at.search)).slice(0, 160);
 };
 
+const dayText = (date) => `${date.toLocaleDateString('en-US', { weekday: 'long' })} ${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+/** A model on a server may live in another day by now. */
+export function todayLine(now = new Date()) {
+  const next = new Date(now);
+  next.setDate(next.getDate() + 1);
+  return `Today is ${dayText(now)}, tomorrow is ${dayText(next)}. Count every date from these.`;
+}
+
 const FRESH_MS = 3000;
 /** The hands helper's `watch`: one line per change on screen, and one whenever it is asked. */
 export function createScreenWatch({ command, launch = spawn, log = () => {}, waitMs = 700, now = Date.now }) {

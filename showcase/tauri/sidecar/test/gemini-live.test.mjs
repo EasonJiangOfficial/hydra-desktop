@@ -194,3 +194,14 @@ test('after an action that shows, chatter is dropped, and an answer they also as
   assert.deepEqual(await run(false), []);
   assert.deepEqual(await run(true), ['Shakespeare.', 'audio']);
 });
+
+test("a call with the model's own thinking in it is not done, and its clean repeat is", async () => {
+  const answers = [], { did, say } = call(async (s) => {
+    s.calls('window', { do: 'close<ctrl94>thought\nI will close window 12' }); answers.push(await s.result());
+    s.calls('window', { do: 'close', window: 12 }, 'c2'); answers.push(await s.result());
+  });
+  await say('Close it');
+  assert.deepEqual(did, [{ do: 'close', window: 12 }]);
+  assert.deepEqual(answers.map((a) => a.is_error), [true, false]);
+  assert.match(answers[0].result.result, /Nothing was done/);
+});

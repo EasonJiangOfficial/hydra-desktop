@@ -31,6 +31,14 @@ write a sound setting (`nosystemmute.test.mjs`). Once a window or web page was r
 needs a yes that Approve all can't give (`macsound.test.mjs`). Wi-Fi off and "Allow file edits and commands" on ask once. By hand only: keys,
 sign-ins, Phone View, Approve all.
 
+Hydra's own tools by voice (`voice-hydra.mjs`): the live model gets 17 of the server's tools directly, the server's own words and schemas without
+patterns, and the rest it may use through `hydra_find` and `hydra_do`. The file holds only the permission, by name. What isn't named, a new server tool
+too, goes to the full agent, which keeps money, mail, messages and Activity. The server's gate asks for deletes as before, and `hydra_undo` finds the exact
+Activity entry or undoes nothing. This Mac turns titles into ids (the plan is read when they start to speak, and stays here) and "tomorrow 15:00" into
+a time, because Gemini counts days in UTC. The same change said twice in one request is made once: Gemini repeats calls. A call with Gemini's leaked
+thinking in a field (`<ctrl94>`) is refused and repeated. After a window or web page was read, a change in Hydra needs a yes on this Mac.
+A yes to a delete is still a click in Hydra: the server takes no spoken one. Proof: `ten.mjs` in the proof folder, against a stand-in server.
+
 Open: slice 3 is OpenAI live.
 
 ## State before that, 2026-12-22

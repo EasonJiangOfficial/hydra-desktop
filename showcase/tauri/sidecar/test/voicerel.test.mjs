@@ -77,7 +77,7 @@ const res = (status, body) => ({ status, ok: status >= 200 && status < 300, head
 
   // Settings once per change (the log had "wake name: Hydra" and "wake phrase set" 127 times in an evening).
   assert.match(side, /const key = JSON\.stringify\(msg\);\n  if \(key !== voiceConfigSent\) \{ voiceConfigSent = key; send\(msg\); \}/, 'the same settings aren\'t sent again');
-  assert.match(side, /m\.type === 'voice_ready'\) \{\s+if \(MAC\) send\(\{ type: 'ring_cursor', reset: true \}\);\s+if \(voiceBusy \|\| voicePairing\) resetLostTake\(\);\s+micPick\(\); voiceHelperUp = true; voiceConfigSent = ''; voiceConfig\(\);/, 'a helper that starts again hears them all');
+  assert.match(side, /m\.type === 'voice_ready'\) \{\s+if \(MAC\) send\(\{ type: 'ring_cursor', reset: true \}\);\s+if \(voiceBusy \|\| voicePairing\) resetLostTake\(\);\s+micPick\(\); voiceHelperUp = true; send\(\{ type: 'live_mic', on: !!liveKey \}\); voiceConfigSent = ''; voiceConfig\(\);/, 'a helper that starts again hears them all');
   assert.match(helper, /let was = WakeWord\.signature; let ok = WakeWord\.setPhrase\(p\); if !ok \{ log\("wake phrase refused"\) \} else if WakeWord\.signature != was \{ log\("wake phrase set"\) \}/, 'and the helper logs only a change');
 
   // Paired: Hydra's values, else the Mac's.

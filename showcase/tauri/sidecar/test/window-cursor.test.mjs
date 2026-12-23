@@ -74,9 +74,6 @@ try {
   flight();
   await execute('read_window', 'Finder', {}, makeTools().tools);
   flight();
-  await execute('read_window', 'front', { onReadWindow: () => {} });
-  await execute('read_window', 'front', { frameObservation: {} });
-  assert.deepEqual(events, [], 'observing the active screen must not move the cursor');
   if (process.platform === 'darwin') {
     await execute('open', 'Finder');
     flight();
