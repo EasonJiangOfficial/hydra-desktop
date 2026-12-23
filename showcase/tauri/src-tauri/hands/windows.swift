@@ -286,17 +286,6 @@ func menu(_ spec: [String: Any]) -> Never {
     out(o)
 }
 
-/// The keyboard's own media keys: whatever is playing answers them. macOS doesn't say what they did.
-func mediaKey(_ name: String) -> Never {
-    guard let key = ["play": 16, "pause": 16, "next": 17, "previous": 18][name] else { fail("play, pause, next or previous.") }
-    for down in [true, false] {
-        let e = NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: down ? 0xA00 : 0xB00), timestamp: 0,
-                                   windowNumber: 0, context: nil, subtype: 8, data1: (key << 16) | ((down ? 0xA : 0xB) << 8), data2: -1)
-        e?.cgEvent?.post(tap: .cghidEventTap)
-    }
-    out(["ok": true, "done": "pressed the \(name == "play" || name == "pause" ? "play/pause" : name) key"])
-}
-
 /// What is on screen, for the voice's context: the app and window in front, every open or minimized window, the front browser's tabs.
 func screenNow() -> [String: Any] {
     let list = windows(), front = NSWorkspace.shared.frontmostApplication

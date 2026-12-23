@@ -74,7 +74,8 @@ import { SLOTS, isSetting, resolveEffort } from './effort.mjs';
 import { pickNotch } from './notch.mjs';
 import { DEFAULT_VOICE, FISH_CHOICES } from './fish.mjs';
 import { GEMINI_CHOICES, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_VOICES } from './gemini.mjs';
-import { createSecrets, retryLoad, runInput } from './secrets.mjs';
+import { createSecrets, keyRefused, retryLoad, runInput } from './secrets.mjs';
+import { GEMINI_LIVE, THINKING, createGeminiLive, testGeminiKey } from './gemini-live.mjs';
 import { showTrayIcon } from './wintray.mjs';
 import { createActivity } from './activity.mjs';
 import { canCircle, canSnap, cleanMics, talkChords, hasHands, hasHotkeys, hasVoice, hasWakeWord, linuxSession, micTrouble, needsVoiceModel, platformLine, samePair, seesPointer, writeChord, writeChords } from './platform.mjs';
@@ -363,6 +364,7 @@ const DEFAULTS = {
   studioVoices: {}, // look → its VoiceStudio voice (a saved profile id; none: the selected engine's default voice)
   fishModel: FISH_CHOICES[0].id, // Drama 3 (most expressive) or S2.1 Pro (natural pace, cheaper)
   geminiVoices: {}, // look → the Gemini voice it speaks in, where picked in the setup guide or the panel (else GEMINI_LOOK_VOICES)
+  liveThinking: 'minimal', // how hard the live voice thinks (gemini-live.mjs THINKING)
   geminiModel: GEMINI_MODEL, // Flash Lite (quick, cheaper) or Flash (studio quality)
 };
 const LINUX = process.platform === 'linux';
@@ -616,7 +618,7 @@ async function voiceKey(id) {
   return shared ? [shared, 'shared'] : [null, false];
 }
 const secrets = createSecrets({ hands: process.env.ROAMIES_HANDS || '', dataDir: DATA_DIR });
-let voiceProblemAt = 0;
+let voiceProblemAt = 0, voiceKeyRefused = false;
 // Hydra's data (hydralink.mjs): the URL and device key; its tools join the agent's once both are set.
 // The device key only ever goes to Hydra's own origin, whatever an older config.hydraUrl says.
 const hydraLink = createHydraLink({ getUrl: () => HYDRA_ORIGIN, getKey: () => secrets.get(HYDRA_KEY_SECRET) });
@@ -808,7 +810,7 @@ const voiceKeysLoaded = retryLoad(async () => {
   }
   await useTts(tts().id); // a Fish Audio key found: Fish speaks from now on
   menu();
-}, { onError: (e) => console.error('voice key', e.message) });
+}, { onError: (e) => { console.error('voice key', e.message); if (keyRefused(e)) { voiceKeyRefused = true; menu(); } }, final: keyRefused });
 
 // ---------- shortcuts ----------
 const MOD_ORDER = ['control', 'option', 'shift', 'command'];
@@ -1127,6 +1129,8 @@ const STICKY_MS = 3 * 60_000;
 let stickyUntil = 0, stickyPick = null, restoreTimer = null;
 const limits = createLimits();
 const voiceLimits = createLimits();
+/** A connection that dropped or a busy service is only skipped for the request it failed: the next one tries it again. */
+const untilNext = ({ kind, until }) => (['down', 'busy'].includes(kind) ? Math.min(until, Date.now() + 3000) : until);
 function voiceBackup(provider) {
   if (!config.voiceSubscriptionFallback || config.modelMode !== 'shared') return null;
   const next = provider === 'openai' ? 'anthropic' : provider === 'anthropic' ? 'openai' : null;
@@ -1144,12 +1148,13 @@ function warmLocalPick() { const model = localPick(); if (model) void localWarm.
 async function brainRoutes() {
   const hosted = hostedLiveModel(agentSettings.current), out = hosted ? [] : [await sideRoute()];
   if (localPick() && !hosted) return out;
+  if (liveKey && !['refused', 'billing', 'no_model'].includes(liveState)) out.unshift({ provider: 'gemini-live', model: GEMINI_LIVE, live: geminiLive, onFailure: liveFailed });
   for (const provider of ['openai', 'anthropic']) {
-    if (out.some((r) => r.provider === provider) || !oauthOn.get(provider) || out.length && !config.voiceSubscriptionFallback) continue;
+    if (out.some((r) => r.provider === provider) || !oauthOn.get(provider) || out.some((r) => !r.live) && !config.voiceSubscriptionFallback) continue;
     const cc = provider === 'anthropic' ? await claudeCodeRoute('anthropic').catch(() => null) : null;
     if (provider === 'openai' || cc) out.push({ provider, model: provider === 'openai' ? 'gpt-6.2-sol' : SETTINGS_DEFAULTS.model, cc, cwd: WORKDIR, ...(provider === 'openai' && { chatgptPlan: true, credsFor: chatgptCredentials }) });
   }
-  return out;
+  return out.map((route) => (route.onFailure ? route : { ...route, onFailure: (_, kind) => { if (kind === 'auth') panelNote(`Sign in to ${PROVIDER_LABELS[route.provider] ?? route.provider} again: its sign-in has expired.`, true); } }));
 }
 let turnNamed = null; // the model they named this turn: a background agent started this turn follows it
 let retryInfo = null; // a request being retried on the next model after a limit: { sent, from, untilText, count }
@@ -2568,6 +2573,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   const heldBack = news ? null : retrying ? { secret: secretSaid(text, { typed: !byVoice }), earlier: [] } : splitSecrets.check(text, { typed: !byVoice });
   if (heldBack && !retrying) splitSecrets.note(text, { kept: heldBack.secret });
   if (heldBack?.secret) {
+    voiceBrain?.dropTake();
     takeOutSaid(heldBack.earlier);
     turnWords = turnIntent = '';
     logLine('kept_here', { chars: text.length });
@@ -2614,7 +2620,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   function switchVoice(error) {
     if (!voicePrimary || routed || prepSignal.aborted || voiceTakeEpoch !== listenEpoch) return false;
     const limit = subscriptionLimit(error);
-    if (limit) voiceLimits.mark(limit.kind === 'missing' ? voicePrimary + ':' + config.model : voicePrimary, limit.until, limit.kind);
+    if (limit) voiceLimits.mark(limit.kind === 'missing' ? voicePrimary + ':' + config.model : voicePrimary, untilNext(limit), limit.kind);
     if (!limit && !voiceLimits.isLimited(voicePrimary) && !voiceLimits.isLimited(voicePrimary + ':' + config.model)) return false;
     const pick = voiceBackup(voicePrimary);
     if (!pick) return false;
@@ -3052,7 +3058,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
       !controller.signal.aborted && !stalled && !prepSignal.aborted && listenEpoch === voiceTakeEpoch &&
       voiceBackup(voicePrimary) && subscriptionLimit(err);
     if (voiceRetry) {
-      voiceLimits.mark(voiceRetry.kind === 'missing' ? voicePrimary + ':' + config.model : voicePrimary, voiceRetry.until, voiceRetry.kind);
+      voiceLimits.mark(voiceRetry.kind === 'missing' ? voicePrimary + ':' + config.model : voicePrimary, untilNext(voiceRetry), voiceRetry.kind);
       if (!changing.started) retryNext = { text, image, note, byVoice, listenAfter, news, info: { text, from:modelName(config.model), kind:voiceRetry.kind,
         count:1, voiceRevision:listenEpoch, primaryModel:config.model, quietVoice:voiceInterrupted(), untilText:untilWords(voiceRetry.until), turnId:localMcpTurn?.receipt.turnId, windowSequence:localMcpTurn?.windowSequence } };
     }
@@ -3554,6 +3560,7 @@ async function voiceKeyLogin({ provider = tts().id, thenVoice = false, given = n
     return say(p.text, 'concerned', p);
   }
   ttsKeys[t.id] = 'own';
+  voiceKeyRefused = false;
   config.tts = t.id;
   if (thenVoice || config.replies !== 'voice') config.replies = 'voice';
   saveConfig(); agentStale = true;
@@ -3957,7 +3964,7 @@ function panelState(settingsOnly = false) {
     skills: listSkills().map((k) => ({ slug: k.slug, name: k.name, description: k.description })), learnSkills: config.learnSkills !== false,
     look: config.look ?? 'hydra', looks: LOOKS.map(([id, label]) => [id, label]), name: lookName(),
     size: sizeNow(), sizes: SIZES,
-    replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), geminiKey: hasVoiceKey('gemini'),
+    replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), fishKeyRefused: voiceKeyRefused, live: MAC ? { state: liveState, thinking: config.liveThinking } : null, geminiKey: hasVoiceKey('gemini'),
     fishModel: config.fishModel, fishModels: FISH_CHOICES, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
     geminiVoice: geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
@@ -4104,6 +4111,7 @@ function endConversation() {
 }
 
 function retireVoiceTake() {
+  voiceBrain?.dropTake();
   chatVoice?.dropCapture();
   voiceTakeEpoch++;
   resetLostTake();
@@ -4147,6 +4155,40 @@ const heldCounts = {
   agents: () => agents.running(),
 };
 const battery = createBattery({ read: (done) => execFile('/usr/bin/pmset', ['-g', 'batt'], { timeout: 2000 }, done) });
+// ---------- the live voice (gemini-live.mjs) ----------
+// The key lives in the Keychain and in this variable only. State: missing, testing, works, refused, billing, limit, no_model, offline or unreadable.
+const LIVE_SECRET = 'gemini-live';
+let liveKey = null, liveState = 'missing';
+const geminiLive = createGeminiLive({ key: async () => liveKey, thinking: () => (THINKING.includes(config.liveThinking) ? config.liveThinking : 'minimal'), log: logLine });
+function liveNow(state) { liveState = state; send({ type: 'live_mic', on: !!liveKey }); menu(); }
+function liveFailed({ code } = {}) { if (code === 'gemini_key') liveNow('refused'); else if (code === 'gemini_billing') liveNow('billing'); else if (code === 'gemini_quota') liveNow('limit'); }
+async function checkLiveKey(key = liveKey) {
+  liveNow('testing');
+  const state = await testGeminiKey(key);
+  if (key === liveKey || !liveKey) liveNow(state);
+  return state;
+}
+async function saveLiveKey(given) {
+  const key = given.trim();
+  if (!/^[\x21-\x7e]{8,512}$/.test(key)) return liveNow('refused');
+  const before = liveKey, state = await checkLiveKey(key);
+  if (['refused', 'no_model'].includes(state)) { liveKey = before; return liveNow(state); }
+  try { await secrets.set(LIVE_SECRET, key); } catch (error) { console.error('live key save', error.message); return liveNow(before ? 'works' : 'unreadable'); }
+  geminiLive.close();
+  liveKey = key;
+  liveNow(state);
+}
+async function removeLiveKey() {
+  try { await secrets.delete(LIVE_SECRET); } catch (error) { console.error('live key remove', error.message); }
+  geminiLive.close();
+  liveKey = null;
+  liveNow('missing');
+}
+if (MAC) retryLoad(async () => {
+  const key = await secrets.get(LIVE_SECRET);
+  if (key && !liveKey) { liveKey = key; liveNow('works'); }
+}, { onError: (error) => { console.error('live key', error.message); if (keyRefused(error)) liveNow('unreadable'); }, final: keyRefused });
+
 const screenWatch = MAC && HANDS_OK ? createScreenWatch({ command: process.env.ROAMIES_HANDS, log: logLine }) : null;
 /** Everything "it" and "back" can mean, ready before the sentence ends. The screen follows the Mac's own events. */
 async function brainContext() {
@@ -4171,12 +4213,13 @@ const brainFree = () => !power.asleep && !hydraRevoked && !config.lite && !intro
 /** The person starts talking: the connection, the screen and the battery are looked up now, not when they stop. */
 function startBrain(take) {
   if (!voiceBrain || !HANDS_OK || !take.pairBinding || take.pairBinding !== notePairing() || !brainFree()) return null;
-  if (!busy && !queued) syncSharedModel();
+  if (!busy && !queued) { syncSharedModel(); voiceBrain.dropTake(); }
   if (brainPair !== take.pairBinding) { voiceBrain.clear(); brainPair = take.pairBinding; }
   battery.refresh();
   screenWatch.start();
   void screenWatch.refresh();
   voiceBrain.ready();
+  for (const pcm of take.mic?.splice(0) ?? []) voiceBrain.hear(pcm);
   return true;
 }
 /** Words that may hold a secret stay on the Mac until the whole sentence has been checked. */
@@ -4204,13 +4247,14 @@ async function brainTurn(text, { signal, drawPair, listenEpoch, request, pairing
   let result = null;
   try {
     result = await voiceBrain.finish(text, { signal: life, on: {
-      text(piece) {
+      text(piece, { voiced } = {}) {
         turnTrace.mark('first_token');
         progress.touch();
         lastReply += piece;
         ui({ kind: 'agent', e: { type: 'text', text: piece } });
-        lines?.push(piece);
+        if (voiced) { if (voice?.sound) heardTrack.line(piece); } else lines?.push(piece);
       },
+      audio(pcm) { if (!voiceMuted) voice?.sound?.(pcm, 24_000); },
       step({ id, name, args }) {
         turnTrace.mark('route', { how: 'action' });
         turnTrace.mark('first_tool');
@@ -4228,6 +4272,7 @@ async function brainTurn(text, { signal, drawPair, listenEpoch, request, pairing
     turnTrace.mark('route', { how: result.handedOff ? 'agent' : 'answer' });
     if (result.handedOff && !life.aborted) { voice?.abort(); return { steps: result.steps }; }
     lastFailed = result.failed;
+    if (result.signIn && !life.aborted) openPanel(result.signIn === 'gemini-live' ? 'speaking' : 'model');
     if (result.failed && !life.aborted) { lastReply = result.reply; ui({ kind: 'agent', e: { type: 'text', text: lastReply } }); lines?.push(lastReply); }
   } catch (error) {
     if (!life.aborted) { console.error('voice turn', error?.name); lastFailed = true; }
@@ -4264,6 +4309,13 @@ const BRAIN_BEAT_MS = 2500;
 
 function onVoice(m) {
   if (m.type === 'voice_hush') { logLine('hush', { on: !!m.on }); return; }
+  if (m.type === 'voice_mic') {
+    const open = voicePairing;
+    if (typeof m.pcm !== 'string' || !open || open.takeID !== m.take || open.onboarding || open.captureDeclined || open.chatSpeech || open.hadApproval) return;
+    const pcm = Buffer.from(m.pcm, 'base64');
+    if (open.brain) voiceBrain.hear(pcm); else (open.mic ??= []).push(pcm);
+    return;
+  }
   if (m.type === 'voice_manual_input') { if (voiceBrain?.takeover()) logLine('voice_takeover'); return; }
   if (m.type === 'voice_chat_listen_unavailable') { chatVoice?.listenFailed(m.capture); return; }
   if (m.type === 'voice_take_reset') {
@@ -4478,7 +4530,7 @@ function onVoice(m) {
     if (cut && held === 'stop') { cutTake = false; speech.stop(); } // the owner said something over the reply: it stays cut
     emptyTake = false;
     // Only Hydra's own words came back (a noise opened the take): dropped, and the reply goes on when the take ends.
-    if (held === 'echo') { take.echo = true; logLine('echo_words', { chars: m.text.trim().length }); return; }
+    if (held === 'echo') { take.echo = true; voiceBrain?.dropTake(); logLine('echo_words', { chars: m.text.trim().length }); return; }
     // Key release to the words arriving (mic tail and the recogniser finishing), to see what that step costs.
     if (typeof m.ms === 'number') logLine('voice_final', { ms: m.ms, via: String(m.via ?? ''), chars: m.text.trim().length });
     if ((take.continuous || take.via === 'barge') && !take.captureDeclined && voiceFloor.active && MAC && HANDS_OK && takeID && !m.area?.file &&
@@ -4489,11 +4541,11 @@ function onVoice(m) {
     }
     onSpoken(m.text.trim(), m.area, take);
   }
-  else if (m.type === 'voice_state' && m.state === 'idle') { voicePairing = null; addOnTake = false; hush(false); askTake = null; for (const [id, w] of yesNoOpen) if (w.a.voiced && !w.took) askArm(id, w); if (emptyTake) { emptyTake = false; emptyTakeEnded(); } if (snap?.waitingVoice) snap.waitingVoice = false; if (cutTake) resumeCut(); } // the take ended (its words came first)
+  else if (m.type === 'voice_state' && m.state === 'idle') { voicePairing = null; addOnTake = false; hush(false); askTake = null; for (const [id, w] of yesNoOpen) if (w.a.voiced && !w.took) askArm(id, w); if (emptyTake) { emptyTake = false; voiceBrain?.dropTake(); emptyTakeEnded(); } if (snap?.waitingVoice) snap.waitingVoice = false; if (cutTake) resumeCut(); } // the take ended (its words came first)
   else if (m.type === 'voice_ready') {
     if (MAC) send({ type: 'ring_cursor', reset: true });
     if (voiceBusy || voicePairing) resetLostTake();
-    micPick(); voiceHelperUp = true; voiceConfigSent = ''; voiceConfig(); voiceState.send('helper_ready');
+    micPick(); voiceHelperUp = true; send({ type: 'live_mic', on: !!liveKey }); voiceConfigSent = ''; voiceConfig(); voiceState.send('helper_ready');
     voiceApproval.resend(); chatVoice?.resendApproval();
     ui({ kind: 'volume', v: volumeNow() / 100 });
     if (trayClapMeter || desktopClapMeter) send({ type: 'voice_clap_meter', on: true });
@@ -4750,6 +4802,9 @@ async function onMenu(id, via, localTurnId) {
   }
   else if (id === 'fishkey') voiceKeyLogin({ provider: 'fish' });
   else if (id === 'fishkey_remove') removeVoiceKey('fish');
+  else if (id === 'livekey_test') { if (liveKey) checkLiveKey(); }
+  else if (id === 'livekey_remove') removeLiveKey();
+  else if (id.startsWith('livethinking:') && THINKING.includes(id.slice(13))) { config.liveThinking = id.slice(13); saveConfig(); menu(); }
   else if (id === 'geminikey') voiceKeyLogin({ provider: 'gemini' });
   else if (id === 'geminikey_remove') removeVoiceKey('gemini');
   else if (id.startsWith('tts:')) setTts(id.slice(4));
@@ -5828,7 +5883,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       .catch((e) => { const p = problem('key', e, { store: KEY_STORE }); panelNote(p.text, true, p); });
   } else if (m.type === 'panel_local_add' && typeof m.label === 'string' && typeof m.baseUrl === 'string') {
     addServer({ label: m.label.slice(0, 200), baseUrl: m.baseUrl.slice(0, 500), key: typeof m.key === 'string' ? m.key.trim().slice(0, 1000) : '', images: m.images === true }).catch((e) => console.error('add server', e));
-  } else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
+  } else if (m.type === 'panel_livekey' && typeof m.key === 'string') saveLiveKey(m.key.slice(0, 1000)).catch((e) => console.error('live key', e.message));
+  else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
   else if (m.type === 'answer') { pending.get(m.id)?.(m.text ?? null); pending.delete(m.id); }
   else if (m.type === 'app_quit') openTurn.end();
   else if (m.type === 'ui_ready') {

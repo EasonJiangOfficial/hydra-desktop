@@ -14,9 +14,9 @@ function rig({ screen = desk, answers = {}, yes = false, allowed = true } = {}) 
   const did = [], asked = [];
   const tools = createVoiceTools({
     tool: (name) => ({ execute: async (args, context) => { did.push([name, args, !!context.saidIt]); return answers[name] ?? 'Done: it is done.'; } }),
-    hands: async (kind, json) => { did.push([kind, kind === 'media-key' ? json : JSON.parse(json)]); const a = answers[kind]; return typeof a === 'function' ? a(JSON.parse(json)) : a ?? { ok: true, done: 'it is done', front: 'List' }; },
+    hands: async (kind, json) => { did.push([kind, JSON.parse(json)]); const a = answers[kind]; return typeof a === 'function' ? a(JSON.parse(json)) : a ?? { ok: true, done: 'it is done', front: 'List' }; },
     look: async () => screen, latest: () => screen, show: () => ({ execute: async (args) => { did.push(['show', args]); return 'Shown.'; } }),
-    confirm: async (question, _ctx, kind) => { asked.push([question, kind]); return yes; }, allowed: () => allowed, runCommand: async (_, [, script]) => { did.push(['osascript', script]); return '55'; },
+    confirm: async (question, _ctx, kind) => { asked.push([question, kind]); return yes; }, allowed: () => allowed,
   });
   return { did, asked, call: (name, args) => tools.find((t) => t.name === name).execute(args, ctx()) };
 }
@@ -70,17 +70,10 @@ test('a menu item that deletes, sends or pays asks, and so does everything in th
 
 test('with acting turned off nothing on the Mac is touched', async () => {
   const { did, call } = rig({ allowed: false });
-  for (const [name, args] of [['open', { target: 'Notes' }], ['app', { do: 'quit', name: 'Notes' }], ['window', { do: 'close' }], ['tab', { do: 'new' }], ['menu', { path: ['File', 'New'] }], ['press', { steps: [{ do: 'key', key: 'return' }] }], ['media', { do: 'pause' }]]) {
+  for (const [name, args] of [['open', { target: 'Notes' }], ['app', { do: 'quit', name: 'Notes' }], ['window', { do: 'close' }], ['tab', { do: 'new' }], ['menu', { path: ['File', 'New'] }], ['press', { steps: [{ do: 'key', key: 'return' }] }]]) {
     await assert.rejects(call(name, args), /turned off/, name);
   }
   assert.deepEqual(did, []);
-});
-
-test('the volume is set from where it was and read back, and a media key claims no more than a press', async () => {
-  const { did, call } = rig({ answers: { 'media-key': { ok: true, done: 'pressed the next key' } } });
-  assert.equal(await call('media', { do: 'volume', change: -10 }), 'the volume is 55 percent, it was 55.');
-  assert.ok(did.some(([, script]) => script === 'set volume output volume 45'));
-  assert.match(await call('media', { do: 'next' }), /pressed the next key.*don't claim more/);
 });
 
 test("Hydra's pages open by name", async () => {

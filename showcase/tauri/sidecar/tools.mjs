@@ -537,7 +537,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
     };
     try {
       if (signal?.aborted) throw new Error('Stopped.');
-      r = await (acting || ['manage', 'tab', 'menu', 'media-key'].includes(args[0]) || fwd ? dispatch(signal ?? stepSignal, execute) : execute());
+      r = await (acting || ['manage', 'tab', 'menu'].includes(args[0]) || fwd ? dispatch(signal ?? stepSignal, execute) : execute());
       stepSignal?.throwIfAborted();
       if (readback && args[0] === 'capture' && r.err) throw new Error('Window unavailable.');
       if (gate && r.err) throw new Error('The hands helper stopped before confirming the result.');

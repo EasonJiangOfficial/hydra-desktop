@@ -763,8 +763,28 @@
           el('span', { className: 'row-btns' },
             link(ui.key === 'fish' ? 'Cancel' : fish ? 'Change' : 'Add', () => toggleKey('fish'), { k: 'addkey:fish', aria: fish ? 'Change the Fish Audio key' : 'Add a Fish Audio key' }),
             fish && ui.key !== 'fish' ? armed('Remove', 'Confirm', 'fishkey-remove', 'fishkey_remove', 'Remove the Fish Audio key') : null)),
-        keyForm('fish', 'Fish Audio', (key) => send({ type: 'panel_fishkey', key }))),
-    ];
+        keyForm('fish', 'Fish Audio', (key) => send({ type: 'panel_fishkey', key })),
+        state.fishKeyRefused ? el('p', { className: 'empty note', role: 'status', textContent: 'macOS won’t open the saved key. Paste it again.' }) : null),
+      state.live ? liveVoice(state.live) : null,
+    ].filter(Boolean);
+  }
+  // Gemini Live: one model that hears and answers by itself. Its key, and one line only when something is wrong.
+  const LIVE_WRONG = { refused: 'Google refused this key. Paste it again.', billing: 'Billing is off for this Google project.', limit: 'Google’s limit is reached for now.', no_model: 'This key can’t use the live voice.', offline: 'Google can’t be reached.', unreadable: 'macOS won’t open the saved key. Paste it again.' };
+  function liveVoice({ state: now, thinking }) {
+    const saved = !['missing', 'unreadable'].includes(now), open = ui.key === 'live', wrong = LIVE_WRONG[now];
+    return group('Live voice', null, null,
+      el('div', { className: 'setting' },
+        el('span', { className: 'acct-name' }, el('span', { className: 'acct-label' }, saved ? 'Gemini key' : 'Add a Gemini key'),
+          now === 'works' ? el('span', { className: 'led on', role: 'img', 'aria-label': 'Works', 'data-tip': 'Works' }) : null),
+        el('span', { className: 'row-btns' },
+          saved && !open ? link(now === 'testing' ? 'Testing…' : 'Test', () => act('livekey_test'), { k: 'livekey-test', aria: 'Test the Gemini key', disabled: now === 'testing' }) : null,
+          link(open ? 'Cancel' : saved ? 'Change' : 'Add', () => toggleKey('live'), { k: 'addkey:live', aria: saved ? 'Change the Gemini key' : 'Add a Gemini key' }),
+          saved && !open ? armed('Remove', 'Confirm', 'livekey-remove', 'livekey_remove', 'Remove the Gemini key') : null)),
+      keyForm('live', 'Gemini', (key) => send({ type: 'panel_livekey', key })),
+      wrong ? el('p', { className: 'empty note', role: 'status', textContent: wrong }) : null,
+      el('p', { className: 'why wrap' }, el('span', { className: 'info', 'aria-hidden': 'true' }, 'i'), ' Free Google keys: Google may use what you say to improve its products. Turn on billing to stop that.'),
+      saved ? el('div', { className: 'reveal', 'data-anim': 'live-thinking' }, el('p', { className: 'sub', textContent: 'Thinking' }),
+        picks('Thinking', [['minimal', 'Fastest'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']], thinking, (x) => act(`livethinking:${x}`), 'livethinking')) : null);
   }
   // Which mic I listen on (from #59, by overspend1): automatic (the system's default, or on a Mac the built-in mic while
   // that's a Bluetooth headset, which would drop to call-quality sound), or one picked here, kept while it's unplugged.
@@ -1328,7 +1348,7 @@
         { name: 'files', remote: false, where: 'npx -y @modelcontextprotocol/server-filesystem ~/Desktop', enabled: false, state: 'off', toolCount: 0, error: null }],
       name: 'Hydra', look: 'hydra', looks: [['hydra', 'Hydra']], size: 'default', sizes: [['small', 'Small'], ['default', 'Medium'], ['large', 'Large']],
       // ?fish: a Fish Audio key is saved (else Hydra speaks in the Mac's voice). ?asleep: the agent is asleep.
-      replies: 'voice', fishKey: q.has('fish'), fishModel: 'drama-3', fishFree: false,
+      live: { state: q.get('live') ?? 'missing', thinking: 'minimal' }, fishKeyRefused: q.has('fishrefused'), replies: 'voice', fishKey: q.has('fish'), fishModel: 'drama-3', fishFree: false,
       hydra: { olderData: q.has('older') ? '~/Roamies' : null, detached: q.has('detached'), asleep: q.has('asleep'), sleepWord: 'Hydra, sleep', clap: 0.5, wake: true, url: q.has('paired') ? 'https://hydra-olive-one.vercel.app' : '', link: q.has('paired') ? 'ready' : 'off', tools: 0 },
       // ?tts=gemini: Gemini as the voice, its key saved.
       tts: new URLSearchParams(location.search).get('tts') === 'gemini' ? 'gemini' : 'fish', geminiKey: new URLSearchParams(location.search).get('tts') === 'gemini', geminiVoice: 'Kore',

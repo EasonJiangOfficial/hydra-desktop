@@ -117,7 +117,8 @@ test('with nothing reachable it names each connection and what to do', async () 
   const { brain } = rig({ script: [[Object.assign(new Error('Sign in'), { code: 'mac_signed_out' })], [down()], [down()]] });
   const result = await brain.finish('What time is it in Tokyo');
   assert.equal(result.failed, true);
-  assert.equal(result.reply, "I can't reach a model. ChatGPT: its sign-in or key isn't working. Claude: it can't be reached. Sign in again in Settings, under Model.");
+  assert.equal(result.reply, "I can't reach a model. ChatGPT: its sign-in or key isn't working. Claude: it can't be reached. I opened Settings so you can sign in again.");
+  assert.equal(result.signIn, 'openai');
   assert.equal(unavailableLine([]), 'No AI model is connected. Sign in to ChatGPT or Claude in Settings, under Model.');
   assert.equal(unavailableLine([{ provider: 'local', kind: 'down' }]), OFFLINE_LINE);
 });
@@ -243,5 +244,12 @@ test('a turn on Claude Code calls the same tools over its own protocol, twice an
 
 test('a sign-in that ran out is named, so the person knows what to do', async () => {
   const { brain } = rig({ routes: [claude], script: [[new Error('Login expired · Run /login to sign in again')]] });
-  assert.equal((await brain.finish('hello')).reply, "I can't reach a model. Claude: its sign-in or key isn't working. Sign in again in Settings, under Model.");
+  assert.equal((await brain.finish('hello')).reply, "I can't reach a model. Claude: its sign-in or key isn't working. I opened Settings so you can sign in again.");
+});
+
+test('a service that was down for one sentence is tried first again on the next', async () => {
+  const { brain, calls } = rig({ script: [[down()], [down()], ['Hi.'], ['Back.']] });
+  await brain.finish('one');
+  await brain.finish('two');
+  assert.deepEqual(calls.map((c) => c.route), ['openai', 'openai', 'anthropic', 'openai']);
 });

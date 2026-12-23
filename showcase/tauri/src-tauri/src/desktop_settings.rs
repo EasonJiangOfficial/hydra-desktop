@@ -165,7 +165,7 @@ pub(crate) fn desktop_settings_event(window: WebviewWindow, msg: Value) {
         Some("settings_answer") => send_setting_answer(app, &msg),
         Some("menu") if msg["id"].as_str().is_none_or(|id| id == "phoneview") => {}
         Some(
-            "menu" | "panel_key" | "panel_local_add" | "panel_fishkey" | "panel_geminikey"
+            "menu" | "panel_key" | "panel_local_add" | "panel_fishkey" | "panel_geminikey" | "panel_livekey"
             | "open_link" | "copy_problem",
         ) => {
             crate::to_sidecar(

@@ -119,7 +119,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     resumedAt: -Infinity, talkHowLong: () => 'Try again', VOICE_ON: () => false,
     whileBusy: ({ busy }) => busy ? 'add_on' : 'new', overReply: () => holdReply ? 'hold' : 'stop',
     afterHeld, spokenAnswer, KEPT_HERE, secretSaid, splitSecrets: createSplitSecrets(), takenOut: createTakenOut(), takeOutLater: [], restartWithout: false, changing: createChanging(), STOPPED_HERE, withoutSaid, voicedLines: createVoicedLines({ now: clock.now }), heardTrack: { said: () => '', finished: noop },
-    createBattery: () => null, heldCounts: {}, brainSystem: () => '', userName: 'Sam', createVoiceBrain: () => null, brainRoutes: async () => [], brainContext: async () => '', createVoiceTools: () => [], createScreenWatch: () => null, voiceLimits: null,
+    createBattery: () => null, heldCounts: {}, brainSystem: () => '', userName: 'Sam', createVoiceBrain: () => null, createGeminiLive: () => null, THINKING: ['minimal'], retryLoad() {}, keyRefused: () => false, secrets: null, liveKey: null, brainRoutes: async () => [], brainContext: async () => '', createVoiceTools: () => [], createScreenWatch: () => null, voiceLimits: null,
     resumeCut: () => { state.cutTake = false; state.resumedAt = clock.now(); },
     say: (line) => said.push(line), logLine: (kind, meta) => logged.push([kind, { ...meta }]), turnTrace: { begin() {}, mark() {} }, voiceBrain: null, screenWatch: null,
     send: (message) => {

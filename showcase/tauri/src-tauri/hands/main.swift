@@ -10,7 +10,6 @@
 //                                              (only the app named in ROAMIES_FORWARD is ever brought forward for app:<name>)
 //   roamies-hands tab <json>                   {"do":"list|switch|close|new|reopen|back|forward|reload","window":12,"index":2,"title":"Inbox"}
 //   roamies-hands menu <json>                  {"app":"TextEdit","path":["Format","Make Plain Text"]}
-//   roamies-hands media-key play|pause|next|previous
 //   roamies-hands watch                        what is on screen, one JSON line now and after every change (until stdin closes)
 //   roamies-hands select <out.png>             drag to choose an area (built-in macOS selection UI)
 //   roamies-hands ui front|app:<name>          the window's buttons, fields, etc. with ids
@@ -4072,9 +4071,6 @@ case "tab", "menu":
     if cmd == "tab" { tab(spec) }
     menu(spec)
 
-case "media-key":
-    mediaKey(args.count > 1 ? args[1] : "")
-
 case "watch":
     ScreenWatch().run()
 
@@ -4097,6 +4093,8 @@ case "secret-set":
     guard let text = String(data: raw, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, text.utf8.count <= 4096 else { fail("no secret on stdin") }
     let data = Data(text.utf8)
     var st = SecItemUpdate(secretQuery(name) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+    // A key saved by a build with another signature can be neither read nor changed by this one: it is replaced.
+    if st == errSecAuthFailed || st == errSecInteractionNotAllowed, SecItemDelete(secretQuery(name) as CFDictionary) == errSecSuccess { st = errSecItemNotFound }
     if st == errSecItemNotFound {
         var add = secretQuery(name)
         add[kSecValueData as String] = data

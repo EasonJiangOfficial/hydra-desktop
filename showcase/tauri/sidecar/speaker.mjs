@@ -270,6 +270,12 @@ export function createSpeaker({ nameEchoRisk = null, emit, onProblem = () => {},
         v.say(line, () => { if (!done) publish({ mark: m }); });
         return m;
       },
+      /** Sound a live model made itself, in this reply's place in the player. */
+      sound(pcm, rate) {
+        if (done) return;
+        if (!heard) { heard = true; log('speech_first_audio', { id, provider: 'live', ms: Date.now() - t0 }); }
+        publish({ rate, pcm });
+      },
       end() { if (!done) v.end(); },
       abort() { if (done) return; done = true; v?.abort(); if (current === me) current = null; },
     };

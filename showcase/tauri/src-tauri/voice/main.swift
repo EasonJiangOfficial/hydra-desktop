@@ -353,6 +353,7 @@ final class LegacyRecognizer: Recognizer {
 final class Feed {
     private let lock = NSLock()
     private var target: Recognizer?
+    let live = LiveMic()
     private var recent: [(start: Double, duration: Double, audio: AVAudioPCMBuffer)] = []
     private var recentDuration = 0.0
     private var playing = false
@@ -404,7 +405,13 @@ final class Feed {
             expirePreroll(at: arrived)
         }
         lock.unlock()
+        live.append(buffer)
         t?.append(buffer)
+    }
+    /// The take's sound for a live model, from just before it opened: "Hey Hydra" and the request are one breath.
+    func beginLive(_ take: String) {
+        lock.lock(); let before = playing ? [] : recent.map(\.audio); lock.unlock()
+        live.begin(take, preroll: before)
     }
 }
 
@@ -1649,9 +1656,12 @@ final class Voice {
         updateInputBands()
     }
 
+    func setLiveMic(_ on: Bool) { feed.live.enable(on) }
+
     private func beginTake(approval: VoiceApprovalScopes? = nil) {
         let id = UUID().uuidString
         currentTake = id
+        feed.beginLive(id)
         currentTakeAt = Int(Date().timeIntervalSince1970 * 1000)
         currentChatCapture = nil
         currentApproval = approval ?? approvalScopes
@@ -2107,6 +2117,7 @@ final class Voice {
     /// The take or wake window is over: its recogniser hears nothing more. The mic stays with whoever else listens.
     private func stopAudio() {
         feed.set(nil, endingTake: true)
+        feed.live.end()
     }
 
     private func onLevel(_ v: Double) {
@@ -2218,6 +2229,11 @@ func permStatus() -> [String: Any] {
 }
 let args = CommandLine.arguments
 // --test-gain checks the quiet-mic boost with made-up levels; exits 1 on a failure.
+if args.contains("--test-livemic") {
+    var bad = 0
+    LiveMic.test { name, ok in print("\(ok ? "ok" : "FAIL") \(name)"); if !ok { bad += 1 } }
+    exit(bad == 0 ? 0 : 1)
+}
 if args.contains("--test-gain") {
     var bad = 0
     func check(_ name: String, _ ok: Bool) { print("\(ok ? "ok" : "FAIL") \(name)"); if !ok { bad += 1 } }
@@ -2691,6 +2707,9 @@ Thread.detachNewThread {
                 let token = (msg["token"] as? String).flatMap { UUID(uuidString: $0) != nil ? $0 : nil }
                 DispatchQueue.main.async { voice.setApprovalScope(lane: lane, token: token) }
             }
+        case "live_mic":
+            let on = msg["on"] as? Bool == true
+            DispatchQueue.main.async { voice.setLiveMic(on) }
         case "voice_turn":
             let on = msg["on"] as? Bool == true
             DispatchQueue.main.async { voice.setVoiceTurn(on) }

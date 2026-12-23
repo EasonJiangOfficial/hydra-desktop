@@ -28,10 +28,13 @@ export const runInput = (cmd, args, input = '', timeout = 15000) => new Promise(
 
 /** Runs load once and resolves when that first try is done. If it fails (the keychain is locked, or its prompt went
  *  unanswered) it tries again in the background after each delay, the last one repeating, until it works. */
-export function retryLoad(load, { delays = [30_000, 60_000, 120_000, 300_000, 600_000], schedule = setTimeout, onError = () => {} } = {}) {
+/** macOS refuses this key for good (another signature saved it): asking again never helps, only saving it again does. */
+export const keyRefused = (error) => /\(-25293\)/.test(String(error?.message ?? error));
+export function retryLoad(load, { delays = [30_000, 60_000, 120_000, 300_000, 600_000], schedule = setTimeout, onError = () => {}, final = () => false } = {}) {
   let n = 0;
   const attempt = () => Promise.resolve().then(load).catch((e) => {
     onError(e);
+    if (final(e)) return;
     schedule(attempt, delays[Math.min(n++, delays.length - 1)])?.unref?.();
   });
   return attempt();

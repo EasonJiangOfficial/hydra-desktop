@@ -63,6 +63,7 @@ const outside = new Proxy(function () {}, {
 function sidekick(stubs) {
   stubs.chatVoice ??= null;
   stubs.voiceBrain ??= null;
+  stubs.liveKey ??= null;
   stubs.hasWords = hasWords;
   stubs.safe = safe;
   stubs.mayGoEarly = mayGoEarly;
@@ -3533,7 +3534,7 @@ test('a card number or a key never reaches the full agent, by voice or typed', a
 test('a card said over two turns never reaches the model whole, and its first half leaves the conversation', async () => {
   const f = fixture({ script: async function* () { yield* reply('Got 4242 4242, go on.'); } });
   const said = [], saved = [];
-  Object.assign(f.st, { say: (line) => said.push(line), voiceBrain: { forget: (texts) => saved.push(...texts), turns: [] }, forDisk: (m) => m, withoutLive: (m) => m,
+  Object.assign(f.st, { say: (line) => said.push(line), voiceBrain: { forget: (texts) => saved.push(...texts), dropTake: noop, turns: [] }, forDisk: (m) => m, withoutLive: (m) => m,
     session: { messages: [] }, saveSession: (s) => saved.push(s.messages.length), closeSpare: noop, liveBlocks: new Map(), dropLearn: noop, contextChanged: noop });
   await f.enqueue('it starts with 4242 4242', { byVoice: true });
   assert.equal(f.runs.length, 1);
@@ -3844,4 +3845,34 @@ test('a hosted model that only talks leaves acting to the connected sign-ins, an
   assert.deepEqual(await routes({ hostedLiveModel: () => true }), ['openai', 'anthropic']);
   assert.deepEqual(await routes({ localPick: () => 'qwen', config: { provider: 'local', model: 'qwen', voiceSubscriptionFallback: true }, claudeCodeRoute: async () => null }), ['local']);
   assert.deepEqual(await routes({ hostedLiveModel: () => true, oauthOn: new Map(), claudeCodeRoute: async () => null }), []);
+});
+
+test('the microphone of the open take alone reaches the live voice, and its own sound is played instead of being read out', async () => {
+  const { f, finish, lines } = call({});
+  const heard = [], played = [], dropped = [];
+  f.st.voiceBrain = { busy: false, turns: [], ready: noop, feed: noop, clear: noop, heard: noop, takeover: () => false, dropTake: () => dropped.push(1), hear: (pcm) => heard.push(pcm.toString()),
+    finish: async (_text, { on }) => { on.text('Hi Sam.', { voiced: true }); on.audio('AAAA'); return { reply: 'Hi Sam.', failed: false, steps: [], silent: false }; } };
+  const start = f.st.speech.start;
+  f.st.speech.start = () => ({ ...start(), sound: (pcm, rate) => played.push([pcm, rate]) });
+  const mic = (take, text) => f.onVoice({ type: 'voice_mic', take, pcm: Buffer.from(text).toString('base64') });
+  mic('take-0', 'before any take');
+  f.onVoice({ type: 'voice_take_started', take: 'take-1' });
+  mic('take-1', 'as it opens');
+  f.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'orb', take: 'take-1' });
+  mic('take-1', 'while talking');
+  mic('take-9', 'of another take');
+  assert.deepEqual(heard, ['as it opens', 'while talking']);
+  finish('take-1', 'Hello.');
+  await f.st.running;
+  assert.deepEqual([played, lines], [[['AAAA', 24_000]], []]);
+  assert.equal(textOf(f.ui), 'Hi Sam.');
+});
+
+test('a Gemini key puts the live voice first, and a refused one is passed over', async () => {
+  const { f } = preparingVoice();
+  Object.assign(f.st, { SETTINGS_DEFAULTS: { model: 'claude-opus-5-5' }, config: { provider: 'openai', model, voiceSubscriptionFallback: true, modelMode: 'shared' }, WORKDIR: '/fixture', localPick: () => null, hostedLiveModel: () => false,
+    oauthOn: new Map([['openai', true]]), claudeCodeRoute: async () => null, liveKey: 'k', liveState: 'works', geminiLive: {}, GEMINI_LIVE: 'gemini-live-1', liveFailed: noop });
+  assert.deepEqual((await f.brainRoutes()).map((r) => r.provider), ['gemini-live', 'openai']);
+  f.st.liveState = 'refused';
+  assert.deepEqual((await f.brainRoutes()).map((r) => r.provider), ['openai']);
 });

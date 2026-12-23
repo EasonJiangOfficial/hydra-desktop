@@ -17,10 +17,13 @@ Brief: `~/HydraDev/briefs/2026-12-22-voice-one-brain.md`. Proof and numbers: `~/
 - Moving the mouse stops only clicking and typing, and nothing is said.
 - A hosted chat model (Qwen on the VPS) can't act, so voice uses the connected sign-ins while it is chosen. A model on this Mac stays alone.
 
-Next, in the order changed on 2026-12-22: slice 2 is the Gemini Live 1 adapter (`gemini-live-1`, thinking level minimal by default and configurable) with its
-key field, and the saved voice key macOS refuses (error -25293). Slice 3 is OpenAI live. Shape the live adapter on Gemini's events first: function calls
-are synchronous at minimal and asynchronous only at low and above; plan for interruptions, session resumption and `store: false`. The tools
-already run one after the other inside the brain (`step` in `voice-brain.mjs`), so an adapter only passes a call in and its result back.
+Slice 2, Gemini Live 1 (`gemini-live.mjs`): the open take's sound goes from the voice helper (`voice/livemic.swift`, 16 kHz) through the brain to one
+WebSocket session. This Mac decides when a sentence ends. The screen lines have to be sent before the sentence starts: sent later, the model invents
+window numbers. Gemini starts answering after a short quiet and nothing acts or sounds until the sentence is final. What it says after an action that worked
+is dropped unless the call said `then_answer`. The key is in the Keychain (`gemini-live`), its row is on the Speaking page. Sound is sent a second late
+while talking, and held when words may hold a secret. Free Google keys: Google may use what is sent.
+
+Open: Hydra may not touch the Mac's volume or media keys (`nosystemmute.test.mjs`), so there is no media tool. Slice 3 is OpenAI live.
 
 ## State before that, 2026-12-22
 

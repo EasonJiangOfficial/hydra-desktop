@@ -2196,6 +2196,7 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         // afterVoice: the take opens once Hydra's voice has said its line (an ask's "Say yes or no.").
         Some("listen") => to_voice(app, &json!({ "cmd": "listen", "wait": msg.get("wait").cloned().unwrap_or(Value::Null), "via": msg.get("via").cloned().unwrap_or(Value::Null), "capture": msg.get("capture"), "afterVoice": msg.get("afterVoice").and_then(Value::as_bool) == Some(true) })),
         Some("voice_approval_scope") => to_voice(app, &json!({ "cmd": "approval_scope", "lane": msg.get("lane"), "token": msg.get("token") })),
+        Some("live_mic") => to_voice(app, &json!({ "cmd": "live_mic", "on": msg["on"] == true })),
         Some("voice_turn") => to_voice(app, &json!({ "cmd": "voice_turn", "on": msg["on"] == true })),
         Some("continue_take") => to_voice(app, &json!({ "cmd": "continue_take", "take": msg.get("take") })),
         Some("chat_listen_cancel") => to_voice(app, &json!({ "cmd": "cancel_chat", "take": msg.get("take"), "capture": msg.get("capture") })),

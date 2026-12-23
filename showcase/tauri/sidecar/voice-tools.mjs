@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import { z } from 'zod';
 import { inBrowser } from './hardlimits-core.mjs';
 import { isPasswordApp, isPayClick, isRiskyClick } from './safety.mjs';
@@ -16,7 +15,6 @@ const pageOf = new Map(PAGES);
 
 const OPENING_MS = 2000;
 const LAYOUTS = { maximize: 'full', left_half: 'left', right_half: 'right', top_half: 'top', bottom_half: 'bottom', center: 'center', next_display: 'next_display' };
-const run = (file, args, signal) => new Promise((done, fail) => execFile(file, args, { timeout: 5000, signal }, (error, out) => (error ? fail(error) : done(String(out).trim()))));
 
 /** The app's own question about the thing being closed. Hydra says it and waits: the answer is the person's. */
 const waitingLine = (app, { text, buttons }) => `WAITING: nothing is closed yet. ${app} is asking: "${text}" Its buttons: ${buttons.join(', ')}. Say that in one short sentence and wait for the answer. Don't choose for the person.`;
@@ -25,7 +23,7 @@ const waitingLine = (app, { text, buttons }) => `WAITING: nothing is closed yet.
  * The voice's whole set of controls, each a thin wrapper over the Mac tools and their guards. Every result says what the Mac shows now.
  * tool(name): one of createTools' tools. hands: its helper. look(): a fresh screen. show: hydra_show.
  */
-export function createVoiceTools({ tool, hands, look, latest, show, confirm, allowed, runCommand = run }) {
+export function createVoiceTools({ tool, hands, look, latest, show, confirm, allowed }) {
   const act = () => { if (!allowed()) throw new Error("Acting on the Mac is turned off in Hydra's settings. Say so."); };
   const windowIn = (screen, id) => [...(screen?.windows ?? []), ...(screen?.minimized ?? [])].find((w) => w.id === id);
   const frontId = async () => {
@@ -60,6 +58,8 @@ export function createVoiceTools({ tool, hands, look, latest, show, confirm, all
   return [
     {
       name: 'open',
+      shows: true,
+      once: () => true,
       description: 'Open an app by name, a website, or a file or folder. The way to go to any address or search a site (open its search address). in_app: only when a particular browser or app was named.',
       parameters: z.object({ target: z.string().max(2000), in_app: z.string().max(100).optional() }),
       execute: async ({ target, in_app }, ctx) => {
@@ -75,12 +75,16 @@ export function createVoiceTools({ tool, hands, look, latest, show, confirm, all
     },
     {
       name: 'app',
+      shows: true,
+      once: () => true,
       description: 'An open app as a whole. switch: bring it to the front. hide. quit: a normal quit, it still asks about unsaved work itself. force_quit: only when it is frozen.',
       parameters: z.object({ do: z.enum(['switch', 'hide', 'quit', 'force_quit']), name: z.string().max(100) }),
       execute: ({ do: what, name }, ctx) => manage({ do: what, app: name }, ctx),
     },
     {
       name: 'window',
+      shows: true,
+      once: ({ window }) => window != null,
       description: 'One window: close, minimize, restore (a minimized one), focus (bring forward), maximize (fill the screen), full_screen, exit_full_screen, left_half, right_half, top_half, bottom_half, center, next_display, cancel_question (press the Cancel button of a question the app shows). window: its number from the screen lines; leave it out for the window in front.',
       parameters: z.object({ do: z.enum(['close', 'minimize', 'restore', 'focus', 'full_screen', 'exit_full_screen', 'cancel_question', ...Object.keys(LAYOUTS)]), window: z.number().int().optional() }),
       execute: async ({ do: what, window }, ctx) => {
@@ -91,6 +95,7 @@ export function createVoiceTools({ tool, hands, look, latest, show, confirm, all
     },
     {
       name: 'tab',
+      shows: true,
       description: 'Browser tabs: list (when the browser is not in front), switch (to tab number `tab`), close, new, reopen (the last closed one), back, forward, reload. tab: its number in the tab list; leave it out for the tab in front. To go to an address, use open. window: a browser window other than the front one.',
       parameters: z.object({ do: z.enum(['list', 'switch', 'close', 'new', 'reopen', 'back', 'forward', 'reload']), tab: z.number().int().optional(), window: z.number().int().optional() }),
       execute: async ({ do: what, tab, window }, ctx) => {
@@ -138,6 +143,7 @@ export function createVoiceTools({ tool, hands, look, latest, show, confirm, all
     },
     {
       name: 'press',
+      shows: true,
       description: "Work inside a window. Steps run in order: {do:'click_text', text} a button, link or tab by its visible words; {do:'click', id} by an id from read; {do:'fill', field, text} replace a named field's text; {do:'type', text} at the cursor; {do:'key', key} like 'return', 'cmd+a', 'escape'; {do:'scroll', direction, to_end} (needs no click first); {do:'choose', field, option}. near: words beside it when several look alike. Put the whole job in one call. Never pay, send, post or delete unless asked for exactly that.",
       parameters: z.object({
         app: z.string().max(100).optional(),
@@ -155,22 +161,9 @@ export function createVoiceTools({ tool, hands, look, latest, show, confirm, all
       },
     },
     {
-      name: 'media',
-      description: 'Music and video that is playing anywhere: play, pause, next, previous. volume: level 0 to 100, or change like -10.',
-      parameters: z.object({ do: z.enum(['play', 'pause', 'next', 'previous', 'volume']), level: z.number().min(0).max(100).optional(), change: z.number().min(-100).max(100).optional() }),
-      execute: async ({ do: what, level, change }, ctx) => {
-        act();
-        if (what !== 'volume') return `${(await hands('media-key', what)).done}. macOS doesn't say what played, so don't claim more than that.`;
-        const read = async () => Number(await runCommand('/usr/bin/osascript', ['-e', 'output volume of (get volume settings)'], ctx?.signal));
-        const before = await read();
-        if (!Number.isFinite(before)) throw new Error("This sound output has no volume the Mac can set.");
-        const want = Math.max(0, Math.min(100, Math.round(level ?? before + (change ?? 0))));
-        await runCommand('/usr/bin/osascript', ['-e', `set volume output volume ${want}`], ctx?.signal);
-        return `the volume is ${await read()} percent, it was ${before}.`;
-      },
-    },
-    {
       name: 'hydra_page',
+      shows: true,
+      once: () => true,
       description: `Show one of Hydra's own pages: ${PAGES.map(([name]) => name).join(', ')}.`,
       parameters: z.object({ page: z.enum(PAGES.map(([name]) => name)) }),
       execute: async ({ page }, ctx) => { await show().execute({ kind: 'navigate', href: pageOf.get(page) }, ctx); return `Hydra shows ${page}.`; },
