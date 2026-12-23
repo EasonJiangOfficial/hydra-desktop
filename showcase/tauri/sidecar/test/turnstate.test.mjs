@@ -382,7 +382,7 @@ function spokenTurn() {
   const cut = (start, end) => { const at = side.indexOf(start); return at < 0 ? '' : side.slice(at, side.indexOf(end, at) + end.length); };
   class Voice { constructor(o) { Object.assign(this, o); sockets.push(this); } open() { return this; } say() {} end() {} abort() {} rebind() { return false; } }
   const speech = createSpeaker({ emit: (m) => { if (m.pcm) heard.push(m.id); app.voiceStateFromUi(m); }, FishVoiceImpl: Voice, account: async () => ({ ok: true, credit: 5 }), beatPhrases: [] });
-  const app = new Function('voiceState', 'speech', `let voiceMuted = false, turnActed = false, lastFailed = false, lastReply = '', queuedSpeechUntil = 0; const ui = () => {}, pushWeb = () => {}, menu = () => {}, volumeNow = () => 100;
+  const app = new Function('voiceState', 'speech', `let voiceMuted = false, turnActed = false, lastFailed = false, lastReply = '', queuedSpeechUntil = 0, saidPending = false, saidCap = null, autoTurn = null, turnVoice = null, turnProgress = null; const config = {}, saveConfig = () => {}, heardTrack = { playing: false }, yesNoOpen = new Map(), syncVoiceApproval = () => {}, stir = () => {}, namedInterruptedVoices = new WeakSet(); const ui = () => {}, pushWeb = () => {}, menu = () => {}, volumeNow = () => 100;
     ${cut('const stillToSay =', ';\n')}${cut('function voiceStateFromUi(msg) {', '\n}\n')}${cut('function setVoiceMuted(on) {', '\n}\n')} return { voiceStateFromUi, setVoiceMuted };`)(r.v, speech);
   speech.setKey('made-up');
   r.v.send('turn');
@@ -424,7 +424,7 @@ test('thinking never sticks after a turn: Stop, a failed or silent voice and a t
   }
 });
 
-test('Stop stays until a late voice is done: mute, unmute and a new voice helper do not end the wait, and Stop still ends the sound', () => {
+test('Stop stays until a late voice is done: a new voice helper does not end the wait, and Stop still ends the sound; mute ends it for good', () => {
   const changes = {
     mute: (r) => r.app.setVoiceMuted(true),
     'mute and unmute': (r) => { r.app.setVoiceMuted(true); r.app.setVoiceMuted(false); },
@@ -437,6 +437,11 @@ test('Stop stays until a late voice is done: mute, unmute and a new voice helper
     r.ends();
     if (when.startsWith('after')) change(r);
     r.pass(1500);
+    if (name.startsWith('mute')) {
+      r.sound(); r.socket.onEnd();
+      assert.deepEqual([r.v.shown, r.sounds()], ['idle', 0], `${label}: nothing is said, and unmuting says nothing old`);
+      continue;
+    }
     assert.equal(r.v.shown, 'thinking', label);
     if (stopped) {
       r.speech.stop(); r.sound();

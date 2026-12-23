@@ -511,7 +511,8 @@
   // nothing said is answered until "Hey Hydra"); 'off' in a real take, thinking, speaking, asleep or with the phrase off.
   function orbNow() {
     const speaking = !!Roamie.voiceOut?.playing(), out = speaking ? Roamie.voiceOut.level() : 0;
-    if (Roamie.asleep !== false) return { state: 'Asleep', wake: 'off', micLevel: 0, outputLevel: 0, detached: !Roamie.orbAttached };
+    // A password field has the keyboard: the microphone pauses, and the orb holds still and pale as it does asleep.
+    if (Roamie.asleep !== false || Roamie.soundHeld) return { state: 'Asleep', wake: 'off', micLevel: 0, outputLevel: 0, detached: !Roamie.orbAttached };
     const state = speaking ? 'Speaking' : hearing2 ? 'Listening' : responding ? 'Thinking' : 'Listening';
     const wake = wakePhrase && !liveCall && !speaking && !hearing2 && !responding ? 'phrase' : 'off';
     return { state, wake, micLevel: (hearing2 || liveCall) && !speaking ? micLevel : 0, outputLevel: out, detached: !Roamie.orbAttached };
@@ -665,6 +666,7 @@
       pushOrb(true);
       return;
     }
+    if (m.kind === 'voice' && m.type === 'held') { Roamie.soundHeld = m.on === true; pushOrb(true); return; }
     if (m.kind === 'wake_phrase') { wakePhrase = !!m.on; pushOrb(true); return; }
     // Woken by a double clap or the key phrase (E4): the orb's 900 ms wake burst (hydra.js). The wake chime plays in the
     // voice helper (cue.swift), so it is never muted.

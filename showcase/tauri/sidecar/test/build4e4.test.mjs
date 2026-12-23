@@ -181,7 +181,7 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
   assert.equal(state.pendingVoice, null, 'the turn end drops its pending voice');
   assert.deepEqual(events, [['helper', 'pending', false], ['overlay', 'pending', false]], 'off goes to the helper and overlay once each');
   assert.match(side, /voiceBusy = m\.state === 'listening' \|\| m\.state === 'processing';\s+if \(m\.state === 'listening'\) \{ emptyTake = true; takeAt = Date\.now\(\); \}\s+stir\(\); pendingNow\(\);/);
-  assert.match(side, /yesNoOpen\.set\(id, \{ a, to, voice, panelMessage \}\); syncVoiceApproval\(\); pendingNow\(\);/);
+  assert.match(side, /const w = \{ a, to, voice, panelMessage \};\n\s+yesNoOpen\.set\(id, w\);\n[^\n]+\n\s+syncVoiceApproval\(\); pendingNow\(\);/);
   assert.match(side, /yesNoOpen\.delete\(id\); syncVoiceApproval\(\); pendingNow\(\);/);
   assert.match(side, /if \(on !== pendingSent\) \{\n    pendingSent = on;\n    send\(\{ type: 'pending', on \}\);\n    ui\(\{ kind: 'pending', on \}\);\n  \}/);
   // The helper: 0.6 s in, 150 ms out, ducked under Hydra's voice, never while listening.

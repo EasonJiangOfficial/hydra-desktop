@@ -13,7 +13,8 @@ const KEEP_MS = 10 * 60_000, KEEP_TURNS = 12, OLD_RESULT = 400;
 const SILENT = 'After an action that shows on the screen, reply with only a period: . They can see it happened.';
 /** The same rules for a model that speaks by itself: a period would be read out. */
 export const liveSystem = (system) => system.replace(`- ${SILENT}\n`, '')
-  .replace('Do what they said, right away, in the first reply.', 'Do what they said, right away, in the first reply, without announcing it.');
+  .replace('Do what they said, right away, in the first reply.', 'Do what they said, right away, in the first reply, without announcing it.')
+  .concat('\n- When they only say something like "mm-hm" or "yeah" while you talk, they are listening: go on from the exact word where you stopped, and never start over.');
 
 export const brainSystem = (name) => `You are Hydra, ${name}'s voice assistant on their Mac. They talk, you act at once with the tools, and your words are spoken aloud.
 
@@ -82,6 +83,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
   const told = new Map(); // provider -> why it was down when they were told. Said once, until it answers again.
   const sentences = new Map(); // id -> { seen }, in the order they were said, until each is answered or thrown away
   const sentenceOf = (id) => { if (!sentences.has(id)) sentences.set(id, { seen: null }); return sentences.get(id); };
+  let shown = null; // what a model that hears the microphone was told of the screen, before they speak
   const look = async () => { const seen = await context(); return typeof seen === 'string' ? { text: seen, screen: undefined } : seen; };
   let given = null, all = [];
   /** The controls there are now. The same list as long as they don't change. */
@@ -105,13 +107,19 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
       ctx.signal.throwIfAborted();
       turn.signal.throwIfAborted();
       if (turn.handedOff) throw new Error('Handed over.');
+      if (turn.closed) throw new Error('Not done: they switched the microphone off.');
       if (turn.steps.length >= MAX_STEPS) throw new Error('Too many steps for one request. Stop here and say what is left.');
       // Naming the same window or app twice changes nothing, and live models do repeat themselves.
       // A change to their data is never made twice: once() then gives its key, and any earlier step with that key counts.
       const key = tool.once?.(args), made = typeof key === 'string' && turn.steps.find((s) => s.key === key && s.ok);
       if (made) return `Already done, once is enough: ${made.result} Don't call it again.`;
-      const same = key === true && turn.steps.findLast((s) => s.name === tool.name), again = same && same.ok && JSON.stringify(same.args) === JSON.stringify(args);
+      const like = (x) => JSON.stringify(x, (k, v) => (k === 'to_end' && !v ? undefined : v));
+      if (turn.steps.some((s) => !s.ok && /\bsaid no\b/.test(s.result) && s.name === tool.name && like(s.args) === like(args))) throw new Error('They already said no to this. Never ask it again; leave it.');
+      const same = key === true && turn.steps.findLast((s) => s.name === tool.name), again = same && same.ok && like(same.args) === like(args);
+      if (again) turn.repeats = true;
       if (again) return `Already done a moment ago: ${same.result} Don't call it again.`;
+      // A model that does the last step over again has run out of things to do: from there it only finds more to take away.
+      if (turn.repeats && args?.do === 'close') throw new Error('Not done: what they asked for is already closed. Close nothing else.');
       const alike = turn.steps.filter((s) => s.name === tool.name && JSON.stringify(s.args) === JSON.stringify(args)).length;
       if (alike >= MAX_ALIKE) throw new Error(`Not done: this was already done ${alike} times for this request. Go on with the rest, or stop.`);
       const hand = tool.hand ? new AbortController() : null;
@@ -163,8 +171,8 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
   const usable = (list) => list.filter((route) => !limits?.infoFor({ provider: route.provider, spec: `${route.provider}:${route.model}` }));
 
   let count = 0;
-  function start(text, id) {
-    const turn = { no: ++count, text, sentence: id, record: sentenceOf(id), shown: undefined, next: null, made: null, open: 0, steps: [], said: '', handedOff: false, think: new AbortController(), stop: new AbortController(), confirmed: Promise.withResolvers(), queue: Promise.resolve(), on: {}, within: (fn) => fn(), hand: null, hands: false, held: [], sound: [] };
+  function start(text, id, soundOnly = false) {
+    const turn = { soundOnly, no: ++count, text, sentence: id, record: sentenceOf(id), shown: undefined, next: null, made: null, open: 0, steps: [], said: '', handedOff: false, think: new AbortController(), stop: new AbortController(), confirmed: Promise.withResolvers(), queue: Promise.resolve(), on: {}, within: (fn) => fn(), hand: null, hands: false, held: [], sound: [] };
     turn.confirmed.promise.catch(() => {});
     turn.signal = turn.stop.signal;
     active = turn;
@@ -187,7 +195,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
 
   async function think(turn) {
     const failures = [];
-    const list = await (order ?? routes());
+    const listed = await (order ?? routes()), list = turn.soundOnly ? listed.filter((route) => route.live) : listed;
     order = null;
     const blocked = (route) => limits?.infoFor({ provider: route.provider, spec: `${route.provider}:${route.model}` });
     const open = list.filter((route) => { const why = blocked(route); if (why) failures.push({ provider: route.provider, kind: why.kind, known: true }); return !why; });
@@ -213,7 +221,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
         try {
           const content = had ? 'Go on with that request. The steps above are done: never repeat one.' : request;
           const messages = had ? [...before, ...messagesOf({ ...turn, text: request, reply: null })] : before;
-          for await (const event of run(route, { system: route.live ? liveSystem(system) : system, tools: offered(), messages, content, signal, ...(route.live ? { text: had ? content : turn.text, screen, earlier: earlier(), sentence: turn.sentence } : {}) })) {
+          for await (const event of run(route, { system: route.live ? liveSystem(system) : system, tools: offered(), messages, content, signal, ...(route.live ? { text: had ? content : turn.text, screen, earlier: earlier(), sentence: turn.sentence, since: said.at, soundOnly: turn.soundOnly } : {}) })) {
             if (gone()) break;
             if (!first && ['text_delta', 'audio', 'thinking_delta', 'toolcall_delta', 'tool_call_start', 'message_start'].includes(event.type)) first = performance.now() - started;
             if (first) quiet(aloneMs);
@@ -228,7 +236,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
           await turn.queue;
           log('thought', { provider: route.provider, first: Math.round(first), ms: Math.round(performance.now() - started), steps: turn.steps.length, tries: tries + 1 });
           told.delete(route.provider);
-          const refused = failures.find((f) => !f.known && told.get(f.provider) !== f.kind && (f.provider === 'gemini-live' ? f.kind : ['limit', 'credit', 'auth'].includes(f.kind)));
+          const refused = failures.find((f) => (!f.known || f.provider === 'gemini-live') && told.get(f.provider) !== f.kind && (f.provider === 'gemini-live' ? f.kind : ['limit', 'credit', 'auth'].includes(f.kind)));
           if (refused) told.set(refused.provider, refused.kind);
           return { ...finished(turn), fellBack: refused ? { ...refused, by: route.provider } : null };
         } catch (error) {
@@ -267,6 +275,12 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
         if (first) warm(first, { system: first.live ? liveSystem(system) : system, tools: offered(), earlier: earlier() });
       }).catch(() => { order = null; });
     },
+    /** The screen changed or a sentence can begin: a model that hears the microphone is told now, an update during the sentence comes too late. */
+    async show() {
+      if (!lead?.hearing) return;
+      const seen = shown = look(), { text } = await seen;
+      if (shown === seen) lead.show(liveSystem(system), text);
+    },
     /** The sentence had no words, or is not for a model: it is forgotten, also by a live model that was told of it. */
     dropTake(...ids) {
       const mine = (id) => !ids.length || ids.includes(id);
@@ -281,6 +295,9 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
     feed(text, may = true, id) {
       const same = !!guess && guess.sentence === id && plain(guess.text) === plain(text);
       const said = sentenceOf(id);
+      if (hasWords(text)) said.at ??= now();
+      // It hears them itself, and knows best when they are done.
+      if (lead?.hearing) { if (hasWords(text)) said.seen ??= shown ?? look(); return; }
       if (active?.live || same || sentences.keys().next().value !== id) return; // it waits for the sentence before it
       clearTimeout(timer?.at);
       // They went on: what it began about the first half is stopped.
@@ -295,7 +312,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
       timer.at.unref?.();
     },
     /** The sentence is whole. on: { text, step, stepEnd }. signal: Stop, sleep, unpairing. */
-    async finish(text, { signal, on = {}, id } = {}) {
+    async finish(text, { signal, on = {}, id, soundOnly = false } = {}) {
       clearTimeout(timer?.at);
       guesses = 0;
       let turn = guess;
@@ -305,7 +322,8 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
       if (turn) turn.text = text;
       log('heard', { guessed: !!turn });
       signal?.throwIfAborted();
-      turn ??= start(text, id);
+      if (lead?.hearing) sentenceOf(id).seen ??= shown;
+      turn ??= start(text, id, soundOnly);
       const halt = () => { turn.stopped = true; turn.stop.abort(); turn.think.abort(); };
       signal?.addEventListener('abort', halt, { once: true });
       turn.on = on;
@@ -320,7 +338,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
           turns = [...recall(), { text, steps: turn.steps, reply: result.failed ? result.reply : turn.cut ? `${result.reply} (cut off here by their next words)` : result.reply }].slice(-KEEP_TURNS);
           lastAt = now();
         }
-        return { ...result, cancelled: !!turn.stopped, silent: !!turn.yielded || !!turn.cut || !result.failed && !hasWords(result.reply) };
+        return { ...result, closed: !!turn.closed, handedOff: !!result.handedOff && !turn.closed, cancelled: !!turn.stopped, silent: !!turn.yielded || !!turn.cut || !result.failed && !hasWords(result.reply) };
       } finally {
         signal?.removeEventListener('abort', halt);
         turn.live = false;
@@ -330,6 +348,8 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], sys
     },
     /** The person says something else: stop thinking and talking, and let a window step that has begun finish. */
     cut() { if (active?.live) { active.cut = true; active.think.abort(); } },
+    /** The microphone went off: no new step for this request. One that runs finishes, and an answer being said goes on. */
+    close() { if (!active?.live) return; active.closed = true; if (!hasWords(active.said)) { active.cut = true; active.think.abort(); } },
     /** The person took the mouse or keyboard. Only clicking and typing stops, and nothing is said about it. */
     takeover() {
       if (!active?.hand) return false;

@@ -18,8 +18,8 @@ export const SETTINGS = [
     return levels.length ? [...(s.model?.sharedEfforts ? [] : [['', 'automatic']]), ...levels.map((l) => [l, l])] : null;
   }, (v) => `effort_default:${v}`),
   choice('Live voice thinking', (s) => s.live?.thinking, (s) => s.live && [['minimal', 'fastest'], ['low', 'low'], ['medium', 'medium'], ['high', 'high']], (v) => `livethinking:${v}`),
-  toggle('Hydra voice muted', (s) => s.voiceMuted, 'voice:mute'),
-  toggle('Hydra deafened', (s) => s.deafened, 'voice:deafen'),
+  toggle('Hydra voice muted (it still hears and acts)', (s) => s.voiceMuted, 'voice:mute'),
+  toggle('Mic off (Hydra hears nothing)', (s) => s.deafened, 'voice:deafen'),
   number('Hydra volume', (s) => s.volume, (v) => `volume:${v}`),
   toggle('Sound effects', (s) => s.sound, 'sound'),
   choice('Replies', (s) => s.replies, () => [['voice', 'voice and text'], ['text', 'text only']], (v) => `replies:${v}`),

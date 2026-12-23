@@ -26,3 +26,9 @@ test('the guard comes before anything that listens, and knows every argument the
   const known = launch.match(/options: Set<String> = \[([^\]]+)\]/)[1], started = rust.slice(rust.indexOf('fn start_voice'), rust.indexOf('voice helper failed to start'));
   for (const [, option] of started.matchAll(/arg\("(--[a-z-]+)"\)/g)) if (option !== '--ort') assert.ok(known.includes(`"${option}"`), option);
 });
+
+test('the microphone hands over sound only from awake to asleep, and never while a password field has the keyboard', { skip: process.platform !== 'darwin' || !fs.existsSync(helper) }, () => {
+  const { status, stdout } = start(['--test-live-sound']);
+  assert.equal(status, 0, stdout);
+  assert.ok(stdout.split('\n').filter((line) => line.startsWith('ok live sound')).length >= 7, stdout);
+});

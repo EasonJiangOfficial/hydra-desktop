@@ -313,6 +313,9 @@ export function isEcho({ words, reply = '' }) {
   let at = -1;
   return wordsOf(words).every((word) => (at = said.indexOf(word, at + 1)) >= 0);
 }
+const LISTENING = new Set(['mm', 'mhm', 'mmhm', 'uhhuh', 'hm', 'hmm', 'uh', 'huh', 'yeah', 'yep', 'ok', 'okay', 'right', 'wow', 'nice', 'cool', 'oh', 'ah', 'aha']);
+/** "Mm-hm", "yeah" while Hydra talks: they are listening, and want to hear the rest. After a question it is an answer. */
+export const justListening = (text, reply = '') => { const w = wordsOf(text); return w.length > 0 && w.length <= 3 && w.every((x) => LISTENING.has(x)) && !/\?\s*$/.test(reply); };
 const STOP_WORDS = new Set(['stop', 'wait', 'pause', 'cancel', 'enough', 'quiet', 'hold', 'shush', 'nevermind']);
 export const afterHeld = ({ words, reply = '' }) => {
   const w = wordsOf(words);
@@ -589,7 +592,7 @@ export function trackAsk({ id, route, question, approvalTarget, choices = false,
   };
   if (choices && deadlineMs > 0) {
     // The line that says so is a plain one: nothing waits on its audio.
-    timer = setTimer(() => { if (!open) return; if (voiced) voice.progress?.(skippedLine(question)); close(); done(null, 'expired'); }, deadlineMs);
+    timer = setTimer(() => { if (!open) return; if (voiced) voice?.progress?.(skippedLine(question)); close(); done(null, 'expired'); }, deadlineMs);
     timer?.unref?.();
   }
   return {
@@ -604,6 +607,7 @@ export function trackAsk({ id, route, question, approvalTarget, choices = false,
     askAgain() {
       if (!open || !voiced || again) return false;
       again = true;
+      if (!voice) { playedAt = now(); return true; }
       const next = voice.progress?.('Yes or no?', 'ask');
       if (typeof next !== 'string' || !next) return false;
       mark = next; playedAt = null;
@@ -611,6 +615,8 @@ export function trackAsk({ id, route, question, approvalTarget, choices = false,
     },
     /** The player played all of the question (its mark came back) at `at`. */
     played(at = now()) { if (open && voiced && playedAt == null) playedAt = at; },
+    /** Muted: the question on the screen is the question, so a spoken yes or no counts from now. */
+    shown(at = now()) { if (!open || !speech || speech.visual || playedAt != null) return false; voiced = true; mark = null; playedAt = at; voice = null; return true; },
     /** When its question finished playing (null while it hasn't): only a take that started after it answers it by
      *  voice (askForTake), and the ask's own take opens then. */
     get heardAt() { return voiced ? playedAt : null; },

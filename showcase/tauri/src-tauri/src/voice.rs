@@ -496,6 +496,8 @@ fn handle_voice(app: &AppHandle, msg: Value) {
     }
     match kind {
         Some("emergency_stop") => to_sidecar(app, &json!({ "type": "menu", "id": "stop", "via": "esc" })),
+        Some("live_sound") => to_sidecar(app, &json!({ "type": "voice_sound", "pcm": msg.get("pcm") })),
+        Some("live_sound_held") => to_sidecar(app, &json!({ "type": "voice_sound_held", "on": msg.get("on") })),
         Some("manual_input") => to_sidecar(app, &json!({ "type": "voice_manual_input" })),
         Some("take_started") => to_sidecar(app, &json!({ "type": "voice_take_started", "take": msg.get("take"), "capturedAt": msg.get("capturedAt"), "nativeApproval": msg.get("nativeApproval"), "onboarding": onboarding })),
         Some("state") => {

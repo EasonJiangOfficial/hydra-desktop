@@ -22,9 +22,9 @@ const fixture = (mac = true) => {
     oneYesNoAtATime: fn => fn, showAsk: async opts => { prompts.push(opts); return null; },
     menuModel: () => ({ model: 'fixture' }), contextModel: 'fixture', VPS_QWEN_MODEL: 'vps', OPENAI_ORG_PROVIDER: 'openai',
     stepAsks() {}, getModel: () => null, phoneConsent: { state: () => ({}) }, power: { asleep: false }, config: {}, update: {},
-    lookName: () => 'Hydra', busy: false, loggingIn: false, voiceMuted: false, orbDetached: () => false,
+    lookName: () => 'Hydra', busy: false, loggingIn: false, voiceMuted: false, LIVE_VOICES: [{ id: 'google', name: 'Google Gemini' }], liveVoiceNow: () => 'google', liveUp: () => env.key, key: false, liveState: 'works', orbDetached: () => false,
     HOTKEYS_OK: false, SNAP_OK: false, phoneViewAvailable: () => false, diagnosing: false,
-    send: msg => sent.push(msg), macModelChanged() {}, logLine() {}, panel() {}, askDesktopSetting() {},
+    send: msg => sent.push(msg), menuItems: () => sent.at(-1).items, macModelChanged() {}, logLine() {}, panel() {}, askDesktopSetting() {},
   };
   const app = runInNewContext([
     part('const approveAll =', 'const previewFile ='),
@@ -56,6 +56,9 @@ const id = f.item().id;
 const deletion = { choices: ['Allow', "Don't allow"], deletion: true, always: true };
 const ordinary = { ...deletion, deletion: false };
 const signal = f.env.controller.signal;
+{ const voice = () => { f.menu(); return f.env.menuItems().find((it) => it.id === 'livevoice').label; };
+  assert.equal(voice(), 'Voice: Google Gemini, needs its key'); f.env.key = true; assert.equal(voice(), 'Voice: Google Gemini'); f.env.liveState = 'limit'; assert.equal(voice(), 'Voice: Google Gemini, at its free limit');
+  const labels = f.env.menuItems().map((it) => it.label); assert.ok(labels.includes('Mute Hydra') && labels.includes('Mic off')); }
 assert.equal(f.sessionApproves(deletion), false);
 await f.onMenu('approve-session:forged');
 await f.onMenu(id, 'desktop-settings');

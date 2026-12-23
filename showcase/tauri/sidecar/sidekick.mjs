@@ -63,7 +63,7 @@ import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
 import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain, stripNote, tourBeats, goalFrom, showcaseBeats } from './intro.mjs';
 import { createNoteSync } from './notesync.mjs';
-import { ASK_DEADLINE_MS, actionLine, addOnTo, afterHeld, askForTake, bindAskForTake, isEcho, repeatedAsk, createEarlyFront, createSpokenTrack, createVoicedLines, createVoiceApprovalScope, createVoiceFloor, voiceInstruction, endNote, isStandaloneApprovalAnswer, noteToolFailure, overReply, ownTurn, pcmSecs, pendingWanted, phaseOf, retryGate, retryText, runStart, spokenAnswer, startProgress, startupCue, tagRun, trackAsk, unansweredNote, wakeActions, whileBusy } from './voiceturn.mjs';
+import { ASK_DEADLINE_MS, actionLine, addOnTo, afterHeld, askForTake, bindAskForTake, isEcho, justListening, repeatedAsk, createEarlyFront, createSpokenTrack, createVoicedLines, createVoiceApprovalScope, createVoiceFloor, voiceInstruction, endNote, isStandaloneApprovalAnswer, noteToolFailure, overReply, ownTurn, pcmSecs, pendingWanted, phaseOf, retryGate, retryText, runStart, spokenAnswer, startProgress, startupCue, tagRun, trackAsk, unansweredNote, wakeActions, whileBusy } from './voiceturn.mjs';
 import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, keepListening, listenWait } from './speech.mjs';
 import { FILLERS, createSpeaker, voiceProblemText, voiceWhy } from './speaker.mjs';
 import { LITE_BUDGET, LITE_TOOLS, LITE_TURNS, liteSystem } from './lite.mjs';
@@ -75,7 +75,7 @@ import { SLOTS, isSetting, resolveEffort } from './effort.mjs';
 import { pickNotch } from './notch.mjs';
 import { DEFAULT_VOICE, FISH_CHOICES } from './fish.mjs';
 import { GEMINI_CHOICES, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_VOICES } from './gemini.mjs';
-import { createSecrets, keyRefused, retryLoad, runInput } from './secrets.mjs';
+import { createSecrets, deleteAll, keyRefused, readNewest, retryLoad, runInput, saveOver } from './secrets.mjs';
 import { GEMINI_LIVE, THINKING, createGeminiLive, testGeminiKey } from './gemini-live.mjs';
 import { showTrayIcon } from './wintray.mjs';
 import { createActivity } from './activity.mjs';
@@ -354,7 +354,7 @@ const DEFAULTS = {
   fallbacks: ['', ''], // backup models, in order, for when the default hits its usage limit (limits.mjs)
   efforts: {}, // how hard each model slot thinks: default, each heavy job, backup1, backup2 ('' = automatic, 'off', or a level)
   notch: 'off', // where I appear: 'off' (beside the cursor, default), 'drop' (the capsule) or 'spread' (a Mac's notch; see notchMode)
-  onboarded: false, onboardStep: 0, filesAsked: false, keys: DEFAULT_KEYS, muteWhileTalking: false, volume: 100, autoListen: true, listenEvery: false, listenSecs: 8, lite: false, wakeWord: true, voiceDeafened: false, setupVersion: 0, size: 'default', look: 'hydra', introDone: false,
+  onboarded: false, onboardStep: 0, filesAsked: false, keys: DEFAULT_KEYS, muteWhileTalking: false, volume: 100, autoListen: true, listenEvery: false, listenSecs: 8, lite: false, wakeWord: true, voiceDeafened: false, voiceMuted: false, setupVersion: 0, size: 'default', look: 'hydra', introDone: false,
   replies: 'voice', // 'voice': spoken (Fish Audio, or the Mac's own voice until a Fish Audio key is added) as well as shown
   sleepWord: '', // Hydra's sleep word ('' is "Hydra, sleep"; power.mjs)
   clapSensitivity: 0.5, // the double-clap wake, 0 (only loud claps) to 1 (soft ones from across the room)
@@ -366,6 +366,7 @@ const DEFAULTS = {
   studioVoices: {}, // look → its VoiceStudio voice (a saved profile id; none: the selected engine's default voice)
   fishModel: FISH_CHOICES[0].id, // Drama 3 (most expressive) or S2.1 Pro (natural pace, cheaper)
   geminiVoices: {}, // look → the Gemini voice it speaks in, where picked in the setup guide or the panel (else GEMINI_LOOK_VOICES)
+  liveVoice: 'google', // who hears and answers in a call once a Gemini key works: 'google', or 'mac' and nothing leaves this Mac
   liveThinking: 'minimal', // how hard the live voice thinks (gemini-live.mjs THINKING)
   geminiModel: GEMINI_MODEL, // Flash Lite (quick, cheaper) or Flash (studio quality)
 };
@@ -418,6 +419,7 @@ let shellInfo = null; // resolves the shell's reply to it: screens, tray, panel,
     delete config[one];
   }
 }
+voiceMuted = config.voiceMuted === true;
 // The startup sound: asked the moment the settings are read, before anything that can wait (the Keychain, sign-in
 // checks, a local model server, the catalogs), so a slow one never pushes it past the app's 6 s window (startup.rs).
 { const cue = startupCue({ mac: MAC, sound: !!config.sound, volume: volumeNow() }); if (cue) send(cue); }
@@ -1199,7 +1201,24 @@ function voiceBackup(provider) {
 const localWarm = createLocalWarm({ log: (what, data) => logLine('local_warm', { what, ...data }) });
 const localPick = () => config.provider === 'local' && ollamaTag(config.model) ? config.model : null;
 function warmLocalPick() { const model = localPick(); if (model) void localWarm.warm(model); }
-const liveUp = () => !!liveKey && !['refused', 'billing', 'no_model'].includes(liveState);
+const liveUp = () => !!liveKey && liveVoiceNow() === 'google' && !['refused', 'billing', 'no_model'].includes(liveState);
+/** Who hears and answers in a call. A second free one on this Mac goes in this list. */
+const LIVE_VOICES = [{ id: 'google', name: 'Google Gemini' }, { id: 'mac', name: 'This Mac', note: 'free' }];
+const liveVoiceNow = () => (LIVE_VOICES.some((v) => v.id === config.liveVoice) ? config.liveVoice : 'google');
+/** The other voice from now on, also in the middle of a call: what the old one was saying stops. */
+function pickLiveVoice(id) {
+  if (id === liveVoiceNow()) return;
+  config.liveVoice = id;
+  saveConfig();
+  if (voiceBrain?.busy) { voiceBrain.cut(); if (turnVoice) namedInterruptedVoices.add(turnVoice); noteInterrupted(); speech.stop(); }
+  if (id !== 'google') { geminiLive.close(); void macModel.look(); void localWarm.warm(MAC_QWEN_MODEL); }
+  logLine('live_voice', { id });
+  liveSound();
+  voiceBrain?.ready();
+  menu();
+}
+/** May Google hear the microphone right now? Only awake, picked and able to answer, and never while a password field has the keyboard. */
+const googleHears = () => MAC && HANDS_OK && !power.asleep && liveUp() && !liveSecure && voiceInputEnabled() && config.voiceDeafened !== true && !hydraRevoked && !config.lite && !intro && !onboarding && !voiceLimits.infoFor({ provider: 'gemini-live', spec: `gemini-live:${GEMINI_LIVE}` });
 // What the voice thinks with: Google's live voice when its free key works, then the chosen model's sign-in, then the other one when it is
 // connected. Behind Google, this Mac's own model stays alone, and it stands in for a model that is paid by use: a free limit that runs out
 // must never start a bill. A hosted model that can only chat can't act, so the sign-ins do.
@@ -1207,6 +1226,7 @@ async function brainRoutes() {
   const live = { provider: 'gemini-live', model: GEMINI_LIVE, live: geminiLive, onFailure: liveFailed }, first = liveUp() ? [live] : [];
   const hosted = hostedLiveModel(agentSettings.current), pick = hosted ? null : await sideRoute(), out = pick ? [pick] : [];
   const mac = { provider: 'local', model: MAC_QWEN_MODEL, cc: null, chatgptPlan: false, credsFor: (m) => credentialsForModel({ provider: 'local', model: m, chatgptPlan: false }), cwd: WORKDIR, chatThinking: CHAT_THINKING };
+  if (liveVoiceNow() === 'mac') return [mac];
   if (localPick() && !hosted) return first.length && pick.model === MAC_QWEN_MODEL && macModel.state !== 'ready' ? first : [...first, ...out];
   // Signed in to ChatGPT, the voice uses that plan and nothing else: the plain OpenAI slot can hand out a saved key that is paid by use.
   if (pick?.provider === 'openai' && !pick.chatgptPlan && oauthOn.get('openai')) out[0] = { ...pick, chatgptPlan: true, credsFor: chatgptCredentials };
@@ -1820,7 +1840,7 @@ function enqueue(text, { interrupt = false, frontSoon = null, image = null, note
   if (submitted && !pairingSignal.aborted && interrupt && busy && !frontSoon?.brain && !image && addOn(text, pairBinding, byVoice, judged)) return running;
   const stoppable = submitted && !guide && !news && !pairingSignal.aborted;
   const stop = stoppable ? (pendingLocalStop ??= { id: ++localStopSequence, turns: new Set() }) : null;
-  const revision = stop && new AbortController();
+  const revision = stop && Object.assign(new AbortController(), { byVoice });
   const turnSignal = revision ? AbortSignal.any([localTurnLife.signal, revision.signal]) : localTurnLife.signal;
   queued++;
   if (stop && stop.turns.add(revision).size === 1) publishLocalStop();
@@ -2414,7 +2434,7 @@ async function runVpsNativeTurn(text, { byVoice, listenAfter, pairBinding, signa
   contextChanged(); saidPending = true; clearTimeout(saidCap); stir(); holdWake(true);
   activity.asked(text); menu();
   ui({ kind: 'agent', e: { type: 'start' } });
-  const voice = VOICE_ON() ? startSpeech() : (speech.stop(), null);
+  const voice = VOICE_ON() && !voiceMuted ? startSpeech() : (speech.stop(), null);
   turnVoice = voice;
   if (voice) heardTrack.start(voice.id);
   const spoken = voice && new SpeechText((line) => { heardTrack.line(line); voice.say(line); }, speech.localOpts?.());
@@ -2642,7 +2662,10 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   };
   if (takeOutLater.length) takeOutSaid(takeOutLater.splice(0));
   const staysHere = news ? null : retrying || request?.goesOn ? secretSaid(text, { typed: !byVoice }) && KEPT_HERE : (request?.judged ?? judge(text, byVoice)).stays;
-  if (staysHere) {
+  // Google hears the voice itself, so it answers; the words go to nobody else.
+  const googleOnly = !!staysHere && byVoice && !!request?.frontSoon?.brain && geminiLive.hearing;
+  if (googleOnly) { request.soundOnly = true; turnWords = turnIntent = ''; }
+  else if (staysHere) {
     voiceBrain?.dropTake(request?.frontSoon?.sentence);
     turnWords = turnIntent = '';
     logLine('kept_here', { chars: text.length });
@@ -2652,6 +2675,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   if (byVoice && MAC && own && drawPair && request?.frontSoon?.brain) {
     const done = await brainTurn(text, { signal: prepSignal, drawPair, listenEpoch, request, pairingCurrent });
     if (!done) return;
+    if (googleOnly) return unavailable('Only Google’s voice heard that. I passed it on to nobody else.');
     didByVoice = done.steps;
   }
   const spokenBefore = byVoice && own ? voiceBrain?.turns ?? [] : [];
@@ -2758,7 +2782,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   let hatching = agentish;
   const hatchOff = () => { if (hatching) { hatching = false; ui({ kind: 'agents', e: { type: 'hatch_off' } }); } };
   // Voice: the socket opens now, while the model thinks; sentences are spoken as soon as each is ready.
-  let voice = VOICE_ON() && !news && !retrying?.quietVoice ? startSpeech(!!intro) : (speech.stop(), null);
+  let voice = VOICE_ON() && !voiceMuted && !news && !retrying?.quietVoice ? startSpeech(!!intro) : (speech.stop(), null);
   const voiceInterrupted = () => retrying?.quietVoice === true || !!voice && namedInterruptedVoices.has(voice);
   turnVoice = voice;
   if (voice) heardTrack.start(voice.id);
@@ -3240,7 +3264,7 @@ function toThread(user, assistant, pairBinding, history, turnId) {
 const STALL_MS = 120_000;
 // A line said on its own voice, for a turn whose voice was cut (the stall watch): its id, or null with replies off.
 function sayAside(line, track = false) {
-  if (!VOICE_ON()) return null;
+  if (!VOICE_ON() || voiceMuted) return null;
   const v = startSpeech();
   if (!v) return null;
   if (track) { heardTrack.start(v.id); heardTrack.line(line); }
@@ -3368,7 +3392,10 @@ function showAsk(opts, signal) {
     // Said aloud: a short take opens once its question has played (askPlayed), so a bare "yes" is heard.
     if (opts.choices) {
       const panelMessage = to === panelAsk ? message : null;
-      yesNoOpen.set(id, { a, to, voice, panelMessage }); syncVoiceApproval(); pendingNow();
+      const w = { a, to, voice, panelMessage };
+      yesNoOpen.set(id, w);
+      if (voiceMuted && VOICE_ON() && busy && !onboarding && a.shown()) askArm(id, w);
+      syncVoiceApproval(); pendingNow();
       if (panelMessage && replyNow) { replyNow.approvalId = id; replyPush(false); }
     }
     // Another route finished first (e.g. the OAuth callback server): close the input bubble.
@@ -3891,7 +3918,8 @@ function menu() {
     { id: 'panel', label: 'Open Panel…' },
     ...(power.asleep && voiceInputEnabled() ? [{ id: 'power:wake', label: 'Wake Hydra' }] : []),
     { id: 'voice:mute', label: 'Mute Hydra', checked: voiceMuted },
-    { id: 'voice:deafen', label: 'Deafen Hydra', checked: config.voiceDeafened === true },
+    { id: 'voice:deafen', label: 'Mic off', checked: config.voiceDeafened === true },
+    ...(MAC ? [{ id: 'livevoice', label: `Voice: ${LIVE_VOICES.find((v) => v.id === liveVoiceNow()).name}${liveVoiceNow() !== 'google' ? '' : !liveUp() ? ', needs its key' : liveState === 'limit' ? ', at its free limit' : ''}`, items: LIVE_VOICES.map((v) => ({ id: `livevoice:${v.id}`, label: v.note ? `${v.name} (${v.note})` : v.name, checked: v.id === liveVoiceNow() })) }] : []),
     ...(MAC ? [sessionMenuItem()] : []),
     { id: orbDetached() ? 'orb:attach' : 'orb:detach', label: orbDetached() ? 'Attach Orb' : 'Detach Orb' },
     { id: 'show', label: `Show ${lookName()}`, ...(HOTKEYS_OK ? { accel: keys().summon } : {}) },
@@ -4033,7 +4061,7 @@ function panelState(settingsOnly = false) {
     skills: listSkills().map((k) => ({ slug: k.slug, name: k.name, description: k.description })), learnSkills: config.learnSkills !== false,
     look: config.look ?? 'hydra', looks: LOOKS.map(([id, label]) => [id, label]), name: lookName(),
     size: sizeNow(), sizes: SIZES,
-    replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), fishKeyRefused: voiceKeyRefused, live: MAC ? { state: liveState, thinking: config.liveThinking } : null, geminiKey: hasVoiceKey('gemini'),
+    replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), fishKeyRefused: voiceKeyRefused, live: MAC ? { state: liveState, voice: liveVoiceNow(), voices: LIVE_VOICES, thinking: config.liveThinking } : null, geminiKey: hasVoiceKey('gemini'),
     fishModel: config.fishModel, fishModels: FISH_CHOICES, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
     geminiVoice: geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
@@ -4077,6 +4105,7 @@ const voiceConfig = () => {
   const msg = { type: 'voice_config', enabled, sound: !!config.sound, wake: enabled && phraseOn(), wakeName: config.wakeName || '', wakePhrase: wakePhraseNow(), lang: MAC ? speechLangId() : 'auto', clap: enabled && MAC && (power.asleep || clapTalkOn()), asleep: power.asleep, clapTalk: clapTalkOn(), barge: enabled && bargeOn(), clapSensitivity: clapSensitivity(), clapCal: config.clapCalibration ?? null, sleepWord: sleepWordNow(), ...(NEEDS_MODEL ? { model: MODEL_DIR } : {}) };
   const key = JSON.stringify(msg);
   if (key !== voiceConfigSent) { voiceConfigSent = key; send(msg); }
+  liveSound();
   nativeNow();
   // The native listening pill beside the cursor stays hidden while the notch capsule is where I appear.
   send({ type: 'pill', on: notchMode() === 'off' });
@@ -4192,11 +4221,36 @@ function retireVoiceTake() {
   send({ type: 'listen_cancel', pairingReset: voiceResetPending });
 }
 
+/** Muted, Hydra hears and acts as always and says nothing: what it was saying ends here and is never said later. */
 function setVoiceMuted(on) {
-  voiceMuted = on;
+  voiceMuted = config.voiceMuted = on;
+  saveConfig();
+  if (on) {
+    const saying = saidPending || heardTrack.playing;
+    if (turnVoice) namedInterruptedVoices.add(turnVoice);
+    turnProgress?.stop();
+    speech.stop();
+    saidPending = false;
+    clearTimeout(saidCap);
+    autoTurn = null;
+    for (const [id, w] of yesNoOpen) if (w.a.voiced && w.a.shown()) askArm(id, w);
+    syncVoiceApproval();
+    if (saying && !busy && !voiceBusy && voiceFloor.active) send({ type: 'listen', wait: listenSecs(), via: 'conversation' });
+    stir();
+  }
   ui({ kind: 'volume', v: volumeNow() / 100 });
   pushWeb({ muted: voiceMuted });
   menu();
+}
+
+/** The microphone is off: what was said and has not begun never happens. A step that runs finishes, and the screen says so (brainTurn). */
+function dropUnheard() {
+  const active = pendingLocalStop?.active;
+  for (const turn of pendingLocalStop?.turns ?? []) if (turn.byVoice && turn !== active) turn.abort();
+  geminiLive.micOff();
+  if (!active?.byVoice) return;
+  if (voiceBrain?.busy) voiceBrain.close();
+  else if (!turnActed && !hasWords(lastReply)) { active.abort(); if (busy) controller?.abort(); }
 }
 
 function setVoiceDeafened(on) {
@@ -4209,12 +4263,12 @@ function setVoiceDeafened(on) {
       bargeUnavailable = false;
     }
     voiceConfig(); // enabled:false retires the worker and closes the system microphone.
-    if (on) retireVoiceTake();
+    if (on) { retireVoiceTake(); dropUnheard(); }
   }
   pushWeb({ deafened: on, ...(on ? { micLevel: 0, wake: 'off', heard: null, woke: null } : {}) });
   menu();
   writeJson(CONFIG_PATH, { ...configToSave() }, { backup: true, verify: true }).catch(() => {
-    if (config.voiceDeafened === on) panelNote('Could not save Deafen.', true);
+    if (config.voiceDeafened === on) panelNote('Could not save Mic off.', true);
   });
 }
 
@@ -4228,8 +4282,58 @@ const battery = createBattery({ read: (done) => execFile('/usr/bin/pmset', ['-g'
 // The key lives in the Keychain and in this variable only. State: missing, testing, works, refused, billing, limit, no_model, offline or unreadable.
 const LIVE_SECRET = 'gemini-live';
 let liveKey = null, liveState = 'missing';
-const geminiLive = createGeminiLive({ key: async () => liveKey, thinking: () => (THINKING.includes(config.liveThinking) ? config.liveThinking : 'minimal'), log: logLine });
-function liveNow(state) { liveState = state; menu(); }
+const geminiLive = createGeminiLive({ key: async () => liveKey, thinking: () => (THINKING.includes(config.liveThinking) ? config.liveThinking : 'minimal'), log: logLine,
+  listening: googleHears, onAnswer: (heard) => void googleAnswers(heard), onSpeech: talkedOver, onTrouble: (error) => liveFailed(error) });
+let liveSecure = false, liveSoundOn = null, googleRouted = null, googleTakes = 0;
+/** The helper hands over the microphone from awake to asleep, and only then. */
+function liveSound() {
+  const on = googleHears() || liveSecure && liveSoundOn === true && !power.asleep && liveUp() && voiceInputEnabled() && config.voiceDeafened !== true;
+  if (on === liveSoundOn) return;
+  liveSoundOn = on;
+  send({ type: 'live_sound', on });
+  if (on) voiceBrain?.ready(); else { liveSecure = false; geminiLive.hush(); }
+}
+let overTimer = null;
+/** Google hears a voice while Hydra speaks: Hydra is quiet at once. The words then decide: "mm-hm" lets it go on, anything else ends it. */
+function talkedOver(text) {
+  if (yesNoOpen.size || approvalOpen || !turnVoice && !saidPending) return;
+  clearTimeout(overTimer);
+  const goOn = () => { if (!voiceBusy) hush(false); };
+  if (!text) { hush(true); overTimer = setTimeout(goOn, OVER_MS); return; }
+  const voiced = `${heardTrack.said()} ${voicedLines.said()}`;
+  if (justListening(text, voiced) || afterHeld({ words: text, reply: voiced }) !== 'stop') return goOn();
+  if (turnVoice) namedInterruptedVoices.add(turnVoice);
+  turnProgress?.stop();
+  pendingVoice = null;
+  noteInterrupted();
+  speech.stop();
+  hush(false);
+  saidPending = false;
+  clearTimeout(saidCap);
+  autoTurn = null;
+  logLine('talked_over', { by: 'google' });
+  stir();
+  if (!voiceBusy && voiceFloor.active) send({ type: 'listen', wait: listenSecs(), via: 'conversation' });
+}
+const OVER_MS = 2500;
+const GOOGLE_ALONE_MS = 700;
+/** This Mac's own recogniser ends the sentence and its words go the way every request goes; Google's answer waits for that. When this Mac caught no
+ *  words, Google's own are used, but never as the answer to something that asks. */
+async function googleAnswers(heard) {
+  const hasIt = () => heard.turn || heard.closed || voicePairing?.heardAny;
+  await new Promise((done) => setTimeout(done, GOOGLE_ALONE_MS));
+  if (hasIt()) return;
+  const text = heard.text.trim(), said = `${heardTrack.said()} ${voicedLines.said()} ${googleRouted && Date.now() - googleRouted.at < 8000 ? googleRouted.text : ''}`;
+  const take = { takeID: `google-${++googleTakes}`, pairBinding: notePairing(), pairingSignal: pairingLife.signal, voiceEpoch: voiceTakeEpoch, capturedAt: Date.now(), via: 'conversation', continuous: true };
+  if (!hasWords(text) || busy || queued || voicePairing?.finalized || !googleHears() || isStandaloneApprovalAnswer(text) || isEcho({ words: text, reply: said }) || !(take.brain = startBrain(take))) return geminiLive.discard(heard);
+  googleRouted = { text, at: Date.now() };
+  logLine('google_words', { chars: text.length });
+  await onSpoken(text, null, take);
+}
+/** The saved Google key can't be opened (another build saved it): said once with the next answer, never a silent change of voice. */
+const LIVE_UNREADABLE = 'Paste your Google key again in Settings, under Speaking. macOS won’t open the saved one after an update.';
+let toldUnreadable = false;
+function liveNow(state) { liveState = state; liveSound(); menu(); }
 function liveFailed({ code } = {}) { if (code === 'gemini_key') liveNow('refused'); else if (code === 'gemini_billing') liveNow('billing'); else if (code === 'gemini_quota') { liveNow('limit'); voiceLimits.mark('gemini-live', Date.now() + LIVE_REST_MS, 'limit'); } else if (['gemini_down', 'slow'].includes(code)) voiceLimits.mark('gemini-live', Date.now() + 60_000, 'down'); }
 // A used-up free allowance: Google is left alone for an hour, never asked again and again, and the key is never moved to paid use.
 const LIVE_REST_MS = 60 * 60_000;
@@ -4244,23 +4348,23 @@ async function saveLiveKey(given) {
   if (!/^[\x21-\x7e]{8,512}$/.test(key)) return liveNow('refused');
   const before = liveKey, state = await checkLiveKey(key);
   if (['refused', 'no_model'].includes(state)) { liveKey = before; return liveNow(state); }
-  try { await secrets.set(LIVE_SECRET, key); } catch (error) { console.error('live key save', error.message); return liveNow(before ? 'works' : 'unreadable'); }
+  try { await saveOver(secrets, LIVE_SECRET, key); } catch (error) { console.error('live key save', error.message); return liveNow(before ? 'works' : 'unreadable'); }
   geminiLive.close();
   liveKey = key;
   liveNow(state);
 }
 async function removeLiveKey() {
-  try { await secrets.delete(LIVE_SECRET); } catch (error) { console.error('live key remove', error.message); }
+  try { await deleteAll(secrets, LIVE_SECRET); } catch (error) { console.error('live key remove', error.message); }
   geminiLive.close();
   liveKey = null;
   liveNow('missing');
 }
 if (MAC) retryLoad(async () => {
-  const key = await secrets.get(LIVE_SECRET);
+  const key = await readNewest(secrets, LIVE_SECRET);
   if (key && !liveKey) { liveKey = key; liveNow('works'); }
 }, { onError: (error) => { console.error('live key', error.message); if (keyRefused(error)) liveNow('unreadable'); }, final: keyRefused });
 
-const screenWatch = MAC && HANDS_OK ? createScreenWatch({ command: process.env.ROAMIES_HANDS, log: logLine }) : null;
+const screenWatch = MAC && HANDS_OK ? createScreenWatch({ command: process.env.ROAMIES_HANDS, log: logLine, changed: () => { if (geminiLive.hearing) void voiceBrain?.show(); } }) : null;
 /** Everything "it" and "back" can mean, ready before the sentence ends. The screen follows the Mac's own events. */
 async function brainContext() {
   const screen = await screenWatch?.soon(), power = battery.now();
@@ -4304,6 +4408,7 @@ function startBrain(take) {
   void screenWatch.refresh();
   voiceHydra.warm();
   voiceBrain.ready();
+  void voiceBrain.show();
   return true;
 }
 /** Words that may hold a secret stay on the Mac until the whole sentence has been checked. */
@@ -4333,7 +4438,7 @@ async function brainTurn(text, { signal, drawPair, listenEpoch, request, pairing
   const progress = turnProgress = startProgress({ voice, live: () => busy && turnVoice === voice, muted: () => voiceMuted || voiceBusy, waiting: () => yesNoOpen.size > 0 || approvalOpen > 0, ms: BRAIN_BEAT_MS });
   let result = null;
   try {
-    result = await voiceBrain.finish(text, { id: request.frontSoon.sentence, signal: life, on: {
+    result = await voiceBrain.finish(text, { id: request.frontSoon.sentence, soundOnly: !!request.soundOnly, signal: life, on: {
       text(piece, { voiced } = {}) {
         turnTrace.mark('first_token');
         progress.touch();
@@ -4342,7 +4447,7 @@ async function brainTurn(text, { signal, drawPair, listenEpoch, request, pairing
         if (voiced && liveState === 'limit') liveNow('works');
         if (voiced) { if (voice?.sound) heardTrack.line(piece); } else lines?.push(piece);
       },
-      audio(pcm) { if (!voiceMuted) voice?.sound?.(pcm, 24_000); },
+      audio(pcm) { if (!voiceMuted && !namedInterruptedVoices.has(voice)) voice?.sound?.(pcm, 24_000); },
       step({ id, name, args }) {
         turnTrace.mark('route', { how: 'action' });
         turnTrace.mark('first_tool');
@@ -4358,9 +4463,11 @@ async function brainTurn(text, { signal, drawPair, listenEpoch, request, pairing
       },
     } });
     turnTrace.mark('route', { how: result.handedOff ? 'agent' : 'answer' });
+    if (result.closed && !life.aborted && !hasWords(lastReply)) { const done = result.steps.filter((x) => x.ok).map((x) => { const [what] = x.result.split('. '); return /^\w[^{}\n]{0,80}$/.test(what) ? what : 'one step'; }); lastReply = done.length ? `Mic off. Finished before that: ${done.join(', ')}.` : 'Mic off. I dropped that request.'; ui({ kind: 'agent', e: { type: 'text', text: lastReply } }); if (voice) namedInterruptedVoices.add(voice); }
     if (result.handedOff && !life.aborted) { voice?.abort(); return { steps: result.steps }; }
     lastFailed = result.failed;
     if (result.fellBack && !life.aborted) { const told = fellBackLine(result.fellBack); lastReply = `${lastReply} ${told}`.trim(); ui({ kind: 'agent', e: { type: 'text', text: ` ${told}` } }); lines?.push(` ${told}`); }
+    if (liveState === 'unreadable' && liveVoiceNow() === 'google' && !toldUnreadable && !life.aborted && !result.closed) { toldUnreadable = true; lastReply = `${lastReply} ${LIVE_UNREADABLE}`.trim(); ui({ kind: 'agent', e: { type: 'text', text: ` ${LIVE_UNREADABLE}` } }); lines?.push(` ${LIVE_UNREADABLE}`); }
     if (result.signIn && !life.aborted) openPanel(result.signIn === 'gemini-live' ? 'speaking' : 'model');
     if (result.failed && !life.aborted) { lastReply = result.reply; ui({ kind: 'agent', e: { type: 'text', text: lastReply } }); lines?.push(lastReply); }
   } catch (error) {
@@ -4397,6 +4504,8 @@ async function brainTurn(text, { signal, drawPair, listenEpoch, request, pairing
 const BRAIN_BEAT_MS = 2500;
 
 function onVoice(m) {
+  if (m.type === 'voice_sound') { if (typeof m.pcm === 'string') geminiLive.hear(m.pcm); return; }
+  if (m.type === 'voice_sound_held') { liveSecure = m.on === true; if (liveSecure) geminiLive.hush(); ui({ kind: 'voice', type: 'held', on: liveSecure }); return; }
   if (m.type === 'voice_hush') { logLine('hush', { on: !!m.on }); return; }
   if (m.type === 'voice_manual_input') { if (voiceBrain?.takeover()) logLine('voice_takeover'); return; }
   if (m.type === 'voice_chat_listen_unavailable') { chatVoice?.listenFailed(m.capture); return; }
@@ -4485,7 +4594,7 @@ function onVoice(m) {
       take.finalized = true;
       if (Number.isFinite(m.quiet)) turnTrace.mark('voice_end', { at: Date.now() - m.quiet });
       turnTrace.mark('words_final');
-    } else if (m.text?.trim() && !take.spoke) {
+    } else if (m.text?.trim() && (take.heardAny = true) && !take.spoke) {
       take.spoke = true;
       voiceState.send('words');
       turnTrace.mark('voice_start');
@@ -4607,12 +4716,13 @@ function onVoice(m) {
     const cut = cutTake, overVoice = cut || addOnTake && voiceState.state.voice === 'held';
     const voiced = `${heardTrack.said()} ${voicedLines.said()}`;
     const answering = yesNoOpen.size > 0 || take.nativeApproval;
-    const held = !overVoice ? null : !answering ? afterHeld({ words: m.text, reply: voiced })
+    const held = !overVoice ? null : !answering ? justListening(m.text, voiced) ? 'echo' : afterHeld({ words: m.text, reply: voiced })
       : isEcho({ words: m.text, reply: voiced }) ? 'echo' : spokenAnswer(m.text, voiced) === null ? 'stop' : null;
     if (cut && held === 'stop') { cutTake = false; speech.stop(); } // the owner said something over the reply: it stays cut
     emptyTake = false;
     // Only Hydra's own words came back (a noise opened the take): dropped, and the reply goes on when the take ends.
-    if (held === 'echo') { take.echo = true; voiceBrain?.dropTake(takeID); logLine('echo_words', { chars: m.text.trim().length }); return; }
+    if (googleRouted && Date.now() - googleRouted.at < 8000 && isEcho({ words: m.text, reply: googleRouted.text })) { voiceBrain?.dropTake(takeID); return; } // Google's words for it are being answered
+    if (held === 'echo') { geminiLive.discard(); take.echo = true; voiceBrain?.dropTake(takeID); logLine('echo_words', { chars: m.text.trim().length }); return; }
     // Key release to the words arriving (mic tail and the recogniser finishing), to see what that step costs.
     if (typeof m.ms === 'number') logLine('voice_final', { ms: m.ms, via: String(m.via ?? ''), chars: m.text.trim().length });
     if ((take.continuous || take.via === 'barge') && !take.captureDeclined && voiceFloor.active && MAC && HANDS_OK && takeID && !m.area?.file &&
@@ -4628,7 +4738,7 @@ function onVoice(m) {
   else if (m.type === 'voice_ready') {
     if (MAC) send({ type: 'ring_cursor', reset: true });
     if (voiceBusy || voicePairing) resetLostTake();
-    micPick(); voiceHelperUp = true; voiceConfigSent = ''; voiceConfig(); voiceState.send('helper_ready');
+    micPick(); voiceHelperUp = true; voiceConfigSent = ''; liveSoundOn = null; voiceConfig(); voiceState.send('helper_ready');
     voiceApproval.resend(); chatVoice?.resendApproval();
     ui({ kind: 'volume', v: volumeNow() / 100 });
     if (trayClapMeter || desktopClapMeter) send({ type: 'voice_clap_meter', on: true });
@@ -4880,6 +4990,7 @@ async function onMenu(id, via, localTurnId) {
   else if (id === 'fishkey_remove') removeVoiceKey('fish');
   else if (id === 'livekey_test') { if (liveKey) checkLiveKey(); }
   else if (id === 'livekey_remove') removeLiveKey();
+  else if (id.startsWith('livevoice:') && LIVE_VOICES.some((v) => v.id === id.slice(10))) pickLiveVoice(id.slice(10));
   else if (id.startsWith('livethinking:') && THINKING.includes(id.slice(13))) { config.liveThinking = id.slice(13); saveConfig(); menu(); }
   else if (id === 'geminikey') voiceKeyLogin({ provider: 'gemini' });
   else if (id === 'geminikey_remove') removeVoiceKey('gemini');
@@ -5102,7 +5213,7 @@ let snapping = false;
 /** One spoken sentence. Its sound stays only when the voice's own model answers it; on every other way it is thrown away here. */
 async function onSpoken(text, area, take = {}) {
   let kept = false;
-  const goes = (soon) => { kept = !!soon?.brain; if (!kept && take.takeID != null) voiceBrain?.dropTake(take.takeID); };
+  const goes = (soon) => { kept = !!soon?.brain; if (!kept) geminiLive.discard(); if (!kept && take.takeID != null) voiceBrain?.dropTake(take.takeID); };
   try { return await routeSpoken(text, area, take, goes); }
   finally { if (!kept) goes(null); }
 }
@@ -5205,7 +5316,7 @@ function hush(on) {
 /** The running request already holds the first half of a card: it stops, and goes on without it. A step that changes something ends first. */
 function leaveOut(earlier) {
   takenOut.add(earlier);
-  voiceBrain?.renew();
+  if (!geminiLive.hearing) voiceBrain?.renew();
   const strip = (text) => withoutSaid([{ content: text }], earlier)[0].content.split('\n').filter((line) => line.trim() && line.trim() !== '[kept on this Mac]').join('\n');
   turnWords = strip(turnWords);
   turnIntent = strip(turnIntent);
@@ -6260,7 +6371,7 @@ if (process.platform === 'win32' && process.env.ROAMIES_EXE && !config.trayShown
 pruneLogs(); pruneUsage();
 ui({ kind: 'hands_reset' }); // a restarted sidecar: nothing of its is acting in an app
 midnightClean();
-pushWeb({ deafened: config.voiceDeafened === true });
+pushWeb({ muted: voiceMuted, deafened: config.voiceDeafened === true });
 voiceConfig();
 // First run (or setup never finished): open the guide.
 // v2 added the "Control apps" (Accessibility) permission: people who finished setup before that

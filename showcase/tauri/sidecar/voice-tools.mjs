@@ -150,7 +150,7 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
     {
       name: 'window',
       shows: true,
-      once: ({ window }) => window != null,
+      once: () => true,
       description: 'One window: close, minimize, restore (a minimized one), focus (bring forward), maximize (fill the screen), full_screen, exit_full_screen, left_half, right_half, top_half, bottom_half, center, next_display, cancel_question (press the Cancel button of a question the app shows). window: its number from the screen lines; leave it out for the window in front.',
       parameters: z.object({ do: z.enum(['close', 'minimize', 'restore', 'focus', 'full_screen', 'exit_full_screen', 'cancel_question', ...Object.keys(LAYOUTS)]), window: z.number().int().optional() }),
       execute: async ({ do: what, window }, ctx) => {
@@ -162,6 +162,7 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
     {
       name: 'tab',
       shows: true,
+      once: ({ do: what }) => what === 'close' || what === 'switch',
       description: 'Browser tabs: list (when the browser is not in front), switch (to tab number `tab`), close, new, reopen (the last closed one), back, forward, reload. tab: its number in the tab list; leave it out for the tab in front. To go to an address, use open. window: a browser window other than the front one.',
       parameters: z.object({ do: z.enum(['list', 'switch', 'close', 'new', 'reopen', 'back', 'forward', 'reload']), tab: z.number().int().optional(), window: z.number().int().optional() }),
       execute: async ({ do: what, tab, window }, ctx) => {
@@ -226,6 +227,7 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
     {
       name: 'press',
       shows: true,
+      once: ({ steps }) => steps.every((s) => s.do === 'scroll'),
       description: "Work inside a window. Steps run in order: {do:'click_text', text} a button, link or tab by its visible words; {do:'click', id} by an id from read; {do:'fill', field, text} replace a named field's text; {do:'type', text} at the cursor; {do:'key', key} like 'return', 'cmd+a', 'escape'; {do:'scroll', direction, to_end} (needs no click first); {do:'choose', field, option}. near: words beside it when several look alike. Put the whole job in one call. Never pay, send, post or delete unless asked for exactly that.",
       parameters: z.object({
         app: z.string().max(100).optional(),

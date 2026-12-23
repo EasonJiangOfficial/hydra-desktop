@@ -17,7 +17,7 @@ function google(script, { refuse = null } = {}) {
     close(code = 1000, reason = '') { if (!this.open) return; this.open = false; setTimeout(() => this.onclose?.({ code, reason }), 0); }
     send(raw) {
       const event = JSON.parse(raw);
-      assert.doesNotMatch(raw, /"(?:input\.audio|audio_config|inline_data)|"data":/, 'no sound ever arrives');
+      assert.doesNotMatch(raw, /"input\.audio\.append"|"inline_data|"data":/, 'no sound when nothing says it may listen');
       this.got.push(event);
       if (event.event_type === 'interaction.create') setTimeout(() => { if (refuse) { this.emit({ event_type: 'error', error: refuse }); this.close(1007, refuse.message); } else this.emit({ event_type: 'interaction.created', interaction_id: 'v1_a' }); }, 1);
       if (event.event_type === 'interaction.connect') setTimeout(() => this.emit({ event_type: 'interaction.connected' }), 1);

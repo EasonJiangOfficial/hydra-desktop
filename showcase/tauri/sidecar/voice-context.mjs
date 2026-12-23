@@ -29,7 +29,7 @@ export function todayLine(now = new Date()) {
 
 const FRESH_MS = 3000;
 /** The hands helper's `watch`: one line per change on screen, and one whenever it is asked. */
-export function createScreenWatch({ command, launch = spawn, log = () => {}, waitMs = 700, now = Date.now }) {
+export function createScreenWatch({ command, launch = spawn, log = () => {}, changed = () => {}, waitMs = 700, now = Date.now }) {
   let child = null, latest = null, asked = 0, at = 0;
   const waiting = new Map();
   function stop() {
@@ -50,7 +50,9 @@ export function createScreenWatch({ command, launch = spawn, log = () => {}, wai
       if (child !== mine) return;
       let screen;
       try { screen = JSON.parse(line); } catch { return; }
+      const other = JSON.stringify({ ...screen, asked: 0 }) !== JSON.stringify({ ...latest, asked: 0 });
       latest = screen;
+      if (other) changed();
       at = now();
       waiting.get(screen.asked)?.(screen);
       waiting.delete(screen.asked);

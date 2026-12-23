@@ -7,8 +7,8 @@ import { forCloud, onlyControlsSaid, withoutSecrets } from './leaves-mac.mjs';
  * The one way out to a model that is not on this Mac. What they said, the screen, what a tool found and the hand-off to the full agent all pass
  * here as words, and only this file opens such a connection (test/cloudgate.test.mjs looks for any other).
  *
- * The microphone's sound never leaves. The Mac's recogniser says no times for words while they are being spoken, and a word it skipped has no
- * mark in the finished ones, so nobody could prove that a piece of sound holds only what was read.
+ * The microphone's sound leaves only in openLive().sound, and only while listening() says so: Hydra is awake, Google is the picked voice and no
+ * password field has the keyboard. What Hydra adds itself is read first (forCloud). What the person says is theirs to say; the actions ask.
  */
 
 /** Words of a sentence they are still saying wait here until the whole of it was read, unless every one of them is a control or a name that is
@@ -18,19 +18,23 @@ export const mayLeaveUnfinished = onlyControlsSaid;
 export const mayBeSpoken = (text) => withoutSecrets(text, { lone: false });
 
 /** A live conversation with a voice model. What it can send is this list and nothing else, and every text in it is read first. */
-export function openLive({ url, headers, WebSocketImpl = globalThis.WebSocket }) {
+export function openLive({ url, headers, listening = () => false, WebSocketImpl = globalThis.WebSocket }) {
   const ws = new WebSocketImpl(url, { headers });
   ws.binaryType = 'arraybuffer';
   let over = false;
   const send = (event) => { if (!over) ws.send(JSON.stringify(event)); };
   return {
     on(handlers) { for (const [name, run] of Object.entries(handlers)) ws[`on${name}`] = run; },
-    create: ({ system, earlier = '', tools, declare = resolveToolSchema, ...rest }) => send({
-      event_type: 'interaction.create', ...rest, system_instruction: `${system}${forCloud(earlier)}`,
+    create: ({ system, earlier = '', tools, declare = resolveToolSchema, generation_config, quiet, ...rest }) => send({
+      event_type: 'interaction.create', ...rest, generation_config: { ...generation_config, ...(quiet ? { audio_config: { input_stream: 'audio/pcm;rate=16000', vad_mode: 'auto', silence_duration_ms: quiet } } : {}) }, system_instruction: `${system}${forCloud(earlier)}`,
       tools: tools.map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: declare(t) })),
     }),
     resume: (id) => send({ event_type: 'interaction.connect', id }),
     screen: (system, shown) => send({ event_type: 'interaction.update', system_instruction: `${system}\n\nThe screen as they started to speak:\n${forCloud(shown)}` }),
+    /** A tenth of a second of the microphone, 16 kHz 16-bit mono in base64. False: it stayed here. */
+    sound: (pcm) => listening() === true && !over && (send({ event_type: 'input.audio.append', data: pcm }), true),
+    /** The microphone pauses: Google stops waiting for the rest. */
+    hush: () => send({ event_type: 'input.audio.stop' }),
     words: (text) => send({ event_type: 'input', content: [{ type: 'text', text: withoutSecrets(text) }] }),
     result: ({ call_id, name, is_error = false, result }) => send({ event_type: 'function_result', call_id, name, is_error, result: { result: forCloud(result) } }),
     close() { if (over) return; over = true; try { ws.close(); } catch {} },

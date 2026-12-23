@@ -353,6 +353,7 @@ final class LegacyRecognizer: Recognizer {
 final class Feed {
     private let lock = NSLock()
     private var target: Recognizer?
+    let sound = LiveSound()
     private var recent: [(start: Double, duration: Double, audio: AVAudioPCMBuffer)] = []
     private var recentDuration = 0.0
     private var playing = false
@@ -404,6 +405,7 @@ final class Feed {
             expirePreroll(at: arrived)
         }
         lock.unlock()
+        sound.append(buffer)
         t?.append(buffer)
     }
 }
@@ -928,6 +930,7 @@ final class Voice {
         }
         out.play(id: id, pcm: pcm, rate: rate, nameEcho: nameEcho ?? true)
         feed.setPlayback(speaking, at: uptime())
+        markOwnVoice()
         listenOverSpeech()
     }
     private var lastPlayId = ""
@@ -965,6 +968,7 @@ final class Voice {
             if playbackSensitiveTake, age >= 0, age < Self.overlayStatusMaxAge { cancel() }
         }
         feed.setPlayback(speaking, at: uptime())
+        markOwnVoice()
     }
     private var micAllowed: Bool { LiveTest.url != nil || !dryRun && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
     /// Echo cancellation on the mic only while Hydra speaks with interrupting on (its voice is then the reference), and
@@ -1224,6 +1228,7 @@ final class Voice {
             overlayReply = nil
         }
         feed.setPlayback(speaking, at: uptime())
+        markOwnVoice()
     }
     /// A hands-free take, as the talk keys start one; mode tells the overlay what started it.
     private func startTake(via: String, wait: Double? = nil) {
@@ -1509,6 +1514,7 @@ final class Voice {
         let take = phase == .armed || phase == .holding || phase == .handsFree || phase == .finishing
         if speaking { spokeAt = now }
         feed.setPlayback(speaking, at: now)
+        markOwnVoice()
         let playbackMic = out.busy && hub.echoCancel || playback != nil && !asleep && authorized()
         let wanted = Self.micWanted(allowed: micAllowed, take: take, wake: phase == .wake, clap: clapWanted, barging: phase == .barge, playingInMic: playbackMic)
         hub.tick(now: now, wanted: wanted, device: InputDevice.forListening(), echo: echoWanted)
@@ -2116,8 +2122,12 @@ final class Voice {
         feed.set(nil, endingTake: true)
     }
 
+    func setLiveSound(_ on: Bool) { markOwnVoice(); feed.sound.enable(on) }
+    private func markOwnVoice() { feed.sound.ownVoice(speaking && (out.onOwnEngine || overlayActive || !hub.echoCancel)) }
+
     private func onLevel(_ v: Double) {
         let now = uptime()
+        markOwnVoice()
         if phase == .wake { if v > 0.2 { wakeLoud += min(0.2, now - wakeLevelAt) }; wakeLevelAt = now }
         if v > 0.2 { voiceAt = now }
         if phase == .holding || phase == .handsFree { wave.setLevel(v) }
@@ -2225,6 +2235,11 @@ func permStatus() -> [String: Any] {
 }
 let args = CommandLine.arguments
 // --test-gain checks the quiet-mic boost with made-up levels; exits 1 on a failure.
+if args.contains("--test-live-sound") {
+    var bad = 0
+    LiveSound.test { name, ok in print("\(ok ? "ok" : "FAIL") \(name)"); if !ok { bad += 1 } }
+    exit(bad == 0 ? 0 : 1)
+}
 if args.contains("--test-gain") {
     var bad = 0
     func check(_ name: String, _ ok: Bool) { print("\(ok ? "ok" : "FAIL") \(name)"); if !ok { bad += 1 } }
@@ -2710,6 +2725,9 @@ Thread.detachNewThread {
                 let token = (msg["token"] as? String).flatMap { UUID(uuidString: $0) != nil ? $0 : nil }
                 DispatchQueue.main.async { voice.setApprovalScope(lane: lane, token: token) }
             }
+        case "live_sound":
+            let on = msg["on"] as? Bool == true
+            DispatchQueue.main.async { voice.setLiveSound(on) }
         case "voice_turn":
             let on = msg["on"] as? Bool == true
             DispatchQueue.main.async { voice.setVoiceTurn(on) }

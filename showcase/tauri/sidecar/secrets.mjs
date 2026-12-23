@@ -30,6 +30,21 @@ export const runInput = (cmd, args, input = '', timeout = 15000) => new Promise(
  *  unanswered) it tries again in the background after each delay, the last one repeating, until it works. */
 /** macOS refuses this key for good (another signature saved it): asking again never helps, only saving it again does. */
 export const keyRefused = (error) => /\(-25293\)/.test(String(error?.message ?? error));
+/** An entry another build saved can be out of reach for good. The key then goes in a second one, and that is read first. */
+const second = (name) => `${name}-2`;
+export async function saveOver(store, name, value) {
+  try { await store.set(name, value); } catch (error) { if (!keyRefused(error)) throw error; return store.set(second(name), value); }
+  await store.delete(second(name)).catch(() => {}); // an older one must not win
+}
+export async function readNewest(store, name) {
+  let refused = null;
+  for (const one of [second(name), name]) {
+    try { const value = await store.get(one); if (value) return value; } catch (error) { if (!keyRefused(error)) throw error; refused = error; }
+  }
+  if (refused) throw refused;
+  return null;
+}
+export const deleteAll = (store, name) => Promise.all([name, second(name)].map((one) => store.delete(one)));
 export function retryLoad(load, { delays = [30_000, 60_000, 120_000, 300_000, 600_000], schedule = setTimeout, onError = () => {}, final = () => false } = {}) {
   let n = 0;
   const attempt = () => Promise.resolve().then(load).catch((e) => {

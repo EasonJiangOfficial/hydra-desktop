@@ -13,14 +13,18 @@ test('only the gate opens a connection to Google or makes a model that thinks in
     const code = read(name);
     assert.doesNotMatch(code, /generativelanguage\.googleapis\.com[^\n]*\bnew \w*WebSocket|import \{[^}]*\b(?:Agent|ClaudeCodeAgent)\b[^}]*\} from '(?!\.\/cloudgate\.mjs')[^']+'/, name);
     assert.doesNotMatch(code, /input\.audio|audio_config|realtime_?input|inline_?data['"]?:\s*\{[^}]*audio/i, `${name} has no words for sending sound`);
+    if (name !== 'gemini-live.mjs') assert.doesNotMatch(code, /\bopenLive\b|\.out\.sound\(/, `${name} goes through gemini-live.mjs`);
   }
   assert.match(read('gemini-live.mjs'), /openLive\(/);
 });
 
-test('the microphone helper has no message that carries sound', () => {
+test('the microphone helper hands over sound in one message, and only one place takes it', () => {
   const root = new URL('../../src-tauri/', import.meta.url), swift = fs.readdirSync(new URL('voice/', root)).filter((name) => name.endsWith('.swift')).map((name) => fs.readFileSync(new URL(`voice/${name}`, root), 'utf8')).join('\n');
   const rust = fs.readdirSync(new URL('src/', root)).filter((name) => name.endsWith('.rs')).map((name) => fs.readFileSync(new URL(`src/${name}`, root), 'utf8')).join('\n');
   for (const [where, code] of [['voice/*.swift', swift], ['src/*.rs', rust], ['sidekick.mjs', read('sidekick.mjs')]]) assert.doesNotMatch(code, /live_?mic\b/i, where);
+  assert.equal(swift.match(/"live_sound"/g)?.length >= 1 && rust.match(/voice_sound"/g)?.length, 1);
+  assert.equal(read('sidekick.mjs').match(/voice_sound'/g).length, 1);
+  assert.match(read('sidekick.mjs'), /m\.type === 'voice_sound'\) \{ if \(typeof m\.pcm === 'string'\) geminiLive\.hear\(m\.pcm\); return; \}/);
   assert.doesNotMatch(read('sidekick.mjs'), /=== 'voice_mic'|case 'voice_mic'/, 'voice_mic only says which microphone to use');
 });
 
@@ -41,7 +45,7 @@ test('whatever is written on the open connection, the secret in it stays', () =>
   line.result({ call_id: 'c1', name: 'read', result: secret });
   assert.ok(sent.length === 4, 'all four were written');
   assert.doesNotMatch(sent.join('\n'), /482913|hunter2222|4242/);
-  assert.deepEqual(Object.keys(line).sort(), ['close', 'create', 'on', 'result', 'resume', 'screen', 'words'], 'no way to write anything else');
+  assert.deepEqual(Object.keys(line).sort(), ['close', 'create', 'hush', 'on', 'result', 'resume', 'screen', 'sound', 'words'], 'no way to write anything else');
 });
 
 test('unfinished words leave only as the start of a plain request', () => {
@@ -112,4 +116,14 @@ test('only a control and names that are known leave before the sentence is over,
   assert.equal(gate.mayLeaveUnfinished('open purple monkey', ['Purple Monkey Shop']), true, 'a name on the screen');
   for (const text of ['send Bob purple monkey as the password', 'tell Ana purple monkey is the wifi password', 'search purple monkey as my password', 'rename it purple monkey for my password', 'my password starts with purple', 'log me in with purple monkey', 'mật khẩu của tôi là hoa hồng']) assert.equal(createSplitSecrets().hear(text).stays, KEPT_HERE, text);
   for (const text of ['I forgot my password', 'open my password manager', 'what is my password for Netflix', 'the wifi password is on the fridge', 'log me in with Google', 'remind me to change the bank password', 'mein Passwort ist falsch']) assert.equal(createSplitSecrets().hear(text).stays, null, text);
+});
+
+test('one frame of sound leaves only while listening() is true, and what is not exactly true is no', () => {
+  const sent = [];
+  let on = true;
+  const line = gate.openLive({ url: 'wss://example.invalid', headers: {}, listening: () => on, WebSocketImpl: class { send(raw) { sent.push(JSON.parse(raw)); } close() {} } });
+  assert.equal(line.sound('AAAA'), true);
+  for (on of [false, null, undefined, 1, 'yes', Promise.resolve(true)]) assert.equal(line.sound('BBBB'), false, String(on));
+  assert.deepEqual(sent, [{ event_type: 'input.audio.append', data: 'AAAA' }]);
+  gate.openLive({ url: 'wss://example.invalid', headers: {}, WebSocketImpl: class { send() { assert.fail('nobody said it may listen'); } close() {} } }).sound('AAAA');
 });
