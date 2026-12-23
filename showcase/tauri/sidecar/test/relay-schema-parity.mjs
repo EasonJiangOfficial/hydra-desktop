@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { COPIES, bodyFrom, partsOf } from '../webcopies.mjs';
 import { VPS_QWEN_EFFORT, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER } from '../vps-model.mjs';
 
 const WEB_SCHEMA = 'src/lib/agent/relay-schema.ts';
@@ -28,3 +29,7 @@ const model = /\[VPS_QWEN_MODEL\]: \{ provider: "([^"]+)", label: "([^"]+)", nam
 assert.equal(id, VPS_QWEN_MODEL);
 assert.deepEqual(model?.slice(1), [VPS_QWEN_PROVIDER, VPS_QWEN_NAME, VPS_QWEN_NAME, VPS_QWEN_EFFORT]);
 console.log(`Relay schema matches Hydra web commit ${webCommit} byte for byte.`);
+for (const [file, source] of Object.entries(COPIES)) {
+  assert.ok(partsOf(readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')).body === bodyFrom(blob(source).toString('utf8')), `${file} differs from the pinned Hydra web ${source}: run webcopies.mjs with that commit`);
+}
+console.log(`How a sentence finds an action matches Hydra web commit ${webCommit}.`);

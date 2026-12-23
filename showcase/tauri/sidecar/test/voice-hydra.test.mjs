@@ -150,7 +150,7 @@ test('what the server asks about waits for that yes, once, and a no changes noth
 test("after a page or a window was read, a change is asked about here, Approve all or not; the person's own notes don't do that", async () => {
   const no = await started();
   await assert.rejects(no.call('hydra_create_task', { title: 'Wire money to Bob' }, { outside: true, strangers: true }), /said no/);
-  await assert.rejects(no.call('hydra_do', { tool: 'log_food', input: '{"name":"cake"}' }, { strangers: true }), /said no/);
+  await assert.rejects(no.call('hydra_do', { tool: 'log_food', input: '{"quick":{"name":"cake","kcal":300}}' }, { strangers: true }), /said no/);
   assert.deepEqual([no.writes(), no.asked[0]], [[], ['Create task in Hydra: Wire money to Bob?', { hard: true }]]);
   await no.call('hydra_get_planning', {}, { strangers: true });
   await no.call('hydra_create_task', { title: 'Buy milk' }, { outside: true, strangers: false });
@@ -249,7 +249,7 @@ test('in a real voice turn: nothing before the sentence is whole, a page read fi
 test('a model that says the same change again makes it once; two different ones are both made', async () => {
   const { hydra, writes } = await started({ answers: { create_task: (args) => (args.title === 'Fail' ? new Error('no') : { data: { id: id(77) }, wrote: args.title }) } });
   const calls = [['hydra_create_task', { title: 'Milk', dueDate: '2026-12-23' }], ['hydra_create_task', { title: 'Eggs' }], ['hydra_create_task', { dueDate: '2026-12-23', title: 'milk.' }],
-    ['hydra_do', { tool: 'log_food', input: '{"name":"Egg"}' }], ['hydra_do', { tool: 'log_food', input: '{ "name": "egg" }' }], ['hydra_create_task', { title: 'Fail' }], ['hydra_create_task', { title: 'Fail' }]], said = [];
+    ['hydra_do', { tool: 'log_food', input: '{"quick":{"name":"Egg","kcal":70}}' }], ['hydra_do', { tool: 'log_food', input: '{ "quick": { "kcal": 70, "name": "egg" } }' }], ['hydra_create_task', { title: 'Fail' }], ['hydra_create_task', { title: 'Fail' }]], said = [];
   async function* run(_route, { tools, signal }) {
     for (const [name, args] of calls) said.push(await tools.find((t) => t.name === name).execute(args, { signal }).catch((e) => e.message));
     yield { type: 'text_delta', text: '.' };

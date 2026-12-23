@@ -48,6 +48,18 @@ a time, because Gemini counts days in UTC. The same change said twice in one req
 thinking in a field (`<ctrl94>`) is refused and repeated. After a window or web page was read, a change in Hydra needs a yes on this Mac.
 A yes to a delete is still a click in Hydra: the server takes no spoken one. Proof: `ten.mjs` in the proof folder, against a stand-in server.
 
+The first step is the action itself (`action-shortlist.mjs`, branch `claude/action-lookup-mac`, 2026-12-23). `runTurn` and `warmModel` pass every
+request through `fitted`, which puts what the voice may do where that kind of model reads it best. Gemini Live: one line for each of the 59 behind
+`hydra_do`, in that tool's own description, once, because a changed tool list opens a new session. ChatGPT and Claude: the same lines in the system
+text (a tool description over 1,024 characters may be refused). The model on this Mac: 13 tools that never change, `hydra_find` and `hydra_do`, and up
+to eight lines that fit the words, the page, the app and the last three actions, right before the words. It decides only what is written out:
+permission, steps, asks and the yes are the same, and if it breaks the request goes as it was. What deletes is offered there only when nothing fits
+better. `hydra_do` now refuses input with a missing or unknown field before anything is asked, and says what it needs.
+`action-rank.mjs` and `action-words.mjs` are made from Hydra web by `node webcopies.mjs <web checkout> <full commit>`: change them there, never
+here. `relay-schema-parity.mjs` compares them too, so the web branch `claude/action-lookup` has to be merged before a release.
+Proof: `~/HydraDev/proof/2026-12-23-action-lookup-mac/README.md`. Played back, not live: no Gemini turn and no turn on this Mac's model was run.
+`brainSystem` in `voice-brain.mjs` still says "hydra_find, then hydra_do"; it should say `hydra_do` in one call.
+
 Open: slice 3 is OpenAI live.
 
 ## State before that, 2026-12-22

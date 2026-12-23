@@ -90,6 +90,33 @@ export function spokenSchema(tool, schema) {
   return walk({ type: 'object', properties: {}, ...schema }, '', /^create_/.test(tool));
 }
 
+/** The same as one short line, "log_water(amount: number, unit: floz|ml, day?: day)": enough to call it without asking for its schema first. */
+const ENUM_CHARS = 200;
+export const SIGNATURE_WORDS = `? may be left out. … means there are more choices. day: ${DAY_HOW} time: "tomorrow 15:00". title: the title of the thing they mean, or its id.`;
+export function signatureOf(tool, schema) {
+  const shape = (given, key, making) => {
+    const { clears, ...s } = single(given) ?? {};
+    if (s.type === 'object' && s.properties) {
+      const props = Object.entries(s.properties).filter(([k, v]) => k !== 'approvalId' && k !== 'position' && k !== 'doc' && !(making && k === 'id' && v.format === 'uuid'));
+      return `{${props.map(([k, v]) => `${k}${s.required?.includes(k) ? '' : '?'}: ${shape(v, k, false)}`).join(', ')}}`;
+    }
+    const type = s.enum ? (s.enum.join('|').length > ENUM_CHARS ? `${s.enum.slice(0, 3).join('|')}|…` : s.enum.join('|')) : s.type === 'array' ? `[${shape(s.items, key, false)}]` : { uuid: kindFor(tool, key) ? 'title' : 'id', date: 'day', 'date-time': 'time' }[s.format] ?? (s.anyOf ? s.anyOf.map((one) => shape(one, key, false)).join(' or ') : s.type ?? 'text');
+    return `${type === 'string' ? 'text' : type}${clears ? ' or none' : ''}`;
+  };
+  return `${tool}(${shape({ type: 'object', properties: {}, ...schema }, '', /^create_/.test(tool)).slice(1, -1)})`;
+}
+
+/** What the server would throw away or refuse, found before anything is asked or changed: a needed part that is missing, or one it doesn't have. */
+function misfit(tool, schema, args) {
+  const walk = (given, needed, value) => {
+    const s = single(given) ?? {}, n = single(needed) ?? {};
+    if (s.type === 'array') return Array.isArray(value) && value.some((one) => walk(s.items, n.items, one));
+    if (s.type !== 'object' || !s.properties || !value || typeof value !== 'object') return false;
+    return (n.required ?? []).some((k) => value[k] === undefined) || Object.entries(value).some(([k, v]) => k !== 'approvalId' && (!Object.hasOwn(s.properties, k) || walk(s.properties[k], n.properties?.[k], v)));
+  };
+  return walk({ type: 'object', properties: {}, ...schema }, spokenSchema(tool, schema), args);
+}
+
 /** The next day in [from, to] on which it happens, or null. */
 export function happensOn({ startsAt, repeat }, from, to) {
   const start = new Date(startsAt);
@@ -258,7 +285,7 @@ export function createVoiceHydra({ source, quiet = source, revision, seen = () =
         parameters: z.object({ tools: z.array(z.string().max(60)).min(1).max(3) }),
         execute: async ({ tools }) => tools.map((n) => n.replace(/^hydra_/, '')).map((n) => (more.includes(n) ? `${n}: ${described(all.get(n))} Needs: ${JSON.stringify(spokenSchema(n, all.get(n).rawInputSchema))}` : `${n}: not here. Use hand_off.`)).join('\n\n').slice(0, 9000),
       }, {
-        name: 'hydra_do', description: 'Do one of the things from hydra_find. input: what it needs, as JSON text.', parameters: z.object({ tool: z.string().max(60), input: z.string().max(20_000) }),
+        name: 'hydra_do', description: 'Do one of the things from hydra_find. input: what it needs, as JSON text.', holds: more.map((n) => ({ name: n, description: described(all.get(n)), schema: spokenSchema(n, all.get(n).rawInputSchema), line: signatureOf(n, all.get(n).rawInputSchema) })), parameters: z.object({ tool: z.string().max(60), input: z.string().max(20_000) }),
         outside: ({ tool }) => looks(tool.replace(/^hydra_/, '')) && 'hydra', shows: ({ tool } = {}) => !!tool && !looks(tool.replace(/^hydra_/, '')) && (MOVES.has(tool.replace(/^hydra_/, '')) || seen()),
         once: ({ tool, input }) => { try { return keyOf(tool.replace(/^hydra_/, ''), JSON.parse(input || '{}')); } catch { return false; } },
         execute: async ({ tool, input }, ctx) => {
@@ -267,6 +294,7 @@ export function createVoiceHydra({ source, quiet = source, revision, seen = () =
           let args;
           try { args = JSON.parse(input || '{}'); } catch { throw new Error('input was not JSON. Send it again.'); }
           if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('input has to be a JSON object.');
+          if (misfit(name, all.get(name).rawInputSchema, args)) throw new Error(`Not done: ${name} needs ${JSON.stringify(spokenSchema(name, all.get(name).rawInputSchema))} Send it again like that.`);
           return run(all.get(name), args, ctx);
         },
       }] : []),

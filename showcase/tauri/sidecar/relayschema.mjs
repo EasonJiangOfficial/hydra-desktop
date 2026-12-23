@@ -220,6 +220,7 @@ export const capabilitiesSchema = z.preprocess(
       routineModels: z.literal(1).optional().catch(undefined),
       phoneMacChoice: z.literal(1).optional().catch(undefined),
       ui: z.literal(1).optional().catch(undefined),
+      actionSearch: z.literal(1).optional().catch(undefined),
       vpsQwen: z.literal(1).optional().catch(undefined),
       vpsQwenOnly: z.literal(1).optional().catch(undefined),
       ownerFinderOpen: z.literal(1).optional().catch(undefined),

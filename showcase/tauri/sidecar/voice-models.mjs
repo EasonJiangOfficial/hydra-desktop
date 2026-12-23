@@ -1,6 +1,7 @@
 import { agentEvents } from './agentstream.mjs';
 import { Agent, ClaudeCodeAgent } from './cloudgate.mjs';
 import { claudeAiEnv } from './claudecode.mjs';
+import { fitted } from './action-shortlist.mjs';
 
 const MAX_STEPS = 16;
 /** The quick model of the same sign-in: a voice turn is one short decision, and its delay is what the person feels. */
@@ -12,14 +13,15 @@ const claude = (route, { system, tools, messages = [], signal, query }) => new C
 });
 
 /** Opens what the next turn needs, without sending any words: Claude's process, or the connection to the service. */
-export function warmModel(route, { system, tools, earlier, fetch = globalThis.fetch }) {
+export function warmModel(route, { fetch = globalThis.fetch, ...request }) {
+  const { system, tools, earlier } = fitted(route, request);
   if (route.live) return void route.live.warm({ system, tools, earlier });
   if (route.cc) return claude(route, { system, tools }).warm();
   void route.credsFor?.(voiceModel(route)).then((c) => c?.baseUrl && fetch(new URL(c.baseUrl).origin, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(3000) })).then((r) => r?.body?.cancel()).catch(() => {});
 }
 
 /** One turn on whichever kind of model the route is. */
-export const runTurn = (route, request) => (route.live ? route.live.turn(request) : runTextModel(route, request));
+export const runTurn = (route, request) => (route.live ? route.live.turn(fitted(route, request)) : runTextModel(route, fitted(route, request)));
 
 /** One turn on a text model: its words and tool calls as gg-agent events. The tools run themselves. */
 export async function* runTextModel(route, { system, tools, messages, content, signal, query }) {
