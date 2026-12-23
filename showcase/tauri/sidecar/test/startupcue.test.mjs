@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -109,8 +109,10 @@ assert.ok(!/startup/.test(readFileSync(at('../../../roamies/sfx.js'), 'utf8')), 
 // ---- the real sidecar: a slow sign-in check (a locked Keychain, an unreachable local model server) never holds the
 // cue past the app's 6 s window. sidekick.mjs runs as is, with refreshAuth held (a load hook), in an
 // empty home folder, no hands helper (so no Keychain) and a PATH whose afplay, say, osascript and security do nothing.
-// The cue must come while the check is held, after under 5 s of the processor's time: a busy Mac stretches the clock, not the work. ----
-{
+// The cue must come while the check is held, after under 5 s of the processor's time, and by the clock at most 5 s
+// later than the same work takes in a bare process right after: that is how much a busy Mac stretches it. One of three tries has to make it. ----
+const burnt = (ms) => { const t0 = Date.now(); spawnSync(process.execPath, ['-e', `const end = ${ms} * 1000; for (;;) { const { user, system } = process.cpuUsage(); if (user + system >= end) break; }`]); return Date.now() - t0; };
+for (let tries = 1; ; tries++) {
   const home = mkdtempSync(path.join(os.tmpdir(), 'startupcue-'));
   const bin = path.join(home, 'bin');
   mkdirSync(bin);
@@ -147,8 +149,12 @@ assert.ok(!/startup/.test(readFileSync(at('../../../roamies/sfx.js'), 'utf8')), 
     assert.ok(cue, 'the startup cue was sent while refreshAuth was still held');
     assert.deepEqual(cue.m, { type: 'cue', name: 'startup', v: 1 });
     assert.ok(cue.work < 5000, `the sidecar worked ${cue.work} ms before the cue, want under 5 s`);
+    const waited = cue.ms - burnt(cue.work);
+    if (waited >= 5000 && tries < 3) continue;
+    assert.ok(waited < 5000, `the start stood still for ${waited} ms before the cue: the app plays it in the first 6 s only`);
     console.log(`startupcue: cue sent after ${cue.work} ms of work (${cue.ms} ms by the clock) while refreshAuth was held`);
   } else assert.equal(cue, null, 'Mac only');
+  break;
 }
 
 console.log('startupcue: all passed');

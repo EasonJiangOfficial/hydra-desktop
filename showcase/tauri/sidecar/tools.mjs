@@ -1,5 +1,7 @@
 // The agent's tools: screen capture, reading and working other apps (the "hands" helper), files, web pages and
 // memory. Every file, URL and open goes through safety.mjs first. There is no shell: the agent runs no commands.
+import dns from 'node:dns/promises';
+import { heldBy, inFull, isWeb, judgeAddress, leadsHome, partsOf, undone } from './address.mjs';
 import { screenOf } from './otherscreen.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile, spawn } from 'node:child_process';
@@ -9,7 +11,7 @@ import path from 'node:path';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
-import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead, movesCaret, checkFetch, checkMcpServer, checkOpen, checkRead, checkTyped, checkWrite, isPasteKey, isPasteLabel, isRiskyClick, keyChar, riskyKey, isPasswordApp, isYes, emptyDraftPlan, planDeletion, NO_CREDENTIALS, credentialField, codeField, hasCardNumber, isPayClick, parseKey, sendLabel, asksLess, OWN_HAND } from './safety.mjs';
+import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead, movesCaret, checkFetch, checkMcpServer, checkOpen, checkRead, checkTyped, checkWrite, isPasteKey, isPasteLabel, isRiskyClick, keyChar, riskyKey, isPasswordApp, isYes, emptyDraftPlan, planDeletion, NO_CREDENTIALS, credentialField, codeField, hasCardNumber, isPayClick, parseKey, sendLabel, onlySends, asksLess, OWN_HAND } from './safety.mjs';
 import { pressCheck, pressNote } from './button-names.mjs';
 import { KEY_NAME, SEARCH_FIELD, SECRET_NAME_END, piecesCredential, TERMINALS, checkoutText, confirmWord, inBrowser, membershipPage, payStepPage, moneySurface, ordinaryPage, storePage, passwordLike, passwordPrompt, revealLabel, signinPage, strongSecret, toCheckout, typedCredential } from './hardlimits-core.mjs';
 import { CARDS, DrawArgs, drawModelSchema, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, pickTextMatch, quizNote, readSecs, resolveTargets } from './draw.mjs';
@@ -599,6 +601,15 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
     }
     const answer = await ask({ placeholder: question, choices: ['Allow', "Don't allow"], always: true, deletion, sends, pay, secret, ...(approvalTarget ? { approvalTarget } : {}) }, ctx?.signal);
     return isYes(answer);
+  }
+  /** The one check of where an address goes (address.mjs), for the full agent: refused, or true when the person sees it first. */
+  async function doubtful(target, ctx) {
+    const { said = '', read = [], unseen = false, calls = [] } = ctx ?? {};
+    if (ctx?.checked) return false;
+    const found = judgeAddress({ target, said, read, unseen, opened: calls.filter((c) => c.name === 'open').map((c) => String(c.args?.target ?? '')) });
+    if (found.no && !found.home) throw new Error(`Nothing was opened: ${found.no}`);
+    const p = partsOf(target);
+    return !!(found.ask || found.home || !inFull(said.toLowerCase(), p.host) && await leadsHome(p.host, (host) => dns.lookup(host, { all: true })));
   }
   // Owner's hard limit (fixed, not a setting): a password manager's window is never read, looked at or acted in.
   function refuseVault(app, secretFile = false) {
@@ -1391,7 +1402,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
             // Named in the question too; the helper still stops at each one and asks again with what it really hits.
             // A money word alone (Short, Trade, a price) is judged as money below, not named as a deletion (round 6).
             const on = pressed.get(s), unread = !label && !on ? null : pressCheck(label ?? '', { role: on?.role, tab: on?.tab });
-            if (asksLess(label) || asksLess(on?.label)) throw new Error(OWN_HAND);
+            if (asksLess(label, winNow) || asksLess(on?.label, winNow)) throw new Error(OWN_HAND);
             if (unread) { notes.push(pressNote(label, unread)); if (sendLabel(label)) sending++; }
             if (unread && unread !== 'risky' && on) unnamedPresses.push([s, label ?? '', on.mark]);
             const keyDoes = s.do === 'key' ? riskyKey(s.key) : null;
@@ -1410,6 +1421,12 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
           if ([where, appName].some(isPasswordApp)) refuseVault(where ?? appName);
           const v0 = win0 ? checkWindow(win0, HOME, { viewers: !remote() }) : null;
           if (v0?.vault) refuseVault(where, !!v0.secretFile);
+          // Typed into a browser, an address goes out as surely as an opened one, however many calls it was typed in.
+          if (!ctx?.checked && inBrowser(where ?? appName)) {
+            const flatSteps = (c) => (c.name === 'act_in_app' ? c.args?.steps ?? [] : c.name === 'open' ? [{ do: 'open' }] : []);
+            const sites = [...heldBy([...(ctx?.calls ?? []).flatMap(flatSteps), { from: true }, ...steps], win0?.url ?? '')].filter(isWeb);
+            for (const text of sites) if (!sites.some((x) => x !== text && x.startsWith(text)) && await doubtful(text, ctx) && !await confirm(`Go to ${undone(text).slice(0, 300)}?`, ctx)) throw new Error(`${userName} said no, so nothing was typed.`);
+          }
           const inWhat = where ?? (appName === 'front' ? 'the app in front' : appName);
           // A step that pays, buys, moves money or trades: always asked, Approve all too (owner's hard limit, pay). By its
           // words anywhere ("Place order", "Send $50"), and by where it is (B2): in a money surface (a bank, broker,
@@ -1561,7 +1578,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
               }
               const step = plan.steps[r.step], moved = (step.moved ?? 0) + (step.confirmed ? 1 : 0);
               if (moved > 1) throw new Error(`${r.wordsChanged ? 'The text next to that button keeps changing' : 'That button keeps moving'}, so I didn't press it.${before.length ? ` (done first: ${told(before)})` : ''} Nothing after it ran.`);
-              if (!(await confirm(`${r.why || `That step could delete, send or quit.`} Go ahead?`, ctx, { deletion: true, sends: !keyStep && sendLabel(r.label), pay: pay || payNow }))) {
+              if (!(await confirm(`${r.why || `That step could delete, send or quit.`} Go ahead?`, ctx, { deletion: true, sends: !keyStep && onlySends(r.label, win0), pay: pay || payNow }))) {
                 throw new Error(`${userName} said no, so I stopped before it${before.length ? ` (done first: ${told(before)})` : ''}. Nothing after it ran.`);
               }
               plan.steps = [{ ...step, moved, confirmed: true, confirmedLabel: r.label ?? '', confirmedMark: r.mark }, ...plan.steps.slice(r.step + 1)];
@@ -1782,6 +1799,7 @@ A drawing stays on screen until the user closes it. Every drawing is saved to th
         const ov = checkOpen(t, HOME, { executable: isFile, app: app ?? null });
         allowed(ov);
         const isLink = /^[a-z][a-z0-9+.-]*:/i.test(t) && !/^[a-z]:\\/i.test(t);
+        const doubt = isLink && isWeb(t) && await doubtful(t, ctx);
         const isPath = /^[~/.]/.test(t) || /^[a-z]:\\/i.test(t);
         const shown = isLink ? t : isPath ? checkRead(expand(t), HOME).path : `the app ${t}`;
         const directQuestion = `Open ${shown}${app ? ` in ${app}` : ''}?`;
@@ -1790,7 +1808,7 @@ A drawing stays on screen until the user closes it. Every drawing is saved to th
         // A hidden or app-data file (secret: it can hold sign-ins), or a password manager opened (its vault on screen),
         // asks under Approve all too (a hard ask; nothing of it is read here).
         const vault = isPasswordApp(app) || (!isLink && isPasswordApp(path.basename(t)));
-        if (!(await confirm(question, ctx, { routine: ov.level === SAFE && !/^mailto:/i.test(t), secret: !!ov.secret || vault, approvalTarget }))) throw new Error(`${userName} said no, so I didn't open ${t}.`);
+        if (!(await confirm(question, ctx, { routine: ov.level === SAFE && !/^mailto:/i.test(t) && !doubt, secret: !!ov.secret || vault, approvalTarget }))) throw new Error(`${userName} said no, so I didn't open ${t}.`);
         const systemFinder = process.platform === 'darwin' && t === 'Finder' && !app && typeof ctx?.beforeOwnerFinderOpen === 'function';
         if (systemFinder) await ctx.beforeOwnerFinderOpen();
         ctx?.signal?.throwIfAborted();

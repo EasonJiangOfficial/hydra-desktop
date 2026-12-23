@@ -4,6 +4,7 @@ import { becauseOf, limitFrom } from './limits.mjs';
 import { mayLeaveUnfinished } from './cloudgate.mjs';
 import { forCloud, mayLeave } from './leaves-mac.mjs';
 import { MISSING_LINE, OFFLINE_LINE, SLOW_LINE } from './ollama-live.mjs';
+import { landed, stillToDo } from './repeats.mjs';
 import { runTurn, warmModel } from './voice-models.mjs';
 
 export const SETTLE_MS = 80, LIVE_SETTLE_MS = 150, MAX_GUESSES = 4, FIRST_MS = 6000, ALONE_MS = 20_000;
@@ -49,8 +50,14 @@ const plain = (text) => String(text ?? '').toLowerCase().normalize('NFKC').repla
 export const hasWords = (text) => /[\p{L}\p{N}]/u.test(text);
 const like = (x) => JSON.stringify(x, (k, v) => (k === 'to_end' && !v ? undefined : v));
 const placeOf = (screen) => (screen?.front?.window ? `${screen.front.window} ${screen.front.url ?? ''}` : null);
-/** Do their words have each of these at least twice? */
-const saidTwice = (words, said) => { const all = plain(said).split(' ').join('  '); return !!words.length && words.every((t) => plain(t) && ` ${all} `.split(` ${plain(t).split(' ').join('  ')} `).length > 2); };
+const appFor = (turn, args) => args?.app ?? (args?.window == null ? (turn.next ?? turn.shown)?.front?.app : (turn.next ?? turn.shown)?.windows?.find((w) => w.id === args.window)?.app);
+/** The window a step goes to: the one of its app, or the one in front. */
+const placeFor = (turn, args) => {
+  const screen = turn.next ?? turn.shown, app = args?.app?.toLowerCase(), front = screen?.front;
+  if (args?.window != null) return String(args.window);
+  if (!app || front?.app?.toLowerCase() === app) return String(front?.window ?? '');
+  return String(screen?.windows?.find((w) => w.app?.toLowerCase() === app)?.id ?? app);
+};
 const textOf = (result) => (typeof result === 'string' ? result : (Array.isArray(result?.content) ? result.content.map((p) => p.text ?? '').join('\n') : String(result?.content ?? '')));
 
 const cleaned = (result, from) => { const clean = (text) => forCloud(text, from); return typeof result === 'string' ? clean(result) : Array.isArray(result?.content) ? { ...result, content: result.content.map((p) => (typeof p.text === 'string' ? { ...p, text: clean(p.text) } : p)) } : typeof result?.content === 'string' ? { ...result, content: clean(result.content) } : result; };
@@ -116,7 +123,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
     const turn = active, read = turn.steps.filter((s) => s.outside && s.ended), shown = turn.shown; // what it had read and seen when it asked for this
     const strangers = pageRead || read.some((s) => s.outside !== 'hydra'), outside = strangers || read.length > 0, others = outside || anyRead;
     // A live model says how many of these the sentence asked for. The first number counts: it can't find itself more to do later.
-    const what = `${tool.name} ${args?.do ?? ''}`, asked = ctx.times && (turn.asked[what] ??= Math.min(ctx.times, MAX_STEPS)), alikeDone = () => turn.steps.filter((s) => s.ok && s.name === tool.name && s.args?.do === args?.do).length, seen = alikeDone();
+    const what = `${tool.name} ${args?.do ?? ''}`, asked = ctx.times && (turn.asked[what] ??= Math.min(ctx.times, MAX_STEPS)), alikeDone = () => turn.steps.filter((s) => s.ok && s.name === tool.name && s.args?.do === args?.do).length, seen = alikeDone(), round = turn.round;
     turn.open++;
     const mine = turn.queue.then(async () => {
       await turn.confirmed.promise;
@@ -138,19 +145,18 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       // "Open Mail, then Notes, then back to Mail": a step is only a repeat while the Mac is still as it left it.
       const rests = tool.rests?.(args) ?? [], where = placeOf(turn.next ?? turn.shown);
       const moved = !!twin && since.some((s) => (!closes || s.args?.do !== 'close') && (s.sets.some((x) => rests.includes(x)) || s.went && rests.includes('front')));
-      // Typing, pressing, a menu, the next song: done again it is there twice. The model's own count decides; one that gives none
-      // needs their words to say it twice, or something new typed since for a send to go with.
-      const strict = twin && tool.strict?.(args);
+      // What stands there already is not done again (repeats.mjs); what is new in the same call still is.
+      const acts = tool.acts?.(args), strict = !!acts?.some((a) => a.harm !== 'free'), place = placeFor(turn, args);
       if (strict) {
-        const often = strict.each ? alikeDone() : done, newer = strict.send && since.some((s) => s.name === tool.name && !tool.strict(s.args)?.send && tool.strict(s.args)?.words.length);
-        if (asked ? often >= times : !(strict.free || newer || saidTwice(strict.words, turn.text))) {
-          turn.repeats = true;
-          if (!since.length) return `Already done a moment ago: ${twin.result} Don't call it again.`;
-          throw new Error('Not done again: this request did that already. If they asked for it once more, say what is left and ask.');
+        const past = turn.steps.filter((s) => s.acts.length), what = `${place} ${like(acts)}`, times = ctx.times && (turn.counts[what] ??= Math.min(ctx.times, MAX_STEPS));
+        const left = stillToDo(acts, { done: past, place, app: appFor(turn, args), round, said: turn.text, asked: past.some((s) => s.place === place && like(s.acts) === like(acts)) ? times : undefined, calls: past.filter((s) => s.ok && s.name === tool.name).length });
+        if (left.some((n, i) => n !== (acts[i].n ?? 1))) {
+          if (!left.some((n, i) => n && acts[i].harm !== 'free')) { turn.repeats = true; return `Already done a moment ago: ${past.at(-1).result} Don't call it again.${acts.some((a) => a.harm === 'again') ? ' Only if they asked for it more than once: call it with times, the number they said.' : ''}`; }
+          args = args.steps ? { ...args, steps: args.steps.flatMap((s, i) => (left[i] ? [{ ...s, ...(s.times ? { times: left[i] } : {}) }] : [])) } : { ...args, times: left[0] };
         }
       }
       const same = key === true && last && !(times > alikeDone());
-      let again = !!twin && !strict && (turn.cycled || !moved && (same || (asked || key === true && !tool.several) && (!asked || done >= times)));
+      let again = !!twin && !strict && !acts && (turn.cycled || !moved && (same || (asked || key === true && !tool.several) && (!asked || done >= times)));
       // Another app pushed itself in front since, or theirs never came: then it isn't done.
       if (again && !turn.cycled && !closes && tool.stands && !await tool.stands(args, twin.where)) again = false;
       if (again) turn.repeats = true;
@@ -162,20 +168,23 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       // It has seen that what they named is gone and wants another: its own idea.
       if (asked && args?.do === 'close' && seen >= asked) throw new Error('Not done: this request has already closed what it named. The rest stays open.');
       const alike = turn.steps.filter((s) => s.name === tool.name && JSON.stringify(s.args) === JSON.stringify(args)).length;
-      if (alike >= MAX_ALIKE) throw new Error(`Not done: this was already done ${alike} times for this request. Go on with the rest, or stop.`);
+      if (alike >= MAX_ALIKE && !(acts && turn.steps.findLast((s) => s.name === tool.name)?.round === round)) throw new Error(`Not done: this was already done ${alike} times for this request. Go on with the rest, or stop.`);
       const hand = tool.hand ? new AbortController() : null;
       // An app or window step that has begun is let finish when the person goes on talking; clicking and typing is not.
       const signal = AbortSignal.any([turn.signal, ...(hand ? [hand.signal, turn.think.signal] : [])]);
-      const entry = { id: `v${turn.no}_${turn.steps.length + 1}`, name: tool.name, args, result: 'It was stopped partway. Look before doing it again.', ok: false, outside: tool.outside?.(args) || false, key, sets: tool.sets?.(args) ?? [], went: false, where: null };
+      const entry = { id: `v${turn.no}_${turn.steps.length + 1}`, name: tool.name, args, result: 'It was stopped partway. Look before doing it again.', ok: false, outside: tool.outside?.(args) || false, key, sets: tool.sets?.(args) ?? [], went: false, where: null, acts: [], place, app: appFor(turn, args), round };
       if (![handOff.name, answerHere.name].includes(tool.name)) turn.steps.push(entry);
       turn.hand = hand;
       turn.hands = true;
       turn.on.step?.(entry);
       const started = performance.now();
       try {
-        const raw = await turn.within(() => tool.execute(args, { ...ctx, signal, outside, strangers, shown, aim: turn.aim, aimed: (to) => { turn.aim = to; }, said: [turn.text, ...recall().map((t) => t.text)].join('\n'), others, read: [...turn.steps, ...recall().flatMap((t) => t.steps)].filter((s) => s.outside && s.ok).map(({ result, args: asks }) => ({ result, asks: JSON.stringify(asks) })), made: () => turn.made, saw: (screen, left = false) => { if (screen) { turn.next = screen; turn.made = left ? null : screen; } } })), result = cleaned(raw, tool.name);
+        const raw = await turn.within(() => tool.execute(args, { ...ctx, signal, outside, strangers, shown, aim: turn.aim, aimed: (to) => { turn.aim = to; }, said: [turn.text, ...recall().map((t) => t.text)].join('\n'), others, calls: [...recall().flatMap((t) => t.steps), ...turn.steps.map((s) => ({ ...s, now: true }))].filter((s) => s.ok), read: [turn, ...recall()].flatMap((t) => [...t.steps.filter((s) => s.outside && s.ok).map((s) => ({ result: t.raw?.get(s.id) ?? s.result, asks: JSON.stringify(s.args) })), ...t.read ?? []]), made: () => turn.made, saw: (screen, left = false) => { if (screen) { turn.next = screen; turn.made = left ? null : screen; } } })), result = cleaned(raw, tool.name);
         entry.result = textOf(result);
         entry.ok = true;
+        entry.acts = tool.acts?.(args) ?? [];
+        if (tool.brought && !tool.brought(textOf(raw))) entry.outside = false; // the answer to its own typing or scrolling, nobody's words
+        else if (entry.outside) turn.raw.set(entry.id, textOf(raw)); // with what was kept from the model: the check must know that too
         entry.where = placeOf(turn.next ?? turn.shown);
         entry.went = !!where && !!entry.where && where !== entry.where;
         if (aim === undefined && !tool.still && (typeof tool.shows === 'function' ? tool.shows(args) : tool.shows)) turn.aim = null;
@@ -190,6 +199,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
         if (mac) turn.goHere(mac);
         return kept && !mac ? `${entry.result}\n(If the kept part is what they asked for, say: ${keptOffLine(kept)})` : result;
       } catch (error) {
+        if (args.steps && tool.acts) entry.acts = landed(tool.acts(args), String(error?.message ?? error)); // it stopped partway
         const why = turn.here ? String(error?.message ?? error) : forCloud(error?.message ?? error);
         if (!signal.aborted) entry.result = forCloud(why);
         throw why === error?.message ? error : new Error(why);
@@ -227,7 +237,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
   let count = 0, secretIn = null; // the live conversation that was told a secret: it may repeat it in any later answer or step
   const knows = (turn) => turn.voiced && secretIn !== null && secretIn === (lead?.sessions ?? 0);
   function start(text, id, soundOnly = false) {
-    const turn = { soundOnly, secret: soundOnly, no: ++count, text, sentence: id, record: sentenceOf(id), shown: undefined, next: null, made: null, open: 0, steps: [], said: '', handedOff: false, kept: null, here: false, whole: new Map(), goHere: () => {}, think: new AbortController(), stop: new AbortController(), confirmed: Promise.withResolvers(), queue: Promise.resolve(), on: {}, within: (fn) => fn(), hand: null, hands: false, held: [], sound: [], asked: {}, aim: null, cycled: false };
+    const turn = { soundOnly, secret: soundOnly, no: ++count, text, sentence: id, record: sentenceOf(id), shown: undefined, next: null, made: null, open: 0, steps: [], said: '', handedOff: false, kept: null, here: false, whole: new Map(), raw: new Map(), goHere: () => {}, think: new AbortController(), stop: new AbortController(), confirmed: Promise.withResolvers(), queue: Promise.resolve(), on: {}, within: (fn) => fn(), hand: null, hands: false, held: [], sound: [], asked: {}, counts: {}, round: 0, aim: null, cycled: false };
     turn.confirmed.promise.catch(() => {});
     turn.signal = turn.stop.signal;
     active = turn;
@@ -246,7 +256,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
   }
 
   /** The model answers again: from here on it has read what its last steps said. */
-  function readOn(turn) { if (turn.next) turn.shown = turn.next; turn.next = turn.made = null; }
+  function readOn(turn) { turn.round++; if (turn.next) turn.shown = turn.next; turn.next = turn.made = null; }
 
   async function think(turn) {
     const failures = [];
@@ -412,7 +422,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
         if (turn.secret) secretIn = lead?.sessions ?? 0;
         if (knows(turn)) result.steps = result.steps.map((s) => ({ ...s, args: {}, result: s.ok ? 'Done.' : 'It did not work.' }));
         if (!turn.handedOff) {
-          turns = [...recall(), turn.secret ? { text: PRIVATE, steps: [], reply: '' } : knows(turn) ? { text, steps: [], reply: NOT_KEPT } : { text, steps: turn.steps, reply: turn.here && turn.kept ? KEPT_REPLY : result.failed ? result.reply : turn.cut ? `${result.reply} (cut off here by their next words)` : result.reply }].slice(-KEEP_TURNS);
+          turns = [...recall(), turn.secret ? { text: PRIVATE, steps: [], reply: '' } : knows(turn) ? { text, steps: [], reply: NOT_KEPT } : { text, steps: turn.steps, raw: turn.raw, reply: turn.here && turn.kept ? KEPT_REPLY : result.failed ? result.reply : turn.cut ? `${result.reply} (cut off here by their next words)` : result.reply }].slice(-KEEP_TURNS);
           lastAt = now();
         }
         return { ...result, closed: !!turn.closed, handedOff: !!result.handedOff && !turn.closed, cancelled: !!turn.stopped, silent: !!turn.yielded || !!turn.cut || !result.failed && !hasWords(result.reply) };
@@ -436,7 +446,11 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       return true;
     },
     /** A turn Hydra's full agent answered. */
-    note(text, reply) { turns = [...recall(), { text, steps: [], reply }].slice(-KEEP_TURNS); lastAt = now(); },
+    /** The full agent answered. read: what it read from outside for that, which this model now knows too. */
+    note(text, reply, read = []) {
+      turns = [...recall(), { text, steps: [], reply, read: [...read, { result: reply, asks: '' }] }].slice(-KEEP_TURNS);
+      lastAt = now(); anyRead = true; pageRead ||= read.length > 0;
+    },
     /** How much of the last reply was really heard. */
     heard(part) { const last = turns.at(-1); if (last && last.reply.startsWith(part)) last.reply = `${part} (cut off here)`; },
     forget(texts) { turns = turns.filter((t) => !texts.some((x) => x.includes(t.text) || t.text.includes(x))); },

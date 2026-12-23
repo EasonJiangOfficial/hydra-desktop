@@ -87,6 +87,7 @@ import { detailsText, explain, openAIResponseSummary, responseFailureDiagnostic,
 import { aboutHydra } from './about.mjs';
 import { whatsNewOnStart } from './whatsnew.mjs';
 import { createMcp, createMcpTools } from './mcp.mjs';
+import { createTalk, withTalk } from './talk.mjs';
 // RV: the phone's view of this Mac (remoteview.mjs) and the agent's gate for it (viewgate.mjs). Lazy: config, the
 // device key and the log are read when used.
 import { createViewGate, guardPhoneMacTool, nativeToolNeedsMac } from './viewgate.mjs';
@@ -1507,6 +1508,7 @@ tools.push(...createMcpTools({
 }));
 let requestNo = 0; // the request being answered (nextTurn), for holdAfterLaunch
 let requestPair = null;
+for (const [i, t] of tools.entries()) tools[i] = withTalk(t, talkNow);
 holdAfterLaunch(tools, () => requestNo);
 leanTools(tools); // short schemas for the model (lean.mjs)
 
@@ -1707,6 +1709,15 @@ const activity = createActivity();
 // reach the model through the live section, which is refreshed before every call.
 let agentStale = false;
 let session = null;
+// What was said and read in each conversation, for where an address may go (address.mjs). A relay turn has its own.
+const talks = new WeakMap();
+function talkNow() {
+  const relayed = relayAsk.getStore();
+  if (relayed) return relayed.talk;
+  if (!session) return null;
+  if (!talks.has(session)) talks.set(session, createTalk({ unseen: !!session.messages?.length }));
+  return talks.get(session);
+}
 // The last conversation: it carries on until New conversation (old turns are folded into a summary, not cut off).
 // Requests (and reminders due at launch) wait for it, so they continue it instead of starting a new one.
 const resumed = loadLatestSession().then((s) => { if (s && !session) session = s; }).catch((e) => console.error('resume', e));
@@ -1784,7 +1795,7 @@ function makeAgent(cc, plan, voiceRun = false) {
   const prior = forProvider(sourceSession?.messages ?? [], sourceSession?.provider, config.provider);
   if (session) { session.provider = config.provider; session.model = config.model; }
   agentRoute = cc ? 'claude-code' : 'api';
-  const available = (config.lite ? tools.filter((t) => LITE_TOOLS.has(t.name)) : [...tools, ...leanTools(hydraLink.tools()), ...localHydraTools()]).map(knowsItsStep);
+  const available = (config.lite ? tools.filter((t) => LITE_TOOLS.has(t.name)) : [...tools, ...[...leanTools(hydraLink.tools()), ...localHydraTools()].map((t) => withTalk(t, talkNow))]).map(knowsItsStep);
   const common = {
     model: config.model,
     system: system(),
@@ -2573,6 +2584,7 @@ async function readyAgent(current) {
     if (!current()) return null;
   }
   if (!session) { session = newSession(config.provider, config.model); liveBlocks.clear(); agent = null; pruneSessions(); }
+  talkNow()?.say(turnWords);
   const acceptsWindowUi = hydraPage.acceptsWindowUi();
   if (usedHydraCatalogue !== hydraTools.revision || usedHydraWindowUi !== acceptsWindowUi) {
     usedHydraCatalogue = hydraTools.revision;
@@ -3169,7 +3181,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     if (ending.line && cutOff) { endLine = ending.line; logLine('turn_note', { turn, how }); }
     ui({ kind: 'agent', e: ending.line && cutOff ? { type: 'error', message: ending.line, speech: (ending.spoken && !voiceInterrupted() && sayAside(ending.line)) || (voice?.id ?? null) } : { type: 'done', speech: voice?.id ?? null, ...(listen ? { listen } : {}), ...(rate ? { rate } : {}) } });
     logUsage({ ...use, ms: Date.now() - use.t });
-    if (byVoice && own && answered && !cutOff) { const told = stripEmotes(lastReply).replace(/\s+/g, ' ').trim(); if (safe(text) && !secretSaid(told)) voiceBrain?.note(text, told.slice(0, 400)); }
+    if (byVoice && own && answered && !cutOff) { const told = stripEmotes(lastReply).replace(/\s+/g, ' ').trim(); if (safe(text) && !secretSaid(told)) voiceBrain?.note(text, told.slice(0, 400), talkNow()?.now.read); }
     learnAfter = !config.lite && shouldLearn({ on: config.learnSkills !== false, okTools: learn.ok, errors: learn.bad, aborted: stalled || controller.signal.aborted, system: !turnWords, saved: learn.saved });
     logLine('request_done', { turn, ms: Date.now() - use.t, calls: use.calls, tools: use.tools, in: use.in, cacheRead: use.cacheRead, cacheWrite: use.cacheWrite, out: use.out });
   } catch (err) {
@@ -5803,7 +5815,7 @@ async function connectorGate(name, input, signal, may = null) {
   if (!samePair() || credential()) return false;
   const v = connectorLevel(c);
   logLine('connector', { server: c.server, tool: c.tool, level: v.level });
-  if (v.level === SAFE) return current();
+  if (v.level === SAFE) { talkNow()?.missed(); return current(); } // what it reads is not seen here
   if (v.level === 'block') return false;
   const app = c.server.replace(/^claude_ai_/, '').replace(/_/g, ' ');
   if (!isYes(await ask({ placeholder: askSummary(app, c.tool, input), choices: ['Allow', "Don't allow"], always: true, deletion: deletesCall({ name: c.tool }), sends: sendsCall({ name: c.tool }), pay: moneyCall({ server: c.server, name: c.tool, args: input }) }, signal))) return false;
@@ -5928,7 +5940,7 @@ async function relayTurn(turn, h) {
       const origin = routineCall?.(event.toolInvocationId ?? event.toolCallId);
       return origin ? { callId: origin.callId } : {};
     };
-    const asking = { live: true, turn: drawTurn, words: isSubturn(turn) ? '' : said.said, pairBinding: drawPair, ask: relayAsker((details) => { markWork(); return approve(details); }), alive,
+    const asking = { live: true, turn: drawTurn, words: isSubturn(turn) ? '' : said.said, talk: createTalk({ said: isSubturn(turn) ? '' : said.said, unseen: true }), pairBinding: drawPair, ask: relayAsker((details) => { markWork(); return approve(details); }), alive,
       modelRoute: { provider, model: runModel, thinking, chatgptPlan: provider === 'openai' },
       ownerWords: () => isSubturn(turn) ? '' : `${said.said}\n${h.ownerAdditions?.() ?? ''}`,
     };
