@@ -36,7 +36,7 @@ export function openLive({ url, headers, listening = () => false, WebSocketImpl 
     /** The microphone pauses: Google stops waiting for the rest. */
     hush: () => send({ event_type: 'input.audio.stop' }),
     words: (text) => send({ event_type: 'input', content: [{ type: 'text', text: withoutSecrets(text) }] }),
-    result: ({ call_id, name, is_error = false, result }) => send({ event_type: 'function_result', call_id, name, is_error, result: { result: forCloud(result) } }),
+    result: ({ call_id, name, is_error = false, result }) => send({ event_type: 'function_result', call_id, name, is_error, result: { result: forCloud(result, name) } }),
     close() { if (over) return; over = true; try { ws.close(); } catch {} },
   };
 }
@@ -46,9 +46,10 @@ const onThisMac = ({ baseUrl } = {}) => /^https?:\/\/(?:127\.0\.0\.1|localhost|\
 const FILES = new Set(['read_file', 'edit_file', 'write_file', 'run_command', 'bash', 'read', 'edit', 'write', 'grep', 'find', 'ls']);
 const cleanText = (text) => withoutSecrets(text, { lone: false });
 const cleanParts = (content, clean) => (typeof content === 'string' ? clean(content) : Array.isArray(content) ? content.map((part) => (typeof part?.text === 'string' ? { ...part, text: clean(part.text) } : part)) : content);
-const cleanResult = (result) => (typeof result === 'string' ? cleanText(result) : result && typeof result === 'object' && 'content' in result ? { ...result, content: cleanParts(result.content, cleanText) } : result);
+/** What a tool found is decided one whole note, mail or page at a time; what was said in the chat, sentence by sentence. */
+const cleanResult = (result, from) => { const clean = (text) => withoutSecrets(text, { found: true, from, lone: false }); return typeof result === 'string' ? clean(result) : result && typeof result === 'object' && 'content' in result ? { ...result, content: cleanParts(result.content, clean) } : result; };
 const cleanMessage = (message) => ({ ...message, content: Array.isArray(message.content) ? message.content.map((part) => (part?.type === 'tool_result' ? cleanResult(part) : typeof part?.text === 'string' ? { ...part, text: cleanText(part.text) } : part)) : cleanParts(message.content, cleanText) });
-const gated = (options) => (onThisMac(options) ? options : { ...options, ...(options.priorMessages ? { priorMessages: options.priorMessages.map(cleanMessage) } : {}), tools: options.tools && options.tools.map((tool) => (FILES.has(tool.name) || !tool.execute ? tool : { ...tool, execute: async (...args) => cleanResult(await tool.execute(...args)) })) });
+const gated = (options) => (onThisMac(options) ? options : { ...options, ...(options.priorMessages ? { priorMessages: options.priorMessages.map(cleanMessage) } : {}), tools: options.tools && options.tools.map((tool) => (FILES.has(tool.name) || !tool.execute ? tool : { ...tool, execute: async (...args) => cleanResult(await tool.execute(...args), tool.name) })) });
 const typedClean = (text) => withoutSecrets(text, { typed: true });
 
 /** The full agent, and a voice turn on a text model. Their words were checked when they came in; what the tools find is checked here. */

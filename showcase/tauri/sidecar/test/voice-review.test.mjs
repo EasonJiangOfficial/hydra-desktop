@@ -99,7 +99,7 @@ test('8: a code, a password or a card on the screen never comes back from any to
   const { results } = await call([browser(['Your code is 482913', 'News'], { title: 'Your code is 482913' })], [[
     ['read', {}], ['press', { steps: [{ do: 'click_text', text: 'Next' }] }], ['window', { do: 'close' }]]],
   { answers: { read_window: shown, act_in_app: shown } });
-  assert.match(results[0], /Inbox[^]*Lunch at noon/);
+  assert.equal(results[0].split('\n')[0], '[kept on this Mac]', 'the whole block, not a line of it');
   assert.doesNotMatch(results.join('\n'), /482913|hunter2222|4242/);
 });
 

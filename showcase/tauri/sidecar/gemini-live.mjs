@@ -11,6 +11,7 @@ const OPEN_MS = 5000, QUIET_MS = 1200, IDLE_MS = 5 * 60_000, HEAR_MS = 1500, REC
 const QUIET_BEFORE_ANSWER_MS = 300;
 const count = (text) => String(text ?? '').split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean).length;
 
+const hasText = (heard) => count(heard.text) > 0;
 const failure = (code, message = code) => Object.assign(new Error(message), { code });
 /** Google's own words for it, as the kinds the voice knows (limits.mjs reads the text). */
 function refused(message = '', code = '') {
@@ -26,6 +27,8 @@ function refused(message = '', code = '') {
  * to say after it. Without it, what the model says once the action worked is dropped.
  */
 const SPEAK = 'then_answer', SPEAK_ABOUT = 'true only when they also asked a question that you will answer aloud after this action.';
+/** "Close both windows" and a model that closes a second one by itself look the same from here, so it says how many were asked for. */
+const TIMES = 'asked_for', TIMES_ABOUT = 'How many they asked for in this sentence: 1, or more when they named several ("close both windows" and "scroll down twice" are 2). One call for each, with the same number.';
 /** Now and then the model's thinking runs into a field (seen on 2026-12-22: "thursday<ctrl94>thought ..."). What it meant is not known then. */
 const garbled = (args) => /<ctrl\d+>/.test(JSON.stringify(args));
 const shows = (tool, args) => (typeof tool?.shows === 'function' ? tool.shows(args) : !!tool?.shows);
@@ -42,7 +45,7 @@ function schemaFor(schema) {
 
 function declared(tool) {
   const schema = schemaFor(resolveToolSchema(tool));
-  return tool.shows ? { ...schema, properties: { ...schema.properties, [SPEAK]: { type: 'boolean', description: SPEAK_ABOUT } } } : schema;
+  return tool.shows ? { ...schema, properties: { ...schema.properties, ...(tool.several ? { [TIMES]: { type: 'integer', description: TIMES_ABOUT } } : {}), [SPEAK]: { type: 'boolean', description: SPEAK_ABOUT } }, ...(tool.several ? { required: [...schema.required ?? [], TIMES] } : {}) } : schema;
 }
 
 /**
@@ -55,6 +58,7 @@ function declared(tool) {
 export function createGeminiLive({ key, thinking = () => 'minimal', voice = () => null, WebSocketImpl = globalThis.WebSocket, log = () => {}, openMs = OPEN_MS, quietMs = QUIET_MS, idleMs = IDLE_MS, hearMs = HEAR_MS,
   listening = () => false, onAnswer = () => {}, onSpeech = () => {}, onTrouble = () => {} }) {
   let setup = null, parked = null, waiting = [], soundAt = 0, soundFrom = 0, retryAt = 0, sessions = 0;
+  let lately = [], typedAt = 0; // what Google heard last, and when it last got words instead
   let link = null, turn = null, rest = null, last = Promise.resolve();
 
   function drop(why) {
@@ -147,7 +151,7 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
 
   /** What Google heard and what it says to it, as one thing. True: the event was about that. */
   function utterance(on, event, type) {
-    const fresh = () => (on.now = { events: [], text: '', at: Date.now(), answered: 0, over: false, closed: false, turn: null });
+    const fresh = () => { lately = [...lately.slice(-3), on.now = { events: [], text: '', at: Date.now(), last: 0, claimed: 0, answered: 0, over: false, closed: false, turn: null }]; return on.now; };
     const starts = type === 'output.transcript.start' && event.source === 'user';
     if (starts) on.theirs.add(event.transcript_id);
     if (/^output\.transcript/.test(type) && on.theirs.has(event.transcript_id)) {
@@ -163,7 +167,7 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
           if (!aside.trim() || justListening(aside, heard.said)) return true;
           heard.over = true;
           theirs.push({ event_type: 'output.interrupted' });
-          fresh().text = aside;
+          Object.assign(fresh(), { text: aside, last: Date.now() });
           return true;
         }
       }
@@ -172,7 +176,7 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
       if (!heard || heard.over || heard.closed) heard = fresh();
       if (!heard.answered) { heard.at = Date.now(); if (starts) heard.events.length = 0; } // a pause inside the sentence: "idle" was for the first half only
       if (starts) onSpeech();
-      if (event.text && event.transcription_type !== 'interim') { heard.text += event.text; onSpeech(heard.text); }
+      if (event.text && event.transcription_type !== 'interim') { heard.text += event.text; heard.last = Date.now(); onSpeech(heard.text); }
       return true;
     }
     if (turn?.typed) return false;
@@ -206,6 +210,18 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
     }
   }
 
+  /**
+   * Google often hears two sentences as one and does both at once, or answers before this Mac has its own words. So a sentence this Mac heard
+   * from `from` on was already dealt with when Google heard words in that time that no earlier sentence accounts for. The words themselves are
+   * never compared: the two recognisers hear one of them differently all the time. part: also when it had only some of them.
+   */
+  function had(from, text, part = false) {
+    const heard = from && lately.findLast((h) => h.last >= from && h.answered && !h.cut && (h.turn || h.alone || h.whole)), left = heard ? count(heard.text) - heard.claimed : 0;
+    if (left <= 0 || !part && left < 0.6 * count(text)) return false;
+    heard.claimed += count(text);
+    return true;
+  }
+
   function forget(id) {
     if (link?.of.has(id)) drop('take dropped');
   }
@@ -214,9 +230,12 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
     get open() { return !!link; },
     get hearing() { return hearing(); },
     get sessions() { return sessions; },
+    get typedAt() { return typedAt; },
+    had: (from, text) => had(from, text),
     /** The microphone, a tenth of a second at a time, from awake to asleep. */
     hear(pcm) {
       if (!listening()) { waiting = []; return; }
+      if (link) link.resting = false;
       if (Date.now() - soundAt > RECENT_MS) soundFrom = Date.now();
       soundAt = Date.now();
       if (link?.up) { link.sound = true; link.out.sound(pcm); return; }
@@ -228,6 +247,14 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
     },
     /** The microphone stopped: asleep, or a password field has the keyboard. */
     hush() { waiting = []; soundAt = 0; if (link?.up && link.sound) link.out.hush(); },
+    /** The call is over, or Hydra sleeps: the connection closes, now or right after the answer under way. The next call goes on in the same
+     *  conversation, unless Google has a sentence of this one that nobody took. */
+    rest() {
+      waiting = []; soundAt = 0;
+      if (!link) return;
+      if (link.up && link.sound) link.out.hush();
+      if (turn) link.resting = true; else drop(link.now && !link.now.closed && !link.now.turn && hasText(link.now) ? 'call over' : 'idle');
+    },
     /** The microphone was switched off: half a sentence must not wait at Google for the next one. */
     micOff() { waiting = []; soundAt = 0; if (!link) return; if (turn) { if (link.up) link.out.hush(); link.over = true; } else drop('mic off'); },
     /** Hydra looked again: the screen has to be there before the voice. */
@@ -241,11 +268,11 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
     done(id) { link?.of.delete(id); },
     /** Words already said must leave Google too: the session ends. */
     renew() { drop('taken out'); },
-    close() { drop('closed'); setup = parked = null; waiting = []; },
+    close() { drop('closed'); setup = parked = null; waiting = []; lately = []; },
     /**
      * One sentence. Yields words, sound and tool calls; the tools run themselves.
      */
-    async *turn({ system, tools, earlier, screen, text, signal, sentence, since = Date.now() - 8000, soundOnly = false }) {
+    async *turn({ system, tools, earlier, screen, text, signal, sentence, since = Date.now() - 8000, from, soundOnly = false }) {
       const setup = { system, tools, earlier }, events = [], before = last, over = Promise.withResolvers();
       last = over.promise;
       await before;
@@ -260,6 +287,7 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
         if (link && (link.leaving || link.level !== thinking() || link.setup?.tools !== setup.tools)) drop('new session');
         await open(setup);
         signal.throwIfAborted();
+        if (!(link?.now && !link.now.closed && !link.now.turn && hasText(link.now)) && had(from, text)) { whole = true; return; }
         if (hearing()) heard = await heardSince(since - 1500, signal);
         // They began before the microphone was open to Google ("Hey Hydra, close it" in one breath): the words it missed go as words.
         if (heard && since < soundFrom + RECENT_MS && count(heard.text) < 0.6 * count(text)) { discard(link, heard); heard = null; }
@@ -271,11 +299,12 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
         const on = mine.on = link;
         // The last answer can still be on its way when the next sentence goes: until Google starts on this one, what comes belongs to that.
         let late = on.idle === false;
-        if (heard) { late = false; heard.turn = mine; events.push(...heard.events.splice(0)); }
+        if (heard) { late = false; heard.turn = mine; if (!heard.alone) heard.claimed += count(text); events.push(...heard.events.splice(0)); }
         else {
           on.out.screen(system, screen);
           on.of.add(sentence);
-          on.out.words(text);
+          typedAt = Date.now();
+          on.out.words(had(from, text, true) ? `You already did the first part of this. Do only what is left. They said: ${text}` : text);
         }
         for (;;) {
           while (!events.length) { await wake.promise; wake = Promise.withResolvers(); }
@@ -296,10 +325,10 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
           else if (type === 'function_call') {
             calls++;
             mute = false;
-            const { [SPEAK]: more, ...args } = event.arguments ?? {};
+            const { [SPEAK]: more, [TIMES]: times, ...args } = event.arguments ?? {};
             const tool = tools.find((t) => t.name === event.name);
             yield { type: 'tool_call_start', name: event.name };
-            void Promise.resolve().then(() => { if (!tool) throw new Error(`There is no tool ${event.name}.`); if (garbled(args)) { log('live_garbled', { tool: event.name }); throw new Error('Nothing was done: that call came through garbled. Make the same call again, with only the values.'); } return tool.execute(tool.parameters.parse(args), { signal }); })
+            void Promise.resolve().then(() => { if (!tool) throw new Error(`There is no tool ${event.name}.`); if (garbled(args)) { log('live_garbled', { tool: event.name }); throw new Error('Nothing was done: that call came through garbled. Make the same call again, with only the values.'); } return tool.execute(tool.parameters.parse(args), { signal, ...(tool.several ? { times: times > 1 ? times : 1 } : {}) }); })
               .then((r) => ({ result: told(tool, args, typeof r === 'string' ? r : (r?.content ?? []).map?.((p) => p.text ?? '').join('\n') ?? String(r), more) }), (error) => ({ is_error: true, result: String(error?.message ?? error) }))
               .then(({ is_error = false, result }) => { calls--; acted = true; mute = shows(tool, args) && !is_error && !more && !result.startsWith('WAITING'); if (!on.gone) on.out.result({ call_id: event.call_id, name: event.name, is_error, result }); push({ answered: true }); });
           }
@@ -314,11 +343,11 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
         if (turn === mine) {
           turn = null;
           // Cut off: the rest of that answer would come in the middle of the next one. A new session hears the call so far, and no half sentence.
-          if (heard) { heard.turn = null; if (link === mine.on) discard(link, heard); }
+          if (heard) { heard.turn = null; heard.whole = whole; heard.cut = !whole; if (link === mine.on) discard(link, heard); }
           else if (!whole && link && link === mine.on) drop('cut off');
         }
         over.resolve();
-        if (link?.over) drop('mic off');
+        if (link?.over) drop('mic off'); else if (link?.resting) drop('idle');
         if (link?.leaving) again(link);
         resting();
       }

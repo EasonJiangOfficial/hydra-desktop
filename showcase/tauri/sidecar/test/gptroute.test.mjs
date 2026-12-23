@@ -68,7 +68,7 @@ function sidekick(stubs) {
   stubs.chatVoice ??= null;
   stubs.voiceBrain ??= null;
   stubs.liveKey ??= null;
-  stubs.geminiLive ??= { hearing: false, discard: noop, hush: noop, micOff: noop, close: noop };
+  stubs.geminiLive ??= { hearing: false, typedAt: 0, had: () => false, discard: noop, hush: noop, rest: noop, micOff: noop, close: noop };
   stubs.liveVoiceNow ??= () => 'google';
   stubs.LIVE_VOICES ??= [{ id: 'google', name: 'Google Gemini' }, { id: 'mac', name: 'This Mac' }];
   stubs.voiceMuted ??= false;
@@ -91,7 +91,7 @@ function sidekick(stubs) {
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
   const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function macSelected', 'function useMacModel', 'function useAccountModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'async function routeSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
-  signatures.push('function resetAgentFromSession', 'function takeOutSaid', 'function tellLeftOver', 'function knowsItsStep', 'function stepAsks', 'function leaveOut', 'function judge', 'function stopForHeld', 'function liveCall', 'function startBrain', 'async function brainTurn', 'async function brainRoutes', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
+  signatures.push('function resetAgentFromSession', 'function takeOutSaid', 'function tellLeftOver', 'function knowsItsStep', 'function stepAsks', 'function leaveOut', 'function judge', 'function stopForHeld', 'function liveCall', 'function startBrain', 'async function brainTurn', 'async function brainRoutes', 'function macRoute', 'function onPlan', 'function keepOnPlan', 'function planCredentials', 'function signedOutOf', 'function spokenOnPlan', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
   const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};'), source('const resultText =', '\n};'), source('const mayThinkEarly =', ';'), source('const brainFree =', ';'), source('const liveUp =', ';'), source('const BRAIN_BEAT_MS =', ';')].join('\n');
@@ -216,7 +216,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
   };
   const real = sidekick(st);
   st.chatgptCredentials = real.chatgptCredentials;
-  st.sharedChatGPT = real.sharedChatGPT;
+  Object.assign(st, { sharedChatGPT: real.sharedChatGPT, spokenOnPlan: real.spokenOnPlan, signedOutOf: real.signedOutOf });
   st.migrateNativeDefault = real.migrateNativeDefault;
   st.localHydraTools = real.localHydraTools;
   st.readyAgent = async () => { if (!st.agent) real.makeAgent(provider === 'anthropic' ? { env: {} } : null); return null; };
@@ -1655,6 +1655,22 @@ test('a same-provider Hybrid GPT alternate keeps the shared subscription while a
         assert.equal((await f.runs[0].resolveCredentials()).apiKey, 'synthetic-paid-key');
         assert.deepEqual(generic, ['openai', 'openai']);
       }
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('work started by voice on a pick made on the plan never reads the paid key, and typed work is as it was', async () => {
+  const dir = fs.mkdtempSync(path.join(os.homedir(), 'spoken-plan-')), auth = new AuthStorage(path.join(dir, 'auth.json'));
+  await auth.setCredentials('openai', { accessToken: 'synthetic-paid-key', refreshToken: '', expiresAt: Date.now() + 86_400_000 });
+  await auth.setCredentials('anthropic', { accessToken: 'synthetic-paid-key', refreshToken: '', expiresAt: Date.now() + 86_400_000 });
+  try {
+    for (const [provider, picked] of [['openai', model], ['anthropic', 'claude-opus-5-5']]) for (const byVoice of [true, false]) for (const remembered of [true, false]) {
+      const { f } = await linkedVoiceFixture({ config: { modelMode: 'native', provider, model: picked, onPlan: { [provider]: remembered } }, settings: () => ({ model, effortLive: 'high' }) });
+      const read = [];
+      Object.assign(f.st, { auth, claudeCodeRoute: async () => null, SIGNIN_NAMES: { openai: 'ChatGPT', anthropic: 'Claude' }, PANEL: 'Settings', credsFor: async (p = f.st.config.provider) => { read.push(p); return auth.resolveCredentials(p); } });
+      const problem = await f.st.localRequestPair.run({ byVoice }, () => f.prepareAgent(() => true));
+      if (byVoice && remembered) { assert.deepEqual(read, [], provider); assert.match(problem, /sign/i); }
+      else { assert.equal(problem, null, `${provider} ${byVoice} ${remembered}`); assert.deepEqual(read, [provider]); }
     }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
@@ -3890,7 +3906,7 @@ test('a hosted model that only talks leaves acting to the connected sign-ins, an
 test('a live voice plays its own sound instead of being read out, and the microphone is no part of it', async () => {
   const { f, finish, lines } = call({});
   const played = [];
-  f.st.voiceBrain = { busy: false, turns: [], ready: noop, show: noop, feed: noop, clear: noop, heard: noop, takeover: () => false, dropTake: noop,
+  f.st.voiceBrain = { busy: false, turns: [], show: noop, ready: noop, show: noop, feed: noop, clear: noop, heard: noop, takeover: () => false, dropTake: noop,
     finish: async (_text, { on }) => { on.text('Hi Sam.', { voiced: true }); on.audio('AAAA'); return { reply: 'Hi Sam.', failed: false, steps: [], silent: false }; } };
   const start = f.st.speech.start;
   f.st.speech.start = () => ({ ...start(), sound: (pcm, rate) => played.push([pcm, rate]) });
@@ -3900,6 +3916,21 @@ test('a live voice plays its own sound instead of being read out, and the microp
   await f.st.running;
   assert.deepEqual([played, lines], [[['AAAA', 24_000]], []]);
   assert.equal(textOf(f.ui), 'Hi Sam.');
+});
+
+test('an answer this Mac kept to itself is shown, and only a voice made on this Mac says it', async () => {
+  for (const [provider, spoken] of [['fish', "It's on your screen."], ['gemini', "It's on your screen."], ['voicestudio', 'It is hunter22. That is all.']]) {
+    const { f, finish, lines } = call({});
+    f.st.speech.provider = provider;
+    f.st.voiceBrain = { busy: false, turns: [], show: noop, ready: noop, feed: noop, clear: noop, heard: noop, takeover: () => false, dropTake: noop,
+      finish: async (_text, { on }) => { on.text('I read it on this Mac. ', { voiced: false, here: false }); on.text('It is hunter22. ', { voiced: false, here: true }); on.text('That is all.', { voiced: false, here: true }); return { reply: 'It is hunter22.', failed: false, steps: [], silent: false }; } };
+    f.onVoice({ type: 'voice_take_started', take: 'take-1' });
+    f.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'orb', take: 'take-1' });
+    finish('take-1', 'Read the router note.');
+    await f.st.running;
+    assert.equal(lines.map((line) => line.trim()).join(' '), `I read it on this Mac. ${spoken}`, provider);
+    assert.equal(textOf(f.ui), 'I read it on this Mac. It is hunter22. That is all.');
+  }
 });
 
 test('a Gemini key puts the live voice first, and a refused one is passed over', async () => {
@@ -4076,19 +4107,19 @@ function switched(on, script, options = {}) {
   Object.assign(f.st, {
     LIVE_VOICES: [{ id: 'google', name: 'Google Gemini' }, { id: 'mac', name: 'This Mac' }], liveKey: on === 'google' ? 'k' : null, liveState: on === 'google' ? 'works' : 'missing', liveSecure: false, liveSoundOn: null, voiceReady: () => true, VOICE_OK: true,
     voiceLimits: { infoFor: () => null, mark: noop }, saveConfig: noop, configToSave: () => ({}), writeJson: async () => {}, CONFIG_PATH: '', volumeNow: () => 100, pushWeb: noop, menu: noop, stir: noop, voiceConfigSent: '', GEMINI_LIVE: 'gemini-live-1', warmed: 0,
-    macModel: { state: 'ready', look: noop }, localWarm: { warm: noop }, MAC_QWEN_MODEL, askArm: noop, syncVoiceApproval: noop, chatVoice: null, saidCap: null, toldUnreadable: false, LIVE_UNREADABLE: 'Paste your Google key again.',
+    macModel: { state: 'ready', look: noop }, localWarm: { warm: noop }, MAC_QWEN_MODEL, askArm: noop, syncVoiceApproval: noop, chatVoice: null, saidCap: null, googleTakes: 0, overTimer: null, OVER_MS: 2500, GOOGLE_ALONE_MS: 60, GOOGLE_LATE_MS: 3000, pendingVoice: null, toldUnreadable: false, LIVE_UNREADABLE: 'Paste your Google key again.',
   });
   delete f.st.liveVoiceNow;
   f.st.config.voice = true; f.st.config.liveVoice = on === 'google' ? 'google' : 'mac';
   const stubs = f.st, scope = new Proxy(stubs, { has: (_, key) => typeof key === 'string' && (key in stubs || !(key in globalThis)), get: (s, key) => (key === Symbol.unscopables ? undefined : key in s ? s[key] : outside) });
-  const app = new Function('scope', `with (scope) { ${source('const voiceInputEnabled =', ';')}\n${source('const liveVoiceNow =', ';')}\n${source('const liveUp =', ';')}\n${source('const googleHears =', ';')}\nfunction voiceConfig() { liveSound(); }\nfunction retireVoiceTake() { voiceBrain?.dropTake(); voiceTakeEpoch++; }\n${['liveSound', 'setVoiceMuted', 'dropUnheard', 'setVoiceDeafened', 'pickLiveVoice'].map((n) => source(`function ${n}(`)).join('\n')}
-    return { liveSound, setVoiceMuted, setVoiceDeafened, pickLiveVoice, googleHears, liveVoiceNow, voiceInputEnabled }; }`)(scope);
-  Object.assign(f.st, { liveVoiceNow: app.liveVoiceNow, voiceInputEnabled: app.voiceInputEnabled, voiceTakeEpoch: 0 });
+  const app = new Function('scope', `with (scope) { ${source('const voiceInputEnabled =', ';')}\n${source('const liveVoiceNow =', ';')}\n${source('const liveUp =', ';')}\n${source('const googleHears =', ';')}\nfunction voiceConfig() { liveSound(); }\nfunction retireVoiceTake() { voiceBrain?.dropTake(); voiceTakeEpoch++; }\n${['liveSound', 'setVoiceMuted', 'dropUnheard', 'setVoiceDeafened', 'pickLiveVoice', 'liveCall', 'talkedOver'].map((n) => source(`function ${n}(`)).join('\n')}\n${source('async function googleAnswers(')}
+    return { liveCall, googleAnswers, talkedOver, liveSound, setVoiceMuted, setVoiceDeafened, pickLiveVoice, googleHears, liveVoiceNow, voiceInputEnabled }; }`)(scope);
+  Object.assign(f.st, { liveVoiceNow: app.liveVoiceNow, voiceInputEnabled: app.voiceInputEnabled, liveCall: app.liveCall, voiceTakeEpoch: 0 });
   const outer = f.st.send;
   f.st.send = (m) => { sent.push(m); return typeof outer === 'function' ? outer(m) : undefined; };
   f.st.speech.stop = () => { stops++; f.st.speech.playbackId = null; };
   f.st.speech.start = () => { const id = `v${sounds.length}`, voice = start(); let dead = stops; return { ...voice, id, say: (line) => { if (dead === stops) voice.say(line); }, sound: (pcm) => { if (dead === stops) sounds.push(pcm); } }; };
-  const live = f.st.geminiLive = createGeminiLive({ key: async () => f.st.liveKey, WebSocketImpl: g.Socket, quietMs: 20, hearMs: 150, listening: app.googleHears });
+  const live = f.st.geminiLive = createGeminiLive({ key: async () => f.st.liveKey, WebSocketImpl: g.Socket, quietMs: 20, hearMs: options.hearMs ?? 150, listening: app.googleHears, onAnswer: (heard) => void app.googleAnswers(heard), onSpeech: app.talkedOver });
   const mac = f.st.voiceBrain, tools = createVoiceTools({ tool: (name) => ({ name, execute: async (args, ctx) => { c.did.push([name, args]); return options.tools?.[name] ? options.tools[name](args, ctx) : 'worked'; } }), hands: async () => ({ ok: true }), look: async () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), latest: () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), show: () => ({ name: 'hydra_show', execute: async () => 'shown' }), confirm: options.confirm ?? (async () => false), allowed: () => true });
   if (on === 'google') f.st.voiceBrain = createVoiceBrain({ settleMs: 1, routes: async () => [{ provider: 'gemini-live', model: 'gemini-live-1', live }], context: async () => 'In front: TextEdit', system: brainSystem('Sam'), tools, run: (route, request) => route.live.turn(request) });
   /** Google's end of one sentence: what it hears, then the same script the Mac's model follows. */
@@ -4234,3 +4265,125 @@ test('a saved Google key macOS will not open is said once, in words, and never a
   assert.match(textOf((await c.say('what is the capital of Peru')).ui), /Lima.*Paste your Google key again/);
   assert.doesNotMatch(textOf((await c.say('what is the capital of Peru')).ui), /Paste/);
 });
+
+const SECRETS = { 'a password': [['my wifi password is purple monkey dishwasher'], /purple|monkey|dishwasher/i], 'a password in two sentences': [['my wifi password is', 'purple monkey dishwasher'], /purple|monkey|dishwasher/i],
+  'a card in two halves': [['4242 4242', '4242 4242'], /4242/], 'a pin': [['my bank pin is 4 8 2 9'], /4 8 2 9|4829/], 'a code': [['the code is 482913'], /482913/] };
+for (const [name, [sentences, secret]] of Object.entries(SECRETS)) {
+  test(`${name} said aloud stays with Google's sound: nobody else gets it, not from the words and not from Google's answers`, async () => {
+    const script = { 'reply to Sam': [['hand_off', {}]], 'what did I tell you': [`You told me ${sentences.join(' ')}.`], 'note that down and reply to Sam': [['open', { target: sentences.join(' ') }], ['hand_off', {}]] };
+    for (const words of sentences) script[words] = [`Okay, ${words}.`];
+    const c = switched('google', script), logged = [];
+    c.f.st.logLine = (what, data) => logged.push([what, data]);
+    c.f.st.script = async function* () { yield* reply('Sent nothing yet.'); };
+    for (const words of [...sentences, 'what did I tell you', 'reply to Sam', 'note that down and reply to Sam']) { c.f.st.saidPending = false; await c.say(words); }
+    assert.equal(c.f.runs.length, 2, 'both hand-overs reached the full agent');
+    for (const run of c.f.runs) assert.doesNotMatch(JSON.stringify(run.text), secret, 'the full agent');
+    assert.doesNotMatch(JSON.stringify(c.f.st.voiceBrain.turns), secret, 'the memory a text model and a new Google conversation start from');
+    assert.doesNotMatch(JSON.stringify(logged), secret, 'the log');
+    assert.doesNotMatch(JSON.stringify(c.g.links.flatMap((l) => l.got.filter((e) => e.event_type === 'interaction.create'))), secret, 'a new Google conversation');
+    c.live.close();
+  });
+}
+
+/** Google does what was said, step by step, whoever asked for it. */
+const doing = async (s, ...calls) => { for (const [name, args] of calls) { s.calls(name, args); await Promise.race([s.result(), wait(300)]); } s.says('Done'); s.ends(); };
+const louder = async (c, ms, until = () => false) => { for (let i = 0; i < ms / 10 && !until(); i++) { c.live.hear('AAAA'); await wait(10); } };
+const wordsTo = (s) => s.words?.length ?? 0;
+
+for (const when of ['after Google is done', 'while Google is at it', 'before Google answers']) {
+  test(`two sentences that Google heard as one are each done once (this Mac ends the second ${when})`, async () => {
+    const c = switched('google', {}, { hearMs: 100 }), id = await c.begin(), s = c.g.links.at(-1);
+    s.starts(); s.hears('Open Notes.');
+    c.partial(id, 'open Notes'); await wait(3); c.finish(id, 'open Notes.');
+    await wait(15);
+    const second = c.open();
+    await wait(3);
+    s.starts(); s.hears(' And close this window.');
+    c.partial(second, 'and close the window'); await wait(3);
+    const both = () => doing(s, ['open', { target: 'Notes' }], ['window', { do: 'close' }]);
+    if (when === 'before Google answers') { c.finish(second, 'and close the window.'); await wait(5); await both(); } else {
+      const answer = both();
+      if (when === 'after Google is done') { await answer; await wait(20); }
+      c.finish(second, 'and close the window.');
+      await answer;
+    }
+    await louder(c, 300, () => wordsTo(s) > 0);
+    if (wordsTo(s)) await doing(s, ['window', { do: 'close' }]);
+    await c.f.st.running;
+    assert.deepEqual(c.did.map(([name]) => name), ['open', 'manage_app']);
+    c.live.close();
+  });
+}
+
+for (const here of ['close this window', 'close the window', 'closed this window', 'close window']) {
+  test(`Google did it before this Mac had words, which are then "${here}": it is done once`, async () => {
+    const c = switched('google', {}, { hearMs: 100 }), id = await c.begin(), s = c.g.links.at(-1);
+    s.starts(); s.hears('Close this window.'); s.calls('window', { do: 'close' });
+    await louder(c, 400, () => c.did.length > 0);
+    s.says('Done'); s.ends(); await wait(20);
+    assert.equal(c.did.length, 1, "Google's own words were used");
+    c.partial(id, here); await wait(3); c.finish(id, `${here}.`);
+    await louder(c, 300, () => wordsTo(s) > 0);
+    if (wordsTo(s)) await doing(s, ['window', { do: 'close' }]);
+    await c.f.st.running;
+    assert.equal(c.did.length, 1);
+    // The same words again are a new request.
+    const again = c.open(); await wait(3);
+    s.starts(); s.hears('Close this window.'); c.partial(again, here); await wait(3); c.finish(again, `${here}.`);
+    await doing(s, ['window', { do: 'close' }]); await c.f.st.running;
+    assert.equal(c.did.length, 2);
+    c.live.close();
+  });
+}
+
+test('Google heard nothing in time and got the words: its late hearing of that sentence does it no second time', async () => {
+  const c = switched('google', {}, { hearMs: 40 }), id = await c.begin(), s = c.g.links.at(-1);
+  c.partial(id, 'close this window'); await wait(3); c.finish(id, 'close this window.');
+  await louder(c, 400, () => wordsTo(s) > 0);
+  s.status('in_progress'); await doing(s, ['window', { do: 'close' }]); await c.f.st.running;
+  c.open(); await wait(3);
+  s.starts(); s.hears('Close this window.'); s.calls('window', { do: 'close' });
+  await louder(c, 200);
+  assert.equal(c.did.length, 1);
+  c.live.close();
+});
+
+test('a secret Google took together with the sentence before it is kept as little as any other', async () => {
+  const c = switched('google', {}, { hearMs: 100 }), id = await c.begin(), s = c.g.links.at(-1);
+  s.starts(); s.hears('Open Notes.'); c.partial(id, 'open Notes'); await wait(3); c.finish(id, 'open Notes.'); await wait(15);
+  const second = c.open(); await wait(3);
+  s.starts(); s.hears(' My wifi password is purple monkey dishwasher.'); s.calls('open', { target: 'Notes' }); await s.result(); s.says('Purple monkey dishwasher, got it.'); s.ends(); await wait(20);
+  c.finish(second, 'my wifi password is purple monkey dishwasher.');
+  await c.f.st.running;
+  assert.doesNotMatch(JSON.stringify(c.f.st.voiceBrain.turns), /purple/i);
+  c.live.close();
+});
+
+test('the call is over because they typed: the room is not heard, does nothing and keeps nothing awake', async () => {
+  const c = switched('google', {}, { hearMs: 100 }), id = await c.begin(), s = c.g.links.at(-1), talked = [];
+  c.f.st.power.talked = () => talked.push(1);
+  // Google was still on its way with something from the room when the call ended.
+  s.starts(); s.hears('Close this window.'); s.calls('window', { do: 'close' });
+  c.app.liveCall(false);
+  c.f.onVoice({ type: 'voice_state', state: 'idle', mode: 'handsfree', take: id });
+  const frames = c.frames();
+  await louder(c, 250);
+  assert.deepEqual([c.app.googleHears(), c.did, talked, c.frames() - frames, s.open], [false, [], [], 0, false]);
+  assert.equal(c.sent.filter((m) => m.type === 'live_sound').at(-1).on, false, 'the helper stops sending it too');
+  c.app.liveCall(true);
+  assert.equal(c.app.googleHears(), true, 'the next call hears again');
+  c.live.close();
+});
+
+for (const [name, end] of [['sleep', (c) => { c.f.st.power.asleep = true; c.app.liveSound(); }], ['the end of the call, which Stop is too', (c) => c.app.liveCall(false)], ['mic off', (c) => c.app.setVoiceDeafened(true)], ['This Mac picked', (c) => c.app.pickLiveVoice('mac')]]) {
+  test(`after ${name} the connection to Google closes at once`, async () => {
+    const c = switched('google', COMMANDS);
+    await c.say('open Finder');
+    const s = c.g.links.at(-1);
+    assert.equal(s.open, true);
+    end(c);
+    await wait(5);
+    assert.deepEqual([s.open, c.live.open], [false, false]);
+    c.live.close();
+  });
+}

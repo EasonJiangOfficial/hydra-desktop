@@ -13,7 +13,7 @@ const tick = (ms = 0) => new Promise((done) => setTimeout(done, ms)), PCM = 'AAA
 function call({ quietMs = 40, tool = async () => 'close Safari. In front now: Notes, window 9.' } = {}) {
   const side = google(), did = [], sounds = [], speech = [], alone = [], state = { on: true };
   const live = createGeminiLive({ key: async () => 'k', WebSocketImpl: side.Socket, quietMs, hearMs: 120, listening: () => state.on, onSpeech: (t) => speech.push(t), onAnswer: (h) => alone.push(h.text) });
-  const window = { name: 'window', shows: true, once: () => true, description: 'A window', parameters: z.object({ do: z.string(), window: z.number().int().optional() }), execute: async (args, ctx) => { did.push(args); return tool(args, ctx); } };
+  const window = { name: 'window', shows: true, several: true, once: () => true, description: 'A window', parameters: z.object({ do: z.string(), window: z.number().int().optional() }), execute: async (args, ctx) => { did.push(args); return tool(args, ctx); } };
   const brain = createVoiceBrain({ routes: async () => [{ provider: 'gemini-live', model: 'gemini-live-1', live }], tools: [window], context: async () => 'window 12 News in front', system: 'Be Hydra.', run: (route, request) => route.live.turn(request) });
   const awake = async () => { brain.ready(); await tick(8); live.hear(PCM); await tick(4); return side.links.at(-1); };
   /** This Mac's own recogniser says the sentence is over. */
@@ -253,13 +253,24 @@ test('one request closes only what it named: a second close, asked for after the
   live.close();
 });
 
-test('two closes asked for together are both done', async () => {
+test('as many close as they asked for, one after the other, also without a number', async () => {
   const { live, did, awake, ends } = call(), s = await awake();
   s.starts(); s.hears('Close Safari and Notes.');
-  s.calls('window', { do: 'close', window: 12 }); s.calls('window', { do: 'close', window: 9 });
+  s.calls('window', { do: 'close', window: 12, asked_for: 2 });
   const turn = ends('Close Safari and Notes.');
-  await s.result(); await tick(10); s.says('Done'); s.ends();
+  await s.result(); s.calls('window', { do: 'close', window: 9, asked_for: 2 });
+  await s.result(); s.calls('window', { do: 'close', window: 7, asked_for: 3 });
+  await s.result();
+  assert.match(JSON.stringify(s.results.at(-1)), /already closed/, 'the first number counts');
+  s.says('Done'); s.ends();
   await turn;
-  assert.equal(did.length, 2);
+  s.starts(); s.hears('Close both windows.');
+  s.calls('window', { do: 'close', asked_for: 2 });
+  const both = ends('Close both windows.', 2);
+  await s.result(); s.calls('window', { do: 'close', asked_for: 2 });
+  await s.result(); s.calls('window', { do: 'close', asked_for: 2 });
+  await s.result(); s.says('Done'); s.ends();
+  await both;
+  assert.deepEqual(did, [{ do: 'close', window: 12 }, { do: 'close', window: 9 }, { do: 'close' }, { do: 'close' }]);
   live.close();
 });

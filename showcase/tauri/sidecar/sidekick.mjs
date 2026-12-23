@@ -100,7 +100,7 @@ import { createTurnState } from './turnstate.mjs';
 import { createLocalWarm, ollamaTag } from './ollama-live.mjs';
 import { createOpenTurn, leftOverLine, leftOverMessages } from './openturn.mjs';
 import { createChanging, NOT_DONE_RULE, stepReport } from './changing.mjs';
-import { KEPT_HERE, STOPPED_HERE, createSplitSecrets, createTakenOut, mayGoEarly, safe, secretSaid, withoutSaid } from './leaves-mac.mjs';
+import { KEPT_HERE, STOPPED_HERE, createSplitSecrets, createTakenOut, mayGoEarly, readFirst, safe, secretSaid, withoutSaid } from './leaves-mac.mjs';
 
 import { openOwnerFinder } from './owner-finder.mjs';
 import { createPhoneViewConsent } from './phoneview-consent.mjs';
@@ -507,6 +507,7 @@ function liveCall(on) {
   else screenWatch?.stop();
   send({ type: 'voice_turn', on });
   ui({ kind: 'voice', type: 'session', on });
+  liveSound();
   power.busy();
 }
 function clearWakeTake() {
@@ -549,7 +550,7 @@ const power = createPower({
     logLine('power', { asleep, why });
     ui({ kind: 'power', asleep, sound: asleep && why === 'sleep_word' });
     // The cancelled take's idle can arrive after the next wake.
-    if (asleep) { clearWakeTake(); asksAsleep(); speech.stop(); send({ type: 'listen_cancel' }); chatVoice?.reset(); emptyTake = false; interruptQuietly('sleep'); }
+    if (asleep) { clearWakeTake(); geminiLive.rest(); asksAsleep(); speech.stop(); send({ type: 'listen_cancel' }); chatVoice?.reset(); emptyTake = false; interruptQuietly('sleep'); }
     voiceConfig();
     menu();
     // Every wake listens at once (E4, wakeActions): the wake chime and a take, no greeting. Woken by the key phrase, the
@@ -942,6 +943,7 @@ async function refreshAuthNow() {
   }
   for (const k of servers().map((x) => `local:${x.id}`)) jobs.push(auth.hasCredentials(k).catch(() => false).then((ok) => { if (ok) storedKeys.add(k); else storedKeys.delete(k); }));
   await Promise.all(jobs);
+  for (const p of Object.keys(OAUTH)) if (oauthOn.get(p)) keepOnPlan(p, true);
   setCapabilities(oauthOn.get('openai') ? { signedIn: ['chatgpt'] } : {});
 }
 // The local servers: Ollama, LM Studio and the ones the user added. Their models are found when they're connected:
@@ -1162,6 +1164,7 @@ function settleNativeModel({ announce = false } = {}) {
   if (!selected || selected.pair !== notePairing() || selected.model !== MAC_QWEN_MODEL && !canRun(selected.provider, selected.model)) return;
   routeBack();
   const { provider, model } = selected;
+  if (OAUTH[provider] && !oauthOn.get(provider)) keepOnPlan(provider, false);
   preferAccountModel = false;
   Object.assign(config, { provider, model, modelMode: 'native', lastSharedModel: selected.lastSharedModel });
   config.lastModels = { ...config.lastModels, [provider]: model };
@@ -1215,20 +1218,26 @@ function pickLiveVoice(id) {
   voiceBrain?.ready();
   menu();
 }
-/** May Google hear the microphone right now? Only awake, picked and able to answer, and never while a password field has the keyboard. */
-const googleHears = () => MAC && HANDS_OK && !power.asleep && liveUp() && !liveSecure && voiceInputEnabled() && config.voiceDeafened !== true && !hydraRevoked && !config.lite && !intro && !onboarding && !voiceLimits.infoFor({ provider: 'gemini-live', spec: `gemini-live:${GEMINI_LIVE}` });
+/** May Google hear the microphone right now? Only awake, in an open call (somebody else in the room is no request), picked and able to answer, and never while a password field has the keyboard. */
+const googleHears = () => MAC && HANDS_OK && !power.asleep && !!voiceFloor.active && liveUp() && !liveSecure && voiceInputEnabled() && config.voiceDeafened !== true && !hydraRevoked && !config.lite && !intro && !onboarding && !voiceLimits.infoFor({ provider: 'gemini-live', spec: `gemini-live:${GEMINI_LIVE}` });
+/** This Mac's own model. It can be ready without ever being picked, and then its address was never saved. */
+function macRoute() {
+  const saved = (m) => credentialsForModel({ provider: 'local', model: m, chatgptPlan: false });
+  const credsFor = (m) => saved(m).catch((error) => { if (error instanceof NotLoggedInError) return { accessToken: 'ollama', baseUrl: OLLAMA.baseUrl }; throw error; });
+  return { provider: 'local', model: MAC_QWEN_MODEL, cc: null, chatgptPlan: false, credsFor, cwd: WORKDIR, chatThinking: CHAT_THINKING };
+}
 // What the voice thinks with: Google's live voice when its free key works, then the chosen model's sign-in, then the other one when it is
 // connected. Behind Google, this Mac's own model stays alone, and it stands in for a model that is paid by use: a free limit that runs out
 // must never start a bill. A hosted model that can only chat can't act, so the sign-ins do.
 async function brainRoutes() {
   const live = { provider: 'gemini-live', model: GEMINI_LIVE, live: geminiLive, onFailure: liveFailed }, first = liveUp() ? [live] : [];
   const hosted = hostedLiveModel(agentSettings.current), pick = hosted ? null : await sideRoute(), out = pick ? [pick] : [];
-  const mac = { provider: 'local', model: MAC_QWEN_MODEL, cc: null, chatgptPlan: false, credsFor: (m) => credentialsForModel({ provider: 'local', model: m, chatgptPlan: false }), cwd: WORKDIR, chatThinking: CHAT_THINKING };
-  if (liveVoiceNow() === 'mac') return [mac];
+  if (liveVoiceNow() === 'mac') return [macRoute()];
   if (localPick() && !hosted) return first.length && pick.model === MAC_QWEN_MODEL && macModel.state !== 'ready' ? first : [...first, ...out];
-  // Signed in to ChatGPT, the voice uses that plan and nothing else: the plain OpenAI slot can hand out a saved key that is paid by use.
-  if (pick?.provider === 'openai' && !pick.chatgptPlan && oauthOn.get('openai')) out[0] = { ...pick, chatgptPlan: true, credsFor: chatgptCredentials };
-  else if (liveKey && pick && pick.provider !== 'local' && !pick.chatgptPlan && !pick.cc && !oauthOn.get(pick.provider)) out.splice(0, 1, ...(macModel.state === 'ready' ? [mac] : []));
+  // The plain slot of a provider can hand out a saved key that is paid by use, so a pick made on a plan never reads it.
+  const paid = pick && pick.provider !== 'local' && !pick.chatgptPlan && !pick.cc, plan = paid && OAUTH[pick.provider] && (oauthOn.get(pick.provider) || onPlan(pick.provider));
+  if (plan && (!liveKey || pick.provider === 'openai' && oauthOn.get('openai'))) out[0] = { ...pick, chatgptPlan: pick.provider === 'openai', credsFor: planCredentials(pick.provider) };
+  else if (liveKey && paid) out.splice(0, 1, ...(macModel.state === 'ready' ? [macRoute()] : []));
   out.unshift(...first);
   for (const provider of ['openai', 'anthropic']) {
     if (out.some((r) => r.provider === provider) || !oauthOn.get(provider) || out.some((r) => !r.live) && !config.voiceSubscriptionFallback) continue;
@@ -1349,6 +1358,24 @@ function sharedChatGPT(provider) {
   const selected = defaultPick ?? config;
   const legacyShared = !config.modelMode && !legacyNativeDefault(selected) && (!!hydraKey || agentSettings.modelServed);
   return provider === 'openai' && selected.provider === 'openai' && (config.modelMode === 'shared' || legacyShared);
+}
+/** Whether what runs on this provider was picked while its plan was signed in. Only a new pick, or a key they type, made while signed out ends that. */
+function onPlan(provider) {
+  return !!config.onPlan?.[provider];
+}
+function keepOnPlan(provider, on) {
+  if (onPlan(provider) === on) return;
+  config.onPlan = { ...config.onPlan, [provider]: on };
+  saveConfig();
+}
+function planCredentials(provider) {
+  return provider === 'openai' ? chatgptCredentials : async () => { throw signedOutOf(provider); };
+}
+function signedOutOf(provider) {
+  return Object.assign(new Error(`${SIGNIN_NAMES[provider] ?? provider} is signed out. Sign in again on the Model page in ${PANEL}.`), { code: 'mac_signed_out' });
+}
+function spokenOnPlan(provider) {
+  return localRequestPair.getStore()?.byVoice === true && onPlan(provider);
 }
 function credentialsForModel({ provider, model, chatgptPlan }) {
   return chatgptPlan ? chatgptCredentials() : credsFor(provider, model);
@@ -1718,12 +1745,12 @@ async function agentModel(override) {
     const { pick } = firstFree(order, limits), cand = pick ?? (tries === 0 || !failure ? fallback : null);
     if (!cand) break;
     const sl = want && cand.spec === want.spec ? (want.slot ?? slotOf(want.spec)) : cand.slot;
-    try { cc = await claudeCodeRoute(cand.provider); use = cand; slot = sl; }
+    try { cc = await claudeCodeRoute(cand.provider); if (!cc && cand.provider === 'anthropic' && spokenOnPlan('anthropic')) throw signedOutOf('anthropic'); use = cand; slot = sl; }
     catch (e) { failure = e; logLine('agent_route', { spec: cand.spec, error: String(e.message) }); const i = order.findIndex((p) => p?.spec === cand.spec); if (i >= 0) order.splice(i, 1); else break; }
   }
   if (!use) throw failure ?? new Error(`No AI model is ready for an agent. Tell ${userName} to check the Model page in ${PANEL}.`);
   const provider = use.provider, model = use.model;
-  const chatgptPlan = provider === 'openai' && (parent?.chatgptPlan ?? sharedChatGPT(provider));
+  const chatgptPlan = provider === 'openai' && (parent?.chatgptPlan ?? (sharedChatGPT(provider) || spokenOnPlan(provider)));
   const m = getModel(model), c = cc ? {} : chatgptPlan ? await chatgptCredentials() : await credsFor(provider, model).catch(() => ({}));
   return {
     provider, model, route: cc ? 'claude-code' : 'api', cc: cc ?? undefined, images: !!cc || seesImages(provider, model),
@@ -2515,7 +2542,8 @@ async function readyAgent(current) {
   if (!ensureModel()) { openPanel('model'); return 'Sign in to an AI provider first: I opened the Model page for you. Then ask me again!'; }
   const subscriptionOnly = routed?.slot === 'voiceSubscription' || (config.voiceSubscriptionFallback &&
     config.modelMode === 'shared' && !routed && localRequestPair.getStore()?.byVoice);
-  const plan = (sharedChatGPT(config.provider) || subscriptionOnly && config.provider === 'openai') ? await chatgptCredentials().catch((error) => error) : undefined;
+  const spoken = spokenOnPlan(config.provider);
+  const plan = (sharedChatGPT(config.provider) || (subscriptionOnly || spoken) && config.provider === 'openai') ? await chatgptCredentials().catch((error) => error) : undefined;
   if (!current()) return null;
   if (plan instanceof Error) {
     if (subscriptionOnly) throw plan;
@@ -2552,6 +2580,7 @@ async function readyAgent(current) {
   const cc = await claudeCodeRoute();
   if (!current()) return null;
   if (subscriptionOnly && config.provider === 'anthropic' && !cc) throw Object.assign(new Error('Claude is signed out.'), {code:'mac_signed_out'});
+  if (spoken && config.provider === 'anthropic' && !cc) return signedOutOf('anthropic').message;
   const voiceRun = MAC && localRequestPair.getStore()?.byVoice === true;
   if (agent && !!agent.voiceRun !== voiceRun) agent = null;
   if (agent && agentRoute !== (cc ? 'claude-code' : 'api')) agent = null; // signed in or out of Claude meanwhile
@@ -3477,6 +3506,7 @@ async function apiKeyLogin(id, given) {
   const baseUrl = variant?.baseUrl ?? meta.apiKeyBaseUrl;
   await auth.setCredentials(variant?.key ?? provider, { accessToken: key.trim(), refreshToken: '', expiresAt: Date.now() + 100 * 365 * 864e5, ...(baseUrl ? { baseUrl } : {}) });
   await refreshAuth(); ensureModel(); agent = null;
+  if (!oauthOn.get(provider)) keepOnPlan(provider, false);
   if (CATALOG_PROVIDERS.includes(provider)) refreshCatalogs(provider);
   // A Gemini key for the AI speaks too, unless the voice has a key of its own.
   if (provider === 'gemini') await syncGeminiVoiceKey();
@@ -3505,6 +3535,7 @@ async function signOut(provider) {
     say(text, 'concerned'); return panelNote(text, true);
   }
   await refreshAuth();
+  if (!oauthOn.get(provider)) keepOnPlan(provider, false);
   if (provider === 'gemini') await syncGeminiVoiceKey();
   if (config.provider === provider || !signedIn.get(config.provider)) { config.provider = null; config.model = null; ensureModel(); saveConfig(); }
   agent = null; menu();
@@ -4282,14 +4313,14 @@ const LIVE_SECRET = 'gemini-live';
 let liveKey = null, liveState = 'missing';
 const geminiLive = createGeminiLive({ key: async () => liveKey, thinking: () => (THINKING.includes(config.liveThinking) ? config.liveThinking : 'minimal'), log: logLine,
   listening: googleHears, onAnswer: (heard) => void googleAnswers(heard), onSpeech: talkedOver, onTrouble: (error) => liveFailed(error) });
-let liveSecure = false, liveSoundOn = null, googleRouted = null, googleTakes = 0;
-/** The helper hands over the microphone from awake to asleep, and only then. */
+let liveSecure = false, liveSoundOn = null, googleTakes = 0;
+/** The helper hands over the microphone while a call is open, and only then. */
 function liveSound() {
-  const on = googleHears() || liveSecure && liveSoundOn === true && !power.asleep && liveUp() && voiceInputEnabled() && config.voiceDeafened !== true;
+  const on = googleHears() || liveSecure && liveSoundOn === true && !power.asleep && !!voiceFloor.active && liveUp() && voiceInputEnabled() && config.voiceDeafened !== true;
   if (on === liveSoundOn) return;
   liveSoundOn = on;
   send({ type: 'live_sound', on });
-  if (on) voiceBrain?.ready(); else { liveSecure = false; geminiLive.hush(); }
+  if (on) voiceBrain?.ready(); else { liveSecure = false; geminiLive.rest(); }
 }
 let overTimer = null;
 /** Google hears a voice while Hydra speaks: Hydra is quiet at once. The words then decide: "mm-hm" lets it go on, anything else ends it. */
@@ -4314,17 +4345,18 @@ function talkedOver(text) {
   if (!voiceBusy && voiceFloor.active) send({ type: 'listen', wait: listenSecs(), via: 'conversation' });
 }
 const OVER_MS = 2500;
-const GOOGLE_ALONE_MS = 700;
+const GOOGLE_ALONE_MS = 700, GOOGLE_LATE_MS = 3000;
 /** This Mac's own recogniser ends the sentence and its words go the way every request goes; Google's answer waits for that. When this Mac caught no
  *  words, Google's own are used, but never as the answer to something that asks. */
 async function googleAnswers(heard) {
   const hasIt = () => heard.turn || heard.closed || voicePairing?.heardAny;
   await new Promise((done) => setTimeout(done, GOOGLE_ALONE_MS));
   if (hasIt()) return;
-  const text = heard.text.trim(), said = `${heardTrack.said()} ${voicedLines.said()} ${googleRouted && Date.now() - googleRouted.at < 8000 ? googleRouted.text : ''}`;
+  const text = heard.text.trim(), said = `${heardTrack.said()} ${voicedLines.said()}`;
   const take = { takeID: `google-${++googleTakes}`, pairBinding: notePairing(), pairingSignal: pairingLife.signal, voiceEpoch: voiceTakeEpoch, capturedAt: Date.now(), via: 'conversation', continuous: true };
-  if (!hasWords(text) || busy || queued || voicePairing?.finalized || !googleHears() || isStandaloneApprovalAnswer(text) || isEcho({ words: text, reply: said }) || !(take.brain = startBrain(take))) return geminiLive.discard(heard);
-  googleRouted = { text, at: Date.now() };
+  // This Mac just sent words of its own, so it hears well: this is the same sentence, late.
+  if (!hasWords(text) || Date.now() - geminiLive.typedAt < GOOGLE_LATE_MS || busy || queued || voicePairing?.finalized || !googleHears() || isStandaloneApprovalAnswer(text) || isEcho({ words: text, reply: said }) || !(take.brain = startBrain(take))) return geminiLive.discard(heard);
+  heard.alone = true;
   logLine('google_words', { chars: text.length });
   await onSpoken(text, null, take);
 }
@@ -4389,7 +4421,7 @@ let macApps = null;
 const appsHere = () => (macApps ??= ['/Applications', '/System/Applications', '/System/Applications/Utilities', path.join(os.homedir(), 'Applications')]
   .flatMap((dir) => { try { return fs.readdirSync(dir); } catch { return []; } }).filter((name) => name.endsWith('.app')).map((name) => name.slice(0, -4)));
 const voiceBrain = MAC ? createVoiceBrain({
-  routes: brainRoutes, context: brainContext, names: () => [...appsHere(), ...screenNames(screenWatch?.latest)], system: brainSystem(userName), limits: voiceLimits,
+  routes: brainRoutes, onMac: () => (macModel.state === 'ready' ? macRoute() : null), context: brainContext, names: () => [...appsHere(), ...screenNames(screenWatch?.latest)], system: brainSystem(userName), limits: voiceLimits,
   tools: () => { const own = voiceHydra.tools(); if (voiceControls[1] !== own) voiceControls = [[...voiceMac, ...own], own]; return voiceControls[0]; },
   log: (what, data) => logLine(`voice_${what}`, data),
 }) : null;
@@ -4434,16 +4466,19 @@ async function brainTurn(text, { signal, drawPair, listenEpoch, request, pairing
   if (voice) heardTrack.start(voice.id);
   const lines = voice && new SpeechText((line) => { heardTrack.line(line); voice.say(line); }, speech.localOpts?.());
   const progress = turnProgress = startProgress({ voice, live: () => busy && turnVoice === voice, muted: () => voiceMuted || voiceBusy, waiting: () => yesNoOpen.size > 0 || approvalOpen > 0, ms: BRAIN_BEAT_MS });
-  let result = null;
+  let result = null, onScreen = false;
   try {
-    result = await voiceBrain.finish(text, { id: request.frontSoon.sentence, soundOnly: !!request.soundOnly, signal: life, on: {
-      text(piece, { voiced } = {}) {
+    result = await voiceBrain.finish(text, { id: request.frontSoon.sentence, from: request.frontSoon.from, soundOnly: !!request.soundOnly, signal: life, on: {
+      text(piece, { voiced, here } = {}) {
         turnTrace.mark('first_token');
         progress.touch();
         lastReply += piece;
         ui({ kind: 'agent', e: { type: 'text', text: piece } });
         if (voiced && liveState === 'limit') liveNow('works');
-        if (voiced) { if (voice?.sound) heardTrack.line(piece); } else lines?.push(piece);
+        if (voiced) { if (voice?.sound) heardTrack.line(piece); }
+        // A voice service would hear the secret: only a voice made on this Mac says it.
+        else if (here && speech.provider !== 'voicestudio') { if (!onScreen) lines?.push(" It's on your screen."); onScreen = true; }
+        else lines?.push(piece);
       },
       audio(pcm) { if (!voiceMuted && !namedInterruptedVoices.has(voice)) voice?.sound?.(pcm, 24_000); },
       step({ id, name, args }) {
@@ -4451,7 +4486,7 @@ async function brainTurn(text, { signal, drawPair, listenEpoch, request, pairing
         turnTrace.mark('first_tool');
         turnActed = true;
         voiceState.send('tool');
-        if (RECORDED[name]) { changing.start(id, ...RECORDED[name](args)); openTurn.steps(changing.mayHave()); }
+        if (RECORDED[name] && !request.soundOnly) { changing.start(id, ...RECORDED[name](args)); openTurn.steps(changing.mayHave()); }
       },
       stepEnd({ id, ok, result: said }) {
         turnTrace.mark('tool_done');
@@ -4719,7 +4754,6 @@ function onVoice(m) {
     if (cut && held === 'stop') { cutTake = false; speech.stop(); } // the owner said something over the reply: it stays cut
     emptyTake = false;
     // Only Hydra's own words came back (a noise opened the take): dropped, and the reply goes on when the take ends.
-    if (googleRouted && Date.now() - googleRouted.at < 8000 && isEcho({ words: m.text, reply: googleRouted.text })) { voiceBrain?.dropTake(takeID); return; } // Google's words for it are being answered
     if (held === 'echo') { geminiLive.discard(); take.echo = true; voiceBrain?.dropTake(takeID); logLine('echo_words', { chars: m.text.trim().length }); return; }
     // Key release to the words arriving (mic tail and the recogniser finishing), to see what that step costs.
     if (typeof m.ms === 'number') logLine('voice_final', { ms: m.ms, via: String(m.via ?? ''), chars: m.text.trim().length });
@@ -4730,6 +4764,13 @@ function onVoice(m) {
       take.brain ??= startBrain(take);
     }
     take.spoken = true;
+    // Google did this one already, together with the sentence before it or ahead of this Mac's words. Stop, sleep and a yes or no always count.
+    if (!answering && !m.area?.file && voiceInstruction(m.text) !== 'stop' && !heardSleepWord(m.text, sleepWordNow(), { strict: busy }) && geminiLive.had(take.capturedAt, m.text)) {
+      if (judge(m.text.trim(), true).stays) voiceBrain?.hide();
+      voiceBrain?.dropTake(takeID);
+      logLine('google_had_it', { chars: m.text.trim().length });
+      return;
+    }
     onSpoken(m.text.trim(), m.area, take);
   }
   else if (m.type === 'voice_state' && m.state === 'idle') { voicePairing = null; addOnTake = false; hush(false); askTake = null; for (const [id, w] of yesNoOpen) if (w.a.voiced && !w.took) askArm(id, w); if (takeID !== null && !take?.spoken) voiceBrain?.dropTake(takeID); if (emptyTake) { emptyTake = false; emptyTakeEnded(); } if (snap?.waitingVoice) snap.waitingVoice = false; if (cutTake) resumeCut(); } // the take ended (its words came first)
@@ -5270,7 +5311,7 @@ async function routeSpoken(text, area, { pairBinding = notePairing(), pairingSig
   const judged = judge(text, true);
   if (addOnTake) { addOnTake = false; if (addOn(text, pairBinding, true, judged)) return; }
   let frontSoon = earlyFront?.take(text);
-  if (brain && !area?.file) frontSoon = { ...(frontSoon ?? { at: Date.now(), signal: pairingSignal, p: Promise.resolve('') }), brain, sentence: takeID };
+  if (brain && !area?.file) frontSoon = { ...(frontSoon ?? { at: Date.now(), signal: pairingSignal, p: Promise.resolve('') }), brain, sentence: takeID, from: capturedAt };
   going(frontSoon);
   if (!area?.file) return enqueue(text, { judged, interrupt: !redirect, frontSoon, image: takeSnap(pairBinding), byVoice: true, pairBinding, pairingSignal });
   try {
@@ -6224,6 +6265,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'agent_dismiss') agents.dismiss(String(m.id));
 }).on('close', () => {
   // The app quit (or is restarting for an update): save a reply still running, let the last saves land, never hang.
+  geminiLive.close();
   if (vpsNativeInput) controller?.abort();
   else if (busy) syncSession();
   agents.stopAll();
@@ -6256,6 +6298,7 @@ if (oauthOn.get('anthropic')) claudeCode.start();
 // Before ensureModel, so a local model that's picked is still there (and an OpenRouter or OpenCode one).
 if (signedIn.get('local')) await syncLocal();
 if (MAC) void macModel.look();
+if (MAC) setImmediate(readFirst);
 await catalogs.load();
 ensureModel();
 refreshCatalogs();

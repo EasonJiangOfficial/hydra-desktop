@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ourId, secretSaid } from './leaves-mac.mjs';
+import { ourId } from './leaves-mac.mjs';
 
 /**
  * What the voice's own model may do in Hydra by itself. The tools, their words, their asks and their Undo are the server's (localHydraTools);
@@ -61,14 +61,13 @@ export function dataOf(result) {
   try { return Object.assign(JSON.parse(text.slice(0, whole[0]) + whole[1].reverse().join('')), { cut: true }); } catch { return said; }
 }
 
-/** Only what a person would say about it, a counted number with its commas so that it isn't taken for a code, and never a password or a card number that stands in a note. */
+/** Only what a person would say about it, and a counted number with its commas so that it isn't taken for a code. What may leave the Mac is decided on the whole note (secret-blocks.mjs). */
 function tidy(value) {
   if (Array.isArray(value)) return value.map(tidy);
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).filter(([k, v]) => !NOISE.has(k) && v !== null && v !== '' && !(Array.isArray(v) && !v.length)).map(([k, v]) => [k, tidy(v)]));
   if (typeof value === 'number' && value >= 1000) return value.toLocaleString('en-US');
   if (UUID.test(value)) ourId(value);
-  if (typeof value !== 'string' || UUID.test(value) || /^\d{4}-\d\d-\d\d(?:T|$)/.test(value)) return value;
-  return value.split('\n').map((line) => (secretSaid(line) ? '(a secret, kept on this Mac)' : line)).join('\n');
+  return value;
 }
 
 const KIND = { taskId: 'tasks', afterTaskId: 'tasks', goalId: 'goals', statusId: 'statuses', noteId: 'notes' };

@@ -96,20 +96,6 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
     return { id: w.id, app: w.app, now: front?.window === w.id ? front : null };
   }
 
-  /** Several to close, asked for in one call: by the numbers they were shown with, stopping at the first that asks or fails. */
-  async function each(numbers, ctx, one) {
-    const results = [];
-    for (const n of new Set(numbers)) {
-      ctx?.signal?.throwIfAborted();
-      try { results.push(await one(n)); } catch (error) {
-        if (!results.length || ctx?.signal?.aborted) throw error;
-        results.push(`The next one stayed open: ${String(error?.message ?? error)}`);
-      }
-      if (/^(?:WAITING|The next one)/.test(results.at(-1))) break;
-    }
-    return results.join(' ');
-  }
-
   const listed = new Map(); // window -> the tabs the model got when it asked for the list of a window that was not in front
   const tabLine = (app, tabs) => tabs?.map((t, i) => `${i + 1} "${shownTitle({ app, title: t.title }).slice(0, 60)}"${t.selected ? ' (this one)' : ''}`).join(', ');
   const tabsNow = async (at) => (at.now?.tabs?.length && at.now.tabs.length < 40 ? at.now.tabs : (await hands('tab', JSON.stringify({ do: 'list', window: at.id }))).tabs);
@@ -164,11 +150,11 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
     {
       name: 'window',
       shows: true,
+      several: true,
       once: () => true,
-      description: 'One window: close, minimize, restore (a minimized one), focus (bring forward), maximize (fill the screen), full_screen, exit_full_screen, left_half, right_half, top_half, bottom_half, center, next_display, cancel_question (press the Cancel button of a question the app shows). window: its number from the screen lines; leave it out for the window in front. also: only when they asked to close several, the numbers of the others, all in this one call.',
-      parameters: z.object({ do: z.enum(['close', 'minimize', 'restore', 'focus', 'full_screen', 'exit_full_screen', 'cancel_question', ...Object.keys(LAYOUTS)]), window: z.number().int().optional(), also: z.array(z.number().int()).max(20).optional() }),
-      execute: async ({ do: what, window, also = [] }, ctx) => {
-        if (what === 'close' && also.length) return each([window ?? (await inFront(ctx)).window, ...also], ctx, (id) => manage({ do: 'close', window: id }, ctx));
+      description: 'One window: close, minimize, restore (a minimized one), focus (bring forward), maximize (fill the screen), full_screen, exit_full_screen, left_half, right_half, top_half, bottom_half, center, next_display, cancel_question (press the Cancel button of a question the app shows). window: its number from the screen lines; leave it out for the window in front.',
+      parameters: z.object({ do: z.enum(['close', 'minimize', 'restore', 'focus', 'full_screen', 'exit_full_screen', 'cancel_question', ...Object.keys(LAYOUTS)]), window: z.number().int().optional() }),
+      execute: async ({ do: what, window }, ctx) => {
         const id = window ?? (await inFront(ctx)).window;
         if (LAYOUTS[what]) return manage({ do: 'arrange', layout: LAYOUTS[what], window: id }, ctx);
         return manage({ do: { focus: 'switch', full_screen: 'fullscreen', exit_full_screen: 'exit_fullscreen' }[what] ?? what, window: id }, ctx);
@@ -177,14 +163,11 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
     {
       name: 'tab',
       shows: true,
+      several: true,
       once: ({ do: what }) => what === 'close' || what === 'switch',
-      description: 'Browser tabs: list (when the browser is not in front), switch (to tab number `tab`), close, new, reopen (the last closed one), back, forward, reload. tab: its number in the tab list; leave it out for the tab in front. "Go to the ... tab" is switch, with the number of the tab whose title fits best, never open. To go to an address, use open. window: a browser window other than the front one. also: only when they asked to close several, the numbers of the others, all in this one call.',
-      parameters: z.object({ do: z.enum(['list', 'switch', 'close', 'new', 'reopen', 'back', 'forward', 'reload']), tab: z.number().int().optional(), window: z.number().int().optional(), also: z.array(z.number().int()).max(40).optional() }),
-      execute: async function run({ do: what, tab, window, also = [] }, ctx) {
-        if (what === 'close' && also.length) {
-          const here = ctx?.shown?.front?.tabs?.findIndex((t) => t.selected) + 1;
-          return each([tab ?? (here || undefined), ...also], ctx, (one) => run({ do: 'close', tab: one, window }, ctx));
-        }
+      description: 'Browser tabs: list (when the browser is not in front), switch (to tab number `tab`), close, new, reopen (the last closed one), back, forward, reload. tab: its number in the tab list; leave it out for the tab in front. "Go to the ... tab" is switch, with the number of the tab whose title fits best, never open. To go to an address, use open. window: a browser window other than the front one.',
+      parameters: z.object({ do: z.enum(['list', 'switch', 'close', 'new', 'reopen', 'back', 'forward', 'reload']), tab: z.number().int().optional(), window: z.number().int().optional() }),
+      execute: async ({ do: what, tab, window }, ctx) => {
         act();
         const at = await browser(window, ctx);
         ctx?.signal?.throwIfAborted();
@@ -246,6 +229,7 @@ export function createVoiceTools({ tool, hands, look: watch, latest, show, confi
     {
       name: 'press',
       shows: true,
+      several: true,
       once: ({ steps }) => steps.every((s) => s.do === 'scroll'),
       description: "Work inside a window. Steps run in order: {do:'click_text', text} a button, link or tab by its visible words; {do:'click', id} by an id from read; {do:'fill', field, text} replace a named field's text; {do:'type', text} at the cursor; {do:'key', key} like 'return', 'cmd+a', 'escape'; {do:'scroll', direction, to_end} (needs no click first); {do:'choose', field, option}. near: words beside it when several look alike. Put the whole job in one call. Never pay, send, post or delete unless asked for exactly that.",
       parameters: z.object({
