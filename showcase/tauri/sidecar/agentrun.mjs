@@ -86,7 +86,7 @@ async function run({ agent: a, model: md, content }) {
     commitmentsText: () => '', userName: a.userName || 'The user', workdir: a.dir, own: a.dir, pointScale: () => pointScale(md.model ?? ''),
     // deletion (E2): the ask's own tag; untagged counts as a deletion, so Approve all never answers it.
     // hard: Approve all never answers it (pay, secret: safety.mjs hardAsk), checked by the parent (agents.mjs).
-    ask: (opts, signal) => request({ t: 'ask', question: String(opts?.placeholder ?? ''), always: !!opts?.always, deletion: opts?.deletion !== false, hard: hardAsk(opts) }, signal).then((yes) => (yes ? 'yes' : null)),
+    ask: (opts, signal) => request({ t: 'ask', question: String(opts?.placeholder ?? ''), always: !!opts?.always, deletion: opts?.deletion !== false, sends: opts?.sends === true, hard: hardAsk(opts) }, signal).then((yes) => (yes ? 'yes' : null)),
     // web_search's side search runs on the same Anthropic sign-in as this agent; other providers use the keyless engines.
     sideSearch: async () => {
       if (md.provider !== 'anthropic') return null;

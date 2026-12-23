@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { approveAllSays, isYes } from '../safety.mjs';
+import { approveAllSays, goesUnasked, isYes } from '../safety.mjs';
 import { createVoiceFloor } from '../voiceturn.mjs';
 
 const source = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
@@ -14,11 +14,11 @@ function part(start, end) {
 const fixture = (mac = true) => {
   const sent = [], prompts = [];
   const env = {
-    MAC: mac, approveAllSays, isYes, randomUUID, changingPairing: false, pairingLife: new AbortController(),
+    MAC: mac, approveAllSays, goesUnasked, isYes, hydraKey: 'k', hydraRevoked: false, randomUUID, changingPairing: false, pairingLife: new AbortController(),
     notePairing: () => env.pair, pair: 'pair-a', viewGate: { owner: () => env.remote }, remote: false,
     relayAsk: { getStore: () => env.relay }, localRequestPair: { getStore: () => env.request },
     controller: new AbortController(), localMcpTurn: { receipt: { turnId: 't1', pairBinding: 'pair-a' } },
-    voiceFloor: createVoiceFloor(), agentSettings: { current: { approveAll: false } },
+    voiceFloor: createVoiceFloor(), agentSettings: { current: { approveEverything: false } },
     oneYesNoAtATime: fn => fn, showAsk: async opts => { prompts.push(opts); return null; },
     menuModel: () => ({ model: 'fixture' }), contextModel: 'fixture', VPS_QWEN_MODEL: 'vps', OPENAI_ORG_PROVIDER: 'openai',
     stepAsks() {}, getModel: () => null, phoneConsent: { state: () => ({}) }, power: { asleep: false }, config: {}, update: {},
@@ -27,7 +27,7 @@ const fixture = (mac = true) => {
     send: msg => sent.push(msg), menuItems: () => sent.at(-1).items, macModelChanged() {}, logLine() {}, panel() {}, askDesktopSetting() {},
   };
   const app = runInNewContext([
-    part('const approveAll =', 'const previewFile ='),
+    part('const approveEverything =', 'const previewFile ='),
     part('let askSeq =', '// While the orb lives'),
     part('function menu()', '// ---------- panel'),
     part('async function onMenu(', '\n}\n') + '\n}',
@@ -70,10 +70,10 @@ assert.equal(f.item().checked, false);
 f.env.remote = false;
 f.begin();
 assert.equal(await f.ask(deletion, signal), null);
-f.env.agentSettings.current.approveAll = true;
+f.env.agentSettings.current.approveEverything = true;
 assert.equal(await f.ask(ordinary, signal), 'yes');
 assert.equal(await f.ask(deletion, signal), null, 'shared setting alone cannot authorize deletion');
-f.env.agentSettings.current.approveAll = false;
+f.env.agentSettings.current.approveEverything = false;
 await f.onMenu(f.item().id);
 assert.equal(f.item().checked, false, 'agent context cannot opt in');
 const first = f.item().id;
@@ -84,7 +84,7 @@ assert.equal(f.item().checked, true);
 await f.onMenu(first);
 assert.equal(f.item().checked, true);
 f.env.request = primary;
-assert.equal(f.env.agentSettings.current.approveAll, false);
+assert.equal(f.env.agentSettings.current.approveEverything, false);
 assert.equal(f.sessionApproves(deletion), true);
 assert.equal(f.sessionApproves({ ...deletion, pay: true }), false);
 assert.equal(await f.ask(ordinary, signal), 'yes');

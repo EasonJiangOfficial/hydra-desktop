@@ -21,7 +21,7 @@ import { matchesLocalHistory, replaceLocalHistory } from './local-history.mjs';
 import { appendVpsChat, streamVpsChat } from './vps-chat.mjs';
 import { WAKING_TEXT, createMacModel } from './mac-model.mjs';
 import { MAC_QWEN_MODEL, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from './vps-model.mjs';
-import { BLOCK, SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, approveAllSays, credentialArgs, deletesCall, isYes, moneyCall, redactArgs } from './safety.mjs';
+import { BLOCK, SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, approveAllSays, credentialArgs, deletesCall, goesUnasked, sendsCall, isYes, moneyCall, redactArgs } from './safety.mjs';
 import { credentialTurn } from './hardlimits-core.mjs';
 import { agentsRoot, createAgents, holdAfterLaunch, newsDesk, wantsAgent } from './agents.mjs';
 import { agentEvents, stallWatch } from './agentstream.mjs';
@@ -652,7 +652,7 @@ let refreshHydraTools = () => {}, hydraToolsWatch = null, usedHydraCatalogue = 0
 const agentSettings = createSettingsWatch({ api: hydraHttp, log: (k, d) => logLine(k, d), onInitialModel: (model) => { rememberNativeSharedBaseline(model); menu(); },
   onChange: (next, before) => applyHydraSettings(next, before),
 });
-const approveAll = () => agentSettings.current.approveAll === true;
+const approveEverything = () => !!hydraKey && !hydraRevoked && agentSettings.current.approveEverything === true;
 let sessionGrant = null, sessionOffer = null;
 function currentSession(item) {
   return MAC && item?.signal === pairingLife.signal && !item.signal.aborted && !changingPairing &&
@@ -663,7 +663,7 @@ function sessionApproves(opts) {
     !opts?.guideEpoch && approveAllSays(true, opts);
 }
 function autoYes(opts) {
-  if (!opts.deletion && approveAllSays(approveAll(), opts)) return true;
+  if (goesUnasked(approveEverything(), opts)) return true;
   if (!sessionApproves(opts)) return false;
   const request = localRequestPair.getStore();
   const receipt = localMcpTurn?.receipt;
@@ -1492,8 +1492,8 @@ const agents = createAgents({
     reveal: async (p) => reveal(p),
     // Starting an agent and copying what it made ask the owner (agents.mjs; owner's rule, DESIGN.md "Mac actions").
     confirm: async (question, signal) => isYes(await ask({ placeholder: question, choices: ['Allow', "Don't allow"], always: true, deletion: false }, signal)),
-    // An agent's own asks (its process) follow the same rule: Approve all answers a non-deletion one (agents.mjs).
-    approveAll: () => approveAll(),
+    // An agent's own asks (its process) follow the same rule (agents.mjs).
+    approveEverything: () => approveEverything(),
   },
 });
 tools.push(...agents.tools);
@@ -5806,7 +5806,7 @@ async function connectorGate(name, input, signal, may = null) {
   if (v.level === SAFE) return current();
   if (v.level === 'block') return false;
   const app = c.server.replace(/^claude_ai_/, '').replace(/_/g, ' ');
-  if (!isYes(await ask({ placeholder: askSummary(app, c.tool, input), choices: ['Allow', "Don't allow"], always: true, deletion: deletesCall({ name: c.tool }), pay: moneyCall({ server: c.server, name: c.tool, args: input }) }, signal))) return false;
+  if (!isYes(await ask({ placeholder: askSummary(app, c.tool, input), choices: ['Allow', "Don't allow"], always: true, deletion: deletesCall({ name: c.tool }), sends: sendsCall({ name: c.tool }), pay: moneyCall({ server: c.server, name: c.tool, args: input }) }, signal))) return false;
   // A relay turn: still live right before the write runs.
   return current();
 }

@@ -10,7 +10,7 @@ import { google } from './fakegoogle.mjs';
 
 const tick = (ms = 0) => new Promise((done) => setTimeout(done, ms));
 
-function desktop({ stuck = [] } = {}) {
+function desktop({ stuck = [], thief } = {}) {
   let next = 20;
   const did = [], page = (title, url) => ({ title, url });
   const win = (id, app, title) => ({ id, app, title });
@@ -26,6 +26,7 @@ function desktop({ stuck = [] } = {}) {
       if (!w) throw new Error(`${name} isn't open.`);
       did.push(what === 'arrange' ? `${w.app} arranged` : `${what} ${w.app}`);
       if (what === 'switch') up(w);
+      if (thief && what === 'switch') { up(app(thief)); thief = null; }
       if (what === 'close' || what === 'quit') order = order.filter((x) => x !== w);
       return `Done: ${what} ${w.app}.`;
     },
@@ -53,7 +54,7 @@ function desktop({ stuck = [] } = {}) {
     if (a.do !== 'list') { did.push(`${a.do} ${a.title ?? 'tab'}`); up(w); }
     return { ok: true, done: `${a.do} ${a.title ?? ''}`, tabs: w.pages.map((p, i) => ({ title: p.title, selected: i === w.at })) };
   };
-  return { did, shot, tools: createVoiceTools({ tool, hands, look: async () => { await tick(1); return shot(); }, latest: shot, show: () => ({ execute: async ({ href }) => { did.push(`page ${href}`); return 'Shown.'; } }), confirm: async () => true, allowed: () => true, hydra: { state: () => ({}), apply() {} } }) };
+  return { did, shot, tools: createVoiceTools({ lookup: async () => [], tool, hands, look: async () => { await tick(1); return shot(); }, latest: shot, show: () => ({ execute: async ({ href }) => { did.push(`page ${href}`); return 'Shown.'; } }), confirm: async () => true, allowed: () => true, hydra: { state: () => ({}), apply() {} } }) };
 }
 
 /** Says one sentence with the model making these calls, one after the other: gives what happened on the desktop, and each answer. */
@@ -61,7 +62,8 @@ const MODELS = {
   async Google(mac, text, calls) {
     const side = google(), live = createGeminiLive({ key: async () => 'k', WebSocketImpl: side.Socket, quietMs: 40, hearMs: 120, listening: () => true, onSpeech() {}, onAnswer() {} });
     const brain = createVoiceBrain({ routes: async () => [{ provider: 'gemini-live', model: 'm', live }], tools: mac.tools, context: async () => ({ text: 'screen', screen: mac.shot() }), system: '', run: (route, request) => route.live.turn(request) });
-    brain.ready(); await tick(8); live.hear('AAAA'); await tick(4);
+    brain.ready();
+    while (!side.links.at(-1)?.frames) { live.hear('AAAA'); live.speaks?.(); await tick(1); } // until the line is open
     const s = side.links.at(-1);
     s.starts(); s.hears(text);
     const call = ([name, args, asked]) => s.calls(name, { ...args, ...(mac.tools.find((t) => t.name === name).several ? { asked_for: asked ?? 1 } : {}) });
@@ -91,9 +93,10 @@ const MODELS = {
   },
 };
 
-const app = (name) => ['app', { do: 'switch', name }], open = (target) => ['open', { target }], media = (what) => ['media', { do: what }];
+const app = (name) => ['app', { do: 'switch', name }], open = (target) => ['open', { target }], media = (what, asked) => ['media', { do: what }, asked];
 const tab = (name) => ['tab', { do: 'switch', tab: name }], look = (window) => ['window', { do: 'focus', window }];
 const type = (text, asked) => ['press', { steps: [{ do: 'type', text }] }, asked], down = ['press', { steps: [{ do: 'scroll', direction: 'down' }] }];
+const enter = ['press', { steps: [{ do: 'key', key: 'return' }] }], send = (text) => ['press', { steps: [{ do: 'type', text }, { do: 'key', key: 'return' }] }];
 const volume = (level) => ['mac', { setting: 'volume', level }], M = 'switch Mail', N = 'switch Notes', C = 'switch Calendar';
 const SENTENCES = [
   ['Open Mail, then Notes, then back to Mail and type hello.', [app('Mail'), app('Notes'), app('Mail'), type('hello')], [M, N, M, 'hello in Mail']],
@@ -102,7 +105,7 @@ const SENTENCES = [
   ['Open Notes, show me Mail, then back to Notes and type milk.', [open('Notes'), app('Mail'), open('Notes'), type('milk')], ['open Notes', M, 'open Notes', 'milk in Notes']],
   ['Pause, next song, then pause again.', [media('pause'), media('next'), media('pause')], ['pause', 'next', 'pause']],
   ['Play, then pause, then play.', [media('play'), media('pause'), media('play')], ['play', 'pause', 'play']],
-  ['Next, back one, then next again.', [media('next'), media('previous'), media('next')], ['next', 'previous', 'next']],
+  ['Next, back one, then next again.', [media('next', 2), media('previous'), media('next', 2)], ['next', 'previous', 'next']],
   ['Go to the weather tab, then bread, then back to weather.', [tab('Weather'), tab('Bread'), tab('Weather')], ['switch Weather', 'switch Bread', 'switch Weather']],
   ['Weather tab, then Notes, then the weather tab again.', [tab('Weather'), app('Notes'), tab('Weather')], ['switch Weather', N, 'switch Weather']],
   ['Bring up the Mail window, then Notes, then the Mail window again and type yes.', [look('Mail'), look('Notes'), look('Mail'), type('yes')], [M, N, M, 'yes in Mail']],
@@ -125,6 +128,12 @@ const REPEATS = [
   ['the last step over again', 'Open Mail and type hello.', [app('Mail'), type('hello'), app('Mail')], [M, 'hello in Mail']],
   ['the whole request over again', 'Open Mail and type hello.', [app('Mail'), type('hello'), app('Mail'), type('hello'), app('Mail')], [M, 'hello in Mail'], ['Google']],
   ['a song skipped once', 'Next song.', [media('next'), media('next'), media('next')], ['next']],
+  ['a song skipped once, then paused, over and over', 'Next song, then pause.', [media('next'), media('pause'), media('next'), media('pause')], ['next', 'pause']],
+  ['typed and sent once, going round', 'In Mail type yes and press return, then open Notes.', [app('Mail'), send('yes'), app('Notes'), app('Mail'), send('yes'), app('Notes')], [M, 'yes in Mail', 'return in Mail', N, M, N]],
+  ['Return pressed once, going round', 'Press return in Mail, then open Notes.', [app('Mail'), enter, app('Notes'), app('Mail'), enter], [M, 'return in Mail', N, M]],
+  ['one menu command, going round', 'Make a new message in Mail and show Notes.', [app('Mail'), ['menu', { path: ['File', 'New'] }], app('Notes'), app('Mail'), ['menu', { path: ['File', 'New'] }]], [M, 'New in Mail', N, M]],
+  ['typed in one window, not in the next one too', 'Open Mail, type hello, then open Notes.', [app('Mail'), type('hello'), app('Notes'), type('hello')], [M, 'hello in Mail', N]],
+  ['one tab closed, going round', 'Close this tab and go to Mail.', [['tab', { do: 'close' }], app('Mail'), app('Safari'), ['tab', { do: 'close' }]], ['close News', M, 'switch Safari']],
   ['opened once', 'Open Notes.', [open('Notes'), open('Notes')], ['open Notes']],
   ['typed once, after going around once more', 'Open Mail, type hello and open Notes.', [app('Mail'), type('hello'), app('Notes'), app('Mail'), type('hello'), app('Notes')], [M, 'hello in Mail', N, M, N]],
   ['round and round', 'Open Mail and then Notes.', [app('Mail'), app('Notes'), app('Mail'), app('Notes'), app('Mail'), app('Notes'), app('Mail')], [M, N, M, N]],
@@ -147,6 +156,10 @@ for (const [model, say] of Object.entries(MODELS)) {
       assert.deepEqual(mac.did, [N, M]);
       assert.match(said[2], /Nothing was typed or pressed.*Notes.*not Mail/);
       assert.match(said[3], /Nothing was typed or pressed/);
+    });
+    test('an app that lost its place to another one can be brought back', async () => {
+      const mac = desktop({ thief: 'Music' }), said = await say(mac, 'Go to Mail and type hello.', [app('Mail'), type('hello'), app('Mail'), type('hello')]);
+      assert.deepEqual(mac.did, [M, M, 'hello in Mail'], said.join('\n'));
     });
     test('an app that is not open gets nothing typed, and neither does the one in front', async () => {
       const mac = desktop();

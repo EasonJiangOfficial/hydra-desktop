@@ -49,8 +49,8 @@ const plain = (text) => String(text ?? '').toLowerCase().normalize('NFKC').repla
 export const hasWords = (text) => /[\p{L}\p{N}]/u.test(text);
 const like = (x) => JSON.stringify(x, (k, v) => (k === 'to_end' && !v ? undefined : v));
 const placeOf = (screen) => (screen?.front?.window ? `${screen.front.window} ${screen.front.url ?? ''}` : null);
-/** Do their words have everything this step types or presses by name at least twice? */
-const saidTwice = ({ steps, path }, said) => { const all = ` ${plain(said)} `, texts = path ?? (steps ?? []).map((s) => s.text ?? s.option).filter(Boolean); return !!texts.length && texts.every((t) => all.split(` ${plain(t)} `).length > 2); };
+/** Do their words have each of these at least twice? */
+const saidTwice = (words, said) => { const all = plain(said).split(' ').join('  '); return !!words.length && words.every((t) => plain(t) && ` ${all} `.split(` ${plain(t).split(' ').join('  ')} `).length > 2); };
 const textOf = (result) => (typeof result === 'string' ? result : (Array.isArray(result?.content) ? result.content.map((p) => p.text ?? '').join('\n') : String(result?.content ?? '')));
 
 const cleaned = (result, from) => { const clean = (text) => forCloud(text, from); return typeof result === 'string' ? clean(result) : Array.isArray(result?.content) ? { ...result, content: result.content.map((p) => (typeof p.text === 'string' ? { ...p, text: clean(p.text) } : p)) } : typeof result?.content === 'string' ? { ...result, content: clean(result.content) } : result; };
@@ -92,7 +92,7 @@ export const fellBackLine = ({ provider, kind, by }) => `${provider === 'gemini-
  */
 export function createVoiceBrain({ routes, tools, context, names = () => [], onMac = () => null, system, limits, run = runTurn, warm = warmModel, log = () => {}, now = Date.now, settleMs = SETTLE_MS, liveSettleMs = LIVE_SETTLE_MS, firstMs = FIRST_MS, aloneMs = ALONE_MS }) {
   let turns = [], lastAt = 0, active = null, guess = null, guesses = 0, timer = null, order = null;
-  let lead = null, pageRead = false;
+  let lead = null, pageRead = false, anyRead = false;
   const told = new Map(); // provider -> why it was down when they were told. Said once, until it answers again.
   const sentences = new Map(); // id -> { seen }, in the order they were said, until each is answered or thrown away
   const sentenceOf = (id) => { if (!sentences.has(id)) sentences.set(id, { seen: null }); return sentences.get(id); };
@@ -114,7 +114,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
   function step(tool, args, ctx) {
     ctx.signal.throwIfAborted(); // a dropped guess can still send its call: it must never land in the turn after it
     const turn = active, read = turn.steps.filter((s) => s.outside && s.ended), shown = turn.shown; // what it had read and seen when it asked for this
-    const strangers = pageRead || read.some((s) => s.outside !== 'hydra'), outside = strangers || read.length > 0;
+    const strangers = pageRead || read.some((s) => s.outside !== 'hydra'), outside = strangers || read.length > 0, others = outside || anyRead;
     // A live model says how many of these the sentence asked for. The first number counts: it can't find itself more to do later.
     const what = `${tool.name} ${args?.do ?? ''}`, asked = ctx.times && (turn.asked[what] ??= Math.min(ctx.times, MAX_STEPS)), alikeDone = () => turn.steps.filter((s) => s.ok && s.name === tool.name && s.args?.do === args?.do).length, seen = alikeDone();
     turn.open++;
@@ -137,13 +137,26 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       const last = turn.steps.findLast((s) => s.name === tool.name) === twin, done = turn.steps.filter((s) => s.ok && s.name === tool.name).length;
       // "Open Mail, then Notes, then back to Mail": a step is only a repeat while the Mac is still as it left it.
       const rests = tool.rests?.(args) ?? [], where = placeOf(turn.next ?? turn.shown);
-      const moved = !!twin && since.some((s) => (!closes || s.args?.do !== 'close') && (s.sets.some((x) => rests.includes(x)) || s.went && rests.includes('front'))) || !!twin && rests.includes('place') && !!where && !!twin.where && where !== twin.where;
-      const same = key === true && last && !(times > alikeDone()), again = !!twin && (turn.cycled || !moved && (same || (asked || key === true && !tool.several) && (!asked || done >= times)));
-      if (again && turn.cycled || !!twin && !moved && again) turn.repeats = true;
+      const moved = !!twin && since.some((s) => (!closes || s.args?.do !== 'close') && (s.sets.some((x) => rests.includes(x)) || s.went && rests.includes('front')));
+      // Typing, pressing, a menu, the next song: done again it is there twice. The model's own count decides; one that gives none
+      // needs their words to say it twice, or something new typed since for a send to go with.
+      const strict = twin && tool.strict?.(args);
+      if (strict) {
+        const often = strict.each ? alikeDone() : done, newer = strict.send && since.some((s) => s.name === tool.name && !tool.strict(s.args)?.send && tool.strict(s.args)?.words.length);
+        if (asked ? often >= times : !(strict.free || newer || saidTwice(strict.words, turn.text))) {
+          turn.repeats = true;
+          if (!since.length) return `Already done a moment ago: ${twin.result} Don't call it again.`;
+          throw new Error('Not done again: this request did that already. If they asked for it once more, say what is left and ask.');
+        }
+      }
+      const same = key === true && last && !(times > alikeDone());
+      let again = !!twin && !strict && (turn.cycled || !moved && (same || (asked || key === true && !tool.several) && (!asked || done >= times)));
+      // Another app pushed itself in front since, or theirs never came: then it isn't done.
+      if (again && !turn.cycled && !closes && tool.stands && !await tool.stands(args, twin.where)) again = false;
+      if (again) turn.repeats = true;
       if (again) return `Already done a moment ago: ${twin.result} Don't call it again.`;
-      if (moved && closes && !asked && key === true && same) throw new Error('Not done: this request already closed one. If they asked for this one too, name it by its app or title.');
-      // Back in a window where this was typed or pressed already: twice only when their own words have it twice.
-      if (twin && !moved && !asked && rests.includes('place') && since.some((s) => s.sets.includes('front')) && !saidTwice(args, turn.text)) { turn.repeats = true; return `Already done in this window: ${twin.result} Don't do it again.`; }
+      // A model without a count that closes "this one" again has gone round: what is in front by now was never meant.
+      if (twin && closes && !asked && key === true) throw new Error('Not done: this request already closed one. If they asked for this one too, name it by its app or title.');
       // A model that does the last step over again has run out of things to do: from there it only finds more to take away.
       if (turn.repeats && args?.do === 'close') throw new Error('Not done: what they asked for is already closed. Close nothing else.');
       // It has seen that what they named is gone and wants another: its own idea.
@@ -160,7 +173,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       turn.on.step?.(entry);
       const started = performance.now();
       try {
-        const raw = await turn.within(() => tool.execute(args, { ...ctx, signal, outside, strangers, shown, aim: turn.aim, aimed: (to) => { turn.aim = to; }, said: [turn.text, ...recall().map((t) => t.text)].join('\n'), read: [...turn.steps, ...recall().flatMap((t) => t.steps)].map((s) => s.result).join('\n'), made: () => turn.made, saw: (screen, left = false) => { if (screen) { turn.next = screen; turn.made = left ? null : screen; } } })), result = cleaned(raw, tool.name);
+        const raw = await turn.within(() => tool.execute(args, { ...ctx, signal, outside, strangers, shown, aim: turn.aim, aimed: (to) => { turn.aim = to; }, said: [turn.text, ...recall().map((t) => t.text)].join('\n'), others, read: [...turn.steps, ...recall().flatMap((t) => t.steps)].filter((s) => s.outside && s.ok).map(({ result, args: asks }) => ({ result, asks: JSON.stringify(asks) })), made: () => turn.made, saw: (screen, left = false) => { if (screen) { turn.next = screen; turn.made = left ? null : screen; } } })), result = cleaned(raw, tool.name);
         entry.result = textOf(result);
         entry.ok = true;
         entry.where = placeOf(turn.next ?? turn.shown);
@@ -183,6 +196,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       } finally {
         entry.ended = true;
         if (entry.outside && entry.outside !== 'hydra') pageRead = true;
+        if (entry.outside) anyRead = true;
         turn.hand = null;
         turn.hands = false;
         turn.on.stepEnd?.(entry);
@@ -193,7 +207,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
     return mine;
   }
 
-  const recall = () => { if (now() - lastAt <= KEEP_MS) return turns.slice(-KEEP_TURNS); if (!active?.live) pageRead = false; return []; };
+  const recall = () => { if (now() - lastAt <= KEEP_MS) return turns.slice(-KEEP_TURNS); if (!active?.live) pageRead = anyRead = false; return []; };
   const messagesOf = ({ text, steps, reply, whole }, old = false) => [
     { role: 'user', content: text },
     ...steps.flatMap(({ id, name, args, result, ok }) => [
@@ -427,7 +441,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
     /** How much of the last reply was really heard. */
     heard(part) { const last = turns.at(-1); if (last && last.reply.startsWith(part)) last.reply = `${part} (cut off here)`; },
     forget(texts) { turns = turns.filter((t) => !texts.some((x) => x.includes(t.text) || t.text.includes(x))); },
-    clear() { clearTimeout(timer?.at); if (guess) drop(guess); guess = null; guesses = 0; turns = []; pageRead = false; },
+    clear() { clearTimeout(timer?.at); if (guess) drop(guess); guess = null; guesses = 0; turns = []; pageRead = anyRead = false; },
     get turns() { return recall(); },
   };
 }

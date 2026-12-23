@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
-import { BLOCK, MCP_NAME, NO_CREDENTIALS, checkMcpServer, credentialArgs, deletesCall, moneyCall } from './safety.mjs';
+import { BLOCK, MCP_NAME, NO_CREDENTIALS, checkMcpServer, credentialArgs, deletesCall, moneyCall, sendsCall } from './safety.mjs';
 import { DIR, onPurge, onRestore, readJson, toBin, writeJson } from './store.mjs';
 
 export const SECRET_MARK = '@roamies-secret'; // an env or header value kept in the secret store
@@ -210,8 +210,8 @@ export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, ope
   // Every ask asks the owner while Approve all is off. Approve all answers it, but never a hard one: pay (a call that
   // pays, buys, moves money or trades) or secret (it reaches a sign-in file). deletion: the structured tag sidekick
   // ask() and a relay approval go by.
-  const confirm = async (question, ctx, { deletion = false, pay = false, secret = false } = {}) => {
-    return isYes(await ask({ placeholder: question, choices: ['Allow', "Don't allow"], always: true, deletion, pay, secret }, ctx?.signal));
+  const confirm = async (question, ctx, { deletion = false, sends = false, pay = false, secret = false } = {}) => {
+    return isYes(await ask({ placeholder: question, choices: ['Allow', "Don't allow"], always: true, deletion, sends, pay, secret }, ctx?.signal));
   };
   const askKey = async (label, server, ctx) => {
     const v = await ask({ prompt: `Paste the ${label} for ${server} (kept in your ${keyStore}, never in the chat)`, placeholder: label, mask: true }, ctx?.signal);
@@ -300,7 +300,7 @@ export function createMcpTools({ mcp, ask, isYes, allowActions = () => true, ope
         if (v.level === BLOCK) throw new Error(`Blocked for safety: ${v.reason}`);
         // A card number or a key in its arguments never goes to a server (owner's hard limit 1, M9).
         if (credentialArgs(parsed)) throw new Error(`Blocked for safety: ${NO_CREDENTIALS}`);
-        if (v.level !== 'safe' && !(await confirm(`${server}: ${tool} ${JSON.stringify(parsed)}${v.reason ? ` ${v.reason}` : ''}`, ctx, { deletion: deletesCall({ name: tool, annotations: t.annotations }) || !!v.secret, pay: moneyCall({ server, name: tool, args: parsed, annotations: t.annotations }), secret: !!v.secret }))) throw new Error(`${userName} said no, so ${tool} wasn't run.`);
+        if (v.level !== 'safe' && !(await confirm(`${server}: ${tool} ${JSON.stringify(parsed)}${v.reason ? ` ${v.reason}` : ''}`, ctx, { deletion: deletesCall({ name: tool, annotations: t.annotations }) || !!v.secret, sends: sendsCall({ name: tool, annotations: t.annotations }), pay: moneyCall({ server, name: tool, args: parsed, annotations: t.annotations }), secret: !!v.secret }))) throw new Error(`${userName} said no, so ${tool} wasn't run.`);
         return t.execute(parsed, ctx);
       },
     },

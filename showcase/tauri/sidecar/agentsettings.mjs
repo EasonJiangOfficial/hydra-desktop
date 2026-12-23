@@ -1,6 +1,6 @@
 // Hydra's shared agent settings (W5 voice contract section 1, W6 settings contract): the server is the source of truth.
 // GET /api/agent/state (device key) returns agent_settings: wake_phrase, sleep_word, clap_sensitivity, model,
-// effort_live, effort_routine, approve_all. Every brain reads its model and effort from here (the Mac at start, on a change push and
+// effort_live, effort_routine, approve_everything. Every brain reads its model and effort from here (the Mac at start, on a change push and
 // every 60 s; the server brain per turn), so nothing hard-codes a model. Defaults (the contract's, used until the server
 // answers): Opus 5.5, live low, routine medium. An older server may not send the voice fields: `served` says which
 // ones it did, and the Mac keeps its own values for the rest. PATCH /api/agent/state saves a change made on the Mac.
@@ -21,7 +21,7 @@ export { EFFORTS };
 export const sharedEfforts = (model) => model === VPS_QWEN_MODEL ? [VPS_QWEN_EFFORT] : sharedModelProvider(model) === 'anthropic' ? EFFORTS : EFFORTS.slice(0, -1);
 /** The clap sensitivity as the server keeps it, and as the voice helper takes it (0 only loud claps ... 1 soft ones). */
 export const CLAP_LEVELS = Object.freeze({ low: 0.2, medium: 0.5, high: 0.8 });
-export const SETTINGS_DEFAULTS = Object.freeze({ wakePhrase: 'Hey Hydra', sleepWord: null, clapSensitivity: null, model: 'claude-opus-5-5', effortLive: 'low', effortRoutine: 'medium', approveAll: false });
+export const SETTINGS_DEFAULTS = Object.freeze({ wakePhrase: 'Hey Hydra', sleepWord: null, clapSensitivity: null, model: 'claude-opus-5-5', effortLive: 'low', effortRoutine: 'medium', approveEverything: false });
 const VOICE_FIELDS = [['wakePhrase', 'wake_phrase'], ['sleepWord', 'sleep_word'], ['clapSensitivity', 'clap_sensitivity']];
 export const SETTINGS_EVERY_MS = 60_000;
 
@@ -52,7 +52,7 @@ export const hostedLiveModel = (settings) => settings.model === VPS_QWEN_MODEL |
 export function cleanSettings(raw, before = SETTINGS_DEFAULTS) {
   const s = settingsOf(raw);
   const model = pick(s, 'model'), live = pick(s, 'effortLive', 'effort_live'), routine = pick(s, 'effortRoutine', 'effort_routine');
-  const sleep = pick(s, 'sleepWord', 'sleep_word'), clap = pick(s, 'clapSensitivity', 'clap_sensitivity'), approveAll = pick(s, 'approveAll', 'approve_all');
+  const sleep = pick(s, 'sleepWord', 'sleep_word'), clap = pick(s, 'clapSensitivity', 'clap_sensitivity'), everything = pick(s, 'approveEverything', 'approve_everything');
   const offered = openAIOrgOf(s);
   const pickedModel = offered || MODELS.includes(model) ? model : before.model;
   const openAIOrg = offered ?? (pickedModel === before.model ? before.openAIOrg : null);
@@ -71,8 +71,8 @@ export function cleanSettings(raw, before = SETTINGS_DEFAULTS) {
     ...(openAIOrg && { openAIOrg }),
     effortRoutine: effort(routine, before.effortRoutine, routineModel ?? pickedModel),
     ...(routineModel !== VPS_QWEN_MODEL && sharedModelProvider(routineModel) && { routineModel }),
-    // Approve all (owner: "there should be a mode that approves all actions"): only a real boolean; deletions still ask.
-    approveAll: typeof approveAll === 'boolean' ? approveAll : before.approveAll ?? false,
+    // Send and post without asking, as the owner's own switches on the web say. Not there or no real true: off. The old approve_all is not read.
+    approveEverything: everything === true,
   };
 }
 /** The voice fields an answer really had (valid ones), by their camelCase names. */
