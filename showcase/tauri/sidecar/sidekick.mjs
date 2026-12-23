@@ -75,7 +75,7 @@ import { SLOTS, isSetting, resolveEffort } from './effort.mjs';
 import { pickNotch } from './notch.mjs';
 import { DEFAULT_VOICE, FISH_CHOICES } from './fish.mjs';
 import { GEMINI_CHOICES, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_VOICES } from './gemini.mjs';
-import { createKeyDoor, createSecrets, deleteAll, readNewest, runInput, saveOver } from './secrets.mjs';
+import { createKeyDoor, createSecrets, deleteAll, endQuestion, endQuestionAtExit, readNewest, runInput, saveOver } from './secrets.mjs';
 import { GEMINI_LIVE, THINKING, createGeminiLive, testGeminiKey } from './gemini-live.mjs';
 import { showTrayIcon } from './wintray.mjs';
 import { createActivity } from './activity.mjs';
@@ -637,10 +637,13 @@ let hydraKey = null, hydraKeyRead = false, hydraRevoked = false;
 let pairingLife = new AbortController(), pairingChanges = Promise.resolve(), changingPairing = false;
 let guideEpoch = randomUUID();
 const notePairing = () => hydraRevoked ? null : pairingBinding(hydraKey);
+/** What began before macOS handed over the saved key belongs to the owner that key names: same Mac, same pairing life. */
+let linkedLate = null;
+const pairOf = (pair, signal) => pair ?? (signal && signal === linkedLate && !signal.aborted ? notePairing() : null);
 const localRequestPair = new AsyncLocalStorage();
 const hydraHttp = hydraApi({ base: HYDRA_ORIGIN, moviePlayback: MAC, routineModels: true, phoneMacChoice: MAC, getKey: async () => {
   const request = localRequestPair.getStore();
-  return request && (request.pairingSignal.aborted || !request.pairBinding || request.pairBinding !== notePairing()) ? null : hydraKey;
+  return request && (request.pairingSignal.aborted || !(request.pairBinding = pairOf(request.pairBinding, request.pairingSignal)) || request.pairBinding !== notePairing()) ? null : hydraKey;
 } });
 const hydraTools = createHydraTools({ api: hydraHttp, log: (k, d) => logLine(k, d), windowUi: true });
 let refreshHydraTools = () => {}, hydraToolsWatch = null, usedHydraCatalogue = 0, usedHydraWindowUi = false, localMcpTurn = null;
@@ -1863,6 +1866,7 @@ function publishLocalStop() {
 }
 function enqueue(text, { interrupt = false, frontSoon = null, image = null, note = '', byVoice = false, listenAfter = false, news = null, pairBinding = notePairing(), pairingSignal = pairingLife.signal, retry = null, guide = null, submitted = !news && !guide, judged = news || retry ? null : judge(text, byVoice) } = {}) {
   if (submitted && !pairingSignal.aborted && interrupt && busy && !frontSoon?.brain && !image && addOn(text, pairBinding, byVoice, judged)) return running;
+  if (submitted) void keyDoor.retry();
   const stoppable = submitted && !guide && !news && !pairingSignal.aborted;
   const stop = stoppable ? (pendingLocalStop ??= { id: ++localStopSequence, turns: new Set() }) : null;
   const revision = stop && Object.assign(new AbortController(), { byVoice });
@@ -1871,7 +1875,7 @@ function enqueue(text, { interrupt = false, frontSoon = null, image = null, note
   if (stop && stop.turns.add(revision).size === 1) publishLocalStop();
   let listeningForChanges = false;
   running = running.then(() => localRequestPair.run({
-    pairBinding, pairingSignal, guide, submitted, judged, frontSoon, byVoice, ownerWords: submitted ? text : null, turnId: retry?.turnId ?? randomUUID(),
+    pairBinding: pairBinding = pairOf(pairBinding, pairingSignal), pairingSignal, guide, submitted, judged, frontSoon, byVoice, ownerWords: submitted ? text : null, turnId: retry?.turnId ?? randomUUID(),
     windowSequence: retry?.windowSequence ?? createWindowSequence(),
   }, () => {
     if (turnSignal.aborted) return;
@@ -2412,6 +2416,7 @@ console.error = (...args) => {
   if (!String(safe[0]).startsWith('[')) logLine('error', safe.map((x) => (x instanceof Error ? x.stack : String(x))).join(' ').slice(0, 2000));
 };
 // Node exits on an unhandled rejection by default; one stray promise shouldn't take the agent down.
+endQuestionAtExit();
 process.on('unhandledRejection', (e) => console.error('unhandled rejection:', e));
 process.on('uncaughtException', (e, origin) => {
   console.error(`uncaught exception (${origin}):`, e);
@@ -2656,7 +2661,11 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   const request = localRequestPair.getStore();
   const guide = request?.guide;
   if (guide && guide !== intro) return;
-  const pairingCurrent = () => !pairingSignal.aborted && drawPair === notePairing();
+  const pairingCurrent = () => {
+    drawPair = pairOf(drawPair, pairingSignal);
+    if (request) request.pairBinding = pairOf(request.pairBinding, request.pairingSignal);
+    return !pairingSignal.aborted && drawPair === notePairing();
+  };
   const pairingChanged = () => {
     if (pairingCurrent()) return false;
     ui({ kind: 'agent', e: { type: 'error', message: 'The device pairing changed. Ask again.' } });
@@ -2701,7 +2710,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   let didByVoice = [];
   if (byVoice && MAC && own && request?.frontSoon?.brain) {
     const done = await brainTurn(text, { signal: prepSignal, drawPair, listenEpoch, request, pairingCurrent });
-    if (!done) return;
+    if (!done || pairingChanged()) return;
     if (googleOnly) return unavailable('Only Google’s voice heard that. I passed it on to nobody else.');
     didByVoice = done.steps;
   }
@@ -4395,6 +4404,7 @@ if (MAC) keyDoor.load(LIVE_SECRET, async (how) => {
   if (liveKey) return;
   const key = await readNewest(secrets, LIVE_SECRET, how);
   if (key && !liveKey) { liveKey = key; liveNow('works'); }
+  else if (!key && liveState === 'unreadable') liveNow('missing');
 }, 'live key').then(() => { if (keyDoor.shut.includes(LIVE_SECRET)) liveNow('unreadable'); });
 
 const screenWatch = MAC && HANDS_OK ? createScreenWatch({ command: process.env.ROAMIES_HANDS, log: logLine, changed: () => { if (geminiLive.hearing) void voiceBrain?.show(); } }) : null;
@@ -4433,9 +4443,11 @@ const brainFree = () => !power.asleep && !(MAC && localPick() === MAC_QWEN_MODEL
   !pending.size && !yesNoOpen.size && !approvalOpen && !agentSettings.routingUnknown;
 /** The person starts talking: the connection, the screen and the battery are looked up now, not when they stop. */
 function startBrain(take) {
+  take.pairBinding = pairOf(take.pairBinding, take.pairingSignal);
   if (!voiceBrain || !HANDS_OK || take.pairBinding !== notePairing() || !brainFree()) return null;
   if (!busy && !queued) { syncSharedModel(); voiceBrain.dropTake(); }
-  if (brainPair !== take.pairBinding) { voiceBrain.clear(); voiceHydra.clear(); brainPair = take.pairBinding; }
+  if (brainPair !== take.pairBinding && !(brainPair === null && take.pairingSignal === linkedLate)) { voiceBrain.clear(); voiceHydra.clear(); }
+  brainPair = take.pairBinding;
   battery.refresh();
   screenWatch.start();
   void screenWatch.refresh();
@@ -4567,6 +4579,7 @@ function onVoice(m) {
     if (m.type === 'voice_take_started') return;
   }
   const take = voicePairing;
+  if (take) take.pairBinding = pairOf(take.pairBinding, take.pairingSignal);
   const listening = m.type === 'voice_state' && m.state === 'listening';
   const playbackInterrupt = listening && (m.via === 'barge_name' || m.via === 'barge_clap');
   if ((playbackInterrupt || listening && m.via === 'chat_speech') && (!take || takeID === null || take.namedInterrupted || power.asleep ||
@@ -5228,7 +5241,7 @@ async function areaSnap() {
     if (res.cancelled) return;
     await fitImage(file);
     const image = await imageBlock(file, 'image/png');
-    if (pairingSignal.aborted || pairBinding !== notePairing()) return;
+    if (pairingSignal.aborted || pairOf(pairBinding, pairingSignal) !== notePairing()) return;
     snap = { image, at: Date.now(), pairBinding };
     if (voiceInputEnabled()) {
       // Snap, then just talk: start listening straight away (hands-free, ends when you pause).
@@ -5244,6 +5257,7 @@ async function areaSnap() {
     if (!snap) return; // already sent by voice
     if (q === null) { snap = null; return; } // Escape: drop it
     const s = snap; snap = null;
+    s.pairBinding = pairOf(s.pairBinding, pairingSignal);
     if (pairingSignal.aborted || s.pairBinding !== notePairing()) return;
     power.talked();
     enqueue(q.trim() || 'What is this? Explain it simply.', { image: s.image, pairBinding: s.pairBinding, pairingSignal });
@@ -5379,6 +5393,7 @@ function judge(text, byVoice) {
   return judged;
 }
 function addOn(text, pairBinding, byVoice = false, judged = judge(text, byVoice)) {
+  requestPair = pairOf(requestPair, pairingLife.signal);
   if (pairBinding !== notePairing() || pairBinding !== requestPair) return false;
   if (judged.stays) {
     logLine('kept_here', { chars: text.length, add: true });
@@ -5403,7 +5418,7 @@ function takeSnap(pairBinding) {
   if (!snap || Date.now() - snap.at > 120_000) { snap = null; return null; }
   const s = snap; snap = null;
   for (const [id, resolve] of pending) { ui({ kind: 'cancel_ask', id }); panelAsk({ kind: 'cancel_ask', id }); resolve(null); pending.delete(id); }
-  return s.pairBinding === pairBinding ? s.image : null;
+  return pairOf(s.pairBinding, pairingLife.signal) === pairBinding ? s.image : null;
 }
 
 // ---------- getting to know them (a step of the setup guide, or the guide opened from the menu) ----------
@@ -5668,7 +5683,7 @@ async function restorePairing(how) {
   if (hydraKeyRead) return;
   hydraKey = key;
   hydraKeyRead = true;
-  if (key) hydraOnline();
+  if (key) { linkedLate = pairingLife.signal; hydraOnline(); }
   else if (config.modelMode === 'shared') { leaveSharedRoute(); ensureModel(); menu(); }
 }
 
@@ -6043,8 +6058,8 @@ async function onBridge(m) {
       await refreshAuth();
       // The Keychain not read yet (or it failed): an error, never paired:false, so the web doesn't pair this Mac again.
       if (!hydraKeyRead) {
-        const read = !keyDoor.shut.includes(HYDRA_KEY_SECRET) && await Promise.race([
-          restorePairing().then(() => true, () => false),
+        const read = await Promise.race([
+          (keyDoor.shut.includes(HYDRA_KEY_SECRET) ? keyDoor.retry() : restorePairing()).then(() => hydraKeyRead, () => false),
           new Promise((done) => setTimeout(done, SETUP_KEY_MS, false).unref?.()),
         ]);
         if (!read) return answer({ ok: false, error: 'keychain' });
@@ -6109,6 +6124,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   }
   if (m.type === 'menu') onMenu(m.id, m.via, m.localTurnId).catch((e) => console.error('menu', e));
   else if (m.type === 'panel_open') {
+    void keyDoor.retry();
     panelOpen = true; panelAt = Date.now(); logLine('panel_open', {});
     if (m.ready) {
       for (const { panelMessage } of yesNoOpen.values()) {
@@ -6119,7 +6135,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   }
   else if (m.type === 'diagnostics') { shellInfo?.(m); shellInfo = null; }
   else if (m.type === 'panel_closed') { panelOpen = false; setPanelClapMeter(false, false); logLine('panel_closed', { why: String(m.why ?? ''), ms: Date.now() - panelAt }); }
-  else if (m.type === 'desktop_settings_open') { desktopSettingsOpen = true; panel(); refreshPanelSettings(); }
+  else if (m.type === 'desktop_settings_open') { void keyDoor.retry(); desktopSettingsOpen = true; panel(); refreshPanelSettings(); }
   else if (m.type === 'desktop_settings_closed') {
     desktopSettingsOpen = false;
     desktopPrompt?.finish(null);
@@ -6171,7 +6187,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'voice_played') { chatVoice?.played(m.mark); askPlayed(String(m.mark ?? '')); }
   else if (m.type?.startsWith('voice')) onVoice(m);
   else if (m.type === 'snap') areaSnap();
-  else if (m.type === 'notification_system_wake') notificationPull?.wake();
+  else if (m.type === 'notification_system_wake') { void keyDoor.retry(); notificationPull?.wake(); }
+  else if (m.type === 'hydra_front') void keyDoor.retry();
   else if (m.type === 'notification_banners') logLine('banners', { status: m.status, count: m.count });
   else if (m.type === 'notification_preview_played') void notificationPreviews?.recordPlayback(m.testId);
   else if (m.type === 'write_tap') onWriteTap();
@@ -6278,6 +6295,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'agent_folder') agents.openFolder(String(m.id), { files: m.files === true }).catch((e) => console.error('agent folder', e));
   else if (m.type === 'agent_dismiss') agents.dismiss(String(m.id));
 }).on('close', () => {
+  endQuestion();
   // The app quit (or is restarting for an update): save a reply still running, let the last saves land, never hang.
   geminiLive.close();
   if (vpsNativeInput) controller?.abort();

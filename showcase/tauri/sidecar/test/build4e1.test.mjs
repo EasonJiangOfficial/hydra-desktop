@@ -75,7 +75,7 @@ function fakeClock() {
     console, ownTurn, AbortController, AbortSignal, randomUUID, createWindowSequence, localTurnLife: new AbortController(), localStopSequence: 0, pendingLocalStop: null, pendingNativeModel: null,
     localChatTurn: null, pending: new Map(),
     ui: ({ id }) => stopIds.push(id), menu: () => {}, power: { busy: () => idleRestarts++ },
-    notePairing: () => pairing, localRequestPair: { run: (_binding, fn) => fn() },
+    pairOf: (pair) => pair, keyDoor: { shut: [], asking: false, retry: async () => {}, opened() {} }, notePairing: () => pairing, localRequestPair: { run: (_binding, fn) => fn() },
     prompt: (text, _image, _note, _voice, _news, _listen, pair, signal) => {
       queuedPrompts.push([text, pair, signal.aborted]);
       return text === 'new pairing' ? newPairingPrompt.promise : retiredPairingPrompt.promise;

@@ -108,7 +108,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     voiceReady: () => true, speechLangId: () => 'auto', phraseListening: () => false, phraseOn: () => false, wakePhraseNow: () => 'Hey Hydra',
     clapTalkOn: () => false, bargeOn: () => false, clapSensitivity: () => 0.5, notchMode: () => 'off',
     busy, queued: 0, voiceBusy: false, voiceHelperUp: true, saidPending: false, emptyTake: false, addOnTake: false,
-    voicePairing: null, voiceResetPending: null, voiceTakeEpoch: 0, notePairing: () => null, pairingLife: new AbortController(),
+    voicePairing: null, voiceResetPending: null, voiceTakeEpoch: 0, pairOf: (pair) => pair, keyDoor: { shut: [], asking: false, retry: async () => {}, opened() {} }, notePairing: () => null, pairingLife: new AbortController(),
     pendingLocalStop: null, pending: new Map(), yesNoOpen: new Map(), approvalOpen: 0, askTake: null, takeVia: null, cutTake: false, snap: null,
     clapCalibrating: false, trayClapMeter: false, desktopClapMeter: false, bargeUnavailable: false,
     autoTurn: null, autoListenOn: () => !!config.autoListen, snoozeListenOn: () => !!config.snoozeListen,
