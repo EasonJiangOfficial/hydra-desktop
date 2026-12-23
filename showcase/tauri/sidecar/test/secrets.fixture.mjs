@@ -392,3 +392,17 @@ export const UNNAMED_NORMAL = ['Wifi\nThe router in the kitchen drops every even
  "What's the wifi like at the hotel?\nPretty good I think, we had calls all day",'Is the wifi fixed? | Yes, the man came at ten','1. Buy eggs\n2. Call mom\n3. Pay rent\n4. Fix bike\n5. Book train\n6. Cut hair\n7. Clean desk\n8. Send card\n9. Read book\n10. Walk dog\n11. Wash car\n12. Plan trip',
  '1. eggs\n2. milk\n3. bread\n4. butter\n5. apples\n6. rice','{"events":[{"title":"Dinner","place":"Roma"},{"title":"Login review with Ana","place":"Zoom"}]}','P / E ratio: 24','curl https://example.com/data.json','What is the login flow supposed to do?\nIt sends people to the start page','{"title":"Home","text":"Paint the door, buy lamps"}','Team: ana@example.com, bob@example.com, joe@example.com',
  'New sign-ups\nana@example.com\nbob@example.com','Order for sam@example.com - shipped','{"contacts":[{"name":"Ana","email":"ana@example.com","company":"Acme"}]}','{"contacts":[{"name":"Ana","email":"ana@example.com","note":"prefers mornings"}]}'];
+
+/** Password lists where nothing but the shape says so: [text, a word that must stay]. */
+export const LOGIN_LISTS = [
+  ['site,user,pass\nhulu.com,mia,Lemon!tree7\nshop.com,mia,citrus', 'citrus'], ['site\tuser\tpass\nhulu.com\tmia\tcitrus\nbank.com\tmia\tpebble', 'pebble'], ['hulu.com,mia,Lemon!tree7\nbank.com,mia,sunny_day88\nmail.com,mia,citrus', 'citrus'],
+  ['| site | user | pass |\n|---|---|---|\n| hulu.com | mia | Lemon!tree7 |\n| shop.com | mia | citrus |', 'citrus'], ['Text on screen: site | user | pass | hulu.com | mia | Lemon!tree7 | shop.com | mia | citrus', 'citrus'],
+  ['netflix.com; ben@mail.com; popcorn77x\nspotify.com; ben@mail.com; guitar_solo4', 'popcorn77x'], ['pass,user,site\nwalnut,sam,etsy.com', 'walnut'], ['https://github.com/login\tsam.lee\tOcean?wave12', 'Ocean'],
+  ['name | email | pass\nHulu | mia@mail.com | citrus', 'citrus'], ['"etsy.com","sam","maple-tree-99"\n"ebay.com","sam","river+stone"', 'river'],
+];
+/** Tables of the same width that hold none. */
+export const PLAIN_LISTS = [
+  'test,pass,fail\nlogin works,12,0\nupload,9,1', 'site,owner,plan\ngithub.com,mia,Team\nvercel.com,mia,Pro', 'github.com,mia,v1.24.3\nvercel.com,sam,v2.0.11', 'hulu.com | mia | active\nnetflix.com | mia | paused',
+  'domain,registrar,expires\nexample.org,Namecheap,2027-03-01\nhydra.app,Porkbun,2027-05-12', 'We looked at hulu.com, netflix.com, and disney.com for the show.', 'mia@mail.com, Mia, Marketing\nsam@mail.com, Sam, Design', 'nytimes.com,news,1,204\nbbc.co.uk,news,998',
+  'example.com | visits | 12K | +8%\nshop.com | visits | 9K | -3%', 'amazon.com, Mia, iPhone15\nbestbuy.com, Mia, Galaxy24', 'user,visits,country\nmia,12,US\nsam,9,DE', 'github.com,mia,HYDRA-1204\ngithub.com,sam,HYDRA-1210',
+];

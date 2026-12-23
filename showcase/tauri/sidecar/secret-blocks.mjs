@@ -101,9 +101,27 @@ function unnamed(pieces) {
       next !== undefined && pieces.length <= 6 && ADDRESS.test(piece) && LONE_WORD.test(next) && value(next);
   });
 }
+/** A list of logins, with or without a heading, in lines, a table or a file: a site or a mail address, a name, and a word nobody would write there. */
+const SITE = /^(?:https?:\/\/)?(?:[\p{L}\p{N}-]+\.)+\p{L}{2,}(?:\/\S*)?$|^\S+@\S+\.\p{L}{2,}$/iu, WHO = /^(?:\p{L}[\p{L}\p{N}._-]{0,40}|\S+@\S+\.\p{L}{2,})$/u;
+const A_VERSION = /^(?:v?\d+(?:[.-]\d+)+\S*|\p{L}{0,3}\d+[.,]?\d*\p{L}{0,3}%?|\p{L}+-\d+|\d+%?\S?|\p{Lu}\p{Ll}+\d{1,2})$/u;
+const WHOSE = /^(?:user(?: ?name)?|log-?in|e-?mail|account|name|id)$/i, OUTCOME = /^(?:fail(?:ed)?|skip(?:ped)?|total|score|result)$/i, HEADED = /^pass$/i; // the other names count wherever they stand (PASS)
+function loginRows(pieces) {
+  const cells = pieces.flatMap((piece) => piece.split(/[,;\t|]/)).map((cell) => cell.trim().replace(/^["']|["']$/g, '')).filter((cell) => cell && !/^:?-+:?$/.test(cell));
+  if (cells.length < 3) return false;
+  const top = cells.slice(0, 8), head = top.findIndex((cell) => HEADED.test(cell));
+  if (head >= 0 && !top.some((cell) => OUTCOME.test(cell)) && [top[head - 1], top[head + 1]].some((cell) => WHOSE.test(cell ?? '')) && cells.length > head + 2) return true;
+  let odd = 0;
+  for (const [i, cell] of cells.entries()) {
+    if (cell.length > 200 || !SITE.test(cell)) continue;
+    const word = WHO.test(cells[i + 1] ?? '') && cells.slice(i + 2, i + 4).find((next) => ODD.test(next) && !A_VERSION.test(next));
+    if (word && (++odd > 1 || /\p{N}/u.test(word) && /[!?$%&*^+=~#@]/.test(word))) return true;
+  }
+  return false;
+}
 /** What is kept in these pieces, or null: they belong together, and context (a title, a label) counts for all of them. */
 function keeps(pieces, { says, context = [], field = false, asked = false }) {
   if (asked && pieces.some((piece) => bare(piece) || ODD.test(piece))) return 'password';
+  if (loginRows(pieces)) return 'password';
   if (unnamed([...context.slice(-1), ...pieces]) || context.length && unnamed(pieces)) return 'password';
   const menu = pieces.filter((piece) => MENU.test(piece)).length >= 2;
   let what = cardNumber(pieces.filter((piece) => /\p{N}{3}/u.test(piece)).join('\n')) ? 'card number' : null, talk = false;

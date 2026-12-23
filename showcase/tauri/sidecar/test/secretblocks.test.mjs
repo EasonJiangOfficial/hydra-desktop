@@ -3,9 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { createSplitSecrets, forCloud, mayLeave } from '../leaves-mac.mjs';
+import { createSplitSecrets, forCloud, mayLeave, withoutSecrets } from '../leaves-mac.mjs';
 import { TAKEN_OUT } from '../secret-blocks.mjs';
-import { ALONE, BIG_PAGES, KINDS, LEAKING_PAGES, LEAKS, NAMED, NORMAL, NORMAL_PAGES, SAID_IN_TWO, SAID_NORMAL, SAID_SECRET, UNNAMED_NORMAL, UNNAMED_SECRETS, UNSEEN_NORMAL, UNSEEN_SECRETS, madeUp } from './secrets.fixture.mjs';
+import { ALONE, BIG_PAGES, KINDS, LEAKING_PAGES, LEAKS, NAMED, NORMAL, NORMAL_PAGES, SAID_IN_TWO, SAID_NORMAL, SAID_SECRET, UNNAMED_NORMAL, UNNAMED_SECRETS, UNSEEN_NORMAL, UNSEEN_SECRETS, madeUp, LOGIN_LISTS, PLAIN_LISTS } from './secrets.fixture.mjs';
 
 const has = (text, part) => (typeof part === 'string' ? text.includes(part) : part.test(text));
 const wrong = (list, bad) => list.filter(bad).map((row) => JSON.stringify(row).slice(0, 200));
@@ -100,4 +100,10 @@ test('a full screen of text is read in a few milliseconds', () => {
 test('a login or a wallet that nothing calls one is known by how people write it down, and ordinary notes beside it leave', () => {
   assert.deepEqual(wrong(UNNAMED_SECRETS, ([text, part]) => has(forCloud(text), part)), []);
   assert.deepEqual(wrong(UNNAMED_NORMAL, (text) => forCloud(text) !== text), []);
+});
+
+test('a list of logins stays by its shape, for the voice and for the full agent, and other tables go', () => {
+  const ways = [(text) => forCloud(text), (text) => withoutSecrets(text, { found: true, lone: false })];
+  assert.deepEqual(LOGIN_LISTS.filter(([text, word]) => ways.some((way) => way(text).includes(word))).map(([text]) => text), []);
+  assert.deepEqual(PLAIN_LISTS.filter((text) => ways.some((way) => way(text) !== text)), []);
 });
