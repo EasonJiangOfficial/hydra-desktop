@@ -29,6 +29,9 @@ Google leads when its key works. Behind it stands the picked model: This Mac's o
 because Google's free limit ran out. The screen lines are sent before the sentence. What it says after an action that worked is dropped unless the
 call said `then_answer`. The key is in the Keychain (`gemini-live`), its row is on the Speaking page. Free Google keys: Google may use what is sent.
 
+The voice helper runs only for the app (`voice/launch.swift`): any other parent, option or a missing pipe ends it before it watches a key or the
+microphone. Never run it by hand in a normal start. Its `--test-...` modes still work.
+
 Everything on the Mac by voice (owner, 2026-12-22: "Yes, voice should be able to change everything", which replaces the rule against the Mac's
 volume and media keys): `hands/mac.swift` is the one file that writes them, called only by `voice-tools.mjs`. Tools: `mac` (volume, mute, sound
 devices, microphone, brightness, dark mode, Wi-Fi), `media`, `menu_bar` (Control Center by name: Focus, Bluetooth), `mac_settings` (any page of

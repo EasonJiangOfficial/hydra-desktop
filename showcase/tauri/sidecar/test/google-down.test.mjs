@@ -31,11 +31,11 @@ function call(refuses, { limits = createLimits() } = {}) {
 }
 
 for (const [what, refuses, line] of [
-  ['a wrong key', { code: 401, message: 'API key not valid. Please pass a valid API key.' }, "Google didn't accept the key. You can paste it again in Settings, under Speaking. The model on this Mac answers for now."],
-  ['a project that needs billing', { code: 'FAILED_PRECONDITION', message: 'Please enable billing on this project' }, "Google wants billing on for that key, so I don't use it. The model on this Mac answers for now."],
-  ['the free limit reached', { code: 'RESOURCE_EXHAUSTED', message: 'You exceeded your current quota' }, "Google's free limit is used up for now. The model on this Mac answers for now."],
+  ['a wrong key', { code: 401, message: 'API key not valid. Please pass a valid API key.' }, "Google didn't accept the key. You can paste it again in Settings, under Speaking. The model on this Mac answers for now, and it is slower."],
+  ['a project that needs billing', { code: 'FAILED_PRECONDITION', message: 'Please enable billing on this project' }, "Google wants billing on for that key, so I don't use it. The model on this Mac answers for now, and it is slower."],
+  ['the free limit reached', { code: 'RESOURCE_EXHAUSTED', message: 'You exceeded your current quota' }, "Google's free limit is used up for now. The model on this Mac answers for now, and it is slower."],
   ['the free limit reached, said as the line closes', { code: 1011, reason: 'You exceeded your current quota, please check your plan and billing details.' }, null],
-  ['no network', 'offline', "I can't reach Google. The model on this Mac answers for now."],
+  ['no network', 'offline', "I can't reach Google. The model on this Mac answers for now, and it is slower."],
 ]) {
   test(`${what}: the sentence is answered on this Mac, it is said once, and Google is left alone after that`, async () => {
     const { brain, ran, opened } = call(refuses), first = await brain.finish('what is the capital of Peru');

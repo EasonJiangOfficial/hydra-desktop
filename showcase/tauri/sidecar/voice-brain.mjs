@@ -67,7 +67,7 @@ export function unavailableLine(failures) {
 /** Said once, when a service first refuses and another one answers in its place. */
 const GOOGLE = { limit: "Google's free limit is used up for now", auth: "Google didn't accept the key. You can paste it again in Settings, under Speaking", credit: "Google wants billing on for that key, so I don't use it",
   missing: "That Google key can't use the live voice", down: "I can't reach Google", busy: 'Google is slow to answer' };
-export const fellBackLine = ({ provider, kind, by }) => `${provider === 'gemini-live' && GOOGLE[kind] || `${NAMES[provider] ?? provider}: ${becauseOf(kind)}`}. ${NAMES[by] ?? by} answers for now.`;
+export const fellBackLine = ({ provider, kind, by }) => `${provider === 'gemini-live' && GOOGLE[kind] || `${NAMES[provider] ?? provider}: ${becauseOf(kind)}`}. ${NAMES[by] ?? by} answers for now${by === 'local' ? ', and it is slower' : ''}.`;
 
 /**
  * One conversation with one model at a time. Words can start a turn before the person has finished (feed): it thinks, but

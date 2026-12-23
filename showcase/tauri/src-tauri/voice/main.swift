@@ -2680,6 +2680,10 @@ if let i = args.firstIndex(of: "--request"), i + 1 < args.count {
     emit(permStatus()); exit(0)
 }
 
+if args.contains("--test-launch") { exit(Launch.test()) }
+// A recording in place of the room (--test-live) never opens the mic.
+if LiveTest.url == nil, let why = Launch.refusal() { log("not started: \(why)"); exit(64) }
+
 var signalSources: [DispatchSourceSignal] = []
 let voice = Voice()
 Cue.speaking = { voice.out.busy && voice.out.volume > 0 }
