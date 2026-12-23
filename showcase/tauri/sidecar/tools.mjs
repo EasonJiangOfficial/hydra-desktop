@@ -9,7 +9,7 @@ import path from 'node:path';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
-import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead, movesCaret, checkFetch, checkMcpServer, checkOpen, checkRead, checkTyped, checkWrite, isPasteKey, isRiskyClick, keyChar, riskyKey, isPasswordApp, isYes, emptyDraftPlan, planDeletion, NO_CREDENTIALS, credentialField, codeField, hasCardNumber, isPayClick, parseKey } from './safety.mjs';
+import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead, movesCaret, checkFetch, checkMcpServer, checkOpen, checkRead, checkTyped, checkWrite, isPasteKey, isPasteLabel, isRiskyClick, keyChar, riskyKey, isPasswordApp, isYes, emptyDraftPlan, planDeletion, NO_CREDENTIALS, credentialField, codeField, hasCardNumber, isPayClick, parseKey } from './safety.mjs';
 import { pressCheck, pressNote } from './button-names.mjs';
 import { KEY_NAME, SEARCH_FIELD, SECRET_NAME_END, piecesCredential, TERMINALS, checkoutText, confirmWord, inBrowser, membershipPage, payStepPage, moneySurface, ordinaryPage, storePage, passwordLike, passwordPrompt, revealLabel, signinPage, strongSecret, toCheckout, typedCredential } from './hardlimits-core.mjs';
 import { CARDS, DrawArgs, drawModelSchema, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, pickTextMatch, quizNote, readSecs, resolveTargets } from './draw.mjs';
@@ -1344,7 +1344,8 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
           pieces.text = pend;
           const secretForm = page.some((c) => /^(key|name)$/i.test(String(c.label ?? '').trim())) && page.some((c) => /^(value|secret)$/i.test(String(c.label ?? '').trim()));
           // A paste puts in the clipboard's text: checked like typing, and shown in the question (V9-6).
-          const clipboard = mapped.some((s) => s.do === 'key' && isPasteKey(s.key)) ? await Promise.resolve().then(readClipboard).catch(() => null) : undefined;
+          const pastes = (s) => (s.do === 'key' ? isPasteKey(s.key) : s.do === 'click_text' ? isPasteLabel(s.text) : ['click', 'focus'].includes(s.do) && isPasteLabel(s.label ?? pressed.get(s)?.label));
+          const clipboard = mapped.some(pastes) ? await Promise.resolve().then(readClipboard).catch(() => null) : undefined;
           // What each step needs said in the question: a click that could delete, pay, send or sign out, a key that quits,
           // deletes or sends, a hidden path typed, a paste of what can't be read.
           const notes = [], unnamedPresses = [];
@@ -1353,7 +1354,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
             // characters pressed one by one, and cmd+v pastes the clipboard (V9-6).
             let typed = ['type', 'fill', 'set'].includes(s.do) ? s.text : s.do === 'choose' ? s.option : null;
             if (s.do === 'key') {
-              if (isPasteKey(s.key)) {
+              if (pastes(s)) {
                 if (clipboard == null) notes.push(`Step ${mapped.indexOf(s) + 1} pastes what is on the clipboard, which I can't read.`);
                 typed = clipboard ?? '';
               } else {
@@ -1367,7 +1368,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
             // Round 6: a strong-looking word ("Q3-Report", "iPhone15Pro") counts only on a sign-in page or a key's value form
             // (a Key and a Value field: an env var's secret), as typed text does.
             // A pasted clipboard that holds a card, a key or a password (one copied from a vault) is never pasted (M9).
-            if (s.do === 'key' && isPasteKey(s.key) && clipboard && (hasCardNumber(clipboard) || typedCredential(clipboard) || (strongSecret(clipboard) && (signin || keyNamed || secretForm)))) throw new Error(`Blocked for safety: step ${mapped.indexOf(s) + 1} pastes a password, key or card number. ${NO_CREDENTIALS} Nothing ran.`);
+            if (pastes(s) && clipboard && (hasCardNumber(clipboard) || typedCredential(clipboard) || (strongSecret(clipboard) && (signin || keyNamed || secretForm)))) throw new Error(`Blocked for safety: step ${mapped.indexOf(s) + 1} pastes a password, key or card number. ${NO_CREDENTIALS} Nothing ran.`);
             // A caret moved (an arrow, Home, End) after typing: what's typed next can go anywhere in that text, so the
             // join no longer says what the field holds (tenth review R10-9). More typing is refused.
             // ponytail: a click_at inside the same field moves it too; such a plan still shows every step in the question.

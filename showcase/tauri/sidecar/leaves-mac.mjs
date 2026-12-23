@@ -2,7 +2,8 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { asciiDigits, cardNumber, credentialLabel, credentialTurn, preciseTyped, signinPage, typedCredential } from './hardlimits-core.mjs';
 
-export const KEPT_HERE = 'I kept that on this Mac.', STOPPED_HERE = 'I stopped that and kept the number on this Mac. Ask me again without it.';
+export const KEPT_HERE = 'I kept that on this Mac.', UNSURE_HERE = 'That could be part of a card or a code, so I kept it on this Mac. Say what the number is for, or type it in yourself.',
+  SIGN_IN_HERE = "Don't say it out loud. Use your password manager, or type it in yourself.", STOPPED_HERE = 'I stopped that and kept the number on this Mac. Ask me again without it.';
 
 const DIGITS = [
   'zero null cero nul nolla sıfır ноль нуль 零 〇 ゼロ 영 공 zéro शून्य ज़ीरो صفر אפס',
@@ -200,12 +201,12 @@ const SSN_SHAPE = /(?<![\d.])\d{3}[ -]\d{2}[ -]\d{4}(?![\d.])/;
 const everyDigit = (words) => /^\d+$/.test(words);
 
 /** Words that hold a card number, a key or a password. They never go to a model that is not on this Mac. */
-export function secretSaid(text, { typed = false } = {}) {
+export function secretSaid(text, { typed = false, lone = true } = {}) {
   if (typed) return !!preciseTyped(text);
   if (typedCredential(text) || SSN_SHAPE.test(asciiDigits(text))) return true;
   const all = readings(text);
   if (/(?:^| )(?:double|triple) /i.test(` ${text}`) && all.some((words) => everyDigit(words) && words.length >= 4)) return true;
-  return loneCode(text) || all.some((words) => !!typedCredential(words) || givesSecret(words)) || !!cardIn([read(text)]) || !!socialIn([read(text)]);
+  return lone && loneCode(text) || all.some((words) => !!typedCredential(words) || givesSecret(words)) || !!cardIn([read(text)]) || !!socialIn([read(text)]);
 }
 
 /** The numbers in a sentence that could be part of a longer one: not a count ("10 minutes"), not when a card runs out. */
@@ -259,6 +260,8 @@ function socialIn(turns) {
 
 const JOIN_MS = 2 * 60_000, LONG = 300;
 const ASKS = /(?:^| )(?:forgot|forget|lost|lose|need|want|declined|stolen|looking|can't|cannot|don't|didn't|wrong|problem|about|olvidé|perdí|oublié|perdu|vergessen|verloren)(?: |$)/;
+/** "That was my password": the sentence before was the secret. */
+const AFTERWARDS = new RegExp(`^(?:and |oh |sorry |so )*(?:that|this|it|which)?(?:'s| is| was) (?:my|the|our|his|her|their)(?: [\\p{L}\\p{N}']+){0,3}? (?:${PASS}|pin(?: ?codes?| numbers?)?|(?:security |login |access |door )?codes?)$`, 'u');
 /** A card, a code or a password said over more than one turn. check() looks at the words with the turns before them;
  *  earlier: the turns already in the conversation that hold part of one. note() adds what was said. */
 export function createSplitSecrets({ now = Date.now } = {}) {
@@ -281,16 +284,32 @@ export function createSplitSecrets({ now = Date.now } = {}) {
       if (last && number && here.sides[0].join('').length === 4 && /(?<![\d.])\d{3}[ -]\d{2}$/.test(asciiDigits(last.text))) return { secret: true, earlier: last.kept ? [] : [last.text] };
       if (secretSaid(text, { typed })) return { secret: true, earlier: [] };
       if (!last || typed) return { secret: false, earlier: [] };
+      if (!last.kept && AFTERWARDS.test(here.words)) return { secret: true, earlier: [last.text] };
       const more = here.short && !here.request && !here.reply;
       const secret = last.open === 'password' ? more || number || lettered(here) : last.open ? number || lettered(here)
         : last.kept && (number || ` ${here.words}`.search(EXPIRES) >= 0 || last.more && more);
       return { secret, earlier: secret && last.open === 'number' && number ? parts(before.findLastIndex((turn) => turn.words.search(NUMBERED) >= 0)) : [] };
     },
+    /** Four digits or more and nothing that says what they are: it can be one half of a card, a code or a PIN. Nobody can tell yet, so it stays. */
+    unsure(text) { const here = read(text); return (here.giving || here.trailing) && !here.request && here.sides.some((groups) => groups.join('').length >= 4); },
+    /** They are about to say a password: "my password is". */
+    asksToHear: (text) => { const here = read(text); return opens(here) === 'password'; },
     /** The next words may be the secret itself: wait for the whole sentence before any of it leaves. */
     waiting: () => { const last = recent().at(-1); return !!last && (last.kept || !!last.open); },
     note(text, { kept = false } = {}) {
       const last = recent().at(-1), here = read(text), still = !here.request && !here.sides[0].length ? last?.open : null;
-      turns = [...turns.slice(-11), { ...here, kept, open: kept ? null : opens(here) ?? still, more: kept && PASSWORDS.some((pattern) => pattern.test(here.words)), at: now() }];
+      turns = [...turns.slice(-11), { ...here, kept, open: opens(here) === 'password' ? 'password' : kept ? null : opens(here) ?? still, more: kept && PASSWORDS.some((pattern) => pattern.test(here.words)), at: now() }];
+    },
+    /**
+     * Each sentence, once, the moment it is said: its turn can come later, or never, and the next words may still go on in it.
+     * `stays` is the line that says why it goes nowhere. A later sentence can still set it, for one that waits for its turn.
+     */
+    hear(text, { typed = false } = {}) {
+      const { secret, earlier } = this.check(text, { typed }), one = { stays: secret ? KEPT_HERE : typed ? null : this.asksToHear(text) ? SIGN_IN_HERE : this.unsure(text) ? UNSURE_HERE : null, earlier };
+      for (const turn of turns) if (turn.one && earlier.includes(turn.text)) turn.one.stays = KEPT_HERE;
+      this.note(text, { kept: secret || one.stays === UNSURE_HERE });
+      turns.at(-1).one = one;
+      return one;
     },
     clear() { turns = []; },
   };
@@ -312,7 +331,20 @@ export function maySaySecret(text) {
 }
 
 /** Words of a sentence still being said that may already go to a model. */
+export const startsRequest = (text) => REQUEST.test(wordsOf(text).join(' '));
 export const mayGoEarly = (text) => !maySaySecret(text) && !secretSaid(text);
+
+const HIDDEN = '(a secret, kept on this Mac)', PIECE = /(\n| \| )/;
+/** Text read off the screen without the lines that hold a code, a password, a key or a card number. A label and its value are often two lines. */
+export function withoutSecrets(text, options) {
+  let before = '';
+  return String(text).split(PIECE).map((line) => {
+    if (PIECE.test(line) || !line.trim()) return line;
+    const plain = line.replace(/\bwindow \d+/gi, 'window').replace(/^\s*\[?\d+\]?\s/, ''), alone = secretSaid(plain, options), hidden = alone || !!before && plain.length <= 80 && secretSaid(`${before} ${plain}`, options);
+    before = hidden ? '' : plain.slice(-80);
+    return hidden ? HIDDEN : line;
+  }).join('');
+}
 
 const TAKEN_OUT = '[kept on this Mac]';
 const LONG_RUN = /\d(?:[\s-]*\d){3,}/g;

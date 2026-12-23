@@ -1,11 +1,10 @@
 import { resolveToolSchema } from '@kenkaiiii/gg-ai';
+import { openLive } from './cloudgate.mjs';
 
 export const GEMINI_LIVE = 'gemini-live-1';
 export const THINKING = ['minimal', 'low', 'medium', 'high'];
 const HOST = 'generativelanguage.googleapis.com';
 const OPEN_MS = 5000, QUIET_MS = 1200, IDLE_MS = 5 * 60_000;
-const RATE = 32; // bytes a millisecond: 16 kHz, 16-bit, mono
-const HOLD_BACK = 1000 * RATE, MOST = 60_000 * RATE, CHUNK = 100 * RATE;
 
 const failure = (code, message = code) => Object.assign(new Error(message), { code });
 /** Google's own words for it, as the kinds the voice knows (limits.mjs reads the text). */
@@ -42,11 +41,11 @@ function declared(tool) {
 
 /**
  * One Gemini Live conversation (Live Interactions API over WebSocket, docs/live-api/live-interactions). Google keeps the conversation while
- * the session lives; `earlier` starts a new one where the last ended. This Mac decides when a sentence ends, so nothing in the mic is
- * answered by itself, and what may hold a secret is never sent.
+ * the session lives; `earlier` starts a new one where the last ended. It gets the words this Mac heard, never the microphone (cloudgate.mjs),
+ * and answers with its own voice.
  */
 export function createGeminiLive({ key, thinking = () => 'minimal', voice = () => null, WebSocketImpl = globalThis.WebSocket, log = () => {}, openMs = OPEN_MS, quietMs = QUIET_MS, idleMs = IDLE_MS }) {
-  let link = null, take = null, turn = null, rest = null;
+  let link = null, turn = null, rest = null, last = Promise.resolve();
 
   function drop(why) {
     clearTimeout(rest);
@@ -57,31 +56,27 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
     old.ready.reject(failure('gemini_closed', 'socket hang up'));
     turn?.push({ gone: failure('gemini_closed', 'socket hang up') });
     log('live_closed', { why });
-    try { old.ws.close(); } catch {}
+    old.out?.close();
   }
   function resting() {
     clearTimeout(rest);
-    rest = setTimeout(() => { if (!turn && !take) drop('idle'); else resting(); }, idleMs);
+    rest = setTimeout(() => { if (!turn) drop('idle'); else resting(); }, idleMs);
     rest.unref?.();
   }
 
   function open({ system, tools, earlier = '' }, resume = null) {
     if (link) return link.ready.promise.then(() => link);
-    const mine = link = { ws: null, ready: Promise.withResolvers(), id: resume, gone: false, level: thinking() };
+    const mine = link = { out: null, ready: Promise.withResolvers(), id: resume, gone: false, level: thinking(), of: new Set() };
     mine.ready.promise.catch(() => {});
     const started = performance.now();
     const timer = setTimeout(() => { mine.ready.reject(failure('slow', 'no answer yet')); if (link === mine) drop('slow'); }, openMs);
     void Promise.resolve(key()).then((secret) => {
       if (mine.gone) return;
       if (!secret) throw failure('gemini_key', 'invalid api key');
-      const ws = mine.ws = new WebSocketImpl(`wss://${HOST}/v1beta/interactions/live`, { headers: { 'x-goog-api-key': secret } });
-      mine.send = (event) => { if (!mine.gone) ws.send(JSON.stringify(event)); };
-      ws.onopen = () => mine.send(resume ? { event_type: 'interaction.connect', id: resume } : {
-        event_type: 'interaction.create', model: GEMINI_LIVE, store: false, system_instruction: `${system}${earlier}`,
-        tools: tools.map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: declared(t) })),
-        generation_config: { thinking_level: mine.level, ...(voice() ? { speech_config: [{ voice: voice() }] } : {}), audio_config: { input_stream: 'audio/pcm;rate=16000', vad_mode: 'manual' } },
-      });
-      ws.onmessage = ({ data }) => {
+      const out = mine.out = openLive({ url: `wss://${HOST}/v1beta/interactions/live`, headers: { 'x-goog-api-key': secret }, WebSocketImpl });
+      const opened = () => (resume ? out.resume(resume) : out.create({ model: GEMINI_LIVE, store: false, system, earlier, tools, declare: declared,
+        generation_config: { thinking_level: mine.level, ...(voice() ? { speech_config: [{ voice: voice() }] } : {}) } }));
+      const message = ({ data }) => {
         if (link !== mine) return;
         let event;
         try { event = JSON.parse(typeof data === 'string' ? data : Buffer.from(data).toString()); } catch { return; }
@@ -99,26 +94,20 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
           return drop('error');
         }
         // The server is about to restart: the same conversation goes on, on a new connection, once nothing is under way.
-        if (type === 'interaction.requires_reconnection') { mine.leaving = true; if (!turn && !take) again(mine); return; }
-        // The rest of an answer that was cut off: it belongs to nobody, up to the point where the new sentence is heard.
-        if (mine.stale) {
-          if (type === 'output.interrupted' || type === 'interaction.status_update' && event.status === 'idle') { mine.stale = false; return; }
-          if (type === 'output.transcript.start' && event.source === 'user') mine.stale = false;
-          else if (type !== 'function_call') return;
-        }
-        if (turn && !mine.stale) return turn.push(event);
+        if (type === 'interaction.requires_reconnection') { mine.leaving = true; if (!turn) again(mine); return; }
+        if (turn) return turn.push(event);
         // Nobody waits for this call any more. It is answered, or the conversation would hang on it.
-        if (type === 'function_call') mine.send({ event_type: 'function_result', call_id: event.call_id, name: event.name, is_error: true, result: { result: 'Not done: they moved on.' } });
+        if (type === 'function_call') out.result({ call_id: event.call_id, name: event.name, is_error: true, result: 'Not done: they moved on.' });
       };
-      ws.binaryType = 'arraybuffer';
-      ws.onerror = () => { mine.ready.reject(failure('gemini_down', 'network error')); if (link === mine) drop('error'); };
-      ws.onclose = ({ code, reason }) => {
+      const error = () => { mine.ready.reject(failure('gemini_down', 'network error')); if (link === mine) drop('error'); };
+      const close = ({ code, reason }) => {
         if (link !== mine) return;
-        const error = code === 1000 || !reason ? failure('gemini_closed', 'socket hang up') : refused(reason, code);
-        mine.ready.reject(error);
-        turn?.push({ gone: error });
+        const why = code === 1000 || !reason ? failure('gemini_closed', 'socket hang up') : refused(reason, code);
+        mine.ready.reject(why);
+        turn?.push({ gone: why });
         drop(`code ${code}`);
       };
+      out.on({ open: opened, message, error, close });
     }).catch((error) => { mine.ready.reject(error); if (link === mine) drop('refused'); });
     mine.setup = { system, tools };
     return mine.ready.promise.finally(() => clearTimeout(timer)).then(() => { resting(); return mine; });
@@ -130,65 +119,43 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
     open(setup, id).catch(() => {});
   }
 
-  /** Sends what the sentence holds so far, a second behind the voice, so a card number is known before it leaves. */
-  function stream(all = false) {
-    if (!take?.begun || !link?.send || take.held && !all) return;
-    const upTo = all ? take.size : take.size - HOLD_BACK;
-    while (take.sent < upTo) {
-      const part = take.pcm().subarray(take.sent, Math.min(take.sent + CHUNK, upTo));
-      link.send({ event_type: 'input.audio.append', data: part.toString('base64') });
-      take.sent += part.length;
-    }
-  }
-  const freshTake = () => { const parts = []; let joined = null; const t = { size: 0, sent: 0, begun: false, held: false, screen: null, add(b) { parts.push(b); t.size += b.length; joined = null; }, pcm() { if (!joined) { joined = Buffer.concat(parts); parts.splice(0, parts.length, joined); } return joined; } }; return t; };
-
-  function begin(setup, screen) {
-    return take ? take.starting ??= starting(take, setup, screen) : Promise.resolve();
-  }
-  async function starting(mine, setup, screen) {
-    if (link && (link.leaving || link.level !== thinking() || link.setup?.tools !== setup.tools)) drop('new session');
-    await open(setup);
-    if (take !== mine) return;
-    // The screen has to be there before the voice: an update sent during the sentence is not used for it.
-    link.send({ event_type: 'interaction.update', system_instruction: `${setup.system}\n\nThe screen as they started to speak:\n${screen}` });
-    link.send({ event_type: 'input.audio.activity_start' });
-    mine.begun = true;
-    stream();
+  function forget(id) {
+    if (link?.of.has(id)) drop('take dropped');
   }
 
   return {
     get open() { return !!link; },
     warm(setup) { return open(setup).then(() => {}, () => {}); },
-    /** Microphone audio, 16 kHz 16-bit mono. Kept on the Mac until words are heard in it. */
-    hear(pcm) { take ??= freshTake(); if (take.size < MOST) take.add(pcm); stream(); },
-    /** Words were heard and may leave the Mac. */
-    words(setup, screen) { if (!take) return; take.held = false; void begin(setup, screen).catch(() => {}); stream(); },
-    /** Words that may hold a secret: nothing more is sent until the whole sentence is known. */
-    hold() { if (take) take.held = true; },
-    /** The sentence is not for the model. What was sent of it goes with the session. */
-    forgetTake() { const begun = take?.begun; take = null; if (begun) drop('take dropped'); },
-    close() { take = null; drop('closed'); },
-    /** The finished sentence: its audio, else its words. Yields words, sound and tool calls; the tools run themselves. */
-    async *turn({ system, tools, earlier, screen, text, signal }) {
-      const setup = { system, tools, earlier }, said = take, events = [];
+    /** The sentence is not for the model. What was sent of it goes with the session. No id: every sentence. */
+    forgetTake(...ids) { if (!ids.length) { if (link?.of.size) drop('take dropped'); } else ids.forEach(forget); },
+    /** The sentence is over and was answered: what Google has of it stays in the conversation. */
+    done(id) { link?.of.delete(id); },
+    /** Words already said must leave Google too: the session ends. */
+    renew() { drop('taken out'); },
+    close() { drop('closed'); },
+    /**
+     * One sentence. Yields words, sound and tool calls; the tools run themselves.
+     */
+    async *turn({ system, tools, earlier, screen, text, signal, sentence }) {
+      const setup = { system, tools, earlier }, events = [], before = last, over = Promise.withResolvers();
+      last = over.promise;
+      await before;
       let wake = Promise.withResolvers(), quiet = null, whole = false, calls = 0, acted = false, talking = false, spoke = false, mute = false;
-      const push = (event) => { events.push(event); wake.resolve(); };
-      const mine = { push };
+      const push = (event) => {
+        events.push(event); wake.resolve();
+      };
+      const mine = { push, sentence };
       const stop = () => push({ gone: signal.reason ?? failure('aborted') });
       try {
-        if (said?.size) { said.held = false; await begin(setup, screen); }
-        else {
-          if (link && (link.leaving || link.level !== thinking() || link.setup?.tools !== setup.tools)) drop('new session');
-          await open(setup);
-          link.send({ event_type: 'interaction.update', system_instruction: `${system}\n\nThe screen as they started to speak:\n${screen}` });
-        }
+        if (link && (link.leaving || link.level !== thinking() || link.setup?.tools !== setup.tools)) drop('new session');
+        await open(setup);
         signal.throwIfAborted();
         turn = mine;
         signal.addEventListener('abort', stop, { once: true });
-        if (said?.size) { stream(true); link.send({ event_type: 'input.audio.activity_end' }); }
-        else link.send({ event_type: 'input', content: [{ type: 'text', text }] });
-        take = null;
-        const on = link;
+        const on = mine.on = link;
+        on.out.screen(system, screen);
+        on.of.add(sentence);
+        on.out.words(text);
         for (;;) {
           while (!events.length) { await wake.promise; wake = Promise.withResolvers(); }
           const event = events.shift(), type = event.event_type;
@@ -208,18 +175,22 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
             yield { type: 'tool_call_start', name: event.name };
             void Promise.resolve().then(() => { if (!tool) throw new Error(`There is no tool ${event.name}.`); if (garbled(args)) { log('live_garbled', { tool: event.name }); throw new Error('Nothing was done: that call came through garbled. Make the same call again, with only the values.'); } return tool.execute(tool.parameters.parse(args), { signal }); })
               .then((r) => ({ result: told(tool, args, typeof r === 'string' ? r : (r?.content ?? []).map?.((p) => p.text ?? '').join('\n') ?? String(r)) }), (error) => ({ is_error: true, result: String(error?.message ?? error) }))
-              .then(({ is_error = false, result }) => { calls--; acted = true; mute = shows(tool, args) && !is_error && !more && !result.startsWith('WAITING'); if (!on.gone) on.send({ event_type: 'function_result', call_id: event.call_id, name: event.name, is_error, result: { result } }); push({ answered: true }); });
+              .then(({ is_error = false, result }) => { calls--; acted = true; mute = shows(tool, args) && !is_error && !more && !result.startsWith('WAITING'); if (!on.gone) on.out.result({ call_id: event.call_id, name: event.name, is_error, result }); push({ answered: true }); });
           }
           else if (type === 'output.audio.stop') talking = false;
-          else if (type === 'interaction.status_update' && event.status === 'idle' && !calls && (mine.heard || acted || spoke || !said?.size)) { whole = true; return; }
+          else if (type === 'interaction.status_update' && event.status === 'idle' && !calls && (acted || spoke)) { whole = true; return; }
           // After a step with nothing to say, "idle" comes five seconds late. A short silence ends the turn; at higher thinking levels it only pauses.
           if ((acted || spoke) && !calls && !talking && on.level === 'minimal') { quiet = setTimeout(push, quietMs, { quiet: true }); }
         }
       } finally {
         clearTimeout(quiet);
         signal.removeEventListener('abort', stop);
-        if (turn === mine) { turn = null; if (link) link.stale = !whole; }
-        if (take === said) take = null;
+        if (turn === mine) {
+          turn = null;
+          // Cut off: the rest of that answer would come in the middle of the next one. A new session hears the call so far, and no half sentence.
+          if (!whole && link && link === mine.on) drop('cut off');
+        }
+        over.resolve();
         if (link?.leaving) again(link);
         resting();
       }

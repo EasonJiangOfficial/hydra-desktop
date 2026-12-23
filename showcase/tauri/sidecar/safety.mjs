@@ -424,6 +424,8 @@ export function keyChar(combo) {
   return shift ? SHIFTED[key] ?? key.toUpperCase() : key;
 }
 /** cmd+v (any order, with shift or opt too): pastes the clipboard. */
+/** A button or menu item that pastes: what the clipboard holds is checked first, as for Cmd+V. The Mac's own Paste is also known by its key. */
+export const isPasteLabel = (label) => /(?:^|[^\p{L}])(?:paste|einf[uü]gen|einsetzen|coller|pegar|incolla|colar|plakken|klistra|inds[aæ]t|lim inn|liit[aä]|wklej|vlo[zž]it|вставить|yap[iı][sş]t[iı]r)(?!\p{L})|粘贴|粘貼|貼上|ペースト|貼り付け|붙여넣기/iu.test(String(label ?? ''));
 export const isPasteKey = (combo) => { const p = parseKey(combo); return !!p && p.key === 'v' && p.mods.has('cmd'); };
 
 /** Tool arguments as they go in the activity log: anything typed into fields or files becomes its length. */

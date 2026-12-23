@@ -2,6 +2,7 @@
 // One socket per reply, opened as soon as the request starts so it's ready by the first sentence (opening
 // costs 0.4–1.4 s; text to first audio on an open socket is ~0.4 s). Sentences are sent as they're ready, each
 // flushed so it's spoken straight away. Raw 16-bit mono PCM comes back in chunks for the overlay to play.
+import { mayBeSpoken } from './cloudgate.mjs';
 import { encode, decode } from './msgpack.mjs';
 
 export const FISH_API = 'https://api.fish.audio';
@@ -104,7 +105,7 @@ export class FishVoice {
     if (this.state === 'done' || this.state === 'ending' || !text) return;
     if (this.state === 'new') this.open();
     this.said++;
-    this.send({ event: 'text', text: `${text} ` });
+    this.send({ event: 'text', text: `${mayBeSpoken(text)} ` });
     this.send({ event: 'flush' });
     if (this.state !== 'opening' && !this.timer) this.arm(this.audioTimeout, 'Fish Audio stopped sending audio');
   }

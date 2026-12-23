@@ -32,7 +32,7 @@ function run({ image, note }) {
     prompt: (content) => { sent.push(content); return 'run'; },
   };
   const stubs = {
-    secretSaid, splitSecrets: createSplitSecrets(), takenOut: createTakenOut(), takeOutLater: [], restartWithout: false, changing: createChanging(), STOPPED_HERE,
+    secretSaid, judge: (text, byVoice) => createSplitSecrets().hear(text, { typed: !byVoice }), takenOut: createTakenOut(), takeOutLater: [], restartWithout: false, changing: createChanging(), STOPPED_HERE,
     config: { model: 'test', provider: 'test' }, intro: null, retryInfo: null, agent, session: null,
     notePairing: () => null, pairingLife: new AbortController(), localTurnLife: new AbortController(), localRequestPair: { getStore: () => undefined },
     setTimeout: () => ({}), clearTimeout() {},

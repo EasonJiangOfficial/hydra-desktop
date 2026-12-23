@@ -133,12 +133,18 @@ private func macNow() -> [String: Any] {
     return o
 }
 
+/// A reading and the same one back from JSON, where true arrives as 1.
+func sameReading(_ a: Any, _ b: Any) -> Bool {
+    if let a = a as? NSNumber, let b = b as? NSNumber { return a == b }
+    return a as? String != nil && a as? String == b as? String
+}
+
 /// {"get":true} reads them all. {"set":"volume","value":40} changes one and says what the Mac shows afterwards.
 /// seen: the reading the caller judged a raise by. When it no longer holds, nothing is written.
 func mac(_ spec: [String: Any]) -> Never {
     guard let what = spec["set"] as? String else { out(["ok": true, "now": macNow()]) }
     let before = macNow(), value = spec["value"]
-    if let seen = spec["seen"], !(seen is NSNull), let was = before[what], "\(was)" != "\(seen)" { fail("It changed in the meantime: it is \(was) now. Nothing was done.") }
+    if let seen = spec["seen"], !(seen is NSNull), let was = before[what], !sameReading(was, seen) { fail("It changed in the meantime: it is \(was) now. Nothing was done.") }
     let sound = Sound(output: !["microphone", "microphone_muted", "input"].contains(what))
     func number() -> Int { guard let n = value as? NSNumber else { fail("\(what) needs a number from 0 to 100.") }; return max(0, min(100, n.intValue)) }
     func on() -> Bool { guard let b = value as? Bool else { fail("\(what) needs true or false.") }; return b }

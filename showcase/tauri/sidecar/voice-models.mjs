@@ -1,6 +1,6 @@
-import { Agent } from '@kenkaiiii/gg-agent';
 import { agentEvents } from './agentstream.mjs';
-import { ClaudeCodeAgent, claudeAiEnv } from './claudecode.mjs';
+import { Agent, ClaudeCodeAgent } from './cloudgate.mjs';
+import { claudeAiEnv } from './claudecode.mjs';
 
 const MAX_STEPS = 16;
 /** The quick model of the same sign-in: a voice turn is one short decision, and its delay is what the person feels. */

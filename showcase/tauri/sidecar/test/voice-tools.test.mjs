@@ -53,18 +53,19 @@ test('the tabs that changed between the look and the press stop it', async () =>
 });
 
 test('a menu item that deletes, sends or pays asks, and so does everything in the Apple menu', async () => {
-  for (const path of [['File', 'Move to Trash'], ['Message', 'Send'], ['Apple', 'Sleep'], ['Shop', 'Pay now']]) {
-    const { did, asked, call } = rig();
+  const target = { window: 7, title: 'Bills', selected: ['March.pdf'] };
+  const helper = ({ expect, look, path }) => (expect || !look && path.at(-1) !== 'Zzz' ? { ok: true, done: 'chose it' } : { ok: false, needsConfirm: true, target });
+  const chosen = (did) => did.filter(([kind, args]) => kind === 'menu' && args.expect);
+  for (const path of [['File', 'Move to Trash'], ['Message', 'Send'], ['Apple', 'Sleep'], ['Shop', 'Pay now'], ['Edit', 'Zzz']]) {
+    const { did, asked, call } = rig({ answers: { menu: helper } });
     await assert.rejects(call('menu', { path }), /said no/, path.join(' > '));
-    assert.deepEqual([did, asked.length], [[], 1]);
+    assert.deepEqual([chosen(did), asked.length], [[], 1]);
   }
-  const { did, asked, call } = rig({ yes: true });
+  const { did, asked, call } = rig({ yes: true, answers: { menu: helper } });
   await call('menu', { path: ['File', 'Move to Trash'] });
   await call('menu', { path: ['File', 'New'] });
-  assert.deepEqual(did.map(([, args]) => args.confirmed), [true, undefined]);
+  assert.deepEqual(chosen(did).map(([, args]) => args.expect), [target], 'the yes is to that window and that item');
   assert.equal(asked.length, 1);
-  const helper = rig({ answers: { menu: ({ confirmed }) => (confirmed ? { ok: true, done: 'x' } : { ok: false, needsConfirm: true }) } });
-  await assert.rejects(helper.call('menu', { path: ['Edit', 'Zzz'] }), /said no/, 'the helper can stop it too');
   await assert.rejects(rig().call('menu', { app: '1Password', path: ['File', 'New'] }), /password manager/);
 });
 

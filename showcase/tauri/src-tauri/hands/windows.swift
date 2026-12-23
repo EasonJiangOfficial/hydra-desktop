@@ -104,7 +104,13 @@ func raise(_ win: AXUIElement, _ app: AXUIElement, _ run: NSRunningApplication) 
     AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
     AXUIElementPerformAction(win, kAXRaiseAction as CFString)
-    return settles(1.2) { frontPid() == run.processIdentifier && attr(app, kAXFocusedWindowAttribute).map { CFEqual($0, win) } == true }
+    return settles(1.2) { inFront(win, app, run) }
+}
+/// Its own sheet counts: a window that asks for a file name is still the window in front.
+func inFront(_ win: AXUIElement, _ app: AXUIElement, _ run: NSRunningApplication) -> Bool {
+    guard frontPid() == run.processIdentifier, let f = attr(app, kAXFocusedWindowAttribute) else { return false }
+    if CFEqual(f, win) { return true }
+    return axRole(f as! AXUIElement) == "AXSheet" && attr(f as! AXUIElement, kAXParentAttribute).map { CFEqual($0, win) } == true
 }
 
 func closeWindow(_ w: AXUIElement, _ app: AXUIElement, _ name: String) -> Never {
@@ -243,7 +249,50 @@ func tab(_ spec: [String: Any]) -> Never {
     }
 }
 
-/// {"app":"TextEdit","window":12,"path":["Format","Make Plain Text"],"confirmed":false}
+/// What a menu item would act on: the window in front and what is selected in it. A yes is to exactly this.
+struct MenuTarget: Equatable {
+    let window: Int, title: String, selected: [String]
+    var json: [String: Any] { ["window": window, "title": title, "selected": selected] }
+    init(window: Int, title: String, selected: [String]) { self.window = window; self.title = title; self.selected = selected }
+    init?(_ o: Any?) {
+        guard let o = o as? [String: Any], let window = o["window"] as? Int, let title = o["title"] as? String, let selected = o["selected"] as? [String] else { return nil }
+        self.init(window: window, title: title, selected: selected)
+    }
+}
+
+/// The names of the selected rows, icons or messages around the focused control, else the selected text.
+func selection(_ app: AXUIElement) -> [String] {
+    func name(_ el: AXUIElement) -> String {
+        for key in ["AXFilename", kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute] { if let s = strOf(attr(el, key)), !s.isEmpty { return s } }
+        var stack = (attr(el, kAXChildrenAttribute) as? [AXUIElement] ?? []).reversed() as [AXUIElement], words: [String] = [], seen = 0
+        while let kid = stack.popLast(), seen < 60, words.count < 4 {
+            seen += 1
+            if let s = strOf(attr(kid, "AXFilename")) ?? strOf(attr(kid, kAXValueAttribute)) ?? strOf(attr(kid, kAXTitleAttribute)), !s.isEmpty { words.append(s) }
+            else { stack.append(contentsOf: (attr(kid, kAXChildrenAttribute) as? [AXUIElement] ?? []).reversed()) }
+        }
+        return words.joined(separator: ", ")
+    }
+    var at = attr(app, kAXFocusedUIElementAttribute).map { $0 as! AXUIElement }, steps = 0
+    while let el = at, steps < 6, axRole(el) != "AXWindow" {
+        steps += 1
+        for key in [kAXSelectedRowsAttribute, kAXSelectedChildrenAttribute, kAXSelectedCellsAttribute] {
+            if let some = attr(el, key) as? [AXUIElement], !some.isEmpty { return some.prefix(200).map { let n = name($0); return n.isEmpty ? "something without a name" : n } }
+        }
+        if let text = str(el, kAXSelectedTextAttribute), !text.isEmpty { return [text] }
+        at = attr(el, kAXParentAttribute).map { $0 as! AXUIElement }
+    }
+    return []
+}
+
+/// The key a menu item shows, when it is Paste's: Command and V, with or without more keys.
+func pasteKey(_ char: String?, _ modifiers: Int) -> String? {
+    guard char?.uppercased() == "V", modifiers & 8 == 0 else { return nil }
+    return (modifiers & 4 != 0 ? "ctrl+" : "") + (modifiers & 2 != 0 ? "opt+" : "") + (modifiers & 1 != 0 ? "shift+" : "") + "cmd+v"
+}
+
+/// {"app":"TextEdit","window":12,"path":["Format","Make Plain Text"],"look":true,"expect":{...}}
+/// Without expect, an item that needs a yes is only looked at: the answer says what it would act on. expect is that same answer, after the
+/// yes. When the window or the selection is another one by then, nothing is chosen.
 func menu(_ spec: [String: Any]) -> Never {
     let path = (spec["path"] as? [String] ?? []).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     guard !path.isEmpty else { fail("Name the menu item.") }
@@ -255,7 +304,14 @@ func menu(_ spec: [String: Any]) -> Never {
     if let off = handsOff(pid) { fail("Blocked for safety: I never use \(off)'s menus.") }
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 1)
-    if let pinned, let win = axWindow(app, pinned, strict: true) { _ = raise(win, app, run) } else { run.activate(options: []); _ = settles(1.2) { frontPid() == pid } }
+    var win: AXUIElement?
+    if let pinned {
+        guard let w = axWindow(app, pinned, strict: true), raise(w, app, run) else { fail("I couldn't bring that \(name) window to the front, so nothing was chosen.") }
+        win = w
+    } else {
+        run.activate(options: [])
+        guard settles(1.2, { frontPid() == pid }) else { fail("I couldn't bring \(name) to the front, so nothing was chosen.") }
+    }
     guard let bar = attr(app, kAXMenuBarAttribute) else { fail("\(name) has no menus.") }
     func items(_ el: AXUIElement) -> [AXUIElement] {
         let kids = attr(el, kAXChildrenAttribute) as? [AXUIElement] ?? []
@@ -276,7 +332,18 @@ func menu(_ spec: [String: Any]) -> Never {
     guard !(items(item).count > 0) else { fail("“\(path.last!)” is a menu. In it: \(items(item).compactMap { str($0, kAXTitleAttribute) }.prefix(30).joined(separator: ", ")).") }
     guard attr(item, kAXEnabledAttribute) as? Bool != false else { fail("“\(path.last!)” is greyed out in \(name) right now.") }
     let label = str(item, kAXTitleAttribute) ?? path.last!
-    if spec["confirmed"] as? Bool != true, let why = pressStop(label) { out(["ok": false, "needsConfirm": true, "why": why, "app": name, "label": label]) }
+    if let key = pasteKey(strOf(attr(item, kAXMenuItemCmdCharAttribute)), (attr(item, kAXMenuItemCmdModifiersAttribute) as? NSNumber)?.intValue ?? 0) { out(["ok": false, "paste": key, "app": name]) }
+    func target() -> MenuTarget {
+        let w = win ?? attr(app, kAXFocusedWindowAttribute).map { $0 as! AXUIElement }
+        return MenuTarget(window: w.flatMap(windowNumber) ?? 0, title: w.flatMap { str($0, kAXTitleAttribute) } ?? "", selected: selection(app))
+    }
+    if let agreed = spec["expect"] {
+        guard MenuTarget(agreed) == target() else { fail("What is in front or selected in \(name) changed since the question, so nothing was chosen.") }
+    } else {
+        let why = pressStop(label)
+        if why != nil || spec["look"] as? Bool == true { out(["ok": false, "needsConfirm": true, "why": why ?? "", "app": name, "label": label, "target": target().json]) }
+    }
+    if let win { guard inFront(win, app, run) else { fail("Another window came to the front, so nothing was chosen.") } }
     let count = axWindows(app).count
     guard AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else { fail("\(name) didn't take “\(label)”.") }
     _ = settles(0.6) { axWindows(app).count != count || question(in: app, for: axWindows(app).first) != nil }

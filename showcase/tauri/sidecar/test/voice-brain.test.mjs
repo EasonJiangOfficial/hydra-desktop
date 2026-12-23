@@ -256,12 +256,12 @@ test('a service that was down for one sentence is tried first again on the next'
 
 test('a service that ran out says so once, another one answers the same sentence, and it is then left alone', async () => {
   const live = { provider: 'gemini-live', model: 'gemini-live-1' };
-  for (const [message, code, why] of [['quota', 'gemini_quota', 'it has reached its usage limit'], ['billing', 'gemini_billing', 'its account is out of credit']]) {
+  for (const [message, code, why] of [['quota', 'gemini_quota', "Google's free limit is used up for now"], ['billing', 'gemini_billing', "Google wants billing on for that key, so I don't use it"]]) {
     const told = [], failing = { ...live, onFailure: (error, kind) => told.push([error.code, kind]) };
     const { brain, calls } = rig({ routes: [failing, openai], script: [[Object.assign(new Error(message), { code })], ['Four.'], ['Five.']] });
     const first = await brain.finish('What is two plus two?');
     assert.equal(first.reply, 'Four.');
-    assert.equal(fellBackLine(first.fellBack), `Gemini: ${why}. ChatGPT answers for now.`);
+    assert.equal(fellBackLine(first.fellBack), `${why}. ChatGPT answers for now.`);
     const second = await brain.finish('And one more?');
     assert.deepEqual([second.reply, second.fellBack], ['Five.', null]);
     assert.deepEqual(calls.map((c) => c.route), ['gemini-live', 'openai', 'openai']);

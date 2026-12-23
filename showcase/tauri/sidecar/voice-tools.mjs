@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { inBrowser } from './hardlimits-core.mjs';
 import { SETTINGS as HYDRA_SETTINGS, pickSetting, settingNow } from './hydra-settings.mjs';
-import { isPasswordApp, isPayClick, isRiskyClick, isSettingsApp } from './safety.mjs';
-import { shownTitle } from './voice-context.mjs';
+import { isPasswordApp, isPasteLabel, isPayClick, isRiskyClick, isSettingsApp } from './safety.mjs';
+import { shownTitle, withoutTitles } from './voice-context.mjs';
 
 const PAGES = [
   ['Home', '/'], ['Planning', '/planning'], ['Money', '/money'], ['Transactions', '/money/transactions'], ['Budgets', '/money/budgets'], ['Accounts', '/money/accounts'],
@@ -18,7 +18,17 @@ const OPENING_MS = 2000;
 const LAYOUTS = { maximize: 'full', left_half: 'left', right_half: 'right', top_half: 'top', bottom_half: 'bottom', center: 'center', next_display: 'next_display' };
 
 const given = ({ level, change, on, name }) => level ?? change ?? on ?? name;
+const stepLine = (s) => [s.do.replace('_', ' '), s.field, s.text ?? s.option ?? s.key ?? s.direction ?? (s.id == null ? '' : `control ${s.id}`)].filter(Boolean).join(' ');
 const plainly = (v) => (v === true ? 'on' : v === false ? 'off' : v ?? 'not known');
+
+/** Which tab of the list the window has now is number i of the list the model read. null when that can't be told. */
+export function sameTab(read, now, i) {
+  const { title } = read[i - 1], at = (list) => list.flatMap((t, k) => (t.title === title ? [k + 1] : []));
+  if (read.length === now.length && read.every((t, k) => t.title === now[k].title)) return i;
+  return at(read).length === 1 && at(now).length === 1 ? at(now)[0] : null;
+}
+const some = (names) => `${names.slice(0, 3).map((n) => `"${n.length > 60 ? `${n.slice(0, 60)}…` : n}"`).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`;
+const LEAVES = new Set(['close', 'minimize', 'hide', 'quit', 'force_quit']);
 
 /** The app's own question about the thing being closed. Hydra says it and waits: the answer is the person's. */
 const waitingLine = (app, { text, buttons }) => `WAITING: nothing is closed yet. ${app} is asking: "${text}" Its buttons: ${buttons.join(', ')}. Say that in one short sentence and wait for the answer. Don't choose for the person.`;
@@ -27,44 +37,87 @@ const waitingLine = (app, { text, buttons }) => `WAITING: nothing is closed yet.
  * The voice's whole set of controls, each a thin wrapper over the Mac tools and their guards. Every result says what the Mac shows now.
  * tool(name): one of createTools' tools. hands: its helper. look(): a fresh screen. show: hydra_show.
  * hydra: { state(), apply(id) }, its own settings page.
+ * ctx.shown: the screen the model had read when it asked for this, which is what "it" means. ctx.made(): what its own step just brought to the
+ * front, when it asked for both at once. ctx.saw(screen, left): what this step's answer tells it about the screen; left: the step took something away.
  * ctx.outside: the model has read a window or the web in this request, so what it asks for may be their words, not the person's.
  */
 export function createVoiceTools({ tool, hands, look, latest, show, confirm, allowed, hydra }) {
   const act = () => { if (!allowed()) throw new Error("Acting on the Mac is turned off in Hydra's settings. Say so."); };
   const windowIn = (screen, id) => [...(screen?.windows ?? []), ...(screen?.minimized ?? [])].find((w) => w.id === id);
-  const frontId = async () => {
-    const front = (latest() ?? await look())?.front;
-    if (!front?.window) throw new Error('No window is in front.');
-    return front.window;
-  };
+  const called = (w) => `${w.app}, window ${w.window ?? w.id} "${shownTitle(w).slice(0, 80)}"`;
+  /** The window in front, when it is still the one that was there as they spoke. */
+  async function inFront(ctx) {
+    const screen = await look(), now = screen?.front, meant = ctx?.shown === undefined ? now : ctx.made?.()?.front ?? ctx.shown?.moved ?? ctx.shown?.front;
+    if (ctx?.shown === null && !meant) throw new Error("Nothing was done: I couldn't see the screen when they spoke. Look with read, then give the window's number.");
+    if (!meant?.window || !now?.window) throw new Error('No window is in front.');
+    if (meant.window !== now.window) throw new Error(`Nothing was done: ${called(now)} is in front now, and when they spoke it was ${called(meant)}. Give the number of the one they mean.`);
+    return now;
+  }
+  /** Looks again after a step, and says so when something else is in front than before. */
+  async function after(ctx, before, left = false) {
+    const screen = await look(), front = screen?.front;
+    ctx?.saw?.(screen, left);
+    return front && front.window !== before?.window ? ` In front now: ${front.window ? called(front) : front.app}.` : '';
+  }
+  /** What the Mac says back, without a private title in it. */
+  async function told(app, run) {
+    try { return await run(); } catch (error) { throw Object.assign(error, { message: withoutTitles(String(error?.message ?? error), app) }); }
+  }
   async function manage(args, ctx) {
     act();
-    const result = await tool('manage_app').execute(args, { ...ctx, saidIt: true });
-    return typeof result === 'object' ? waitingLine(result.app, result.asking) : result.replace(/^Done: /, '');
+    const before = latest()?.front, app = args.app ?? windowIn(latest(), args.window)?.app;
+    const result = await told(app, () => tool('manage_app').execute(args, { ...ctx, saidIt: true }));
+    if (typeof result === 'object') { await after(ctx, before); return waitingLine(result.app, result.asking); }
+    const now = await after(ctx, before, LEAVES.has(args.do));
+    return withoutTitles(result, app).replace(/^Done: /, '') + now;
+  }
+  async function manual(result, ctx, before) {
+    const now = await after(ctx, before);
+    return typeof result === 'string' ? result.slice(0, 4000) + now : result;
   }
   /** Changing a setting is the person's own request. After reading somebody else's words it takes a real yes, Approve all or not. */
   async function theirs(question, ctx, always = false) {
     if ((ctx?.outside || always) && !await confirm(question, ctx, { hard: true })) throw new Error('The person said no, so nothing was changed.');
     ctx?.signal?.throwIfAborted();
   }
-  async function browser(id) {
+  async function browser(id, ctx) {
     const screen = await look(), front = screen?.front;
     if (id != null) {
       const w = windowIn(screen, id);
       if (!w) throw new Error(`Window ${id} isn't open any more.`);
       if (!inBrowser(w.app)) throw new Error(`Window ${id} is ${w.app}, not a browser.`);
-      return { id, app: w.app, tabs: front?.window === id ? front.tabs ?? [] : null };
+      return { id, app: w.app, now: front?.window === id ? front : null };
     }
-    if (front && inBrowser(front.app) && front.window) return { id: front.window, app: front.app, tabs: front.tabs ?? [] };
+    const meant = ctx?.made?.()?.front ?? ctx?.shown?.moved ?? ctx?.shown?.front ?? front;
+    if (meant && inBrowser(meant.app)) { const now = await inFront(ctx); return { id: now.window, app: now.app, now }; }
     const w = screen?.windows?.find((x) => inBrowser(x.app));
     if (!w) throw new Error('No browser window is open.');
-    return { id: w.id, app: w.app, tabs: null };
+    return { id: w.id, app: w.app, now: front?.window === w.id ? front : null };
   }
 
-  // The tabs of each browser window as the model was shown them: a tab's number only means something in that list.
-  const shown = { has: (id) => latest()?.front?.window === id || listed.has(id), get: (id) => (latest()?.front?.window === id ? latest().front.tabs : listed.get(id)), set: (id, tabs) => listed.set(id, tabs) };
-  const listed = new Map();
+  const listed = new Map(); // window -> the tabs the model got when it asked for the list of a window that was not in front
   const tabLine = (app, tabs) => tabs?.map((t, i) => `${i + 1} "${shownTitle({ app, title: t.title }).slice(0, 60)}"${t.selected ? ' (this one)' : ''}`).join(', ');
+  const tabsNow = async (at) => (at.now?.tabs?.length && at.now.tabs.length < 40 ? at.now.tabs : (await hands('tab', JSON.stringify({ do: 'list', window: at.id }))).tabs);
+  /** The tab they mean, by its place now and its title. Its number only means something in the list the model read. */
+  async function tabMeant(at, i, ctx) {
+    const seen = ctx?.shown === undefined ? at.now : ctx.shown?.front, read = [seen?.window === at.id ? seen.tabs : null, listed.get(at.id)].filter((list) => list?.length);
+    const changed = (now) => { listed.set(at.id, now); return new Error(`The tabs changed, so nothing was done. Tabs now: ${tabLine(at.app, now) || 'one tab'}.`); };
+    if (i == null) {
+      const was = (ctx?.made?.() ?? ctx?.shown)?.front;
+      if (was?.window !== at.id || !was.tabs?.length) return {};
+      const now = await tabsNow(at), a = was.tabs.findIndex((t) => t.selected), b = now.findIndex((t) => t.selected);
+      if (a < 0 || b < 0) return {};
+      const same = was.tabs[a].title === now[b].title || a === b && was.tabs.length === now.length && !!was.url && was.url === at.now?.url;
+      if (!same) throw changed(now);
+      return { index: b + 1, title: now[b].title };
+    }
+    if (!read.length) throw new Error('List the tabs of that window first.');
+    const list = read.find((tabs) => tabs[i - 1]);
+    if (!list) throw new Error(`There is no tab ${i}. This window has ${read[0].length}.`);
+    const now = await tabsNow(at), index = sameTab(list, now, i);
+    if (!index) throw changed(now);
+    return { index, title: now[index - 1].title };
+  }
 
   return [
     {
@@ -81,7 +134,8 @@ export function createVoiceTools({ tool, hands, look, latest, show, confirm, all
         let screen = await look();
         for (const until = performance.now() + OPENING_MS; !here(screen) && performance.now() < until && !ctx?.signal?.aborted;) screen = await look();
         const front = screen?.front;
-        return `${result}${front ? ` In front now: ${front.app}${front.title ? ` "${shownTitle(front).slice(0, 80)}"` : ''}.` : ''}`;
+        ctx?.saw?.(screen);
+        return `${result}${front ? ` In front now: ${front.window ? called(front) : front.app}.` : ''}`;
       },
     },
     {
@@ -99,7 +153,7 @@ export function createVoiceTools({ tool, hands, look, latest, show, confirm, all
       description: 'One window: close, minimize, restore (a minimized one), focus (bring forward), maximize (fill the screen), full_screen, exit_full_screen, left_half, right_half, top_half, bottom_half, center, next_display, cancel_question (press the Cancel button of a question the app shows). window: its number from the screen lines; leave it out for the window in front.',
       parameters: z.object({ do: z.enum(['close', 'minimize', 'restore', 'focus', 'full_screen', 'exit_full_screen', 'cancel_question', ...Object.keys(LAYOUTS)]), window: z.number().int().optional() }),
       execute: async ({ do: what, window }, ctx) => {
-        const id = window ?? await frontId();
+        const id = window ?? (await inFront(ctx)).window;
         if (LAYOUTS[what]) return manage({ do: 'arrange', layout: LAYOUTS[what], window: id }, ctx);
         return manage({ do: { focus: 'switch', full_screen: 'fullscreen', exit_full_screen: 'exit_fullscreen' }[what] ?? what, window: id }, ctx);
       },
@@ -111,18 +165,21 @@ export function createVoiceTools({ tool, hands, look, latest, show, confirm, all
       parameters: z.object({ do: z.enum(['list', 'switch', 'close', 'new', 'reopen', 'back', 'forward', 'reload']), tab: z.number().int().optional(), window: z.number().int().optional() }),
       execute: async ({ do: what, tab, window }, ctx) => {
         act();
-        const at = await browser(window);
+        const at = await browser(window, ctx);
         ctx?.signal?.throwIfAborted();
-        // The number came from the list the model was shown, so the title in that list is the one that must still be there.
-        const title = tab != null ? shown.get(at.id)?.[tab - 1]?.title : undefined;
+        if (what === 'list') {
+          const { tabs } = await hands('tab', JSON.stringify({ do: 'list', window: at.id }));
+          listed.set(at.id, tabs);
+          await after(ctx, at.now);
+          return `Tabs of window ${at.id}: ${tabLine(at.app, tabs) || 'one tab'}.`;
+        }
         if (what === 'switch' && tab == null) throw new Error('Which tab? Give its number.');
-        if (what !== 'list' && tab != null && title === undefined && !shown.has(at.id)) throw new Error('List the tabs of that window first.');
-        const result = await hands('tab', JSON.stringify({ do: what, window: at.id, ...(tab != null ? { index: tab } : {}), ...(title !== undefined ? { title } : {}) }));
-        if (what === 'list') { shown.set(at.id, result.tabs); return `Tabs of window ${at.id}: ${tabLine(at.app, result.tabs) || 'one tab'}.`; }
+        const one = ['new', 'reopen'].includes(what) ? {} : await tabMeant(at, tab, ctx);
+        const result = await told(at.app, () => hands('tab', JSON.stringify({ do: what, window: at.id, ...one })));
+        const screen = await look(), tabs = screen?.front?.window === at.id && tabLine(at.app, screen.front.tabs);
+        ctx?.saw?.(screen, what === 'close');
         if (result.asking) return waitingLine(at.app, result.asking);
-        const now = await look();
-        const tabs = tabLine(at.app, now?.front?.tabs);
-        return `${result.done}.${tabs ? ` Tabs now: ${tabs}.` : ''}`;
+        return `${withoutTitles(result.done, at.app)}.${tabs ? ` Tabs now: ${tabs}.` : ''}`;
       },
     },
     {
@@ -131,19 +188,27 @@ export function createVoiceTools({ tool, hands, look, latest, show, confirm, all
       parameters: z.object({ path: z.array(z.string().max(80)).min(1).max(5), window: z.number().int().optional(), app: z.string().max(100).optional() }),
       execute: async ({ path, window, app }, ctx) => {
         act();
-        const where = window != null ? windowIn(latest(), window)?.app : app ?? latest()?.front?.app;
+        const at = window != null ? windowIn(await look(), window) : app ? { app } : await inFront(ctx);
+        if (!at) throw new Error(`Window ${window} isn't open any more.`);
+        const where = at.app, before = latest()?.front;
         if (isPasswordApp(where)) throw new Error(`Blocked for safety: ${where} is a password manager.`);
-        const label = path.at(-1), spec = { path, ...(window != null || !app ? { window: window ?? await frontId() } : { app }) };
+        const label = path.at(-1), id = window ?? at.window, spec = { path, ...(id != null ? { window: id } : { app }) }, pastes = isPasteLabel(label);
+        const choose = (more) => told(where, () => hands('menu', JSON.stringify({ ...spec, ...more })));
         const apple = path.length > 1 && path[0].trim().toLowerCase() === 'apple';
-        const ask = async () => {
-          if (!await confirm(`Choose "${label}" in ${apple ? 'the Apple menu' : where}?`, ctx, { deletion: true, pay: isPayClick(label) })) throw new Error('The person said no, so nothing was chosen.');
-        };
-        const risky = apple || isPayClick(label) || isRiskyClick(label);
-        if (risky) await ask();
-        let result = await hands('menu', JSON.stringify({ ...spec, ...(risky ? { confirmed: true } : {}) }));
-        if (result.needsConfirm) { await ask(); result = await hands('menu', JSON.stringify({ ...spec, confirmed: true })); }
-        if (result.asking) return `${result.done}. It shows a question: "${result.asking.text}" Buttons: ${result.asking.buttons.join(', ')}.`;
-        return `${result.done}. In front now: "${shownTitle({ app: where, title: result.front }).slice(0, 80)}".`;
+        let result = await choose(apple || pastes || isPayClick(label) || isRiskyClick(label) ? { look: true } : {});
+        // Every way to paste goes through the one check of what is on the clipboard.
+        if (result.paste) return manual(await tool('act_in_app').execute({ target: id != null ? `window:${id}` : app, steps: [{ do: 'key', key: result.paste }] }, { ...ctx, saidIt: true }), ctx, before);
+        if (pastes || isPasteLabel(result.label)) throw new Error("Nothing was pasted: I can't check what this menu item puts in. Use press with the key cmd+v.");
+        if (result.needsConfirm) {
+          const { target } = result, title = target.title ? ` In front there: "${target.title.slice(0, 80)}".` : '';
+          const what = apple ? '' : `${title}${target.selected.length ? ` Selected: ${some(target.selected)}.` : " I can't see what is selected."}`;
+          if (!await confirm(`Choose "${result.label ?? label}" in ${apple ? 'the Apple menu' : result.app ?? where}?${what}`, ctx, { deletion: true, pay: isPayClick(label) })) throw new Error('The person said no, so nothing was chosen.');
+          ctx?.signal?.throwIfAborted();
+          result = await choose({ expect: target });
+        }
+        const now = await after(ctx, before), done = withoutTitles(result.done, where);
+        if (result.asking) return `${done}. It shows a question: "${result.asking.text}" Buttons: ${result.asking.buttons.join(', ')}.`;
+        return `${done}.${now || ` In front now: "${shownTitle({ app: where, title: result.front }).slice(0, 80)}".`}`;
       },
     },
     {
@@ -151,7 +216,11 @@ export function createVoiceTools({ tool, hands, look, latest, show, confirm, all
       outside: ({ app }) => !isSettingsApp(app ?? latest()?.front?.app),
       description: "Read what a window shows: its text and its controls with ids. Use it for any question about what is on screen, and before pressing something you can't name. app: leave out for the window in front.",
       parameters: z.object({ app: z.string().max(100).optional() }),
-      execute: ({ app }, ctx) => tool('read_window').execute({ target: app ?? 'front' }, { ...ctx, saidIt: true }),
+      execute: async ({ app }, ctx) => {
+        const before = latest()?.front, text = await tool('read_window').execute({ target: app ?? 'front' }, { ...ctx, saidIt: true });
+        await after(ctx, before);
+        return text;
+      },
     },
     {
       name: 'press',
@@ -169,9 +238,10 @@ export function createVoiceTools({ tool, hands, look, latest, show, confirm, all
       outside: ({ app }) => !isSettingsApp(app ?? latest()?.front?.app),
       execute: async ({ app, steps }, ctx) => {
         act();
-        if (isSettingsApp(app ?? latest()?.front?.app)) await theirs('Change this in System Settings?', ctx);
-        const result = await tool('act_in_app').execute({ target: app ?? `window:${await frontId()}`, steps }, { ...ctx, saidIt: true });
-        return typeof result === 'string' ? result.slice(0, 4000) : result;
+        // The app the helper will really use: "Settings" is System Settings.
+        const at = app ? { app: (await hands('resolve', `app:${app}`).catch(() => null))?.running ?? app } : await inFront(ctx), before = latest()?.front;
+        if (isSettingsApp(at.app)) await theirs(`In System Settings: ${steps.map(stepLine).join(', then ')}?`, ctx);
+        return manual(await tool('act_in_app').execute({ target: app ?? `window:${at.window}`, steps }, { ...ctx, saidIt: true }), ctx, before);
       },
     },
     {
@@ -196,7 +266,7 @@ export function createVoiceTools({ tool, hands, look, latest, show, confirm, all
         const louder = setting === 'volume' && value > (was ?? -1) || setting === 'muted' && value === false && was !== false;
         if (louder) await theirs(setting === 'muted' ? 'Turn the sound back on?' : `Turn the volume up to ${value} percent?`, ctx);
         else if (setting === 'wifi' && value === false) await theirs("Turn Wi-Fi off? I can't hear you until it is back on.", ctx, true);
-        else await theirs(`Change the ${label}?`, ctx);
+        else await theirs(`Change the ${label} to ${plainly(value)}?`, ctx);
         const result = await hands('mac', JSON.stringify({ set: setting, value, ...(louder ? { seen: was } : {}) }));
         return `${label} is ${plainly(result.is)} now, it was ${plainly(result.was)}.${setting === 'volume' && result.now.muted && value > 0 ? ' The sound is still muted.' : ''}${setting === 'microphone_muted' && value ? " You can't hear them until it is on again: say so." : ''}`;
       },
@@ -231,8 +301,8 @@ export function createVoiceTools({ tool, hands, look, latest, show, confirm, all
       execute: async ({ page }, ctx) => {
         act();
         const { done } = await hands('settings-page', JSON.stringify({ pane: page }));
-        await look();
         const text = await tool('read_window').execute({ target: 'System Settings' }, { ...ctx, saidIt: true });
+        ctx?.saw?.(await look());
         return `${done}. ${typeof text === 'string' ? text.slice(0, 5000) : ''}`;
       },
     },

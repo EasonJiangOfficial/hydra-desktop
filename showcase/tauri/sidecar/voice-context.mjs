@@ -3,13 +3,16 @@ import { createInterface } from 'node:readline';
 import { homedir } from 'node:os';
 import { BLOCK, checkWindow, isPasswordApp } from './safety.mjs';
 import { moneySurface, signinPage } from './hardlimits-core.mjs';
+import { secretSaid, withoutSecrets } from './leaves-mac.mjs';
 
 const PRIVATE = '(private window)';
 /** Titles and addresses of vaults, sign-in pages and banks never reach a model; the window itself can still be moved or closed. */
 export function shownTitle(window, home = homedir()) {
   const verdict = checkWindow(window, home);
-  return verdict.level === BLOCK || verdict.vault || verdict.secret || isPasswordApp(window.app) || moneySurface(window) || signinPage([window.title, window.url]) ? PRIVATE : String(window.title ?? '').slice(0, 120);
+  return verdict.level === BLOCK || verdict.vault || verdict.secret || isPasswordApp(window.app) || moneySurface(window) || signinPage([window.title, window.url]) || secretSaid(window.title ?? '') ? PRIVATE : String(window.title ?? '').slice(0, 120);
 }
+/** The Mac's own words about a window (“its title”), without a title that is private. */
+export const withoutTitles = (text, app) => text.replace(/“([^“”]*)”/g, (all, title) => (shownTitle({ app, title }) === PRIVATE ? PRIVATE : all));
 const secretAddress = /[?&#][^=]*(?:token|key|code|secret|session|auth|sig)[^=]*=/i;
 const address = (url) => {
   const at = URL.parse(url ?? '');
@@ -81,7 +84,7 @@ export function screenText(screen, { home } = {}) {
   if (front) {
     const url = shownTitle(front, home) === PRIVATE ? '' : address(front.url);
     lines.push(`In front: ${front.app}${front.window ? `, window ${front.window} ${said(shownTitle(front, home))}` : ', no window'}${url ? `, at ${url}` : ''}${front.fullscreen ? ', full screen' : ''}`);
-    if (front.asking) lines.push(`${front.app} is asking: ${said(front.asking.text)} Buttons: ${front.asking.buttons.join(', ')}`);
+    if (front.asking) lines.push(`${front.app} is asking: ${said(withoutSecrets(front.asking.text))} Buttons: ${front.asking.buttons.join(', ')}`);
     if (front.tabs?.length) lines.push(`Its tabs: ${front.tabs.map((t, i) => `${i + 1} ${said(shownTitle({ app: front.app, title: t.title }, home).slice(0, 60))}${t.selected ? ' (this one)' : ''}`).join(', ')}`);
   }
   const others = (screen.windows ?? []).filter((w) => w.id !== front?.window).slice(0, 14);

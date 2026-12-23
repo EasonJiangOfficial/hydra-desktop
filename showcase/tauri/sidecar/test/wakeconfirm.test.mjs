@@ -77,8 +77,8 @@ test('a late hands-free wake cannot make a tap wake provisional', () => {
 const sidekick = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
 const powerSource = sidekick.match(/^let [^\n]*pendingWake = null,[\s\S]*?^const power = createPower\(\{[\s\S]*?^\}\);/m)[0];
 const voiceSource = sidekick.match(/^const micPick = [^\n]*\n([\s\S]*?^function onVoice\(m\) \{[\s\S]*?^\})/m)[1];
-const spokenSource = sidekick.match(/^async function onSpoken\([\s\S]*?^\}/m)[0];
-const addOnSource = ["leaveOut", "stopForHeld", "addOn"].map((name) => sidekick.match(new RegExp(`^function ${name}\\([\\s\\S]*?^\\}`, "m"))[0]).join("\n");
+const spokenSource = ['onSpoken', 'routeSpoken'].map((name) => sidekick.match(new RegExp(`^async function ${name}\\([\\s\\S]*?^\\}`, 'm'))[0]).join('\n');
+const addOnSource = ["leaveOut", "stopForHeld", "judge", "addOn"].map((name) => sidekick.match(new RegExp(`^function ${name}\\([\\s\\S]*?^\\}`, "m"))[0]).join("\n");
 const voiceInputSource = sidekick.match(/^const voiceInputEnabled = [^\n]+/m)?.[0] ?? '';
 const recoverSource = sidekick.match(/^function recoverVoice\([\s\S]*?^\}/m)[0];
 const stopMenu = sidekick.match(/^  else if \(id === 'stop'\) \{[\s\S]*?^  \}/m)?.[0] ?? '';

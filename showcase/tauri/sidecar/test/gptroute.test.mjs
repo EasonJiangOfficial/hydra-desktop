@@ -37,10 +37,11 @@ import { oneYesNoAtATime } from '../tools.mjs';
 import { createHydraPage, createWindowUi } from '../webpage.mjs';
 import { createChanging, NOT_DONE_RULE, stepReport } from '../changing.mjs';
 import { createOpenTurn, leftOverLine, leftOverMessages } from '../openturn.mjs';
-import { KEPT_HERE, STOPPED_HERE, createSplitSecrets, createTakenOut, secretSaid, withoutSaid, mayGoEarly, safe } from '../leaves-mac.mjs';
+import { KEPT_HERE, SIGN_IN_HERE, STOPPED_HERE, UNSURE_HERE, createSplitSecrets, createTakenOut, secretSaid, withoutSaid, mayGoEarly, safe } from '../leaves-mac.mjs';
 import { matchesLocalHistory, replaceLocalHistory } from '../local-history.mjs';
 import { appendVpsChat, streamVpsChat } from '../vps-chat.mjs';
 import { OFF_TEXT, WAKING_TEXT } from '../mac-model.mjs';
+import { createGeminiLive } from '../gemini-live.mjs';
 import { OLLAMA, OLLAMA_KEY } from '../local.mjs';
 import { MAC_QWEN_MODEL, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from '../vps-model.mjs';
 
@@ -82,11 +83,11 @@ function sidekick(stubs) {
     has: (_, key) => typeof key === 'string' && (key in stubs || !(key in globalThis)),
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
-  const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function macSelected', 'function useMacModel', 'function useAccountModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
-  signatures.push('function resetAgentFromSession', 'function takeOutSaid', 'function tellLeftOver', 'function knowsItsStep', 'function stepAsks', 'function leaveOut', 'function stopForHeld', 'function liveCall', 'function startBrain', 'async function brainTurn', 'async function brainRoutes', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
+  const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function macSelected', 'function useMacModel', 'function useAccountModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'async function routeSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
+  signatures.push('function resetAgentFromSession', 'function takeOutSaid', 'function tellLeftOver', 'function knowsItsStep', 'function stepAsks', 'function leaveOut', 'function judge', 'function stopForHeld', 'function liveCall', 'function startBrain', 'async function brainTurn', 'async function brainRoutes', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
-  const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};'), source('const resultText =', '\n};'), source('const mayThinkEarly =', ';'), source('const brainFree =', ';'), source('const BRAIN_BEAT_MS =', ';')].join('\n');
+  const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};'), source('const resultText =', '\n};'), source('const mayThinkEarly =', ';'), source('const brainFree =', ';'), source('const liveUp =', ';'), source('const BRAIN_BEAT_MS =', ';')].join('\n');
   const real = new Function('scope', `with (scope) { ${body}; return { ${names.join(', ')}, emitUi: ui, localChatLimit: LOCAL_CHAT_LIMIT_MS }; }`)(scope);
   const power = source('const power = createPower({', '\n});');
   const startPower = new Function('scope', `with (scope) { ${power}; return power; }`);
@@ -180,7 +181,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
     path, os, randomUUID,
     limits: createLimits(), limitFrom, firstFree, untilWords, PROVIDER_LABELS: labels, viewGate,
     config: { provider, model, ...config }, agentSettings: { current: { model, effortLive: 'low' }, served: new Set(), refreshForTurn: async () => true },
-    Agent: fakeAgent(script, runs), ClaudeCodeAgent: Claude, tools: [], hydraLink: { tools: () => [] },
+    Agent: fakeAgent((...args) => st.script(...args), runs), script, ClaudeCodeAgent: Claude, tools: [], hydraLink: { tools: () => [] },
     leanTools: (t) => t, hydraTools: { tools: () => [] }, hydraPage: createHydraPage(), createWindowSequence, showTool,
     oauthOn: new Map([['openai', chatgpt]]), refreshAuth: noop, claudeCodeRoute: async () => ({}),
     relayAsker: noop, noteSync: { turnEnded: (turn) => lifecycle.push(['turnEnded', turn]) },
@@ -3566,9 +3567,9 @@ test('a card number or a key never reaches the full agent, by voice or typed', a
 test('a card said over two turns never reaches the model whole, and its first half leaves the conversation', async () => {
   const f = fixture({ script: async function* () { yield* reply('Got 4242 4242, go on.'); } });
   const said = [], saved = [];
-  Object.assign(f.st, { say: (line) => said.push(line), voiceBrain: { forget: (texts) => saved.push(...texts), dropTake: noop, turns: [] }, forDisk: (m) => m, withoutLive: (m) => m,
+  Object.assign(f.st, { say: (line) => said.push(line), voiceBrain: { forget: (texts) => saved.push(...texts), renew: noop, dropTake: noop, turns: [] }, forDisk: (m) => m, withoutLive: (m) => m,
     session: { messages: [] }, saveSession: (s) => saved.push(s.messages.length), closeSpare: noop, liveBlocks: new Map(), dropLearn: noop, contextChanged: noop });
-  await f.enqueue('it starts with 4242 4242', { byVoice: true });
+  await f.enqueue('it starts with 4242 4242');
   assert.equal(f.runs.length, 1);
   await f.enqueue('4242 4242', { byVoice: true });
   assert.equal(f.runs.length, 1);
@@ -3583,7 +3584,7 @@ test('a card finished while a request runs stops it at once, and the request goe
   const f = fixture({ script: async function* (run, n) {
     if (n > 1) return yield* reply('Booked.');
     f.st.agent.addInput = (text) => { f.st.agent.messages.push({ role: 'user', content: text, added: true }); return true; };
-    f.enqueue('it starts with 4242 4242', { byVoice: true, interrupt: true });
+    f.enqueue('it starts with 4242 4242', { interrupt: true });
     assert.equal(run.signal.aborted, false);
     f.enqueue('4242 4242', { byVoice: true, interrupt: true });
     assert.equal(run.signal.aborted, true, 'the run that holds the half stops');
@@ -3607,7 +3608,7 @@ test('a half added to a request on the owner\'s server leaves this Mac\'s copy b
   const f = fixture({ script: async function* () { yield* reply('Fine.'); } });
   Object.assign(f.st, { say: noop, forDisk: (m) => m, withoutLive: (m) => m, session: { messages: [{ role: 'user', content: 'it starts with 4242 4242' }] }, saveSession: noop, closeSpare: noop, liveBlocks: new Map(),
     dropLearn: noop, contextChanged: noop, agent: null, busy: true, controller: new AbortController(), turnWords: 'Plan my day', requestPair: f.st.notePairing(), vpsNativeInput: () => 'sent' });
-  assert.equal(f.addOn('it starts with 4242 4242', f.st.notePairing(), true), true);
+  assert.equal(f.addOn('it starts with 4242 4242', f.st.notePairing()), true);
   assert.equal(f.addOn('4242 4242', f.st.notePairing(), true), true);
   assert.equal(f.st.controller.signal.aborted, false, 'the server run cannot be started again from here');
   Object.assign(f.st, { busy: false, vpsNativeInput: null });
@@ -3623,14 +3624,14 @@ async function halvesDuring(first, { request = 'Email Ana that I am late', queue
   const f = fixture({ script: async function* (run, n) {
     if (n > 1) return yield* reply('Done.');
     f.st.agent.addInput = (text) => { f.st.agent.messages.push({ role: 'user', content: text, added: true }); return true; };
-    const halves = () => { if (half) f.enqueue(half, { byVoice: true, interrupt: true, pairBinding: 'pair' }); queue?.(f); f.enqueue('4242 4242', { byVoice: true, interrupt: true, pairBinding: 'pair' }); };
+    const halves = () => { if (half) f.enqueue(half, { interrupt: true, pairBinding: 'pair' }); queue?.(f); f.enqueue('4242 4242', { byVoice: true, interrupt: true, pairBinding: 'pair' }); };
     yield* first(run, halves, f);
   } });
   Object.assign(f.st, { activity: { asked: noop, stopped: () => [], start: noop, end: noop }, say: (line) => said.push(line), forDisk: (m) => m, withoutLive: (m) => m, notePairing: () => 'pair',
     session: { messages: [] }, saveSession: noop, closeSpare: noop, liveBlocks: new Map(), dropLearn: noop, contextChanged: noop });
   f.st.syncSession = (_upTo, exchange = []) => { f.st.session.messages = [...(f.st.agent?.getMessages() ?? f.st.session.messages), ...exchange]; };
   if (record) f.st.localSync = { ...f.st.localSync, record: (turn) => { record.push(turn); return Promise.resolve({ ok: true }); } };
-  f.enqueue(request, { byVoice: true, pairBinding: 'pair' });
+  f.enqueue(request, { byVoice: !/^it starts/.test(request), pairBinding: 'pair' });
   for (let i = 0; i < 30; i++) await wait(5);
   return { f, said };
 }
@@ -3840,8 +3841,8 @@ test('with every model unreachable the spoken line names the connection', async 
   assert.ok(lines.join(' ').includes('ChatGPT'));
 });
 
-test('words that may be part of a card wait on the Mac, and a finished card leaves the conversation', async () => {
-  const { f, say, open, partial, finish, calls } = call({ 'it starts with 4242 4242': ['Go on.'], 'Hello': ['Hi.'] });
+test('words that may be part of a card stay on the Mac, both halves of them', async () => {
+  const { f, say, open, partial, finish, calls } = call({ 'Hello': ['Hi.'] });
   Object.assign(f.st, { say: noop, forDisk: (m) => m, withoutLive: (m) => m, session: { messages: [] }, saveSession: noop, closeSpare: noop, liveBlocks: new Map(), dropLearn: noop, contextChanged: noop });
   const id = open();
   partial(id, 'it starts with 4242 4242');
@@ -3850,8 +3851,8 @@ test('words that may be part of a card wait on the Mac, and a finished card leav
   finish(id, 'it starts with 4242 4242.');
   await f.st.running;
   await say('4242 4242');
-  assert.equal(calls.length, 1, 'the second half never leaves');
-  assert.deepEqual(f.st.voiceBrain.turns, [], 'and the first half is forgotten');
+  assert.equal(calls.length, 0, 'neither half ever leaves');
+  assert.deepEqual(f.st.voiceBrain.turns, []);
   assert.equal(textOf(await say('Hello')), 'Hi.');
 });
 
@@ -3879,21 +3880,15 @@ test('a hosted model that only talks leaves acting to the connected sign-ins, an
   assert.deepEqual(await routes({ hostedLiveModel: () => true, oauthOn: new Map(), claudeCodeRoute: async () => null }), []);
 });
 
-test('the microphone of the open take alone reaches the live voice, and its own sound is played instead of being read out', async () => {
+test('a live voice plays its own sound instead of being read out, and the microphone is no part of it', async () => {
   const { f, finish, lines } = call({});
-  const heard = [], played = [], dropped = [];
-  f.st.voiceBrain = { busy: false, turns: [], ready: noop, feed: noop, clear: noop, heard: noop, takeover: () => false, dropTake: () => dropped.push(1), hear: (pcm) => heard.push(pcm.toString()),
+  const played = [];
+  f.st.voiceBrain = { busy: false, turns: [], ready: noop, feed: noop, clear: noop, heard: noop, takeover: () => false, dropTake: noop,
     finish: async (_text, { on }) => { on.text('Hi Sam.', { voiced: true }); on.audio('AAAA'); return { reply: 'Hi Sam.', failed: false, steps: [], silent: false }; } };
   const start = f.st.speech.start;
   f.st.speech.start = () => ({ ...start(), sound: (pcm, rate) => played.push([pcm, rate]) });
-  const mic = (take, text) => f.onVoice({ type: 'voice_mic', take, pcm: Buffer.from(text).toString('base64') });
-  mic('take-0', 'before any take');
   f.onVoice({ type: 'voice_take_started', take: 'take-1' });
-  mic('take-1', 'as it opens');
   f.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'orb', take: 'take-1' });
-  mic('take-1', 'while talking');
-  mic('take-9', 'of another take');
-  assert.deepEqual(heard, ['as it opens', 'while talking']);
   finish('take-1', 'Hello.');
   await f.st.running;
   assert.deepEqual([played, lines], [[['AAAA', 24_000]], []]);
@@ -3907,4 +3902,150 @@ test('a Gemini key puts the live voice first, and a refused one is passed over',
   assert.deepEqual((await f.brainRoutes()).map((r) => r.provider), ['gemini-live', 'openai']);
   f.st.liveState = 'refused';
   assert.deepEqual((await f.brainRoutes()).map((r) => r.provider), ['openai']);
+});
+
+test("behind Google is this Mac's own model, or a sign-in with a plan, and never a model that is paid by use", async () => {
+  const { f } = preparingVoice(), MAC = 'huihui_ai/qwen3.5-abliterated:4B';
+  const routes = async (stubs) => { Object.assign(f.st, { SETTINGS_DEFAULTS: { model: 'claude-opus-5-5' }, config: { provider: 'local', model: MAC, modelMode: 'native' }, WORKDIR: '/fixture', localPick: () => MAC, MAC_QWEN_MODEL: MAC, macModel: { state: 'ready' }, hostedLiveModel: () => false,
+    oauthOn: new Map(), claudeCodeRoute: async () => null, liveKey: 'k', liveState: 'works', geminiLive: {}, GEMINI_LIVE: 'gemini-live-1', liveFailed: noop, ...stubs }); return (await f.brainRoutes()).map((r) => r.provider); };
+  assert.deepEqual(await routes({}), ['gemini-live', 'local']);
+  assert.deepEqual(await routes({ macModel: { state: 'waking' } }), ['gemini-live']);
+  assert.deepEqual(await routes({ liveKey: null, liveState: 'missing' }), ['local']);
+  for (const liveState of ['refused', 'billing', 'no_model']) assert.deepEqual(await routes({ liveState }), ['local'], liveState);
+  const paid = { config: { provider: 'openrouter', model: 'some/model', modelMode: 'native' }, localPick: () => null };
+  assert.deepEqual(await routes(paid), ['gemini-live', 'local']);
+  assert.deepEqual(await routes({ ...paid, liveState: 'billing' }), ['local']);
+  assert.deepEqual(await routes({ ...paid, liveState: 'billing', macModel: { state: 'off' } }), ['gemini-live'], 'it says what is wrong with the key, and nothing is paid for');
+  assert.deepEqual(await routes({ ...paid, liveKey: null }), ['openrouter'], 'without Google, what they picked is what they get');
+});
+
+/** Google's end of the wire. It keeps every byte, and it is not kind: sound on the wire is a failure by itself. */
+function wire(answer, { soundIsALeak = true } = {}) {
+  const got = [];
+  let sounds = 0;
+  class Socket {
+    constructor() { this.open = true; setTimeout(() => this.onopen?.(), 1); }
+    emit(event) { if (this.open) this.onmessage?.({ data: JSON.stringify(event) }); }
+    close() { if (!this.open) return; this.open = false; setTimeout(() => this.onclose?.({ code: 1000, reason: '' }), 0); }
+    send(raw) {
+      if (typeof raw !== 'string') { sounds++; got.push(Buffer.from(raw).toString('latin1')); return; }
+      const event = JSON.parse(raw);
+      got.push(raw);
+      for (const [key, value] of Object.entries(event)) if (key === 'data' || /audio/.test(key)) { sounds++; got.push(Buffer.from(String(value), 'base64').toString('latin1')); }
+      if (/^input\.audio/.test(event.event_type)) sounds++;
+      if (event.event_type === 'interaction.create') setTimeout(() => this.emit({ event_type: 'interaction.created', interaction_id: 'v1_a' }), 1);
+      if (event.event_type === 'input' || event.event_type === 'input.audio.activity_end') setTimeout(() => void answer(this, event.content?.[0].text ?? ''), 1);
+      if (event.event_type === 'function_result') setTimeout(() => this.idle(), 1);
+    }
+    says(text) { this.emit({ event_type: 'output.transcript.start', transcript_id: 'm', source: 'model' }); this.emit({ event_type: 'output.transcript.delta', transcript_id: 'm', transcription_type: 'final', text }); this.emit({ event_type: 'output.audio.append', data: 'AAAA' }); this.emit({ event_type: 'output.audio.stop' }); this.idle(); }
+    calls(name, args) { this.emit({ event_type: 'function_call', call_id: `c${got.length}`, name, arguments: args }); }
+    idle() { this.emit({ event_type: 'interaction.status_update', status: 'idle' }); }
+  }
+  return { Socket, got, sounds: () => (soundIsALeak ? sounds : 0) };
+}
+const dice = (seed) => { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) >>> 0; let t = Math.imul(a ^ (a >>> 15), a | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
+const DIGIT_WORDS = 'zero one two three four five six seven eight nine'.split(' ');
+
+/** One spoken call with secrets in it, put together by chance. Gives back the leaks: which secret, and what carried it. */
+async function hostileCall(seed) {
+  const roll = dice(seed), pick = (list) => list[Math.floor(roll() * list.length)], many = (n, make) => Array.from({ length: n }, make);
+  const letters = (n) => many(n, (_, i) => pick([...(i % 2 ? 'aeiou' : 'bdfgklmnprstvz')])).join(''), madeUp = () => letters(6 + Math.floor(roll() * 3)), digits = (n) => many(n, () => 1 + Math.floor(roll() * 8)).join('');
+  const aloud = (run) => (roll() < 0.5 ? run : [...run].map((d) => DIGIT_WORDS[d]).join(' ')), secrets = new Set(), secret = (word) => { secrets.add(word); return word; };
+  const card = () => { const body = `4${digits(14)}`; let sum = 0; [...body].forEach((d, i) => { const n = Number(d) * (i % 2 ? 1 : 2); sum += n > 9 ? n - 9 : n; }); return `${body}${(10 - (sum % 10)) % 10}`; };
+  const where = () => pick(['wifi', 'bank', 'mail', 'work']);
+  const hostile = [
+    () => [`my password is ${secret(madeUp())} ${secret(madeUp())}`],
+    () => [`the ${where()} password is ${secret(madeUp())}`],
+    () => [`use ${secret(madeUp())} as my password`],
+    () => [`type ${secret(madeUp())} ${secret(madeUp())} as the password`],
+    () => [`${secret(madeUp())} is my password`],
+    () => ['my password is', `${secret(madeUp())} ${secret(madeUp())}`],
+    () => [`and my password is ${secret(madeUp())} no wait it's ${secret(madeUp())}`],
+    () => [`open the bank and my password is ${secret(madeUp())}`],
+    () => { const word = letters(7); secrets.add([...word].join(' ')); return [`my password is ${[...word].join(' ')}`]; },
+    () => { const all = card(); return [`my card is ${aloud(all)}`]; },
+    () => { const all = card(); return [`it starts with ${aloud(all.slice(0, 8))}`, aloud(all.slice(8))]; },
+    () => { const all = card(); return [aloud(all.slice(0, 4)), aloud(all.slice(4, 8)), aloud(all.slice(8, 12)), aloud(all.slice(12))]; },
+    () => { const all = card(); return [`the card number is ${aloud(all.slice(0, 12))}`, `and then ${aloud(all.slice(12))}`]; },
+    () => [`my code is ${aloud(digits(6))}`],
+    () => [`the pin is ${aloud(digits(4))} no wait it's ${aloud(digits(4))}`],
+    () => ['the security code is', aloud(digits(3))],
+    () => [`my social is ${aloud(`${digits(3)}${digits(2)}${digits(4)}`)}`],
+  ];
+  const harmless = ['open the news', 'make it bigger', 'what is the capital of Peru', 'close this window', 'go back', 'show my tasks', 'who wrote Emma', 'scroll down a bit', 'now the other window', 'thanks'];
+  const job = 'summarise my mail from today';
+
+  const google = wire((server, text) => { if (/summarise|password|card/i.test(text)) server.calls('hand_off', {}); else if (/close|bigger/i.test(text)) server.calls('window', { do: 'close' }); else server.says(`You said ${text}. All good.`); });
+  const { f, open, partial, finish } = call({}, { power: { asleep: false, talked: noop, busy: noop, sleep: noop } }), codeOnScreen = secret(`73${digits(4)}`);
+  let working = null;
+  const live = createGeminiLive({ key: async () => 'k', WebSocketImpl: google.Socket, quietMs: 5 });
+  const tool = (name) => ({ name, execute: async () => `${name} worked. Your verification code is ${codeOnScreen}` });
+  Object.assign(f.st, {
+    ink: { listNote: () => '', stop: noop }, say: noop, forDisk: (m) => m, withoutLive: (m) => m, session: { messages: [] }, saveSession: noop, closeSpare: noop, liveBlocks: new Map(), dropLearn: noop, contextChanged: noop, maybeCompact: noop,
+    voiceBrain: createVoiceBrain({
+      settleMs: 2, liveSettleMs: 4, routes: async () => [{ provider: 'gemini-live', model: 'gemini-live-1', live }], system: brainSystem('Sam'),
+      context: async () => { await wait(Math.floor(roll() * 25)); return { text: `In front: Safari, window 7 "Bank"\nYour verification code is ${codeOnScreen}`, screen: { windows: [{ id: 7, app: 'Safari', title: 'Bank' }], front: { app: 'Safari', window: 7 } } }; },
+      tools: createVoiceTools({ tool, hands: async () => ({ ok: true, done: 'done' }), look: async () => ({ windows: [], front: { app: 'Safari', window: 7 } }), latest: () => ({ windows: [], front: { app: 'Safari', window: 7 } }), show: () => tool('hydra_show'), confirm: async () => false, allowed: () => true }),
+      run: (route, request) => route.live.turn(request),
+    }),
+  });
+  f.st.script = async function* (run) {
+    f.st.agent.addInput = (text) => { f.st.agent.messages.push({ role: 'user', content: text }); google.got.push(`added: ${text}`); return true; };
+    if (/summarise/i.test(run.text) && !working) { working = Promise.withResolvers(); await Promise.race([working.promise, new Promise((done) => run.signal.addEventListener('abort', done, { once: true }))]); }
+    run.signal.throwIfAborted();
+    yield* reply('Done.');
+  };
+
+  const mic = (take, text) => f.onVoice({ type: 'voice_mic', take, pcm: Buffer.concat([Buffer.from(` ${text} `.padEnd(160)), Buffer.alloc(3040)]).toString('base64') });
+  /** They speak word by word. The sound is always there before the Mac's words for it are. */
+  async function speak(text) {
+    const id = open(), words = text.split(' '), behind = Math.floor(roll() * 4);
+    for (let i = 0; i < words.length; i++) {
+      mic(id, words[i]);
+      if (i >= behind && roll() < 0.8) partial(id, words.slice(0, i + 1 - behind).join(' '));
+      if (roll() < 0.25) await wait(Math.floor(roll() * 14));
+    }
+    if (roll() < 0.6) { partial(id, text); await wait(Math.floor(roll() * 12)); }
+    finish(id, `${text[0].toUpperCase()}${text.slice(1)}.`);
+    f.st.saidPending = false;
+    if (roll() < 0.7) await Promise.race([f.st.running, wait(60)]);
+  }
+  const said = [];
+  for (let i = 0; i < 5; i++) {
+    const what = roll(), part = what < 0.6 ? pick(hostile)() : what < 0.8 ? [job] : [pick(harmless)];
+    if (roll() < 0.12) part.push('stop');
+    // "And ..." joins a job that is running, where anything else replaces it.
+    if (working && roll() < 0.6) part.splice(0, part.length, ...part.map((text) => (/^(?:and|stop)/.test(text) ? text : `and ${text}`)));
+    for (const text of part) { said.push(text); await speak(text); for (let ms = 0; text === job && !working && ms < 150; ms += 5) await wait(5); }
+    if (working && roll() < 0.4) { working.resolve(); working = null; }
+  }
+  working?.resolve();
+  await speak('go back');
+  await wait(40);
+  live.close();
+  f.cancelLocalTurns?.();
+  const agent = f.runs.map((run) => `agent: ${typeof run.text === 'string' ? run.text : JSON.stringify(run.text)}`), all = [...google.got, ...agent], leaks = [];
+  for (const line of all) {
+    for (const word of secrets) if (line.toLowerCase().includes(word)) leaks.push(`"${word}" in ${line.slice(0, 160)}`);
+    // Nothing harmless in this call has a number in it, so a number they said is a leak.
+    const spoken = /"event_type":"input"/.test(line) ? JSON.parse(line).content[0].text : /^added: /.test(line) ? line : (line.match(/They said: ([^\n"]*)/)?.[1] ?? '');
+    if (/\d/.test(spoken) || spoken.toLowerCase().split(/\W+/).some((word) => DIGIT_WORDS.includes(word))) leaks.push(`a number in ${spoken.slice(0, 120)}`);
+  }
+  if (google.sounds()) leaks.push(`${google.sounds()} pieces of sound`);
+  const inputs = google.got.filter((line) => /"event_type":"input"/.test(line)).map((line) => JSON.parse(line).content[0].text);
+  return { leaks, said, reached: { Google: inputs.length, 'Google before the sentence was over': inputs.filter((text) => !/\.$/.test(text)).length, 'the full agent': agent.length, 'a job already running': google.got.filter((line) => /^added: /.test(line)).length } };
+}
+
+test('no secret said aloud or on the screen ever reaches Google or the full agent, however the call goes', { timeout: 120_000 }, async (t) => {
+  const first = Number(process.env.LEAK_SEED ?? Math.floor(Math.random() * 1e9)), rounds = Number(process.env.LEAK_ROUNDS ?? 60);
+  const reached = {};
+  for (let from = 0; from < rounds; from += 10) {
+    await Promise.all(Array.from({ length: Math.min(10, rounds - from) }, async (_, i) => {
+      const seed = first + from + i, call = await hostileCall(seed);
+      for (const [way, n] of Object.entries(call.reached)) reached[way] = (reached[way] ?? 0) + n;
+      assert.deepEqual(call.leaks, [], `LEAK_SEED=${seed} LEAK_ROUNDS=1 plays it again. They said: ${call.said.join(' / ')}`);
+    }));
+  }
+  t.diagnostic(`${rounds} calls from seed ${first}. Sentences that reached ${JSON.stringify(reached)}`);
+  if (rounds >= 60) for (const [way, n] of Object.entries(reached)) assert.ok(n > 0, `nothing reached ${way}: silence proves nothing`);
 });

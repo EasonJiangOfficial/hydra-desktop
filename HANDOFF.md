@@ -17,11 +17,17 @@ Brief: `~/HydraDev/briefs/2026-12-22-voice-one-brain.md`. Proof and numbers: `~/
 - Moving the mouse stops only clicking and typing, and nothing is said.
 - A hosted chat model (Qwen on the VPS) can't act, so voice uses the connected sign-ins while it is chosen. A model on this Mac stays alone.
 
-Slice 2, Gemini Live 1 (`gemini-live.mjs`): the open take's sound goes from the voice helper (`voice/livemic.swift`, 16 kHz) through the brain to one
-WebSocket session. This Mac decides when a sentence ends. The screen lines have to be sent before the sentence starts: sent later, the model invents
-window numbers. Gemini starts answering after a short quiet and nothing acts or sounds until the sentence is final. What it says after an action that worked
-is dropped unless the call said `then_answer`. The key is in the Keychain (`gemini-live`), its row is on the Speaking page. Sound is sent a second late
-while talking, and held when words may hold a secret. Free Google keys: Google may use what is sent.
+Slice 2, Gemini Live 1 (`gemini-live.mjs`), words only since 2026-12-22 (night): Google gets the words this Mac heard and answers with its own voice.
+No microphone sound leaves. `cloudgate.mjs` is the one seam where "what leaves the Mac" is decided: the socket to Google, the full agent and the
+text models can only be opened there, and every text is read for secrets on the way out (`test/cloudgate.test.mjs` fails when another file does it).
+If the owner ever wants sound to go too (a model that hears tone and can correct a mishearing), it comes back there, behind their yes. Why it went:
+Apple's recogniser gives no times for words while they are spoken, and a word it skipped leaves no mark, so nobody can show that a piece of sound
+holds only checked words. Unfinished words go early only for a plain request (`mayLeaveUnfinished`). Each sentence is judged once, when it is said
+(`judge` in `sidekick.mjs`), not when its turn comes. The break-it test (`no secret said aloud`, `test/gptroute.test.mjs`) plays made-up hostile calls;
+`LEAK_SEED` and `LEAK_ROUNDS` play one again. It can't catch a secret with nothing around it that says so.
+Google leads when its key works. Behind it stands the picked model: This Mac's own, or a sign-in with a plan. A model paid by use is never started
+because Google's free limit ran out. The screen lines are sent before the sentence. What it says after an action that worked is dropped unless the
+call said `then_answer`. The key is in the Keychain (`gemini-live`), its row is on the Speaking page. Free Google keys: Google may use what is sent.
 
 Everything on the Mac by voice (owner, 2026-12-22: "Yes, voice should be able to change everything", which replaces the rule against the Mac's
 volume and media keys): `hands/mac.swift` is the one file that writes them, called only by `voice-tools.mjs`. Tools: `mac` (volume, mute, sound

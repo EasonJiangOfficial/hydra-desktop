@@ -6,7 +6,6 @@ import { createGeminiLive, testGeminiKey } from '../gemini-live.mjs';
 import { createVoiceBrain } from '../voice-brain.mjs';
 
 const tick = (ms = 0) => new Promise((done) => setTimeout(done, ms));
-const second = Buffer.alloc(32000);
 
 /** Google's side, playing the events recorded from gemini-live-1 on 2026-12-22. script(server, n) answers the nth sentence. */
 function google(script, { refuse = null } = {}) {
@@ -18,10 +17,11 @@ function google(script, { refuse = null } = {}) {
     close(code = 1000, reason = '') { if (!this.open) return; this.open = false; setTimeout(() => this.onclose?.({ code, reason }), 0); }
     send(raw) {
       const event = JSON.parse(raw);
+      assert.doesNotMatch(raw, /"(?:input\.audio|audio_config|inline_data)|"data":/, 'no sound ever arrives');
       this.got.push(event);
       if (event.event_type === 'interaction.create') setTimeout(() => { if (refuse) { this.emit({ event_type: 'error', error: refuse }); this.close(1007, refuse.message); } else this.emit({ event_type: 'interaction.created', interaction_id: 'v1_a' }); }, 1);
       if (event.event_type === 'interaction.connect') setTimeout(() => this.emit({ event_type: 'interaction.connected' }), 1);
-      if (event.event_type === 'input.audio.activity_end' || event.event_type === 'input') void script(this, ++sentences);
+      if (event.event_type === 'input') void script(this, ++sentences);
       if (event.event_type === 'function_result') this.onresult?.(event);
     }
     result() { return new Promise((done) => { this.onresult = done; }); }
@@ -39,11 +39,11 @@ function call(script, { refuse, tools = {}, next = null, thinking } = {}) {
   const window = { name: 'window', description: 'A window', parameters: z.object({ do: z.string().max(20), window: z.number().int().optional() }), execute: async (args, ctx) => { did.push(args); return tools.window ? tools.window(args, ctx) : 'gone'; } };
   const brain = createVoiceBrain({ routes: async () => [{ provider: 'gemini-live', model: 'gemini-live-1', live }, ...(next ? [{ provider: 'openai', model: 'm' }] : [])], tools: [window], context: async () => screen, system: 'Be Hydra.',
     run: (route, request) => (route.live ? route.live.turn(request) : next(request)) });
-  const say = async (text, on = {}) => { brain.ready(); await tick(4); for (let i = 0; i < 3; i++) brain.hear(second); brain.feed(text); await tick(4); return brain.finish(text, { on: { audio: (pcm) => sounds.push(pcm), ...on } }); };
+  const say = async (text, on = {}) => { brain.ready(); await tick(4); brain.feed(text); await tick(4); return brain.finish(text, { on: { audio: (pcm) => sounds.push(pcm), ...on } }); };
   return { side, live, brain, did, sounds, say, look: (text) => { screen = text; } };
 }
 
-test('a sentence goes as sound with the screen before it, acts, and ends without waiting for the late idle', async () => {
+test('a sentence goes as words with the screen before it, acts, and ends without waiting for the late idle', async () => {
   const { side, did, say, sounds } = call(async (s) => { s.heard('Minimize it.'); s.calls('window', { do: 'minimize', window: 12 }); await s.result(); });
   const started = performance.now(), result = await say('Minimize it');
   assert.ok(performance.now() - started < 300);
@@ -51,11 +51,11 @@ test('a sentence goes as sound with the screen before it, acts, and ends without
   const got = side.links[0].got, types = side.types();
   assert.equal(side.links[0].headers['x-goog-api-key'], 'test-key');
   assert.doesNotMatch(side.links[0].url, /test-key/);
-  assert.deepEqual([got[0].store, got[0].model, got[0].generation_config.thinking_level, got[0].generation_config.audio_config.vad_mode], [false, 'gemini-live-1', 'minimal', 'manual']);
+  assert.deepEqual([got[0].store, got[0].model, got[0].generation_config.thinking_level], [false, 'gemini-live-1', 'minimal']);
   assert.doesNotMatch(JSON.stringify(got[0].tools), /\$schema|additionalProperties|maxLength/);
-  assert.ok(types.indexOf('interaction.update') < types.indexOf('input.audio.activity_start') && types.indexOf('input.audio.activity_start') < types.indexOf('input.audio.append'));
+  assert.deepEqual(types.slice(0, 3), ['interaction.create', 'interaction.update', 'input']);
   assert.match(got[1].system_instruction, /window 12 News/);
-  assert.equal(got.filter((e) => e.event_type === 'input.audio.append').reduce((n, e) => n + Buffer.from(e.data, 'base64').length, 0), 3 * second.length, 'all of it, once');
+  assert.equal(got[2].content[0].text, 'Minimize it');
 });
 
 test('the second sentence is the same conversation with a fresh screen, and an answer is its own words and sound', async () => {
@@ -66,26 +66,6 @@ test('the second sentence is the same conversation with a fresh screen, and an a
   assert.equal(side.links.length, 1);
   assert.match(side.links[0].got.filter((e) => e.event_type === 'interaction.update').at(-1).system_instruction, /window 14 List/);
   assert.equal(sounds.length, 2);
-});
-
-test('nothing leaves the Mac before words are heard, the last second waits, and a sentence with a secret is never finished', async () => {
-  const { side, brain } = call(async () => assert.fail('answered'));
-  brain.ready();
-  await tick(4);
-  for (let i = 0; i < 3; i++) brain.hear(second);
-  await tick(4);
-  assert.deepEqual(side.types(), ['interaction.create']);
-  brain.feed('my card number is');
-  await tick(4);
-  const sent = () => side.links[0].got.filter((e) => e.event_type === 'input.audio.append').reduce((n, e) => n + Buffer.from(e.data, 'base64').length, 0);
-  assert.equal(sent(), 2 * second.length);
-  brain.feed('my card number is four two four two', false);
-  for (let i = 0; i < 4; i++) brain.hear(second);
-  assert.equal(sent(), 2 * second.length);
-  brain.dropTake();
-  await tick(4);
-  assert.equal(side.links[0].open, false, 'what was sent goes with its session');
-  assert.ok(!side.types().includes('input.audio.activity_end'));
 });
 
 test('a drop while it thinks hands the sentence to the next service, and a step already done is not repeated', async () => {
@@ -116,20 +96,20 @@ test('a server restart moves to a new connection of the same conversation, after
 
 test('a result that comes after the person moved on acts for nobody, and the next sentence is not mixed up with it', async () => {
   const gate = Promise.withResolvers();
-  const { side, brain, say } = call(async (s, n) => { if (n === 1) { s.calls('window', { do: 'close' }); } else { s.says('Leftover of the first.', 'm1'); s.heard('What is next'); s.says('Second.', 'm2'); s.idle(); } }, { tools: { window: () => gate.promise } });
+  const { side, brain, say } = call(async (s, n) => { if (n === 1) { s.heard('Close it'); s.calls('window', { do: 'close' }); } else { side.links[0].says('Leftover of the first.', 'm1'); s.says('Second.', 'm2'); s.idle(); } }, { tools: { window: () => gate.promise } });
   const first = say('Close it');
   await tick(30);
   brain.cut();
   gate.resolve('late');
   assert.equal((await first).reply, '');
   assert.equal((await say('What is next')).reply, 'Second.');
-  assert.equal(side.links[0].got.filter((e) => e.event_type === 'function_result').length, 1);
+  assert.deepEqual([side.links.length, side.links[0].open], [2, false], 'a new conversation, so nothing of the first one can come in between');
 });
 
 test('Stop ends it at once', async () => {
   const stop = new AbortController();
   const { brain } = call(async () => {});
-  brain.ready(); await tick(4); brain.hear(second); brain.feed('Tell me a story'); await tick(4);
+  brain.ready(); await tick(4); brain.feed('Tell me a story'); await tick(4);
   const done = brain.finish('Tell me a story', { signal: stop.signal });
   await tick(5);
   stop.abort();
@@ -143,7 +123,7 @@ test('a refused key, a used-up quota and missing billing each say what to do', a
   }
 });
 
-test('a typed sentence, or a Mac whose helper gives no sound, goes as words', async () => {
+test('a sentence with no words before its end goes too', async () => {
   const { side, brain } = call(async (s) => { s.says('Hi.'); s.idle(); });
   assert.equal((await brain.finish('Hello')).reply, 'Hi.');
   assert.deepEqual(side.links[0].got.at(-1), { event_type: 'input', content: [{ type: 'text', text: 'Hello' }] });
@@ -166,19 +146,16 @@ test('the key is tested with one free call and never sits in the address', async
   assert.deepEqual(seen[0], ['https://generativelanguage.googleapis.com/v1beta/models/gemini-live-1', { 'x-goog-api-key': 'k' }]);
 });
 
-test('a pause in the middle of a sentence: what it began is dropped, and the rest is said to the same conversation', async () => {
-  const { side, brain, did } = call(async (s, n) => { s.heard('x'); s.calls('window', n === 1 ? { do: 'close' } : { do: 'minimize' }, `c${n}`); await s.result(); s.idle(); });
+test('a pause in the middle of a sentence: what it began is dropped, untouched, and the whole sentence is asked afresh', async () => {
+  const { side, brain, did } = call(async (s) => { const said = s.got.at(-1).content[0].text; s.calls('window', { do: /minimize/.test(said) ? 'minimize' : 'close' }); await s.result(); s.idle(); });
   brain.ready(); await tick(4);
-  brain.hear(second); brain.feed('Close the window'); await tick(190);
-  assert.equal(side.types().filter((t) => t === 'input.audio.activity_end').length, 1, 'it answers before the Mac calls the sentence over');
+  brain.feed('Close the window'); await tick(190);
+  assert.equal(side.types().filter((t) => t === 'input').length, 1, 'it answers before the Mac calls the sentence over');
   assert.deepEqual(did, [], 'and nothing is touched');
-  brain.hear(second); brain.feed('Close the window, no, minimize it'); await tick(4);
+  brain.feed('Close the window, no, minimize it'); await tick(4);
   await brain.finish('Close the window, no, minimize it.');
   assert.deepEqual(did, [{ do: 'minimize' }]);
-  const results = side.links[0].got.filter((e) => e.event_type === 'function_result');
-  assert.equal(results[0].is_error, true);
-  assert.equal(side.types().filter((t) => t === 'input.audio.activity_start').length, 2);
-  assert.equal(side.links.length, 1);
+  assert.deepEqual(side.links.at(-1).got.filter((e) => e.event_type === 'input').map((e) => e.content[0].text), ['Close the window, no, minimize it.']);
 });
 
 test('after an action that shows, chatter is dropped, and an answer they also asked for is kept', async () => {

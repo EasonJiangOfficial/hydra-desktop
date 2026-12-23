@@ -770,7 +770,7 @@
     ].filter(Boolean);
   }
   // Gemini Live: one model that hears and answers by itself. Its key, and one line only when something is wrong.
-  const LIVE_WRONG = { refused: 'Google refused this key. Paste it again.', billing: 'Billing is off for this Google project.', limit: 'Google’s limit is reached for now.', no_model: 'This key can’t use the live voice.', offline: 'Google can’t be reached.', unreadable: 'macOS won’t open the saved key. Paste it again.' };
+  const LIVE_WRONG = { refused: 'Google refused this key. Paste it again.', billing: 'Google wants billing on for this key. Use a free one.', limit: 'Google’s limit is reached for now.', no_model: 'This key can’t use the live voice.', offline: 'Google can’t be reached.', unreadable: 'macOS won’t open the saved key. Paste it again.' };
   function liveVoice({ state: now, thinking }) {
     const saved = !['missing', 'unreadable'].includes(now), open = ui.key === 'live', wrong = LIVE_WRONG[now];
     return group('Live voice', null, null,
@@ -783,7 +783,7 @@
           saved && !open ? armed('Remove', 'Confirm', 'livekey-remove', 'livekey_remove', 'Remove the Gemini key') : null)),
       keyForm('live', 'Gemini', (key) => send({ type: 'panel_livekey', key })),
       wrong ? el('p', { className: 'empty note', role: 'status', textContent: wrong }) : null,
-      el('p', { className: 'why wrap' }, el('span', { className: 'info', 'aria-hidden': 'true' }, 'i'), ' Free Google keys: Google may use what you say to improve its products. Turn on billing to stop that.'),
+      el('p', { className: 'why wrap' }, el('span', { className: 'info', 'aria-hidden': 'true' }, 'i'), ' Free Google keys: Google may use what you say to improve its products. A key from a Google project with billing on can cost money.'),
       saved ? el('div', { className: 'reveal', 'data-anim': 'live-thinking' }, el('p', { className: 'sub', textContent: 'Thinking' }),
         picks('Thinking', [['minimal', 'Fastest'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']], thinking, (x) => act(`livethinking:${x}`), 'livethinking')) : null);
   }
