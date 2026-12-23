@@ -554,7 +554,7 @@ func pressText(_ e: AXUIElement) -> Bool {
         for _ in 0..<3 {
             guard let c = up else { break }
             if ["AXButton", "AXLink", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXTab", "AXCheckBox", "AXRadioButton"].contains(str(c, kAXRoleAttribute) ?? ""),
-               AXUIElementPerformAction(c, kAXPressAction as CFString) == .success { return true }
+               axPress(c) == .success { return true }
             up = attr(c, kAXParentAttribute).map { $0 as! AXUIElement }
         }
     }
@@ -569,7 +569,7 @@ func pressText(_ e: AXUIElement) -> Bool {
         }
         var names: CFArray?
         if AXUIElementCopyActionNames(c, &names) == .success, let n = names as? [String], n.contains(kAXPressAction as String),
-           AXUIElementPerformAction(c, kAXPressAction as CFString) == .success { return true }
+           axPress(c) == .success { return true }
         cur = attr(c, kAXParentAttribute).map { $0 as! AXUIElement }
     }
     return false
@@ -1585,8 +1585,8 @@ func scrollListFor(_ app: AXUIElement, _ w: Win, _ list: AXUIElement, _ option: 
 /// Presses an element, or clicks its middle if it can't be pressed. Scrolls it into view first.
 func activate(_ e: AXUIElement) {
     AXUIElementPerformAction(e, "AXScrollToVisible" as CFString)
-    if axRole(e) == "AXMenuItem" || AXUIElementPerformAction(e, kAXPressAction as CFString) == .success {
-        if axRole(e) == "AXMenuItem" { AXUIElementPerformAction(e, kAXPressAction as CFString) }
+    if axRole(e) == "AXMenuItem" || axPress(e) == .success {
+        if axRole(e) == "AXMenuItem" { axPress(e) }
         return
     }
     if pressText(e) { return }
@@ -1937,7 +1937,7 @@ func bgClick(_ pid: pid_t, _ p: CGPoint) -> Bool {
         if ["AXWebArea", "AXWindow", "AXScrollArea", "AXApplication"].contains(role) { return false }
         var names: CFArray?
         if small(cur), AXUIElementCopyActionNames(cur, &names) == .success, let n = names as? [String], n.contains(kAXPressAction as String),
-           AXUIElementPerformAction(cur, kAXPressAction as CFString) == .success { return true }
+           axPress(cur) == .success { return true }
         guard let up = attr(cur, kAXParentAttribute) else { return false }
         cur = up as! AXUIElement
     }
@@ -2098,7 +2098,7 @@ func pressMenuShortcut(_ app: AXUIElement, _ combo: String, press: Bool = true) 
         if let ch = a[0] as? String, ch.lowercased() == key, let mods = (a[1] as? NSNumber)?.intValue, mods & 8 == 0, mods & 7 == want {
             if (a[2] as? Bool) == false { greyed = true }
             // A press that fails counts as not found, so the key is sent to the app as before.
-            else { return !press || AXUIElementPerformAction(el, kAXPressAction as CFString) == .success ? .pressed : .notFound }
+            else { return !press || axPress(el) == .success ? .pressed : .notFound }
         }
         if d < 4, let kids = a[3] as? [AXUIElement] { for k in kids { stack.append((k, d + 1)) } }
     }
@@ -2129,6 +2129,7 @@ func sendUnicode(_ chunk: [UInt16], post: (CGEvent) -> Void) {
     post(d); post(up)
 }
 func typeText(_ s: String) {
+    if s.contains(where: { $0.isWhitespace }) { handAtFocus(inBackground ? bgPid : nil) }
     for chunk in Array(s.utf16).chunked(16) {
         sendUnicode(chunk, post: send)
         Thread.sleep(forTimeInterval: 0.012)
@@ -2178,6 +2179,7 @@ func parseKey(_ combo: String) -> (flags: CGEventFlags, key: CGKeyCode)? {
 }
 func pressKey(_ combo: String, target: pid_t? = nil) -> Bool {
     guard let (flags, k) = parseKey(combo) else { return false }
+    if PRESSING_KEYS.contains(k) { handAtFocus(target ?? (inBackground ? bgPid : nil)) }
     let d = CGEvent(keyboardEventSource: src, virtualKey: k, keyDown: true)!, u = CGEvent(keyboardEventSource: src, virtualKey: k, keyDown: false)!
     d.flags = flags; u.flags = flags
     if let pid = target { d.postToPid(pid); u.postToPid(pid) }
@@ -2186,6 +2188,7 @@ func pressKey(_ combo: String, target: pid_t? = nil) -> Bool {
     return true
 }
 func click(_ p: CGPoint) {
+    handAtSpot(p, in: inBackground ? bgPid : nil)
     if inBackground {
         if bgClick(bgPid!, p) { return }
         withRealCursor { click(p) }
@@ -2650,6 +2653,15 @@ switch cmd {
 case "--press-check":
     let rows = (try? JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile())) as? [[String]] ?? []
     out(["checks": rows.map { pressCheck($0[0], role: $0.count > 1 ? $0[1] : nil) ?? "ok" }])
+// Which controls of an app only the person may press, by name, at their spot and by the focus: reads, presses nothing.
+case "--by-hand":
+    let pid = pid_t(args.dropFirst().first ?? "") ?? 0
+    func each(_ e: AXUIElement, _ deep: Int) -> [[String: Any]] {
+        let mine: [[String: Any]] = !["AXButton", "AXCheckBox", "AXTextField"].contains(axRole(e)) ? [] :
+            [["name": HAND.name(e).first ?? "", "refused": byHand(e, HAND), "spot": frame(e).map { whyAtSpot(CGPoint(x: $0.midX, y: $0.midY), pid) ?? "ok" } ?? "none"]]
+        return mine + (deep < 25 ? HAND.kids(e).flatMap { each($0, deep + 1) } : [])
+    }
+    out(["ok": true, "page": showsByHandPage(pid), "focus": whyAtFocus(pid) ?? "ok", "controls": each(AXUIElementCreateApplication(pid), 0)])
 case "--self-test":
     var bad = 0
     func check(_ name: String, _ ok: Bool) { print("\(ok ? "ok" : "FAIL") \(name)"); if !ok { bad += 1 } }
@@ -3242,6 +3254,20 @@ let twin = there.name == line0.name && there.state == line0.state && there.role 
     check("blind typing of a layer name in a canvas app still goes", !blindRefused(editable: false, pageHasCredential: false, text: "Scene2", signin: signinTitle("Project 1 - CapCut")))
     for t in ["Sign in", "Two-step verification", "Enter the code we sent", "Anmelden", "ログイン"] { check("\"\(t)\" is a sign-in window", signinTitle(t)) }
     for t in ["Project 1", "Untitled - Figma", "Budget 2026"] { check("\"\(t)\" is not", !signinTitle(t)) }
+    let hands = HandEyes<Box>(role: { $0.role }, name: { $0.role == "AXTextField" ? [] : [$0.text].compactMap { $0 } }, note: { [$0.kind] }, up: { $0.up }, kids: { $0.kids })
+    let marked = Box("AXCheckBox", "Send mail alone", [Box("AXStaticText", "On")], kind: "Only by hand: you turn this on yourself"), sure = Box("AXButton", "Turn on", kind: "ONLY BY HAND. Confirm")
+    let worded = Box("AXCheckBox", "Send without asking"), all = Box("AXButton", "Approve everything"), plain = Box("AXCheckBox", "Dark mode"), theme = Box("AXRow", nil, [Box("AXStaticText", "Theme"), plain])
+    let typed = Box("AXTextField", "approve everything"), row = Box("AXGroup", nil, [Box("AXStaticText", "Mail"), marked]), card = Box("AXGroup", "Without asking", [row, sure, worded, all])
+    let settings = Box("AXWebArea", "Hydra", [card, theme, typed]), window = Box("AXWindow", "Approve everything", [settings])
+    for (what, e) in [("the marked switch", marked), ("the words inside it", marked.kids[0]), ("the row around it", row), ("its confirm button", sure), ("a switch by its words", worded), ("a button by its words", all)] {
+        check("by hand: \(what) is refused anywhere", byHandWhy(e, hands) { false } == BY_HAND)
+    }
+    for (what, e) in [("another switch", plain), ("the row around it", theme), ("those words typed in a field", typed)] { check("by hand: \(what) is not", byHandWhy(e, hands) { true } == nil) }
+    check("by hand: nothing to be read on that page is refused", byHandWhy(nil as Box?, hands) { true } == BY_HAND_BLIND && byHandWhy(window, hands) { true } == BY_HAND_BLIND)
+    check("by hand: nothing to be read elsewhere goes on", byHandWhy(nil as Box?, hands) { false } == nil && byHandWhy(window, hands) { false } == nil)
+    for (url, on) in [("https://hydra-olive-one.vercel.app/settings?section=approvals", true), ("https://HYDRA-olive-one.vercel.app/settings/agent", true), ("https://hydra-olive-one.vercel.app/chat", false), ("https://example.com/settings", false)] { check("by hand: \(url)", byHandPage(url) == on) }
+    for k in ["return", "enter", "space", "up", "down", "left", "right", "shift+space"] { check("by hand: \(k) is checked", parseKey(k).map { PRESSING_KEYS.contains($0.1) } == true) }
+    check("by hand: a letter is not", parseKey("a").map { PRESSING_KEYS.contains($0.1) } == false)
     exit(bad == 0 ? 0 : 1)
 
 case "default-browser":
@@ -3649,7 +3675,7 @@ case "act":
                 done.append("clicked \(info["label"] ?? "field")")
             } else {
                 lastLook()
-                if AXUIElementPerformAction(e, kAXPressAction as CFString) == .success {
+                if axPress(e) == .success {
                     emitTarget(i, targetBox)
                 } else if let f = frame(e) {
                     click(CGPoint(x: f.midX, y: f.midY))

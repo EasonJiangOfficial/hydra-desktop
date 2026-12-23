@@ -250,9 +250,9 @@ func menuBar(_ spec: [String: Any]) -> Never {
     let all = extras()
     guard let want = spec["open"] as? String else { out(["ok": true, "items": all.map { ["name": $0.name, "id": $0.id] }]) }
     guard let item = pick(all, { $0.id }, want) ?? pick(all, { $0.name }, want) else { fail("There is no \(want) in the menu bar. There are: \(all.map(\.name).joined(separator: ", ")).") }
-    func close() { if !panelControls().isEmpty { AXUIElementPerformAction(item.el, kAXPressAction as CFString); _ = settles(0.6, { panelControls().isEmpty }) } }
+    func close() { if !panelControls().isEmpty { axPress(item.el); _ = settles(0.6, { panelControls().isEmpty }) } }
     if panelControls().isEmpty {
-        AXUIElementPerformAction(item.el, kAXPressAction as CFString)
+        axPress(item.el)
         guard settles(2, { !panelControls().isEmpty }) else { fail("\(item.name) did not open.") }
     }
     var did: [String] = []
@@ -263,7 +263,7 @@ func menuBar(_ spec: [String: Any]) -> Never {
         let was = shown(now)
         // A tile's small arrow opens its page; pressing the tile itself is a switch.
         if name != (spec["press"] as? [String])?.last, let more = actionNames(c.el).first(where: { $0.lowercased().contains("detail") }) { AXUIElementPerformAction(c.el, more as CFString) }
-        else { AXUIElementPerformAction(c.el, kAXPressAction as CFString) }
+        else { axPress(c.el) }
         did.append(c.name)
         _ = settles(1.2, { shown(panelControls()) != was })
     }

@@ -44,7 +44,7 @@ func question(in app: AXUIElement, for win: AXUIElement?) -> [String: Any]? {
 func cancelQuestion(_ app: AXUIElement, _ name: String) -> Never {
     guard let box = questionBox(app, for: nil) else { fail("\(name) isn't asking anything.") }
     guard let button = attr(box, kAXCancelButtonAttribute) ?? cancelNamed(box) else { fail("\(name)'s question has no Cancel button.") }
-    AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)
+    axPress(button as! AXUIElement)
     guard settles(1.5, { questionBox(app, for: nil) == nil }) else { fail("\(name) is still asking.") }
     out(["ok": true, "done": "\(name)'s question is cancelled, nothing was closed or saved"])
 }
@@ -116,7 +116,7 @@ func inFront(_ win: AXUIElement, _ app: AXUIElement, _ run: NSRunningApplication
 func closeWindow(_ w: AXUIElement, _ app: AXUIElement, _ name: String) -> Never {
     let title = str(w, kAXTitleAttribute) ?? "", id = windowNumber(w)
     guard let button = attr(w, kAXCloseButtonAttribute) else { fail("\(quoted(title, name)) has no close button.") }
-    guard AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString) == .success else { fail("\(quoted(title, name)) didn't take the close button.") }
+    guard axPress(button as! AXUIElement) == .success else { fail("\(quoted(title, name)) didn't take the close button.") }
     var asked: [String: Any]?
     let gone = settles(2) {
         if !axWindows(app).contains(where: { CFEqual($0, w) || (id != nil && windowNumber($0) == id) }) { return true }
@@ -207,7 +207,7 @@ func tab(_ spec: [String: Any]) -> Never {
     }
     func select(_ t: Tab) {
         if t.selected { return }
-        AXUIElementPerformAction(t.el, kAXPressAction as CFString)
+        axPress(t.el)
         guard settles(1.5, { tabs(of: win).first(where: \.selected)?.title == t.title }) else { fail("That tab didn't come forward.") }
     }
     func press(_ keys: String) {
@@ -345,7 +345,7 @@ func menu(_ spec: [String: Any]) -> Never {
     }
     if let win { guard inFront(win, app, run) else { fail("Another window came to the front, so nothing was chosen.") } }
     let count = axWindows(app).count
-    guard AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else { fail("\(name) didn't take “\(label)”.") }
+    guard axPress(item) == .success else { fail("\(name) didn't take “\(label)”.") }
     _ = settles(0.6) { axWindows(app).count != count || question(in: app, for: axWindows(app).first) != nil }
     let front = attr(app, kAXFocusedWindowAttribute).flatMap { str($0 as! AXUIElement, kAXTitleAttribute) } ?? ""
     var o: [String: Any] = ["ok": true, "done": "chose “\(label)” in \(name)", "windows": axWindows(app).count, "front": front]
