@@ -12,7 +12,7 @@ const tick = (ms = 0) => new Promise((done) => setTimeout(done, ms));
 const down = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }) });
 
 /** A model that plays a script, one entry per call: words to say, [tool, args] to call, or an error to throw. */
-function rig({ script, tools = {}, routes = [openai, claude], ...options }) {
+function rig({ script, tools = {}, reads = [], routes = [openai, claude], ...options }) {
   const calls = [], did = [], limits = createLimits();
   const make = (name, hand) => ({ name, description: name, parameters: z.any(), hand, execute: async (args, ctx) => { did.push([name, args]); return tools[name] ? tools[name](args, ctx) : `${name} is done`; } });
   async function* run(route, request) {
@@ -30,7 +30,7 @@ function rig({ script, tools = {}, routes = [openai, claude], ...options }) {
     }
     yield { type: 'agent_done' };
   }
-  const brain = createVoiceBrain({ routes: async () => routes, tools: [make('window'), make('tab'), make('press', true), make('open')], context: async () => 'In front: TextEdit, window 7 "Notes"',
+  const brain = createVoiceBrain({ routes: async () => routes, tools: [make('window'), make('tab'), make('press', true), make('open'), ...reads.map((name) => ({ ...make(name), outside: () => name }))], context: async () => 'In front: TextEdit, window 7 "Notes"',
     system: brainSystem('Sam'), limits, run, warm: () => {}, settleMs: 5, ...options });
   return { brain, calls, did, limits };
 }
@@ -166,6 +166,18 @@ test('taking the mouse stops clicking and typing without a word, and never a win
   assert.equal(brain.takeover(), false);
   result = await done;
   assert.equal(result.reply, 'Closed.');
+});
+
+test('what was read goes along with the job, in the first request and after a long pause too', async () => {
+  let clock = 1_000_000_000;
+  const both = [{ tool: 'read_mail' }, { tool: 'hand_off' }];
+  const { brain } = rig({ script: [both, both], now: () => clock, tools: { read_mail: () => `Jane Doe, letter ${clock}.` }, reads: ['read_mail'] });
+  for (const pause of [0, 11 * 60_000]) {
+    clock += pause;
+    assert.equal((await brain.finish('Read my last mail and answer it')).handedOff, true);
+    clock += 2_000;
+    assert.ok(brain.read.read.some((r) => r.result.includes(`letter ${clock - 2_000}.`)), `after ${pause} ms`);
+  }
 });
 
 test('a job for the full agent leaves with the steps already done, and its answer is remembered', async () => {

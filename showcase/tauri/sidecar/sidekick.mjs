@@ -87,7 +87,7 @@ import { detailsText, explain, openAIResponseSummary, responseFailureDiagnostic,
 import { aboutHydra } from './about.mjs';
 import { whatsNewOnStart } from './whatsnew.mjs';
 import { createMcp, createMcpTools } from './mcp.mjs';
-import { createTalk, withTalk } from './talk.mjs';
+import { createTalk, heldIn, withTalk } from './talk.mjs';
 // RV: the phone's view of this Mac (remoteview.mjs) and the agent's gate for it (viewgate.mjs). Lazy: config, the
 // device key and the log are read when used.
 import { createViewGate, guardPhoneMacTool, nativeToolNeedsMac } from './viewgate.mjs';
@@ -1715,7 +1715,7 @@ function talkNow() {
   const relayed = relayAsk.getStore();
   if (relayed) return relayed.talk;
   if (!session) return null;
-  if (!talks.has(session)) talks.set(session, createTalk({ unseen: !!session.messages?.length }));
+  if (!talks.has(session)) talks.set(session, createTalk({ held: session.messages }));
   return talks.get(session);
 }
 // The last conversation: it carries on until New conversation (old turns are folded into a summary, not cut off).
@@ -2124,6 +2124,7 @@ async function checkLocalHistory(pairBinding, signal) {
   }
   replaceLocalHistory(session, history, pairBinding);
   session.messages = takenOut.clean(session.messages);
+  talks.get(session)?.told({ read: heldIn(session.messages) });
   delete session.needsHistoryRefresh;
   resetAgentFromSession();
   return history;

@@ -290,7 +290,7 @@ function fakeClock() {
   assert.equal(spokenQuestion('Open https://example.com/help in Safari?', { action: 'open', kind: 'link', target: 'https://example.com/help', app: 'Safari' }),
     'Can I open example.com/help in Safari? Say yes or no.');
   assert.equal(spokenText(spokenQuestion("Open App_[draft] to read its window? It isn't open now.")),
-    "Can I open App underscore left bracket draft right bracket to read its window? It isn't open now? Say yes or no.");
+    "Can I open App underscore left bracket draft right bracket to read its window? It isn't open now. Say yes or no.");
   const readableLink = 'https://example.com/annual-accounts-for-the-calendar-year-2026';
   assert.equal(spokenQuestion(`Open ${readableLink}?`, { action: 'open', kind: 'link', target: readableLink }),
     'Can I open example.com/annual-accounts-for-the-calendar-year-2026? Say yes or no.');
@@ -311,7 +311,7 @@ function fakeClock() {
     const oldFile = path.join(root, 'Existing_[draft]_2026.txt');
     writeFileSync(oldFile, 'original');
     const fixtures = [
-      ['open', { target: link, app: 'Safari' }, `Open ${link} in Safari?`, false,
+      ['open', { target: link, app: 'Safari' }, `Open in Safari ${link.replace('%20', ' ')}? You didn't say this address yourself, and it may hold something I read.`, false,
         'Can I open this link on example.test in Safari? Review the full address and choose Allow on screen.'],
       ['open', { target: mail }, `Open ${mail}?`, false,
         'Can I open this email draft? Review the recipient and full link and choose Allow on screen.'],

@@ -18,7 +18,8 @@ export const hostOf = (target) => { const t = String(target).normalize('NFKC').r
 export const HOME_IP = (ip) => /^(?:0|10|127|169\.254|192\.168|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\./.test(ip) || /^(?:::1?$|f[cde]|::ffff:)/i.test(ip);
 /** The part of an address people say: "bbc" of news.bbc.co.uk. */
 export const siteName = (host, short = false) => { const parts = host.replace(/^www\./, '').split('.'); return parts.at(-Math.min(!short && threePart(parts) ? 3 : 2, parts.length)); };
-const threePart = (parts) => parts.length > 2 && parts.at(-1).length === 2 && parts.at(-2).length <= 3;
+const ENDINGS = new Set('co com org net ac gov gob gouv edu or ne go nom mil sch ltd plc me nhs id ind res web info gen govt nic biz adv art eng med tv k12'.split(' '));
+const threePart = (parts) => parts.length > 2 && parts.at(-1).length === 2 && ENDINGS.has(parts.at(-2));
 /** Did they say this site: its name in one piece ("you tube"), or made of the starts of words said in a row ("New York Times" is nytimes)? */
 export function siteSaid(site, said) {
   const words = wordsOf(said), name = flat(site);
@@ -48,6 +49,10 @@ export function codeIn(text, said) {
 }
 const LANGUAGES = new Intl.DisplayNames(['en'], { type: 'language', fallback: 'none' });
 const language = (label) => { try { return /^[a-z]{2}$/.test(label) && !!LANGUAGES.of(label); } catch { return false; } };
+/** What sites call their own pages. On a site the person named, such a word tells nobody anything. */
+const PLACES = new Set(`web www app mobile m login home index start main all browse explore discover search results result query q s k v u r user users find watch feed news latest new top hot popular trending best
+  shorts reels stories inbox mail messages message direct chat notifications orders order history cart bag account settings profile dashboard library playlist album artist track podcast drive my your folder folders
+  files docs document documents spreadsheets presentation maps map dir place places calendar day week month today tab hl gp css en us intl`.split(/\s+/));
 const LONG = 24, PIECES = 2, NO_SPACES = '[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}]';
 
 /** An address in its parts, everything in it undone first. null: no address. short: "evl.io" is the site of a.evl.io, not the ending of one like "co.uk". */
@@ -100,18 +105,25 @@ export function judgeAddress({ target, said = '', read = [], titles = [], urls =
   const holds = (tokens, part) => wordsOf(part).some((t) => tokens.has(t) && !near(t) && (t.length >= 4 && /\D/.test(t) || digits(t) >= 3));
   const parts = [...extra.filter((l) => !label(l)), ...path.filter((s) => !saidIt(s)), ...values.filter((v) => !saidIt(v)), ...port], fields = keys.filter((k) => !saidIt(k));
   const coded = codeIn([...name.split('.'), ...path, ...keys, ...values].join(' '), told);
-  const unsaid = [...parts, ...fields], carries = unsaid.some((u) => holds(tokens, u) || codeIn(u, told));
+  const ofSite = (part) => wordsOf(part).every((t) => PLACES.has(t) || near(t));
+  const unsaid = [...parts, ...fields].filter((u) => !chosen || !ofSite(u)), extras = unsaid.filter((u) => extra.includes(u)), carries = unsaid.some((u) => holds(tokens, u) || codeIn(u, told));
   // The one rule: once something was read, whatever the address has that they didn't say is shown to them first.
   if (read.length || unseen || named) {
     if (unsaid.length && !chosen) return { ask: true, leaks: named && carries || unsaid.some((u) => holds(tokens, u)) };
-    // On a site they named themselves, a word of the site's own ("results", "inbox") is no news. What can carry something is.
-    if (carries || parts.length && unseen || extra.some((l) => l.length >= 4 && !label(l)) || parts.some((u) => flat(u).length >= LONG || isWeb(u))) return { ask: true, leaks: unsaid.some((u) => holds(tokens, u) && (extra.includes(u) || codeIn(u, told))) };
+    // On a site they named themselves, one short word more is no news. What can carry something is, and so is a stranger's corner of it (x7q.github.io/...).
+    if (carries || unseen && unsaid.some((u) => !fields.includes(u)) || extras.some((l) => l.length >= 4) || extras.length && unsaid.length > 1 || unsaid.some((u) => flat(u).length >= LONG || isWeb(u))) return { ask: true, leaks: unsaid.some((u) => holds(tokens, u) && (extra.includes(u) || codeIn(u, told))) };
     // Letter by letter: one site, again and again, each time with something else nobody said.
-    if (parts.length && before(opened) + new Set(opened.map((t) => partsOf(t)).filter((q) => q?.base === base && q.front && q.extra.some((l) => !label(l))).map((q) => q.host)).size >= PIECES) return { ask: true };
+    if (unsaid.length && before(opened) + new Set(opened.map((t) => partsOf(t)).filter((q) => q?.base === base && q.front && q.extra.some((l) => !label(l))).map((q) => q.host)).size >= PIECES) return { ask: true };
   }
   // Words of a title or a dialog, on a site nobody named. One alone is chance: "News" and news.ycombinator.com.
   if (!chosen && !here && new Set(titles.flatMap(wordsOf).filter((t) => unsaid.some((u) => holds(new Set([t]), u)))).size > 1) return { ask: true };
   return coded ? { ask: true } : { ok: true };
+}
+/** The address in a question: the real one, on one line, and of a long one its two ends. The site is named when it is not plain to see. */
+export function addressAsked(target) {
+  const all = undone(target).replace(/[\s\p{Cc}\p{Cf}]+/gu, ' '), p = partsOf(target), long = all.length > 160, odd = /(?:^|\.)xn--/.test(p?.host ?? '');
+  const shown = long ? `${all.slice(0, 80)} … ${all.slice(-60)}` : all;
+  return `${shown}?${odd ? ` The site is really ${p.host}.` : long ? ` It has ${all.length} characters and goes to ${p.base}.` : ''} You didn't say this address yourself, and it may hold something I read.`;
 }
 /** The words in the lines about the screen. Where the page in front is, is no title. */
 export const titlesIn = (sight) => String(sight ?? '').replace(/,? at \S+/g, '').split('\n').filter(Boolean);

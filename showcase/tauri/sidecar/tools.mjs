@@ -1,7 +1,7 @@
 // The agent's tools: screen capture, reading and working other apps (the "hands" helper), files, web pages and
 // memory. Every file, URL and open goes through safety.mjs first. There is no shell: the agent runs no commands.
 import dns from 'node:dns/promises';
-import { heldBy, inFull, isWeb, judgeAddress, leadsHome, partsOf, titlesIn, undone } from './address.mjs';
+import { addressAsked, heldBy, inFull, isWeb, judgeAddress, leadsHome, partsOf, titlesIn } from './address.mjs';
 import { screenOf } from './otherscreen.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile, spawn } from 'node:child_process';
@@ -602,7 +602,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
     const answer = await ask({ placeholder: question, choices: ['Allow', "Don't allow"], always: true, deletion, sends, pay, secret, ...(approvalTarget ? { approvalTarget } : {}) }, ctx?.signal);
     return isYes(answer);
   }
-  /** The one check of where an address goes (address.mjs), for the full agent: refused, or true when the person sees it first. */
+  /** The one check of where an address goes (address.mjs), for the full agent: refused, or the address as the question shows it when the person sees it first. */
   async function doubtful(target, ctx) {
     const { said = '', read = [], unseen = false, sight = '', calls = [] } = ctx ?? {};
     if (ctx?.checked) return false;
@@ -611,7 +611,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
     // Approve all can answer this agent's questions, so what could carry something out is refused here.
     if (found.leaks) throw new Error("Nothing was opened: it isn't what they said, and it could carry what was read to somebody. Open the site's home page, or say what you wanted there.");
     const p = partsOf(target);
-    return !!(found.ask || found.home || !inFull(said.toLowerCase(), p.host) && await leadsHome(p.host, (host) => dns.lookup(host, { all: true })));
+    return (found.ask || found.home || !inFull(said.toLowerCase(), p.host) && await leadsHome(p.host, (host) => dns.lookup(host, { all: true }))) && addressAsked(target);
   }
   // Owner's hard limit (fixed, not a setting): a password manager's window is never read, looked at or acted in.
   function refuseVault(app, secretFile = false) {
@@ -1427,7 +1427,10 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
           if (!ctx?.checked && inBrowser(where ?? appName)) {
             const flatSteps = (c) => (c.name === 'act_in_app' ? c.args?.steps ?? [] : c.name === 'open' ? [{ do: 'open' }] : []);
             const sites = [...heldBy([...(ctx?.calls ?? []).flatMap(flatSteps), { from: true }, ...steps], win0?.url ?? '')].filter(isWeb);
-            for (const text of sites) if (!sites.some((x) => x !== text && x.startsWith(text)) && await doubtful(text, ctx) && !await confirm(`Go to ${undone(text).slice(0, 300)}?`, ctx)) throw new Error(`${userName} said no, so nothing was typed.`);
+            for (const text of sites) {
+              const doubt = !sites.some((x) => x !== text && x.startsWith(text)) && await doubtful(text, ctx);
+              if (doubt && !await confirm(`Go to ${doubt}`, ctx)) throw new Error(`${userName} said no, so nothing was typed.`);
+            }
           }
           const inWhat = where ?? (appName === 'front' ? 'the app in front' : appName);
           // A step that pays, buys, moves money or trades: always asked, Approve all too (owner's hard limit, pay). By its
@@ -1805,7 +1808,7 @@ A drawing stays on screen until the user closes it. Every drawing is saved to th
         const isPath = /^[~/.]/.test(t) || /^[a-z]:\\/i.test(t);
         const shown = isLink ? t : isPath ? checkRead(expand(t), HOME).path : `the app ${t}`;
         const directQuestion = `Open ${shown}${app ? ` in ${app}` : ''}?`;
-        const question = ov.level === ASK ? ov.reason : directQuestion;
+        const question = ov.level === ASK ? ov.reason : doubt ? `Open${app ? ` in ${app}` : ''} ${doubt}` : directQuestion;
         const approvalTarget = { action: 'open', kind: isLink ? 'link' : isPath ? 'path' : 'app', target: shown, app, review: question !== directQuestion };
         // A hidden or app-data file (secret: it can hold sign-ins), or a password manager opened (its vault on screen),
         // asks under Approve all too (a hard ask; nothing of it is read here).

@@ -1,6 +1,6 @@
 import { brainSystem, createVoiceBrain, hasWords } from '../voice-brain.mjs';
 import { judgeAddress } from '../address.mjs';
-import { createTalk, withTalk } from '../talk.mjs';
+import { createTalk, heldIn, withTalk } from '../talk.mjs';
 import { createVoiceTools } from '../voice-tools.mjs';
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -71,7 +71,7 @@ function sidekick(stubs) {
   stubs.voiceBrain ??= null;
   stubs.liveKey ??= null;
   stubs.geminiLive ??= { hearing: false, typedAt: 0, had: () => false, discard: noop, hush: noop, rest: noop, micOff: noop, close: noop };
-  Object.assign(stubs, { withTalk, createTalk });
+  Object.assign(stubs, { withTalk, createTalk, heldIn });
   stubs.talkNow ??= () => null;
   stubs.liveVoiceNow ??= () => 'google';
   stubs.LIVE_VOICES ??= [{ id: 'google', name: 'Google Gemini' }, { id: 'mac', name: 'This Mac' }];

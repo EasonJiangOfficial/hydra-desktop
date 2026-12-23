@@ -1,14 +1,22 @@
 // What was said and what was read in one conversation, for the rule about where an address may go (address.mjs).
-// Kept in memory only. A conversation carried on from disk starts with `unseen`: something may have been read in it.
+// Kept in memory only. A conversation carried on from disk is compared with what it still holds. unseen: something was read that isn't here.
 const KEEP = 60, LONG = 200_000;
 /** Tools that bring nothing in from outside Hydra. */
 const OWN = new Set(['plan_steps', 'draw', 'use_skill', 'save_skill', 'remember', 'forget', 'remember_commitment', 'schedule_job', 'update_job', 'send_agent', 'tell_agent', 'stop_agent']);
 const textOf = (r) => (typeof r === 'string' ? r : Array.isArray(r) ? r.map(textOf).join('\n') : r == null ? '' : typeof r.text === 'string' ? r.text : r.content != null ? textOf(r.content) : r.type === 'image' ? '' : JSON.stringify(r));
 const pictures = (r) => (Array.isArray(r) ? r : Array.isArray(r?.content) ? r.content : [r]).some((p) => p?.type === 'image');
 
-export function createTalk({ said = '', unseen = false } = {}) {
-  const words = said ? [String(said)] : [], reads = [], calls = [];
-  let missed = unseen, sight = '';
+/** What a saved conversation still holds. The model knows no more of it than this, so nothing in it is unseen. asks: what Hydra itself wrote there. */
+export function heldIn(messages = []) {
+  const parts = messages.flatMap((m) => (Array.isArray(m.content) ? m.content : [m.content]).map((p) => [m.role, p]));
+  const found = parts.filter(([role]) => role === 'tool').map(([, p]) => textOf(p)), wrote = parts.filter(([role]) => role !== 'tool').map(([, p]) => (p?.args !== undefined ? JSON.stringify(p.args) : textOf(p)));
+  const own = wrote.join('\n');
+  return [{ result: found.join('\n'), asks: own }, { result: own, asks: own }].filter((r) => r.result.trim());
+}
+
+export function createTalk({ said = '', unseen = false, held = [] } = {}) {
+  const words = said ? [String(said)] : [], reads = heldIn(held), calls = [];
+  let missed = unseen || held.some((m) => pictures(m.content)), sight = '';
   const push = (list, x) => { list.push(x); if (list.length > KEEP) { list.shift(); return true; } return false; };
   return {
     say(text) { if (String(text ?? '').trim()) push(words, String(text)); },

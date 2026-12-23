@@ -1,6 +1,6 @@
 import dns from 'node:dns/promises';
 import { z } from 'zod';
-import { HOME_NO, codeIn, heldBy, hostOf, isWeb, judgeAddress, leadsHome, otherLink, partsOf, titlesIn, publicName, inFull, undone, wordsOf } from './address.mjs';
+import { HOME_NO, addressAsked, codeIn, heldBy, hostOf, isWeb, judgeAddress, leadsHome, otherLink, partsOf, titlesIn, publicName, inFull, wordsOf } from './address.mjs';
 import { inBrowser } from './hardlimits-core.mjs';
 import { SETTINGS as HYDRA_SETTINGS, pickSetting, settingNow } from './hydra-settings.mjs';
 import { isPasswordApp, isPasteLabel, isPayClick, isRiskyClick, isSettingsApp, asksLess, mayPay, onlySends, OWN_HAND } from './safety.mjs';
@@ -155,7 +155,7 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       if (near.length) no(`a tab with that name is open already (${near.map((i) => `"${shownTitle({ app: front.app, title: tabs[i - 1].title }).slice(0, 60)}"`).join(', ')}). Switch to it with tab. Only if they want the site itself, call open again with another: true.`);
     }
     if (found.no) no(found.no);
-    if (found.ask && !await confirm(`${typed ? 'Go to' : 'Open'} ${undone(target).slice(0, 300)}?${found.leaks ? ' There are words in it from what I read.' : ''}`, ctx, { hard: true })) throw new Error('The person said no, so nothing was opened.');
+    if (found.ask && !await confirm(`${typed ? 'Go to' : 'Open'} ${addressAsked(target)}`, ctx, { hard: true })) throw new Error('The person said no, so nothing was opened.');
     // Looking a name up tells its owner that name: only after the yes.
     if (!theirs && await leadsHome(p.host, lookup)) no(HOME_NO);
     return null;
