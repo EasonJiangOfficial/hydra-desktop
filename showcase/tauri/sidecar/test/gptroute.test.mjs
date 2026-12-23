@@ -3915,7 +3915,7 @@ test('an answer this Mac kept to itself is shown, and only a voice made on this 
   for (const [provider, spoken] of [['fish', "It's on your screen."], ['gemini', "It's on your screen."], ['voicestudio', 'It is hunter22. That is all.']]) {
     const { f, finish, lines } = call({});
     f.st.speech.provider = provider;
-    f.st.voiceBrain = { busy: false, turns: [], ready: noop, feed: noop, clear: noop, heard: noop, takeover: () => false, dropTake: noop,
+    f.st.voiceBrain = { busy: false, turns: [], ready: noop, show: noop, feed: noop, clear: noop, heard: noop, takeover: () => false, dropTake: noop,
       finish: async (_text, { on }) => { on.text('I read it on this Mac. ', { voiced: false, here: false }); on.text('It is hunter22. ', { voiced: false, here: true }); on.text('That is all.', { voiced: false, here: true }); return { reply: 'It is hunter22.', failed: false, steps: [], silent: false }; } };
     f.onVoice({ type: 'voice_take_started', take: 'take-1' });
     f.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'orb', take: 'take-1' });

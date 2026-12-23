@@ -4,6 +4,9 @@ import assert from 'node:assert/strict';
 import { z } from 'zod';
 import { createGeminiLive, testGeminiKey } from '../gemini-live.mjs';
 import { createVoiceBrain } from '../voice-brain.mjs';
+import { readFirst } from '../leaves-mac.mjs';
+
+readFirst(); // as the app does at its start
 
 const tick = (ms = 0) => new Promise((done) => setTimeout(done, ms));
 

@@ -14,7 +14,7 @@ const HELPERS = ['function macRoute(', 'async function brainRoutes(', 'function 
 const code = [...HELPERS.map((h) => slice(h)), slice('const liveUp =', ';')].join('\n');
 const app = (env, extra = [], names = []) => new Function(...Object.keys(env), `${[code, ...extra].join('\n')}\nreturn { brainRoutes, onPlan, keepOnPlan, spokenOnPlan, ${names.join(', ')} };`)(...Object.values(env));
 const PAID = 'paid by use', PLAN = 'plan';
-const common = { GEMINI_LIVE: 'gemini-live-1', geminiLive: {}, liveFailed() {}, MAC_QWEN_MODEL: 'qwen', WORKDIR: '', CHAT_THINKING: '', SETTINGS_DEFAULTS: { model: 'claude-opus-5-5' }, agentSettings: { current: {} }, panelNote() {}, PANEL: 'Settings',
+const common = { liveVoiceNow: () => 'google', GEMINI_LIVE: 'gemini-live-1', geminiLive: {}, liveFailed() {}, MAC_QWEN_MODEL: 'qwen', WORKDIR: '', CHAT_THINKING: '', SETTINGS_DEFAULTS: { model: 'claude-opus-5-5' }, agentSettings: { current: {} }, panelNote() {}, PANEL: 'Settings',
   PROVIDER_LABELS: { openai: 'OpenAI', anthropic: 'Anthropic' }, SIGNIN_NAMES: { openai: 'ChatGPT', anthropic: 'Claude' }, OAUTH: { openai: 1, anthropic: 1 }, OPENAI_CHATGPT_KEY, NotLoggedInError, localRequestPair: new AsyncLocalStorage(), saveConfig() {} };
 
 test('no mix of picks, sign-ins, Google key and settings lets the voice spend on a key that was not picked', async () => {
