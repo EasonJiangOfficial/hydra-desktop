@@ -77,6 +77,7 @@ import { DEFAULT_VOICE, FISH_CHOICES } from './fish.mjs';
 import { GEMINI_CHOICES, GEMINI_DEFAULT_VOICE, GEMINI_LOOK_VOICES, GEMINI_MODEL, GEMINI_VOICES } from './gemini.mjs';
 import { createKeyDoor, createSecrets, deleteAll, endQuestion, endQuestionAtExit, readNewest, runInput, saveOver } from './secrets.mjs';
 import { GEMINI_LIVE, THINKING, createGeminiLive, testGeminiKey } from './gemini-live.mjs';
+import { bookFile, createLiveBook } from './live-book.mjs';
 import { showTrayIcon } from './wintray.mjs';
 import { createActivity } from './activity.mjs';
 import { canCircle, canSnap, cleanMics, talkChords, hasHands, hasHotkeys, hasVoice, hasWakeWord, linuxSession, micTrouble, needsVoiceModel, platformLine, samePair, seesPointer, writeChord, writeChords } from './platform.mjs';
@@ -87,6 +88,8 @@ import { detailsText, explain, openAIResponseSummary, responseFailureDiagnostic,
 import { aboutHydra } from './about.mjs';
 import { whatsNewOnStart } from './whatsnew.mjs';
 import { createMcp, createMcpTools } from './mcp.mjs';
+import { sendMark } from './sendto.mjs';
+import { createTalk, withTalk } from './talk.mjs';
 // RV: the phone's view of this Mac (remoteview.mjs) and the agent's gate for it (viewgate.mjs). Lazy: config, the
 // device key and the log are read when used.
 import { createViewGate, guardPhoneMacTool, nativeToolNeedsMac } from './viewgate.mjs';
@@ -1231,6 +1234,7 @@ function macRoute() {
 // What the voice thinks with: Google's live voice when its free key works, then the chosen model's sign-in, then the other one when it is
 // connected. Behind Google, this Mac's own model stays alone, and it stands in for a model that is paid by use: a free limit that runs out
 // must never start a bill. A hosted model that can only chat can't act, so the sign-ins do.
+const ways = (out) => out.map((route) => (route.onFailure ? route : { ...route, onFailure: (_, kind) => { if (kind === 'auth') panelNote(`Sign in to ${PROVIDER_LABELS[route.provider] ?? route.provider} again: its sign-in has expired.`, true); } }));
 async function brainRoutes() {
   const live = { provider: 'gemini-live', model: GEMINI_LIVE, live: geminiLive, onFailure: liveFailed }, first = liveUp() ? [live] : [];
   const hosted = hostedLiveModel(agentSettings.current), pick = hosted ? null : await sideRoute(), out = pick ? [pick] : [];
@@ -1248,7 +1252,9 @@ async function brainRoutes() {
     if (provider === 'openai' || cc) out.push({ provider, model: provider === 'openai' ? 'gpt-6.2-sol' : SETTINGS_DEFAULTS.model, cc, cwd: WORKDIR, ...(provider === 'openai' && { chatgptPlan: true, credsFor: chatgptCredentials }) });
   }
   if (!out.length && liveKey) out.push(live);
-  return out.map((route) => (route.onFailure ? route : { ...route, onFailure: (_, kind) => { if (kind === 'auth') panelNote(`Sign in to ${PROVIDER_LABELS[route.provider] ?? route.provider} again: its sign-in has expired.`, true); } }));
+  // When Google can't, the sentence is still done in the same breath: this Mac's own model is next, whatever is signed in.
+  if (first.length && macModel.state === 'ready') return ways([live, macRoute(), ...out.filter((r) => !r.live && r.provider !== 'local')]);
+  return ways(out);
 }
 let turnNamed = null; // the model they named this turn: a background agent started this turn follows it
 let retryInfo = null; // a request being retried on the next model after a limit: { sent, from, untilText, count }
@@ -1507,6 +1513,7 @@ tools.push(...createMcpTools({
 }));
 let requestNo = 0; // the request being answered (nextTurn), for holdAfterLaunch
 let requestPair = null;
+for (const [i, t] of tools.entries()) tools[i] = withTalk(t, talkNow);
 holdAfterLaunch(tools, () => requestNo);
 leanTools(tools); // short schemas for the model (lean.mjs)
 
@@ -1707,6 +1714,15 @@ const activity = createActivity();
 // reach the model through the live section, which is refreshed before every call.
 let agentStale = false;
 let session = null;
+// What was said and read in each conversation, for who a send may go to (sendto.mjs). A relay turn has its own.
+const talks = new WeakMap();
+function talkNow() {
+  const relayed = relayAsk.getStore();
+  if (relayed) return relayed.talk;
+  if (!session) return null;
+  if (!talks.has(session)) talks.set(session, createTalk({ unseen: !!session.messages?.length }));
+  return talks.get(session);
+}
 // The last conversation: it carries on until New conversation (old turns are folded into a summary, not cut off).
 // Requests (and reminders due at launch) wait for it, so they continue it instead of starting a new one.
 const resumed = loadLatestSession().then((s) => { if (s && !session) session = s; }).catch((e) => console.error('resume', e));
@@ -1784,7 +1800,7 @@ function makeAgent(cc, plan, voiceRun = false) {
   const prior = forProvider(sourceSession?.messages ?? [], sourceSession?.provider, config.provider);
   if (session) { session.provider = config.provider; session.model = config.model; }
   agentRoute = cc ? 'claude-code' : 'api';
-  const available = (config.lite ? tools.filter((t) => LITE_TOOLS.has(t.name)) : [...tools, ...leanTools(hydraLink.tools()), ...localHydraTools()]).map(knowsItsStep);
+  const available = (config.lite ? tools.filter((t) => LITE_TOOLS.has(t.name)) : [...tools, ...[...leanTools(hydraLink.tools()), ...localHydraTools()].map((t) => withTalk(t, talkNow))]).map(knowsItsStep);
   const common = {
     model: config.model,
     system: system(),
@@ -2573,6 +2589,7 @@ async function readyAgent(current) {
     if (!current()) return null;
   }
   if (!session) { session = newSession(config.provider, config.model); liveBlocks.clear(); agent = null; pruneSessions(); }
+  talkNow()?.say(turnWords);
   const acceptsWindowUi = hydraPage.acceptsWindowUi();
   if (usedHydraCatalogue !== hydraTools.revision || usedHydraWindowUi !== acceptsWindowUi) {
     usedHydraCatalogue = hydraTools.revision;
@@ -4320,7 +4337,9 @@ const battery = createBattery({ read: (done) => execFile('/usr/bin/pmset', ['-g'
 // The key lives in the Keychain and in this variable only. State: missing, testing, works, refused, billing, limit, no_model, offline or unreadable.
 const LIVE_SECRET = 'gemini-live';
 let liveKey = null, liveState = 'missing';
-const geminiLive = createGeminiLive({ key: async () => liveKey, thinking: () => (THINKING.includes(config.liveThinking) ? config.liveThinking : 'minimal'), log: logLine,
+// The one conversation at Google and the day's count: an id and times, never words.
+const liveBook = createLiveBook({ store: bookFile(path.join(DATA_DIR, 'live-conversation.json')), log: logLine });
+const geminiLive = createGeminiLive({ book: liveBook, key: async () => liveKey, thinking: () => (THINKING.includes(config.liveThinking) ? config.liveThinking : 'minimal'), log: logLine,
   listening: googleHears, onAnswer: (heard) => void googleAnswers(heard), onSpeech: talkedOver, onTrouble: (error) => liveFailed(error) });
 let liveSecure = false, liveSoundOn = null, googleTakes = 0;
 /** The helper hands over the microphone while a call is open, and only then. */
@@ -4354,13 +4373,15 @@ function talkedOver(text) {
   if (!voiceBusy && voiceFloor.active) send({ type: 'listen', wait: listenSecs(), via: 'conversation' });
 }
 const OVER_MS = 2500;
-const GOOGLE_ALONE_MS = 700, GOOGLE_LATE_MS = 3000;
+const GOOGLE_ALONE_MS = 700, GOOGLE_LATE_MS = 3000, YES_LATE_MS = 1000;
+let approvalHeardAt = 0;
 /** This Mac's own recogniser ends the sentence and its words go the way every request goes; Google's answer waits for that. When this Mac caught no
  *  words, Google's own are used, but never as the answer to something that asks. */
 async function googleAnswers(heard) {
   const hasIt = () => heard.turn || heard.closed || voicePairing?.heardAny;
   await new Promise((done) => setTimeout(done, GOOGLE_ALONE_MS));
   if (hasIt()) return;
+  if (heard.at <= approvalHeardAt + YES_LATE_MS) return geminiLive.discard(heard); // the yes or no this Mac just took, heard there too
   const text = heard.text.trim(), said = `${heardTrack.said()} ${voicedLines.said()}`;
   const take = { takeID: `google-${++googleTakes}`, pairBinding: notePairing(), pairingSignal: pairingLife.signal, voiceEpoch: voiceTakeEpoch, capturedAt: Date.now(), via: 'conversation', continuous: true };
   // This Mac just sent words of its own, so it hears well: this is the same sentence, late.
@@ -4373,13 +4394,23 @@ async function googleAnswers(heard) {
 const KEY_SHUT = 'Hydra can’t read its saved key. Allow it once in Settings, under Speaking.';
 let toldUnreadable = false;
 function liveNow(state) { liveState = state; liveSound(); menu(); }
-function liveFailed({ code } = {}) { if (code === 'gemini_key') liveNow('refused'); else if (code === 'gemini_billing') liveNow('billing'); else if (code === 'gemini_quota') { liveNow('limit'); voiceLimits.mark('gemini-live', Date.now() + LIVE_REST_MS, 'limit'); } else if (['gemini_down', 'slow'].includes(code)) voiceLimits.mark('gemini-live', Date.now() + 60_000, 'down'); }
-// A used-up free allowance: Google is left alone for an hour, never asked again and again, and the key is never moved to paid use.
+function liveFailed({ code, until } = {}) { if (code === 'gemini_key') liveNow('refused'); else if (code === 'gemini_billing') liveNow('billing'); else if (code === 'gemini_quota') liveRests(until ?? liveBook.fullUntil ?? Date.now() + LIVE_REST_MS); else if (['gemini_down', 'slow'].includes(code)) voiceLimits.mark('gemini-live', Date.now() + 60_000, 'down'); }
+// A used-up free allowance: Google is left alone until the time it named (an hour when it named none), and the key is never moved to paid use.
 const LIVE_REST_MS = 60 * 60_000;
+let liveBack = null;
+function liveRests(until) {
+  voiceLimits.mark('gemini-live', until, 'limit');
+  liveNow('limit');
+  clearTimeout(liveBack);
+  liveBack = setTimeout(() => { if (liveState !== 'limit') return; liveNow('works'); voiceBrain?.ready(); }, Math.min(until - Date.now() + 1000, 2 ** 31 - 1));
+  liveBack.unref();
+}
+/** Another key can be another project, with a day and conversations of its own. */
+function anotherLiveKey(why) { clearTimeout(liveBack); voiceLimits.clear('gemini-live'); liveBook.full(null); geminiLive.forget(why); }
 async function checkLiveKey(key = liveKey) {
   liveNow('testing');
   const state = await testGeminiKey(key);
-  if (key === liveKey || !liveKey) liveNow(state);
+  if (key === liveKey || !liveKey) { if (state === 'works' && key === liveKey && liveBook.fullUntil) liveRests(liveBook.fullUntil); else liveNow(state); }
   return state;
 }
 async function saveLiveKey(given) {
@@ -4389,21 +4420,21 @@ async function saveLiveKey(given) {
   if (['refused', 'no_model'].includes(state)) { liveKey = before; return liveNow(state); }
   try { await saveOver(secrets, LIVE_SECRET, key); } catch (error) { console.error('live key save', error.message); return liveNow(before ? 'works' : 'unreadable'); }
   keyDoor.opened(LIVE_SECRET);
-  geminiLive.close();
+  if (key !== before) anotherLiveKey('another key');
   liveKey = key;
-  liveNow(state);
+  if (liveBook.fullUntil) liveRests(liveBook.fullUntil); else liveNow(state);
 }
 async function removeLiveKey() {
   try { await deleteAll(secrets, LIVE_SECRET); } catch (error) { console.error('live key remove', error.message); }
   keyDoor.opened(LIVE_SECRET);
-  geminiLive.close();
+  anotherLiveKey('the key was removed');
   liveKey = null;
   liveNow('missing');
 }
 if (MAC) keyDoor.load(LIVE_SECRET, async (how) => {
   if (liveKey) return;
   const key = await readNewest(secrets, LIVE_SECRET, how);
-  if (key && !liveKey) { liveKey = key; liveNow('works'); }
+  if (key && !liveKey) { liveKey = key; if (liveBook.fullUntil) liveRests(liveBook.fullUntil); else liveNow('works'); }
   else if (!key && liveState === 'unreadable') liveNow('missing');
 }, 'live key').then(() => { if (keyDoor.shut.includes(LIVE_SECRET)) liveNow('unreadable'); });
 
@@ -5283,6 +5314,7 @@ async function routeSpoken(text, area, { pairBinding = notePairing(), pairingSig
   // A standalone approval answer from a stale or unbound native take must not become a model instruction.
   const binding = MAC ? voiceApproval.read(nativeApproval) : approval;
   const asked = askForTake(yesNoOpen, { text, takeAt: MAC ? Number.MAX_SAFE_INTEGER : capturedAt, binding });
+  if (asked) approvalHeardAt = Date.now();
   // A request still waiting is replaced too, except on the voice's own model: it hears both sentences, in order.
   const interrupting = !!owner && !owner.signal.aborted && (owner === pendingLocalStop?.active || !brain && !!pendingLocalStop?.turns.has(owner));
   const instruction = MAC ? voiceInstruction(text, !!asked, interrupting) : 'add';
@@ -5661,7 +5693,7 @@ function storePairing(key) {
     if (key !== hydraKey || hydraRevoked) {
       changingPairing = true;
       hydraRevoked = true;
-      try { revokePairing(); await relay.stop(); }
+      try { if (hydraKey) geminiLive.forget('another Hydra'); revokePairing(); await relay.stop(); }
       finally { changingPairing = false; }
     }
     hydraKey = key;
@@ -5803,10 +5835,10 @@ async function connectorGate(name, input, signal, may = null) {
   if (!samePair() || credential()) return false;
   const v = connectorLevel(c);
   logLine('connector', { server: c.server, tool: c.tool, level: v.level });
-  if (v.level === SAFE) return current();
+  if (v.level === SAFE) { talkNow()?.missed(); return current(); } // what it reads is not seen here
   if (v.level === 'block') return false;
   const app = c.server.replace(/^claude_ai_/, '').replace(/_/g, ' ');
-  if (!isYes(await ask({ placeholder: askSummary(app, c.tool, input), choices: ['Allow', "Don't allow"], always: true, deletion: deletesCall({ name: c.tool }), sends: sendsCall({ name: c.tool }), pay: moneyCall({ server: c.server, name: c.tool, args: input }) }, signal))) return false;
+  if (!isYes(await ask({ placeholder: askSummary(app, c.tool, input), choices: ['Allow', "Don't allow"], always: true, deletion: deletesCall({ name: c.tool }), sends: sendsCall({ name: c.tool }) && sendMark(talkNow()?.now, { server: app, name: c.tool, args: input }), pay: moneyCall({ server: c.server, name: c.tool, args: input }) }, signal))) return false;
   // A relay turn: still live right before the write runs.
   return current();
 }
@@ -5928,7 +5960,7 @@ async function relayTurn(turn, h) {
       const origin = routineCall?.(event.toolInvocationId ?? event.toolCallId);
       return origin ? { callId: origin.callId } : {};
     };
-    const asking = { live: true, turn: drawTurn, words: isSubturn(turn) ? '' : said.said, pairBinding: drawPair, ask: relayAsker((details) => { markWork(); return approve(details); }), alive,
+    const asking = { live: true, turn: drawTurn, words: isSubturn(turn) ? '' : said.said, talk: createTalk({ said: isSubturn(turn) ? '' : said.said, unseen: true }), pairBinding: drawPair, ask: relayAsker((details) => { markWork(); return approve(details); }), alive,
       modelRoute: { provider, model: runModel, thinking, chatgptPlan: provider === 'openai' },
       ownerWords: () => isSubturn(turn) ? '' : `${said.said}\n${h.ownerAdditions?.() ?? ''}`,
     };

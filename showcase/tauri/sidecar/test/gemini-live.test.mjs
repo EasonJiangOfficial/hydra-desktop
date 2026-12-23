@@ -107,13 +107,14 @@ for (const slow of [false, true]) test(`a result that comes after the person mov
   const goOn = (s) => { s.emit({ event_type: 'interaction.status_update', status: 'in_progress' }); s.says('Leftover of the first.', 'm1'); s.calls('window', { do: 'full_screen' }, 'left'); };
   if (slow) { const send = side.Socket.prototype.send; side.Socket.prototype.send = function (raw) { const e = JSON.parse(raw); if (e.event_type !== 'input' || side.links[0].got.every((x) => x.event_type !== 'input')) return send.call(this, raw); this.got.push(e); goOn(this); this.emit({ event_type: 'interaction.status_update', status: 'in_progress' }); this.says('Second.', 'm2'); this.idle(); }; }
   const first = say('Close it');
-  await tick(30);
+  while (!did.length) await tick(1);
   brain.cut();
-  assert.equal((await first).reply, '');
-  const result = side.links[0].got.filter((e) => e.event_type === 'function_result');
+  await tick(5);
+  const result = side.links[0].got.filter((e) => e.event_type === 'function_result' && e.call_id === 'c1');
   assert.equal(result.length, 1, 'Google is not left waiting for the step');
-  const second = say('What is next');
   gate.resolve('late');
+  assert.equal((await first).reply, '');
+  const second = say('What is next');
   assert.equal((await second).reply, 'Second.');
   assert.deepEqual([side.links.length, did.length], [1, 1], 'the same conversation, and the leftover step is not done');
 });
@@ -181,7 +182,9 @@ test('a pause in the middle of a sentence: what it began is dropped, untouched, 
   brain.feed('Close the window, no, minimize it'); await tick(4);
   await brain.finish('Close the window, no, minimize it.');
   assert.deepEqual(did, [{ do: 'minimize' }]);
-  assert.deepEqual(side.links.at(-1).got.filter((e) => e.event_type === 'input').map((e) => e.content[0].text), ['Close the window, no, minimize it.']);
+  assert.deepEqual(side.links.at(-1).got.filter((e) => e.event_type === 'input').map((e) => e.content[0].text), ['Close the window', 'Close the window, no, minimize it.'], 'in the one conversation');
+  assert.match(side.links.at(-1).got.findLast((e) => e.event_type === 'interaction.update').system_instruction, /taken back or broken off/, 'which is told that the first half does not count');
+  assert.equal(side.links.length, 1);
 });
 
 test('after an action that shows, chatter is dropped, and an answer they also asked for is kept', async () => {

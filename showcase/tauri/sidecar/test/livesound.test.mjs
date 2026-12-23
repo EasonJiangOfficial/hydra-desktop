@@ -15,7 +15,7 @@ function call({ quietMs = 40, tool = async () => 'close Safari. In front now: No
   const live = createGeminiLive({ key: async () => 'k', WebSocketImpl: side.Socket, quietMs, hearMs: 120, listening: () => state.on, onSpeech: (t) => speech.push(t), onAnswer: (h) => alone.push(h.text) });
   const window = { name: 'window', shows: true, several: true, once: () => true, description: 'A window', parameters: z.object({ do: z.string(), window: z.number().int().optional() }), execute: async (args, ctx) => { did.push(args); return tool(args, ctx); } };
   const brain = createVoiceBrain({ routes: async () => [{ provider: 'gemini-live', model: 'gemini-live-1', live }], tools: [window], context: async () => 'window 12 News in front', system: 'Be Hydra.', run: (route, request) => route.live.turn(request) });
-  const awake = async () => { brain.ready(); await tick(8); live.hear(PCM); live.speaks(); await tick(8); return side.links.at(-1); };
+  const awake = async () => { const before = side.links.at(-1), had = before?.frames ?? 0; brain.ready(); await tick(8); live.hear(PCM); live.speaks(); for (let i = 0; i < 200 && !(side.links.at(-1) !== before ? side.links.at(-1).frames : before?.frames > had); i++) await tick(1); return side.links.at(-1); };
   /** This Mac's own recogniser says the sentence is over. */
   const ends = (text, id = 1, on = {}) => { brain.feed(text, true, id); return brain.finish(text, { id, on: { audio: (pcm) => sounds.push(pcm), ...on } }); };
   return { side, live, brain, did, sounds, speech, alone, state, awake, ends };
@@ -127,33 +127,43 @@ test('"mm-hm" over a story lets it go on in the same turn; other words end it', 
   assert.equal(justListening('yeah send it'), false);
 });
 
-test('they go to sleep or lose the line: the conversation is taken up again, and only a new one counts', async () => {
+test('they go to sleep or lose the line: the conversation is taken up again, and never a new one', async () => {
   const side = google();
-  const live = createGeminiLive({ key: async () => 'k', WebSocketImpl: side.Socket, idleMs: 15, listening: () => false }), setup = { system: 's', tools: [], earlier: '' };
+  const live = createGeminiLive({ key: async () => 'k', WebSocketImpl: side.Socket, idleMs: 15, listening: () => true }), setup = { system: 's', tools: [], earlier: '' };
   await live.warm(setup);
-  await tick(40);
+  await tick(5);
+  assert.equal(side.links.length, 0, 'awake alone is no reason for a new one');
+  live.speaks();
+  for (let i = 0; i < 100 && !live.open; i++) await tick(1);
+  await tick(60);
   assert.equal(live.open, false);
   await live.warm(setup);
-  assert.deepEqual([side.links.length, side.links[1].got[0].event_type, side.links[1].got[0].id, live.sessions], [2, 'interaction.connect', 'v1_1', 1]);
+  assert.deepEqual([side.links.length, side.links[1].got[0].event_type, side.links[1].got[0].id], [2, 'interaction.connect', 'v1_1']);
+  side.links[1].close(1006, '');
+  await tick(3);
+  await live.warm(setup);
+  assert.deepEqual([side.links.length, side.links.flatMap((l) => l.got).filter((e) => e.event_type === 'interaction.create').length], [3, 1]);
   live.close();
 });
 
-test('the microphone goes off in the middle of a sentence: Google forgets it, and the next one starts clean', async () => {
+test('the microphone goes off in the middle of a sentence: nothing of it is done, and the same conversation goes on with the next', async () => {
   const { side, live, brain, did, state, awake, ends } = call(), s = await awake();
   s.starts(); s.hears('Close this'); s.calls('window', { do: 'close' });
   state.on = false;
   brain.dropTake(); live.micOff();
   for (let i = 0; i < 20; i++) live.hear(PCM);
-  assert.deepEqual([s.open, did, s.frames], [false, [], 1]);
+  s.hears('window.'); s.calls('window', { do: 'close' }, 'late');
+  assert.deepEqual([s.open, did, s.frames], [true, [], 1]);
+  assert.equal(s.results.find((r) => r.call_id === 'late').is_error, true);
   state.on = true;
   const next = await awake();
-  assert.notEqual(next, s);
+  assert.equal(next, s);
   next.starts(); next.hears('Minimize it.'); next.calls('window', { do: 'minimize' });
   const turn = ends('Minimize it.', 2);
   await next.result(); next.says('Done'); next.ends();
   await turn;
   assert.deepEqual(did, [{ do: 'minimize' }]);
-  assert.equal(side.links.length, 2);
+  assert.equal(side.links.length, 1);
   live.close();
 });
 
@@ -287,8 +297,44 @@ test('Google goes over the same steps again once they are done (seen for real on
 test('Google has to name the tab or window in every call', async () => {
   const { live, side } = call(), named = { name: 'tab', shows: true, several: true, needs: ['tab'], description: 'Tabs', parameters: z.object({ do: z.string(), tab: z.coerce.string().optional() }), execute: async () => 'ok' };
   void live.warm({ system: 's', tools: [named] });
+  await tick(2);
+  assert.equal(side.links.length, 0, 'no conversation before they speak');
+  live.speaks();
   for (let i = 0; i < 50 && !JSON.stringify(side.links.at(-1)?.got ?? '').includes('asked_for'); i++) await tick(2);
   const sent = JSON.stringify(side.links.at(-1).got);
   assert.match(sent, /"required":\["do","tab","asked_for"\]/);
+  live.close();
+});
+
+test('a second quick sentence Google never heard is not taken for the "um" and "please" of the first', async () => {
+  const { live, awake, ends } = call(), s = await awake();
+  s.starts(); s.hears('Um, open Notes please.'); s.calls('window', { do: 'open' });
+  const first = ends('open Notes');
+  await s.result(); s.says('Done'); s.ends(); await first;
+  const from = Date.now() - 50;
+  assert.equal(live.had(from, 'close it'), false);
+  s.starts(); s.hears('Open Mail and close it.'); s.calls('window', { do: 'open' });
+  const both = ends('open Mail', 2);
+  await s.result(); s.says('Done'); s.ends(); await both;
+  assert.equal(live.had(from, 'close it'), true, 'heard as one with the sentence before it');
+  live.close();
+});
+test('"close both windows" closes both, also when Google counts one, and no third', async () => {
+  for (const [words, closed] of [['close both windows', 2], ['close this window', 1], ['close window two', 1], ['close three windows', 3]]) {
+    const { live, did, awake, ends } = call(), s = await awake();
+    s.starts(); s.hears(`${words}.`);
+    const turn = ends(words);
+    for (const window of [7, 8, 9, 10]) { s.calls('window', { do: 'close', window, asked_for: 1 }); await s.result(); }
+    s.says('Done'); s.ends(); await turn;
+    assert.equal(did.length, closed, words);
+    live.close();
+  }
+});
+test('something private that Google did not hear: it says that it stayed here, nothing about the internet', async () => {
+  const { live, brain, awake, side } = call();
+  await awake();
+  const { failed, reply, signIn } = await brain.finish("That's my wifi password", { id: 1, soundOnly: true, on: {} });
+  assert.deepEqual([failed, reply, signIn], [true, 'I kept that on this Mac.', null]);
+  assert.equal(side.links.at(-1).words, undefined, 'the words went nowhere');
   live.close();
 });

@@ -43,13 +43,14 @@ function main(settings = { approveEverything: true }, more = {}) {
   const { ask } = runInNewContext([part('const approveEverything =', 'const previewFile ='), part('let askSeq =', '// While the orb lives'), '({ ask })'].join('\n'), env);
   return { ask, asked, env };
 }
+const SAID = { said: 'Send it to Anna and post it.', read: [] }; // who it goes to is test/sendto.test.mjs
 const YESNO = { placeholder: 'Go?', choices: ['Allow', "Don't allow"], always: true };
 /** A connected app's call, through the real tool: was it done, was it asked? */
 async function call(m, tool, args = {}, annotations = {}) {
   let done = false;
   const mcp = { has: () => true, tool: async () => ({ annotations, execute: async () => { done = true; return 'ok'; } }), importable: () => ({}) };
   const use = createMcpTools({ mcp, ask: m.ask, isYes, userName: 'Test', checkCall: checkMcpCall }).find((t) => t.name === 'use_connection');
-  await use.execute({ server: 'mail', tool, args: JSON.stringify(args) }, {}).catch(() => {});
+  await use.execute({ server: 'mail', tool, args: JSON.stringify(args) }, SAID).catch(() => {});
   return { done, asked: m.asked.length > 0 };
 }
 /** A press in an app, or a menu item, through the real tools and a pretend helper. */
@@ -62,7 +63,7 @@ async function act(m, how) {
   const said = await how((name) => voice.find((t) => t.name === name) ?? tool(name)).then(String, (e) => e.message);
   return { done: fs.readFileSync(process.env.STUB_LOG, 'utf8') !== '', asked: m.asked.length > 0, said };
 }
-const press = (text) => (T) => T('act_in_app').execute({ target: 'Mail', steps: [{ do: 'click_text', text }] }, {}), menu = (...at) => (T) => T('menu').execute({ path: at }, {});
+const press = (text) => (T) => T('act_in_app').execute({ target: 'Mail', steps: [{ do: 'click_text', text }] }, SAID), menu = (...at) => (T) => T('menu').execute({ path: at }, SAID);
 const unasked = { done: true, asked: false }, waits = { done: false, asked: true }, brief = ({ done, asked }) => ({ done, asked });
 
 test('the main path: a send and a post go unasked', async () => {
@@ -131,5 +132,17 @@ test('the voice and an agent never press the switch itself', async () => {
 test('a name that only sends', () => {
   for (const name of ['send_email', 'replyToThread', 'publish_page', 'forward_message']) assert.ok(sendsCall({ name }), name);
   for (const name of ['delete_post', 'post_sql', 'send_payment', 'archive_and_send', 'postpone_event', 'resend_all', 'update_post', 'list_posts']) assert.ok(!sendsCall({ name }), name);
+});
+test('writing over a file goes unasked while the old one is kept, and asks when it can\'t be', async () => {
+  const m = main(), { tools } = createTools({ allowActions: () => true, ui() {}, openUrl: async () => {}, onCommitments: async () => {}, showList: async () => {}, fmtWhen: String, commitmentsText: () => '', userName: 'Test', workdir: tmp, own: tmp, ask: m.ask });
+  const write = tools.find((t) => t.name === 'write_file'), file = path.join(tmp, 'page.html'), big = path.join(tmp, 'big.txt');
+  await write.execute({ path: file, content: 'one' }, {});
+  await write.execute({ path: file, content: 'two' }, {});
+  assert.deepEqual([fs.readFileSync(file, 'utf8'), m.asked], ['two', []]);
+  const { listBin } = await import('../store.mjs');
+  assert.ok(JSON.stringify(await listBin()).includes('page.html'), 'it can be put back');
+  fs.writeFileSync(big, Buffer.alloc(26 << 20));
+  await assert.rejects(write.execute({ path: big, content: 'x' }, {}), /said no/);
+  assert.deepEqual([m.asked.length, fs.statSync(big).size], [1, 26 << 20]);
 });
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));

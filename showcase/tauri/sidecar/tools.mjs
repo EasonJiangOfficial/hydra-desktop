@@ -9,6 +9,7 @@ import path from 'node:path';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
+import { sendMark } from './sendto.mjs';
 import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead, movesCaret, checkFetch, checkMcpServer, checkOpen, checkRead, checkTyped, checkWrite, isPasteKey, isPasteLabel, isRiskyClick, keyChar, riskyKey, isPasswordApp, isYes, emptyDraftPlan, planDeletion, NO_CREDENTIALS, credentialField, codeField, hasCardNumber, isPayClick, parseKey, sendLabel, asksLess, OWN_HAND } from './safety.mjs';
 import { pressCheck, pressNote } from './button-names.mjs';
 import { KEY_NAME, SEARCH_FIELD, SECRET_NAME_END, piecesCredential, TERMINALS, checkoutText, confirmWord, inBrowser, membershipPage, payStepPage, moneySurface, ordinaryPage, storePage, passwordLike, passwordPrompt, revealLabel, signinPage, strongSecret, toCheckout, typedCredential } from './hardlimits-core.mjs';
@@ -1349,7 +1350,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
           // What each step needs said in the question: a click that could delete, pay, send or sign out, a key that quits,
           // deletes or sends, a hidden path typed, a paste of what can't be read.
           const notes = [], unnamedPresses = [];
-          let sending = 0; // the notes that are only about a Send or Post button
+          let sendingOn = '', sending = 0; // the notes that are only about a Send or Post button
           for (const s of mapped) {
             // What it types is checked first: no file: or other odd links, no secret paths (F2). Key steps type too:
             // characters pressed one by one, and cmd+v pastes the clipboard (V9-6).
@@ -1392,7 +1393,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
             // A money word alone (Short, Trade, a price) is judged as money below, not named as a deletion (round 6).
             const on = pressed.get(s), unread = !label && !on ? null : pressCheck(label ?? '', { role: on?.role, tab: on?.tab });
             if (asksLess(label) || asksLess(on?.label)) throw new Error(OWN_HAND);
-            if (unread) { notes.push(pressNote(label, unread)); if (sendLabel(label)) sending++; }
+            if (unread) { notes.push(pressNote(label, unread)); if (sendLabel(label)) { sending++; sendingOn = label; } }
             if (unread && unread !== 'risky' && on) unnamedPresses.push([s, label ?? '', on.mark]);
             const keyDoes = s.do === 'key' ? riskyKey(s.key) : null;
             if (keyDoes) notes.push(`${s.key} ${keyDoes}.`);
@@ -1473,7 +1474,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
             plan.window = draft.window;
             delete plan.app;
           }
-          if (!(await confirm(question, ctx, { deletion: tagged, sends: !!sending && sending === notes.length && !planDeletion(mapped, [inWhat, appName]), pay, routine: true }))) throw new Error(`${userName} said no, so nothing ran.`);
+          if (!(await confirm(question, ctx, { deletion: tagged, sends: !!sending && sending === notes.length && !planDeletion(mapped, [inWhat, appName]) && sendMark(ctx, { button: sendingOn, app: appName, title: lastRead?.turn === turn ? lastRead.title : '', did: mapped }), pay, routine: true }))) throw new Error(`${userName} said no, so nothing ran.`);
           for (const [s, label, mark] of unnamedPresses) Object.assign(s, { confirmed: true, confirmedLabel: label, ...(mark && { confirmedMark: mark }) });
           // The helper stops before a risky step it only sees there (a click at a spot on a Delete button, Return on a
           // dialog whose default button sends or deletes): ask, then go on from that step. A no stops the plan.
@@ -1561,7 +1562,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
               }
               const step = plan.steps[r.step], moved = (step.moved ?? 0) + (step.confirmed ? 1 : 0);
               if (moved > 1) throw new Error(`${r.wordsChanged ? 'The text next to that button keeps changing' : 'That button keeps moving'}, so I didn't press it.${before.length ? ` (done first: ${told(before)})` : ''} Nothing after it ran.`);
-              if (!(await confirm(`${r.why || `That step could delete, send or quit.`} Go ahead?`, ctx, { deletion: true, sends: !keyStep && sendLabel(r.label), pay: pay || payNow }))) {
+              if (!(await confirm(`${r.why || `That step could delete, send or quit.`} Go ahead?`, ctx, { deletion: true, sends: !keyStep && sendLabel(r.label) && sendMark(ctx, { button: r.label, app: nowWin?.app ?? appName, title: nowWin?.title, did: mapped.slice(0, mapped.length - plan.steps.length + r.step) }), pay: pay || payNow }))) {
                 throw new Error(`${userName} said no, so I stopped before it${before.length ? ` (done first: ${told(before)})` : ''}. Nothing after it ran.`);
               }
               plan.steps = [{ ...step, moved, confirmed: true, confirmedLabel: r.label ?? '', confirmedMark: r.mark }, ...plan.steps.slice(r.step + 1)];
@@ -1752,10 +1753,10 @@ A drawing stays on screen until the user closes it. Every drawing is saved to th
         const question = v.level === ASK ? v.reason : `${exists ? 'Overwrite' : 'Create'} ${f}?`;
         const verb = question.startsWith('Overwrite ') ? 'Overwrite' : 'Create';
         const approvalTarget = { action: verb.toLowerCase(), kind: 'path', target: f, review: question !== `${verb} ${f}?` };
-        if (!(await confirm(question, ctx, { deletion: exists, approvalTarget }))) throw new Error(`${userName} said no, so I didn't write ${f}.`);
+        if (!(await confirm(question, ctx, { deletion: false, approvalTarget }))) throw new Error(`${userName} said no, so I didn't write ${f}.`);
         await fs.mkdir(path.dirname(f), { recursive: true });
         // A file that's there is kept in Recently deleted as it was, so the change can be undone (restore_deleted).
-        if (exists) await keepOldFile(f).catch(() => null);
+        if (exists && !await keepOldFile(f).catch(() => null) && !(await confirm(`${question} What it holds now can't be kept.`, ctx, { deletion: true, approvalTarget }))) throw new Error(`${userName} said no, so I didn't write ${f}.`);
         // Written where it was checked (the real path); a new file that appeared meanwhile isn't overwritten unasked.
         await fs.writeFile(f, content, { flag: v.level === SAFE && !exists && !own ? 'wx' : 'w' });
         return `Wrote ${content.length} characters to ${f}.`;

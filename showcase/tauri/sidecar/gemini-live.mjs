@@ -11,6 +11,7 @@ const OPEN_MS = 5000, QUIET_MS = 1200, IDLE_MS = 2 * 60 * 60_000, TEND_MS = 10 *
 /** Google starts to answer after this much quiet, long before anybody hears it: this Mac still decides whether the sentence sounds finished
  *  (voice/turnend.swift), and an answer to half a sentence is thrown away. */
 const QUIET_BEFORE_ANSWER_MS = 300;
+const wordsIn = (text) => String(text ?? '').normalize('NFKC').toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
 const count = (text) => String(text ?? '').split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean).length;
 
 const TAKEN_BACK = '\n\nThe last thing they said before this was taken back or broken off. Never act on it, answer it or repeat it.';
@@ -156,7 +157,7 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
         }
         if (type === 'error') {
           const error = refused(event.error?.message, event.error?.code);
-          if (error.code === 'gemini_quota') book.full(error.until ??= Date.now() + REST_MS);
+          if (error.code === 'gemini_quota') book.full(error.until ?? Date.now() + REST_MS);
           log('live_error', { code: error.code, said: String(event.error?.code ?? '').slice(0, 40) });
           mine.ready.reject(error);
           turn?.push({ gone: error });
@@ -180,7 +181,7 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
         if (link !== mine) return;
         // Only an answer from Google ("gone") says that a conversation is over. A lost line says nothing.
         const why = code === 1000 || !reason ? Object.assign(failure('gemini_closed', 'socket hang up'), { away: code !== 1000 }) : refused(reason, code);
-        if (why.code === 'gemini_quota') book.full(why.until ??= Date.now() + REST_MS);
+        if (why.code === 'gemini_quota') book.full(why.until ?? Date.now() + REST_MS);
         mine.ready.reject(why);
         turn?.push({ gone: why });
         drop(`code ${code}`);
@@ -198,7 +199,7 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
 
   /** What Google heard and what it says to it, as one thing. True: the event was about that. */
   function utterance(on, event, type) {
-    const fresh = () => { lately = [...lately.slice(-3), on.now = { events: [], text: '', at: Date.now(), last: 0, claimed: 0, answered: 0, over: false, closed: false, turn: null }]; return on.now; };
+    const fresh = () => { lately = [...lately.slice(-3), on.now = { events: [], text: '', at: Date.now(), last: 0, claimed: 0, taken: [], answered: 0, over: false, closed: false, turn: null }]; return on.now; };
     const starts = type === 'output.transcript.start' && event.source === 'user';
     if (starts) on.theirs.add(event.transcript_id);
     if (/^output\.transcript/.test(type) && on.theirs.has(event.transcript_id)) {
@@ -261,14 +262,20 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
   /**
    * Google often hears two sentences as one and does both at once, or answers before this Mac has its own words. So a sentence this Mac heard
    * from `from` on was already dealt with when Google heard words in that time that no earlier sentence accounts for. The words themselves are
-   * never compared: the two recognisers hear one of them differently all the time. part: also when it had only some of them.
+   * hardly compared: the two recognisers hear one of them differently all the time. But when not one word is the same, the extra ones were an "um" or
+   * a "please", and this sentence is new. part: also when it had only some of them.
    */
   function had(from, text, part = false) {
     const heard = from && lately.findLast((h) => h.last >= from && h.answered && !h.cut && (h.turn || h.alone || h.whole)), left = heard ? count(heard.text) - heard.claimed : 0;
     if (left <= 0 || !part && left < 0.6 * count(text)) return false;
-    heard.claimed += count(text);
+    const rest = wordsIn(heard.text);
+    for (const word of heard.taken) if (rest.includes(word)) rest.splice(rest.indexOf(word), 1);
+    if (!part && !wordsIn(text).some((word) => rest.includes(word))) return false;
+    claim(heard, text);
     return true;
   }
+
+  function claim(heard, text) { heard.claimed += count(text); heard.taken.push(...wordsIn(text)); }
 
   /** It was no sentence for Hydra after all. Google has the words: it is told that they don't count. */
   function forget(id) {
@@ -327,7 +334,7 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
     renew() { book.secret = book.takenBack = true; if (!turn) still(link); },
     close() { drop('closed'); clearTimeout(tending); setup = null; waiting = []; lately = []; },
     /** Another key or another person's Hydra: that conversation is over. */
-    forget(why) { drop(why); clearTimeout(tending); book.lost(why); setup = controls = null; waiting = []; lately = []; },
+    forget(why) { drop(why); clearTimeout(tending); retryAt = 0; book.lost(why); setup = controls = null; waiting = []; lately = []; },
     /**
      * One sentence. Yields words, sound and tool calls; the tools run themselves.
      */
@@ -361,7 +368,7 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
         // The last answer can still be on its way when the next sentence goes: until Google starts on this one, what comes belongs to that.
         let late = on.idle === false || on.owed > 0;
         on.still = false;
-        if (heard) { late = false; heard.turn = mine; if (!heard.alone) heard.claimed += count(text); events.push(...heard.events.splice(0)); }
+        if (heard) { late = false; heard.turn = mine; if (!heard.alone) claim(heard, text); events.push(...heard.events.splice(0)); }
         else {
           look(on, system, screen);
           on.of.add(sentence);
@@ -410,6 +417,8 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
           running.clear();
           if (heard) { heard.turn = null; heard.whole = whole; heard.cut = !whole; if (link === mine.on) discard(link, heard); }
           if (whole && mine.on?.toldBack) book.takenBack = mine.on.toldBack = false;
+          // Its words stay in the conversation: it is told that they don't count.
+          else if (!whole && mine.typed) book.takenBack = true;
         }
         over.resolve();
         book.seen();

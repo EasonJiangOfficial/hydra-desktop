@@ -44,7 +44,14 @@ const PAUSES = new Set(`um uh umm uhm er erm ah eh hm hmm mm like then dash hyph
   luego después pues eh este guion puis ensuite euh ben tiret dann äh ähm öh strich poi quindi ehm trattino depois então né hã traço
   えっと ええと えーと あの で と それから のち ハイフン の 음 어 그리고 그다음 다음 다시 대시 嗯 呃 啊 那个 然后 再 杠 और फिर उम अम डैश و ثم يعني اه شرطة ו ואז אה אממ מקף`.split(/\s+/));
 
+const BOTH = new Set('both beide beiden ambos ambas entrambi entrambe obie oba allebei ikisi оба обе 両方 둘 两'.split(' '));
 const wordsOf = (text) => asciiDigits(text).toLowerCase().replace(HAN_DIGITS, (run) => ` ${[...run].join(' ')} `).replace(KANA_INSIDE, ' $& ').match(/[\p{L}\p{M}\p{N}'’]+/gu)?.map((word) => word.replace(/’/g, "'")) ?? [];
+
+/** How many things their sentence names ("both windows", "three tabs"), or 1. A number at the end is a name ("window two"). */
+export function manySaid(text) {
+  const words = wordsOf(text);
+  return Math.max(1, ...words.map((word, i) => (BOTH.has(word) ? 2 : i < words.length - 1 && !/^\d+$/.test(word) ? Math.min(20, Number(NUMBER.get(word) ?? 1)) : 1)));
+}
 
 function runOfDigits(word) {
   if (HANGUL_RUN.test(word)) return [...word].map((digit) => HANGUL.get(digit)).join('');

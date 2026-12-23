@@ -1,8 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { z } from 'zod';
-import { becauseOf, limitFrom } from './limits.mjs';
+import { becauseOf, limitFrom, untilWords } from './limits.mjs';
 import { mayLeaveUnfinished } from './cloudgate.mjs';
-import { forCloud, mayLeave } from './leaves-mac.mjs';
+import { KEPT_HERE, forCloud, manySaid, mayLeave } from './leaves-mac.mjs';
 import { MISSING_LINE, OFFLINE_LINE, SLOW_LINE } from './ollama-live.mjs';
 import { runTurn, warmModel } from './voice-models.mjs';
 
@@ -80,7 +80,7 @@ export function unavailableLine(failures) {
 /** Said once, when a service first refuses and another one answers in its place. */
 const GOOGLE = { limit: "Google's free limit is used up for now", auth: "Google didn't accept the key. You can paste it again in Settings, under Speaking", credit: "Google wants billing on for that key, so I don't use it",
   missing: "That Google key can't use the live voice", down: "I can't reach Google", busy: 'Google is slow to answer' };
-export const fellBackLine = ({ provider, kind, by }) => `${provider === 'gemini-live' && GOOGLE[kind] || `${NAMES[provider] ?? provider}: ${becauseOf(kind)}`}. ${NAMES[by] ?? by} answers for now${by === 'local' ? ', and it is slower' : ''}.`;
+export const fellBackLine = ({ provider, kind, by, until }) => `${provider === 'gemini-live' && (kind === 'limit' && until ? `Google's free limit is used up until ${untilWords(until)}` : GOOGLE[kind]) || `${NAMES[provider] ?? provider}: ${becauseOf(kind)}`}. ${NAMES[by] ?? by} answers for now${by === 'local' ? ', and it is slower' : ''}.`;
 
 /**
  * One conversation with one model at a time. Words can start a turn before the person has finished (feed): it thinks, but
@@ -92,7 +92,7 @@ export const fellBackLine = ({ provider, kind, by }) => `${provider === 'gemini-
  */
 export function createVoiceBrain({ routes, tools, context, names = () => [], onMac = () => null, system, limits, run = runTurn, warm = warmModel, log = () => {}, now = Date.now, settleMs = SETTLE_MS, liveSettleMs = LIVE_SETTLE_MS, firstMs = FIRST_MS, aloneMs = ALONE_MS }) {
   let turns = [], lastAt = 0, active = null, guess = null, guesses = 0, timer = null, order = null;
-  let lead = null, pageRead = false, anyRead = false;
+  let lead = null, pageRead = false, anyRead = false, reads = 0; // reads: how many there were, also ones it no longer remembers
   const told = new Map(); // provider -> why it was down when they were told. Said once, until it answers again.
   const sentences = new Map(); // id -> { seen }, in the order they were said, until each is answered or thrown away
   const sentenceOf = (id) => { if (!sentences.has(id)) sentences.set(id, { seen: null }); return sentences.get(id); };
@@ -116,7 +116,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
     const turn = active, read = turn.steps.filter((s) => s.outside && s.ended), shown = turn.shown; // what it had read and seen when it asked for this
     const strangers = pageRead || read.some((s) => s.outside !== 'hydra'), outside = strangers || read.length > 0, others = outside || anyRead;
     // A live model says how many of these the sentence asked for. The first number counts: it can't find itself more to do later.
-    const what = `${tool.name} ${args?.do ?? ''}`, asked = ctx.times && (turn.asked[what] ??= Math.min(ctx.times, MAX_STEPS)), alikeDone = () => turn.steps.filter((s) => s.ok && s.name === tool.name && s.args?.do === args?.do).length, seen = alikeDone();
+    const what = `${tool.name} ${args?.do ?? ''}`, asked = ctx.times && (turn.asked[what] ??= Math.min(Math.max(ctx.times, manySaid(turn.text)), MAX_STEPS)), alikeDone = () => turn.steps.filter((s) => s.ok && s.name === tool.name && s.args?.do === args?.do).length, seen = alikeDone();
     turn.open++;
     const mine = turn.queue.then(async () => {
       await turn.confirmed.promise;
@@ -173,7 +173,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       turn.on.step?.(entry);
       const started = performance.now();
       try {
-        const raw = await turn.within(() => tool.execute(args, { ...ctx, signal, outside, strangers, shown, aim: turn.aim, aimed: (to) => { turn.aim = to; }, said: [turn.text, ...recall().map((t) => t.text)].join('\n'), others, read: [...turn.steps, ...recall().flatMap((t) => t.steps)].filter((s) => s.outside && s.ok).map(({ result, args: asks }) => ({ result, asks: JSON.stringify(asks) })), made: () => turn.made, saw: (screen, left = false) => { if (screen) { turn.next = screen; turn.made = left ? null : screen; } } })), result = cleaned(raw, tool.name);
+        const raw = await turn.within(() => tool.execute(args, { ...ctx, signal, outside, strangers, shown, unseen: reads !== [...turn.steps, ...recall().flatMap((t) => t.steps)].filter((s) => s.outside && s.ok).length, calls: [...recall().flatMap((t) => t.steps), ...turn.steps].filter((s) => s.ok), aim: turn.aim, aimed: (to) => { turn.aim = to; }, said: [turn.text, ...recall().map((t) => t.text)].join('\n'), others, read: [...turn.steps, ...recall().flatMap((t) => t.steps)].filter((s) => s.outside && s.ok).map(({ result, args: asks }) => ({ result, asks: JSON.stringify(asks) })), made: () => turn.made, saw: (screen, left = false) => { if (screen) { turn.next = screen; turn.made = left ? null : screen; } } })), result = cleaned(raw, tool.name);
         entry.result = textOf(result);
         entry.ok = true;
         entry.where = placeOf(turn.next ?? turn.shown);
@@ -196,7 +196,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       } finally {
         entry.ended = true;
         if (entry.outside && entry.outside !== 'hydra') pageRead = true;
-        if (entry.outside) anyRead = true;
+        if (entry.outside) { anyRead = true; reads++; }
         turn.hand = null;
         turn.hands = false;
         turn.on.stepEnd?.(entry);
@@ -314,7 +314,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
           await turn.queue;
           // A connection that dropped is tried again at once, on a new connection. One blip never shuts a service out.
           if (kind === 'down' && !tries && !route.live) { turn.held = turn.live ? turn.held : []; continue; }
-          failures.push({ provider: route.provider, kind });
+          failures.push({ provider: route.provider, kind, until: cause?.until }); // only a time the service named
           route.onFailure?.(cause, kind);
           if (limit && kind !== 'down' && kind !== 'busy') limits?.mark(kind === 'missing' ? `${route.provider}:${route.model}` : route.provider, limit.until, kind);
           if (turn.here && turn.kept) return { ...finished(turn), failed: true, reply: keptOffLine(turn.kept.kind) };
@@ -326,6 +326,8 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       if (gone()) break;
     }
     if (gone()) { await turn.queue; return finished(turn); }
+    // Something private that only Google could have heard, and it didn't: nothing is wrong with the connection.
+    if (turn.soundOnly) return { ...finished(turn), failed: true, reply: KEPT_HERE, signIn: null };
     return { ...finished(turn), failed: true, reply: unavailableLine(failures), signIn: failures.find((f) => f.kind === 'auth')?.provider ?? null };
   }
   /** It read what stays here, had nobody on this Mac to answer from it, and said and did nothing more: then it says that. */

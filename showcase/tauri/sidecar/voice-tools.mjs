@@ -2,6 +2,7 @@ import dns from 'node:dns/promises';
 import { z } from 'zod';
 import { inBrowser } from './hardlimits-core.mjs';
 import { SETTINGS as HYDRA_SETTINGS, pickSetting, settingNow } from './hydra-settings.mjs';
+import { sendMark } from './sendto.mjs';
 import { isPasswordApp, isPasteLabel, isPayClick, isRiskyClick, isSettingsApp, asksLess, OWN_HAND, sendLabel } from './safety.mjs';
 import { ourWindows, shownTitle, withoutTitles } from './voice-context.mjs';
 
@@ -90,6 +91,22 @@ const waitingLine = (app, { text, buttons }) => `WAITING: nothing is closed yet.
  * front, when it asked for both at once. ctx.saw(screen, left): what this step's answer tells it about the screen; left: the step took something away.
  * ctx.outside: the model has read a window or the web in this request, so what it asks for may be their words, not the person's.
  */
+/** What the field with the focus held each time this call ({ from } marks its start) typed in it or sent it off. */
+export function heldBy(steps) {
+  const held = new Set();
+  let text = '', now = false;
+  for (const s of steps) {
+    const keys = s.do === 'key' ? String(s.key ?? '').toLowerCase().split('+') : [], key = keys.at(-1);
+    if (s.from) now = true;
+    else if (keys.length === 1 && key.length === 1) text += s.key;
+    else if (s.do === 'type') text += s.text ?? '';
+    else if (s.do === 'fill') text = s.text ?? '';
+    else if (['backspace', 'delete'].includes(key)) text = text.slice(0, -1);
+    if (now && text && (['type', 'fill'].includes(s.do) || key)) { held.add(text); if (['type', 'fill'].includes(s.do) && s.text) held.add(s.text); }
+    if (['click_text', 'click', 'choose'].includes(s.do) || ['tab', 'return', 'enter', 'escape'].includes(key) || keys.length > 1 && ['l', 't', 'n', 'w', 'k', 'a'].includes(key)) text = '';
+  }
+  return held;
+}
 export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: true }), tool, hands, look: watch, latest, show, confirm, allowed, hydra }) {
   const look = async () => ourWindows(await watch());
   const act = () => { if (!allowed()) throw new Error("Acting on the Mac is turned off in Hydra's settings. Say so."); };
@@ -378,7 +395,7 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
         if (result.needsConfirm) {
           const { target } = result, title = target.title ? ` In front there: "${target.title.slice(0, 80)}".` : '';
           const what = apple ? '' : `${title}${target.selected.length ? ` Selected: ${some(target.selected)}.` : " I can't see what is selected."}`;
-          if (!await confirm(`Choose "${result.label ?? label}" in ${apple ? 'the Apple menu' : result.app ?? where}?${what}`, ctx, { deletion: true, sends: !apple && sendLabel(result.label ?? label), pay: isPayClick(label) })) throw new Error('The person said no, so nothing was chosen.');
+          if (!await confirm(`Choose "${result.label ?? label}" in ${apple ? 'the Apple menu' : result.app ?? where}?${what}`, ctx, { deletion: true, sends: !apple && sendLabel(result.label ?? label) && sendMark(ctx, { button: result.label ?? label, app: result.app ?? where, title: target.title }), pay: isPayClick(label) })) throw new Error('The person said no, so nothing was chosen.');
           ctx?.signal?.throwIfAborted();
           result = await choose({ expect: target });
         }
@@ -423,8 +440,8 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
         if (app && ctx?.aim?.app && !named(app, [ctx.aim.app]).length && !named(ctx.aim.app, [app]).length && !named(app, [ctx.said ?? app]).length) throw new Error(`Nothing was typed or pressed: they asked for ${ctx.aim.app} last, not ${app}.`);
         const at = app ? { app: (await hands('resolve', `app:${app}`).catch(() => null))?.running ?? app } : await inFront(ctx), before = latest()?.front;
         // Typed into a browser, an address goes out as surely as an opened one.
-        const typed = steps.filter((s) => s.do === 'type' || s.do === 'fill').map((s) => s.text ?? '');
-        if (ctx?.others && inBrowser(at.app)) for (const text of new Set([...typed, typed.join('')])) if (isWeb(text)) await addressFor(text, { ...ctx, in_app: at.app });
+        // It counts as one from the moment the field got the focus, however many calls it was typed in.
+        if (ctx?.others && inBrowser(at.app)) for (const text of heldBy([...(ctx.calls ?? []).filter((c) => c.name === 'press').flatMap((c) => c.args?.steps ?? []), { from: true }, ...steps])) if (isWeb(text)) await addressFor(text, { ...ctx, in_app: at.app });
         if (isSettingsApp(at.app)) await theirs(`In System Settings: ${steps.map(stepLine).join(', then ')}?`, ctx);
         return manual(await tool('act_in_app').execute({ target: app ?? `window:${at.window}`, steps }, { ...ctx, saidIt: true }), ctx, before);
       },

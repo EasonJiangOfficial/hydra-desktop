@@ -1,3 +1,5 @@
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+
 /**
  * Google's free voice allows 20 new conversations a day, counted per Google project until midnight in California. So one conversation is kept as
  * long as Google keeps it: a day from its start, and an hour after the last connection closed. What is written down is its id and times, no words.
@@ -11,6 +13,12 @@ export function nextGoogleDay(at) {
   while (googleDay(t) === googleDay(at)) t += HOUR;
   return t;
 }
+
+/** On this Mac, for its owner only. Written at once: a quit must not lose it. */
+export const bookFile = (file) => ({
+  load() { try { const read = JSON.parse(readFileSync(file, 'utf8')); return read && typeof read === 'object' && !Array.isArray(read) ? read : null; } catch { return null; } },
+  save(state) { try { writeFileSync(`${file}.new`, JSON.stringify(state), { mode: 0o600 }); renameSync(`${file}.new`, file); } catch {} },
+});
 
 /** store: { load(), save(state) }. began(): Google made a new one. seen(): it is in use. lost(why): the next one is new, for this reason. */
 export function createLiveBook({ store = { load: () => null, save() {} }, log = () => {}, now = Date.now } = {}) {

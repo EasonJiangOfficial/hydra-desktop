@@ -52,7 +52,7 @@ const { CAPABILITIES_HEADER, capabilitiesSchema, relayApprovalSchema } = await i
   // build4efix.test.mjs exercises the actual local, guide, and relay approval paths.
   assert.match(src, /approveEverything: \(\) => approveEverything\(\),/, 'the background agents get it');
   assert.match(src, /confirm: async \(question, signal\) => isYes\(await ask\(\{ placeholder: question, choices: \['Allow', "Don't allow"\], always: true, deletion: false \}, signal\)\),/, 'starting or copying from an agent is not a deletion');
-  assert.match(src, /askSummary\(app, c\.tool, input\), choices: \['Allow', "Don't allow"\], always: true, deletion: deletesCall\(\{ name: c\.tool \}\), sends: sendsCall\(\{ name: c\.tool \}\), pay: moneyCall\(\{ server: c\.server, name: c\.tool, args: input \}\) \}/, 'a connector call carries its tags');
+  assert.match(src, /askSummary\(app, c\.tool, input\), choices: \['Allow', "Don't allow"\], always: true, deletion: deletesCall\(\{ name: c\.tool \}\), sends: sendsCall\(\{ name: c\.tool \}\) && sendMark\(talkNow\(\)\?\.now, \{ server: app, name: c\.tool, args: input \}\), pay: moneyCall\(\{ server: c\.server, name: c\.tool, args: input \}\) \}/, 'a connector call carries its tags');
   // Typed prompts never: the FORGET ask, keys, codes.
   assert.equal(approveAllSays(true, { placeholder: 'Type FORGET to erase everything I remember' }), false);
   assert.equal(approveAllSays(true, { prompt: 'Paste your API key', mask: true, deletion: false }), false);
@@ -147,7 +147,7 @@ const { CAPABILITIES_HEADER, capabilitiesSchema, relayApprovalSchema } = await i
 }
 
 // ---- A background agent's own asks (its process, the real worker): the standing yes answers what loses nothing.
-// The overwrite waits. Off: every one waits.
+// Off: every one waits.
 {
   const { agentsRoot, createAgents } = await import('../agents.mjs');
   async function runOne(approveAll) {
@@ -171,7 +171,7 @@ const { CAPABILITIES_HEADER, capabilitiesSchema, relayApprovalSchema } = await i
     return { a, asks: events.filter((x) => x.type === 'ask').map((x) => x.agent.ask.question) };
   }
   const on = await runOne(true);
-  assert.deepEqual(on.asks, [`Overwrite ${path.join(on.a.dir, 'files', 'index.html')}?`], 'on: only the overwrite waits');
+  assert.deepEqual(on.asks, [], 'on: nothing waits, the file it wrote over is kept');
   assert.equal(fs.readFileSync(path.join(on.a.dir, 'files', 'index.html'), 'utf8'), '<h1>Woof Co</h1>');
   const off = await runOne(false);
   assert.deepEqual(off.asks, [`Create ${path.join(off.a.dir, 'files', 'index.html')}?`, `Overwrite ${path.join(off.a.dir, 'files', 'index.html')}?`, `Create ${path.join(off.a.dir, 'work', 'build.sh')}?`], 'off: every one waits');
