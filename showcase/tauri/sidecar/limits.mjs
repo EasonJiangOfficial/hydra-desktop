@@ -14,7 +14,7 @@ const GEMINI_LIMIT = /^(?![^]*insufficient_quota)[^]*check your plan and billing
 const LIMIT = /usage.?limit|rate.?limit|\b429\b|too many requests|limit (?:has been |was )?(?:reached|exceeded|hit)|hit your (?:usage )?limit|you(?:'ve| have) (?:reached|hit)|exceeded (?:your|the) (?:current )?(?:quota|limit)|quota|resource.?exhausted|tokens? per (?:minute|day)|requests? per (?:minute|day)/i;
 const BUSY = /overloaded|\b529\b|\b503\b|service unavailable|at capacity|capacity/i;
 // Not a limit, but the platform can't be used right now.
-const AUTH = /\b40[13]\b|unauthori[sz]ed|forbidden|invalid[_ ](?:x-)?api[_ -]?key|authentication|not signed in|signed out|token (?:has )?expired|expired token|permission denied/i;
+const AUTH = /\b40[13]\b|unauthori[sz]ed|forbidden|invalid[_ ](?:x-)?api[_ -]?key|authentication|not signed in|signed out|token (?:has )?expired|expired token|login (?:has )?expired|run \/login|permission denied/i;
 const MISSING = /\b404\b|model[_ ]not[_ ]found|does not exist|no such model|unknown model|unsupported model|not (?:available|supported) (?:on|for|with) (?:your|this)|no longer (?:available|supported)/i;
 const DOWN = /ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECONNRESET|EAI_AGAIN|fetch failed|network error|socket hang up|\b50[024]\b|bad gateway|gateway time-?out|internal server error/i;
 
@@ -76,6 +76,15 @@ export function limitFrom(err, now = Date.now()) {
   if (!kind) return null;
   const at = resetAt(err, text, now) ?? now + COOLDOWN[kind];
   return { kind, until: Math.min(now + 24 * HOUR, Math.max(now + 30_000, at)) };
+}
+
+/** The same for a sign-in's own errors (ChatGPT or Claude), which say it in a code. */
+export function subscriptionLimit(error, now = Date.now()) {
+  if (error?.subscriptionLimit) return error.subscriptionLimit;
+  if (error?.code === 'mac_chatgpt_limit') return { ...limitFrom('rate limit', now), ...(error.resetAt > now && { until: error.resetAt }) };
+  if (['mac_signed_out','mac_chatgpt_auth_unavailable'].includes(error?.code)) return limitFrom('signed out', now);
+  if (error?.name === 'AbortError' || error?.openAIResponsesFailure?.noReplay) return null;
+  return limitFrom(error, now);
 }
 
 /** Why, in a few words, for telling the user (and the model taking over). */

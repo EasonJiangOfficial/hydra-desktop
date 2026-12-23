@@ -10,11 +10,10 @@ import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSe
 import { z } from 'zod';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
 import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead, movesCaret, checkFetch, checkMcpServer, checkOpen, checkRead, checkTyped, checkWrite, isPasteKey, isRiskyClick, keyChar, riskyKey, isPasswordApp, isYes, emptyDraftPlan, planDeletion, NO_CREDENTIALS, credentialField, codeField, hasCardNumber, isPayClick, parseKey } from './safety.mjs';
-import { pressCheck, pressNote, sameName } from './button-names.mjs';
+import { pressCheck, pressNote } from './button-names.mjs';
 import { KEY_NAME, SEARCH_FIELD, SECRET_NAME_END, piecesCredential, TERMINALS, checkoutText, confirmWord, inBrowser, membershipPage, payStepPage, moneySurface, ordinaryPage, storePage, passwordLike, passwordPrompt, revealLabel, signinPage, strongSecret, toCheckout, typedCredential } from './hardlimits-core.mjs';
 import { CARDS, DrawArgs, drawModelSchema, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, pickTextMatch, quizNote, readSecs, resolveTargets } from './draw.mjs';
 import { plain } from './intro.mjs';
-import { namedWindow, browserCommand, launchTargets, matchesBrowserShortcut, matchesBrowserWindow } from './voice-launch.mjs';
 import { linuxSession, seesPointer } from './platform.mjs';
 import { addCommitment, binKind, binLine, forgetFact, getBin, getCommitment, keepOldFile, listBin, listFacts, parseDue, parseRepeat, repeatLabel, restoreFromBin, updateCommitment } from './store.mjs';
 import { snoozeTarget, snoozeUntil } from './snooze.mjs';
@@ -349,7 +348,7 @@ let handsStep = null;
 export const setHandsStep = (f) => { handsStep = f; };
 let cursorSequence = 0;
 
-export function createTools({ refusedPresses = () => [], localOwner = () => false, localCommand = () => null, visualReadback = null, voiceFloor = null, ringCursor = null, onAction = null, allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, pointScale = () => 'pixels', jobs = null, skills = null, readClipboard = defaultClipboard, remote = () => false, onDrawn = () => {} }) {
+export function createTools({ localOwner = () => false, visualReadback = null, voiceFloor = null, ringCursor = null, onAction = null, allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, pointScale = () => 'pixels', jobs = null, skills = null, readClipboard = defaultClipboard, remote = () => false, onDrawn = () => {} }) {
   // Relative paths start in workdir: ~/Roamies for the chat, its own folder for an agent.
   const at = (p) => { const s = String(p ?? ''); return /^~(?=$|\/|\\)/.test(s) || path.isAbsolute(s) || /^[a-z]:[\\/]/i.test(s) ? s : path.join(workdir, s); };
   let axNudged = 0;
@@ -357,9 +356,6 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
   let lastRead = null; // { win, controls } from the latest read_window, to catch ids that went stale
   // Bumped for every new request: what was seen before it may be another page, tab or app by now.
   let turn = 0;
-  let browserTurn = -1;
-  const browserIntent = () => !remote() && localOwner() ? browserCommand(localCommand()) : null;
-  const staleTab = 'The active browser tab changed or could not be verified. No shortcut was sent.';
   let typedSoFar = { turn: -1, text: '' }; // what act_in_app typed in this request, joined (V8-4)
   // What act_in_app typed into each field, for card numbers only (H4): key by key, a type after a type, and the next
   // request typing on into the same field are one text ("4242 4242", then "4242 4242" is one card). A fill replaces its
@@ -437,7 +433,7 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
   }
   let nextCursor = 0;
   async function withWindowCursor(ctx, run) {
-    if (!ringCursor || remote() || ctx?.frameRefresh || ctx?.onReadWindow || ctx?.frameObservation || ctx?.signal?.aborted) return run(null);
+    if (!ringCursor || remote() || ctx?.signal?.aborted) return run(null);
     const id = nextCursor = ++cursorSequence;
     ringCursor({ id, on: true });
     try {
@@ -470,49 +466,8 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
     return voiceFloor && signal && !remote() ? voiceFloor.dispatch(signal, runAction) : runAction();
   }
   const canRequestImage = process.platform === 'darwin' && typeof visualReadback === 'function';
-  function hands(...args) {
-    if (args[0] === 'replace-site') return replaceSite(args[1], args[2]);
-    if (args[0] !== 'select-tab') return helper(args);
-    const [, target, signal] = args;
-    const started = turn;
-    const valid = () => {
-      const command = browserIntent();
-      return signal instanceof AbortSignal && !signal.aborted && started === turn && allowActions() &&
-        command?.key === 'cmd+w' && command.host && target === JSON.stringify({host:command.host,path:command.path,video:command.video});
-    };
-    if (!valid()) return Promise.reject(new Error(staleTab));
-    return toolCall.run({signal}, () => helper(['select-tab',target], '', valid, true));
-  }
-  let replacedTurn = -1;
-  async function replaceSite(json, signal) {
-    const { window, app, previous, next, browserGuard } = JSON.parse(json);
-    const started = turn;
-    const allowedNow = () => {
-      if (!(signal instanceof AbortSignal) || signal.aborted || !allowActions() || !localOwner() || remote() || started !== turn) return false;
-      const targets = launchTargets(localCommand());
-      return targets?.length === 1 && targets[0] === next;
-    };
-    const root = url => typeof url === 'string' && /^https:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,}\/$/.test(url) &&
-      checkUrl(url).level === SAFE && checkOpen(url, HOME).level === SAFE && !moneySurface({ app, url });
-    if (!allowedNow() || !root(previous) || !root(next) || previous === next || !browserGuard || !inBrowser(app)) throw new Error(staleTab);
-    return toolCall.run({ signal }, async () => {
-      const current = await hands('locate', 'front');
-      const win = current.window;
-      const safety = win && checkWindow(win, HOME);
-      if (!allowedNow() || current.browserGuard !== browserGuard || replacedTurn === turn ||
-          !win || win.id !== window || win.app !== app || win.url !== previous || win.document ||
-          moneySurface(win) || signinPage([win.title, win.url]) || safety.level === BLOCK || safety.secret) throw new Error(staleTab);
-      replacedTurn = turn;
-      return withWindowCursor({ signal }, point => {
-        point?.(win.bounds);
-        return dispatch(signal, () => {
-          if (!allowedNow()) throw new Error(staleTab);
-          return helper(['replace-site', JSON.stringify({ window, app, previous, next, browserGuard })], '', allowedNow);
-        });
-      });
-    });
-  }
-  async function helper(args, readback = '', currentBrowser = null, pointing = false) {
+  const hands = (...args) => helper(args);
+  async function helper(args, readback = '', still = null) {
     if (!HANDS) throw new Error('This needs the Hydra app.');
     const app = appOf(args);
     if (app != null) await bringForward(app);
@@ -535,7 +490,7 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
       if (i === 0) input.once('error', () => gate.abort(stopped));
       waiting = input;
       await voiceFloor.dispatch(stepSignal, () => {
-        if (!input.writable || remote() || (currentBrowser && !currentBrowser())) throw stopped;
+        if (!input.writable || remote() || (still && !still())) throw stopped;
         if (!allowActions()) throw new Error(actionsOff);
         waiting = null;
         nextStep++;
@@ -545,7 +500,7 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
     // The overlay turns click-through (and its Allow buttons dead) first, before any click can land on it.
     if (acting) { ui({ kind: 'hands', on: true }); await new Promise((r) => setTimeout(r, 150)); }
     // While it acts, the Sidekick hops to where each step lands. Only the spot is passed on, never what is typed.
-    const onLine = acting || pointing ? (line, input) => {
+    const onLine = acting ? (line, input) => {
       if (signal?.aborted || gate?.signal.aborted || line[0] !== '@') return;
       let ev;
       try { ev = JSON.parse(line.slice(1)); } catch { return; }
@@ -573,16 +528,16 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
     } : undefined;
     let r;
     const execute = () => {
-      if (currentBrowser && !currentBrowser()) throw new Error(staleTab);
-      if ((acting || pointing) && ringCursor) { cursor = nextCursor = ++cursorSequence; ringCursor({ id: cursor, on: true }); }
-      const env = { ...process.env, ROAMIES_REPLACE_SITE: args[0] === 'replace-site' ? '1' : '', ROAMIES_FORWARD: fwd ?? '', ROAMIES_ACT_STEP_GATE: gate ? '1' : '', ROAMIES_READBACK: readback };
+      if (still && !still()) throw new Error('The request ended.');
+      if (acting && ringCursor) { cursor = nextCursor = ++cursorSequence; ringCursor({ id: cursor, on: true }); }
+      const env = { ...process.env, ROAMIES_FORWARD: fwd ?? '', ROAMIES_ACT_STEP_GATE: gate ? '1' : '', ROAMIES_READBACK: readback };
       stepSignal?.throwIfAborted();
       if (gate) signal?.addEventListener('abort', stop, { once: true });
       return runHands(args, { timeout: 120_000, onLine, env, signal: gate?.signal ?? signal });
     };
     try {
       if (signal?.aborted) throw new Error('Stopped.');
-      r = await (acting || pointing || args[0] === 'manage' || fwd ? dispatch(signal ?? stepSignal, execute) : execute());
+      r = await (acting || ['manage', 'tab', 'menu', 'media-key'].includes(args[0]) || fwd ? dispatch(signal ?? stepSignal, execute) : execute());
       stepSignal?.throwIfAborted();
       if (readback && args[0] === 'capture' && r.err) throw new Error('Window unavailable.');
       if (gate && r.err) throw new Error('The hands helper stopped before confirming the result.');
@@ -599,7 +554,7 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
     try { res = JSON.parse(r.stdout.trim().split('\n').pop() || '{}'); } catch { throw new Error(told(`hands helper failed: ${r.stderr.trim().slice(0, 200) || 'no output'}`)); }
     if (acting && res.ok === false && res.draftNeedsApproval === true && Array.isArray(res.done) &&
         res.done.length === 0 && JSON.parse(args[1]).emptyDraft === true) return res;
-    if (res.ok === false && !res.cancelled && !res.needsConfirm) {
+    if (res.ok === false && !res.cancelled && !res.needsConfirm && !res.asking) {
       // Only the helper's own words for it (main.swift), never a step's error that quotes the word from a window (R11g-4).
       if (!(readback && args[0] === 'capture') && process.platform === 'darwin' && /^Hydra needs Accessibility permission/.test(res.error ?? '')) {
         // A relay turn: the owner isn't at this Mac, so nothing opens there unasked.
@@ -619,7 +574,7 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
     const t = String(target || 'front');
     if (isPasswordApp(t)) refuseVault(t);
     const looked = t !== 'front' ? await bringForward(t, ctx, true) : null;
-    const read = () => Promise.all([ctx?.onReadWindow ? hands('ui', 'front', 'observe', ...(ctx.pointed ? ['pointed'] : [])) : hands('ui', t === 'front' ? 'front' : `app:${t}`), hands('windows').catch(() => null)]);
+    const read = () => Promise.all([hands('ui', t === 'front' ? 'front' : `app:${t}`), hands('windows').catch(() => null)]);
     const [res, all] = await read().catch(async (err) => {
       if (t === 'front' || !/No matching window/.test(String(err?.message ?? err))) throw err;
       // Opening an app isn't a plain read: it asks first (owner's rule, DESIGN.md "Mac actions").
@@ -629,15 +584,10 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
       return read();
     });
     await windowShows(res.window, ctx, { looked, appRead: true });
-    ctx?.onReadWindow?.(res.window, res.controls, res.pointer);
     point?.(res.window.bounds);
     lastRead = { win: res.window.id, app: res.window.app, title: res.window.title, url: res.window.url, controls: res.controls, texts: res.texts ?? [], turn };
     const others = (all?.windows ?? []).filter((w) => w.app === res.window.app && w.id !== res.window.id).length;
     const head = `${res.window.app}${res.window.title ? ` — ${res.window.title}` : ''}${others ? ` (front window; ${res.window.app} has ${others} more, which draw with text also searches)` : ''}`;
-    if (ctx?.onReadWindow) {
-      const visible = res.controls.filter(c => !c.offscreen);
-      return [head, controlList(visible, res.texts)].join('\n');
-    }
     if (!res.controls.length) return `${head}\n${res.note}`;
     return `${head}\n${controlList(res.controls, res.texts)}${res.elsewhere?.length ? `\nElsewhere on the page (scrolled out of view): ${res.elsewhere.join(' | ')}` : ''}`;
   }
@@ -647,7 +597,6 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
       if (voiceFloor && ctx?.signal) await voiceFloor.dispatch(ctx.signal, () => {});
       return !ctx?.signal?.aborted && !remote() && localOwner();
     }
-    if (ctx?.frameRefresh) return false;
     const answer = await ask({ placeholder: question, choices: ['Allow', "Don't allow"], always: true, deletion, pay, secret, ...(approvalTarget ? { approvalTarget } : {}) }, ctx?.signal);
     return isYes(answer);
   }
@@ -689,7 +638,8 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
   async function windowShows(wins, ctx, { okApp = null, whole = null, ok = null, blockOnly = false, looked = null, appRead = false } = {}) {
     const asks = whole && !blockOnly ? [whole] : [], key = (w) => JSON.stringify([w?.id, w?.app, w?.title, w?.document, w?.url]);
     const list = [wins].flat();
-    let routine = appRead && !whole && list.length === 1;
+    // saidIt: the person just asked by voice about this window. Secrets, sign-in pages and money still ask.
+    let routine = (appRead || !!ctx?.saidIt) && !whole && list.length === 1;
     let secret = false; // a sign-in file shows: Approve all never answers, no earlier yes covers it
     for (const w of list) {
       const v = checkWindow(w, HOME, { viewers: !remote() });
@@ -698,8 +648,8 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
       if (v.vault) refuseVault(v.app ?? w?.app, !!v.secretFile);
       if (blockOnly) continue;
       if (routine) {
-        routine = !!v.app && !w.document && !v.secret && !moneySurface(w) && !signinPage([w.title, w.url])
-          && (!w.url || (inBrowser(v.app) && checkUrl(w.url).level === SAFE && checkOpen(w.url, HOME).level === SAFE));
+        routine = (!!ctx?.saidIt || !!v.app && !w.document) && !v.secret && !moneySurface(w) && !signinPage([w.title, w.url])
+          && (!w.url || !!ctx?.saidIt || (inBrowser(v.app) && checkUrl(w.url).level === SAFE && checkOpen(w.url, HOME).level === SAFE));
       }
       if (v.level === ASK && v.secret) { secret = true; if (!asks.includes(v.reason)) asks.push(v.reason); continue; }
       if (whole || ok?.has(key(w))) continue;
@@ -773,9 +723,9 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
     // Windows: a whole screen the helper can't take falls back to PowerShell's (null). Only a failed capture does:
     // a no or a block below never falls through to a picture taken without them (R11c-3).
     if (verify && (!verify.active() || spec !== `window:${verify.window.id}`)) return null;
-    const res = verify?.cached ?? await helper([verify?.memory ? 'voice-frame' : 'capture', file, spec, '1568', ...(verify?.foreground ? ['observe'] : [])], verify?.proof).catch((e) => { if (process.platform === 'win32' && t === 'screen') return null; throw e; });
+    const res = await helper(['capture', file, spec, '1568'], verify?.proof).catch((e) => { if (process.platform === 'win32' && t === 'screen') return null; throw e; });
     if (!res) return null;
-    if (verify && (!verify.active() || res.ok !== true || res.cancelled || (verify.memory ? !res.jpeg : res.file !== file) || res.readback !== verify.proof ||
+    if (verify && (!verify.active() || res.ok !== true || res.cancelled || res.file !== file || res.readback !== verify.proof ||
         res.shown || res.area || res.what || !sameFrame(verify.window, res.window) ||
         !Array.isArray(res.pixels) || res.pixels.length !== 2 || !res.pixels.every(v => Number.isInteger(v) && v > 0 && v <= 1568) ||
         !shotFits(res.window.bounds, ...res.pixels))) return null;
@@ -785,8 +735,8 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
     try {
       if (Array.isArray(res.shown) && res.shown.length >= 60) throw new Error(TOO_MANY_WINDOWS);
       const shown = res.window ? [res.window] : Array.isArray(res.shown) ? res.shown : ((await screenWins()) ?? [null]);
-      await windowShows(shown, ctx, { looked, appRead: !!verify?.background, whole: remote() && t === 'screen' ? WHOLE_SCREEN : null });
-    } catch (e) { if (!verify?.memory) await fs.unlink(file).catch(() => {}); throw e; }
+      await windowShows(shown, ctx, { looked, whole: remote() && t === 'screen' ? WHOLE_SCREEN : null });
+    } catch (e) { await fs.unlink(file).catch(() => {}); throw e; }
     const size = Array.isArray(res.pixels) && res.pixels.length === 2 ? res.pixels : await fitImage(file);
     const bounds = res.window?.bounds ?? res.bounds;
     // area: what the picture covers when it's more than the window (its child windows too); bounds still tell
@@ -797,31 +747,14 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
     const scale = pointScale();
     const mapping = !size || !bounds ? null : shotFits(area, ...size) ? { ...shotMap(area, ...size, scale), bounds, win: res.window?.id ?? null, turn } : { unmapped: true, turn };
     const what = res.window ? `the ${res.window.app} window${res.window.title ? ` "${res.window.title}"` : ''}` : 'the whole screen';
-    if (verify) Object.assign(verify, { mapping, pixels: size, source: res });
+    if (verify) verify.mapping = mapping;
     else lastShot = mapping;
     const dims = mapping?.unmapped ? ` (it doesn't line up with the window on screen, so don't point or click by its pixels; use visible words)` : size ? shotUnits(...size, scale) : '';
-    return { content: [{ type: 'text', text: `Screenshot of ${what}${dims}.` }, verify?.memory ? {type:'image', mediaType:'image/jpeg', data:res.jpeg} : await imageBlock(file, 'image/jpeg')] };
+    return { content: [{ type: 'text', text: `Screenshot of ${what}${dims}.` }, await imageBlock(file, 'image/jpeg')] };
   }
   // target: "screen", "front" (the window you're working in), an app name ("browser", "Safari", "Figma"),
   // or "window:<id>" from list_windows. Apps that are open but hidden or minimised are brought forward after a yes.
   async function screenshot({ target = 'screen' } = {}, ctx) {
-    if (ctx?.frameObservation) {
-      const { active, window, proof, background, cached } = ctx.frameObservation;
-      const started = turn;
-      const verify = { window, proof, foreground: true, memory: !!(background || cached), background, cached,
-        active: () => turn === started && !remote() && localOwner() && allowActions() && !ctx.signal.aborted && active() };
-      if (!proof || !verify.active() || target !== 'window:' + window.id) return null;
-      const dir = verify.memory ? null : await fs.mkdtemp(path.join(os.tmpdir(), 'hydra-frame-'));
-      try {
-        const shot = await handsShot(dir ? path.join(dir, 'window.jpg') : '-', target, ctx, verify);
-        if (!shot || !verify.active() || !verify.mapping?.size) return null;
-        lastShot = verify.mapping;
-        ctx.onReadImage(window, verify.pixels, background ? verify.source : undefined);
-        return shot;
-      } finally {
-        if (dir) await fs.rm(dir, { recursive: true, force: true });
-      }
-    }
     const file = path.join(os.tmpdir(), `sidekick-${Date.now()}.jpg`);
     // Windows without the helper (or when it fails on the whole screen): PowerShell's screenshot below.
     const viaHands = process.platform === 'darwin' || (process.platform === 'win32' && HANDS);
@@ -1279,10 +1212,6 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
           if (!allowActions()) throw new Error(actionsOff);
           // A password manager is never acted in (hard limit): its window shows sign-ins, and typing there is credentials.
           if (isPasswordApp(asked)) refuseVault(asked);
-          const command = browserIntent();
-          const ownerWords = command && localCommand();
-          const shortcut = (!command?.scroll || !!ctx?.browserGuard) && matchesBrowserShortcut(command, given);
-          if ((command?.key === 'cmd+w' || ctx?.browserGuard) && !shortcut) throw new Error(staleTab);
           // "Type a web address into the browser's bar and press Return" is just opening a link: do that directly
           // (instant, and nothing can land in the wrong field) instead of clicking the bar and typing.
           const url = typedAddress(asked, steps);
@@ -1296,7 +1225,7 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
           // Ids up to the first click (or hover) come from read_window; after one the helper re-reads the page itself.
           const firstClick = steps.findIndex((s) => ['click', 'click_text', 'hover'].includes(s.do));
           const upTo = firstClick < 0 ? steps.length : firstClick + 1;
-          const spec = shortcut ? 'front' : t === 'front' || t.startsWith('window:') ? t : `app:${t}`;
+          const spec = t === 'front' || t.startsWith('window:') ? t : `app:${t}`;
           // Before the locate below, whose failure is passed over: a no ends it here.
           if (spec.startsWith('app:')) await bringForward(t, ctx);
           const appName = sameApp && lastRead.app ? lastRead.app : asked;
@@ -1418,7 +1347,7 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
           const clipboard = mapped.some((s) => s.do === 'key' && isPasteKey(s.key)) ? await Promise.resolve().then(readClipboard).catch(() => null) : undefined;
           // What each step needs said in the question: a click that could delete, pay, send or sign out, a key that quits,
           // deletes or sends, a hidden path typed, a paste of what can't be read.
-          const notes = [], unnamedPresses = [], refused = refusedPresses();
+          const notes = [], unnamedPresses = [];
           for (const s of mapped) {
             // What it types is checked first: no file: or other odd links, no secret paths (F2). Key steps type too:
             // characters pressed one by one, and cmd+v pastes the clipboard (V9-6).
@@ -1461,9 +1390,6 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
             // A money word alone (Short, Trade, a price) is judged as money below, not named as a deletion (round 6).
             const on = pressed.get(s), unread = !label && !on ? null : pressCheck(label ?? '', { role: on?.role, tab: on?.tab });
             if (unread) notes.push(pressNote(label, unread));
-            else if (label && refused.some((press) => press.label != null && sameName(press.label, label))) notes.push(pressNote(label, 'risky'));
-            else if (s.do === 'click_at' && refused.some((press) => press.verb === 'click') || s.do === 'key' && refused.some((press) => press.key && parseKey(press.key)?.key === parseKey(s.key)?.key)
-              || typed && refused.some((press) => press.text && press.text.trim() === typed.trim())) notes.push(`Step ${mapped.indexOf(s) + 1} was held back a moment ago because it could send, delete or pay.`);
             if (unread && unread !== 'risky' && on) unnamedPresses.push([s, label ?? '', on.mark]);
             const keyDoes = s.do === 'key' ? riskyKey(s.key) : null;
             if (keyDoes) notes.push(`${s.key} ${keyDoes}.`);
@@ -1516,20 +1442,7 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
           let pay = mapped.some((s, i) => isPayClick(labelOf(s), { surface: mctx.surface || flowAt(i), amount: mctx.amount, membership: mctx.membership, store: mctx.store, payStep: mctx.payStep }))
             || mapped.some((s, i) => (mctx.surface || flowAt(i) || mctx.amount) && submits(s, i));
           const question = `In ${inWhat}, every step I'd take:\n${stepsText(mapped, { clipboard })}${notes.length ? `\n\n${notes.join('\n')}` : ''}`;
-          // One owner command covers one exact key on this tab, never a retry on the next tab.
-          if (shortcut) {
-            const targetMatches = (name) => ['front', 'browser', 'web browser', 'my browser', 'window:' + win0?.id, win0?.app?.toLowerCase()].includes(name.toLowerCase());
-            if (!matchesBrowserWindow(command, win0) || !targetMatches(asked) || !targetMatches(t) ||
-                !located.browserGuard || (ctx?.browserGuard && ctx.browserGuard !== located.browserGuard) ||
-                (lastRead?.turn === turn && (lastRead.win !== win0.id || lastRead.url !== win0.url)) ||
-                turn !== started || !localOwner() || remote() || browserTurn === started) throw new Error(staleTab);
-            browserTurn = started;
-          }
-          const routineKey = shortcut && !signin && !signinPage([win0.title, win0.url]) && !mctx.surface && !mctx.payStep &&
-            !mctx.amount && !v0.secret && v0.level !== BLOCK && (v0.level === SAFE || v0.app) &&
-            checkUrl(win0.url).level === SAFE && checkOpen(win0.url, HOME).level === SAFE;
           let tagged = notes.length > 0 || planDeletion(mapped, [inWhat, appName]);
-          if (shortcut) tagged = !routineKey || notes.length > 0 || [inWhat, appName].some(isPasswordApp);
 
           // money: in a money surface the helper also stops at a plain Confirm, Continue or OK it reaches by a spot or an id,
           // so that ask names the label and is a hard one (B2).
@@ -1537,7 +1450,7 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
           // (a price, Long, Short), so the sidecar judges that label with the window it is in by then (B2).
           // money: only a plan in a money surface, next to an amount, heading to checkout or paying: elsewhere a Return on
           // OK, Go or Continue is no stop (round 3 L: every plan said money, so Finder's Go asked twice).
-          const plan = { steps: mapped, ...(refused.length && { refused: refused.flatMap((press) => press.label ? [press.label] : []) }), wholeOk: ['plan'], planApp: where ?? appName, money: !!(mctx.surface || mctx.amount || mctx.membership || mctx.store || pay || mapped.some((s) => toCheckout(labelOf(s)))), ...(shortcut ? { window: win0.id, browserGuard: located.browserGuard } : t === 'front' ? {} : t.startsWith('window:') ? { window: +t.slice(7) } : { app: t }) };
+          const plan = { steps: mapped, wholeOk: ['plan'], planApp: where ?? appName, money: !!(mctx.surface || mctx.amount || mctx.membership || mctx.store || pay || mapped.some((s) => toCheckout(labelOf(s)))), ...(t === 'front' ? {} : t.startsWith('window:') ? { window: +t.slice(7) } : { app: t }) };
           let attempts = 0;
           const draftActive = () => started === turn && localOwner() && !remote() && allowActions() && !ctx?.signal?.aborted;
           const draft = tagged && !notes.length && !pay && !plan.money && !signin && !secretForm && !keyNamed &&
@@ -1569,9 +1482,7 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
           const ran = [];
           const told = (before) => (remote() ? plain(ran) : before.join(', '));
           const unq = (t) => actWords(t, inWhat);
-          const currentBrowser = shortcut ? () => started === turn && localOwner() && !remote() && allowActions() &&
-            !ctx?.signal?.aborted && localCommand() === ownerWords : null;
-          const actOnce = () => helper(['act', JSON.stringify(plan)], ++attempts === 1 ? marker : '', draft ? draftActive : currentBrowser);
+          const actOnce = () => helper(['act', JSON.stringify(plan)], ++attempts === 1 ? marker : '', draft ? draftActive : null);
           const act = async () => {
             let r = await actOnce(), before = [];
             ran.length = 0;
@@ -1595,7 +1506,6 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
               // The helper's own backstop: no yes for the whole plan in this app yet (a retry in an app just opened, or
               // another one came forward). Asked again with that app's real name.
               if (r.whole === 'plan') {
-                if (shortcut) throw new Error(staleTab);
                 const left = plan.steps.slice(r.step);
                 // The strongest of the first ask's tag and this one's (the steps left can't make a selection made
                 // before them safe, and the deletion's target changed with the app, so its yes doesn't carry).
@@ -1641,7 +1551,7 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
               // A click on a word that is not money here runs on; so does a Return or a typed line break whose default
               // button is only a confirm word (OK, Go, Continue) that is not money here.
               const goesOn = ['click', 'click_at', 'click_text', 'choose', 'focus'].includes(plan.steps[r.step]?.do) || (['key', 'type', 'fill'].includes(plan.steps[r.step]?.do) && confirmWord(r.label));
-              if (goesOn && !plan.steps[r.step].confirmed && !String(r.label ?? '').split(' | ').some((l) => pressCheck(l) || refused.some((press) => press.label != null && sameName(press.label, l))) && !payNow && r.label) {
+              if (goesOn && !plan.steps[r.step].confirmed && !String(r.label ?? '').split(' | ').some((l) => pressCheck(l)) && !payNow && r.label) {
                 plan.steps = [{ ...plan.steps[r.step], confirmed: true, confirmedLabel: r.label, confirmedMark: r.mark }, ...plan.steps.slice(r.step + 1)];
                 r = await actOnce();
                 continue;
@@ -1663,7 +1573,7 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
           try {
             try { res = await act(); }
             catch (err) {
-              if (shortcut || draft) throw err;
+              if (draft) throw err;
               // The app isn't open yet: open it (the same check as the open tool) and go on, instead of a round trip.
               if (plan.app && /No matching window/.test(String(err?.message ?? err))) {
                 if (isPasswordApp(plan.app)) refuseVault(plan.app);
@@ -1684,11 +1594,6 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
           // The window after the steps is checked before its text reaches the model. A no (a relay turn asks, R11c-5)
           // still says what ran.
           async function seen(res) {
-            if (shortcut) {
-              if (res.ok !== true || res.cancelled || res.done?.length !== 1) throw new Error('The browser did not confirm the shortcut.');
-              if (command.key === 'cmd+w' && res.tabClosed === true) return 'In ' + where + ': closed tab.';
-              return 'In ' + where + ': ' + (command.scroll ? 'scrolled ' + command.scroll.direction : 'sent ' + command.key) + '.';
-            }
             try { await windowShows(res.window, ctx, { okApp: plan.planApp }); } catch (e) {
               // The steps ran, and the window they left shows a vault or a secret file: refused, and said truthfully (H5).
               if (/^Blocked for safety: /.test(e.message)) throw new Error(`Blocked for safety after the steps ran (done: ${remote() ? plain(mapped) : res.done.join(', ')}): ${e.message.replace(/^Blocked for safety: /, '')}`);
@@ -1726,34 +1631,20 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
     // every time: quitting an app with unsaved work, closing an unsaved window, force quitting.
     ...(process.platform === 'darwin' && HANDS ? [{
       name: 'manage_app',
-      description: "Manage apps and windows on the Mac. do: 'switch' (bring an app to the front), 'hide', 'quit' (a normal quit), 'force_quit' (only when an app is frozen), 'close' (close a window), 'minimize', 'arrange' (layout: left, right, top, bottom, full, center). app: the app's name; window: an id from list_windows for one particular window (default: the app's front window, or the frontmost app when neither is given). To open an app, a file, a folder or a site, use open.",
+      description: "Manage apps and windows on the Mac. do: 'switch' (bring an app to the front), 'hide', 'quit' (a normal quit), 'force_quit' (only when an app is frozen), 'close' (close a window), 'minimize', 'restore' (a minimized window), 'fullscreen', 'exit_fullscreen', 'cancel_question' (the Cancel button of a Save changes? question), 'arrange' (layout: left, right, top, bottom, full, center, next_display). The result is read back from the Mac. app: the app's name; window: an id from list_windows for one particular window (default: the app's front window, or the frontmost app when neither is given). To open an app, a file, a folder or a site, use open.",
       parameters: z.object({
-        do: z.enum(['switch', 'hide', 'quit', 'force_quit', 'close', 'minimize', 'arrange']),
+        do: z.enum(['switch', 'hide', 'quit', 'force_quit', 'close', 'minimize', 'restore', 'fullscreen', 'exit_fullscreen', 'cancel_question', 'arrange']),
         app: z.string().max(100).optional(), window: z.number().int().optional(),
-        layout: z.enum(['left', 'right', 'top', 'bottom', 'full', 'center']).optional(),
+        layout: z.enum(['left', 'right', 'top', 'bottom', 'full', 'center', 'next_display']).optional(),
       }),
       executionMode: 'sequential',
       execute: async ({ do: what, app, window, layout }, ctx) => {
         if (what !== 'switch' && !allowActions()) throw new Error(actionsOff);
-        if (ctx?.voiceWindow) {
-          const win = ctx.voiceWindow;
-          const started = turn;
-          const valid = () => what === 'close' && window === win.id && !app && !remote() && localOwner() &&
-            started === turn && allowActions() && !ctx.signal?.aborted && namedWindow(localCommand(),win);
-          if (!valid()) throw new Error('The requested window changed.');
-          const result = await helper(['manage',JSON.stringify({do:'close',window,voiceWindow:win})], '', valid, true);
-          if (result?.ok !== true || !result.closed) throw new Error('The window did not close.');
-          return 'Done: closed the window.';
-        }
-        if (browserIntent()?.key === 'cmd+w' && ['close', 'quit', 'force_quit'].includes(what)) {
-          if (what !== 'close' || (window != null && app)) throw new Error('Only the active tab was requested.');
-          const target = window != null ? 'window:' + window : app || 'front';
-          return tools.find(t => t.name === 'act_in_app').execute({target, steps:[{do:'key',key:'cmd+w'}]}, ctx);
-        }
-        if (what === 'arrange' && !layout) throw new Error('arrange needs a layout: left, right, top, bottom, full or center.');
+        if (what === 'arrange' && !layout) throw new Error('arrange needs a layout: left, right, top, bottom, full, center or next_display.');
         // Owner's rule (DESIGN.md "Mac actions"): every app action asks, naming the real app.
         // With a window, the helper acts on that window's own app, whatever app says (R11c-4): that app is named.
-        const owner = window != null ? (await hands('locate', `window:${window}`).catch(() => null))?.window?.app : null;
+        const at = (how) => hands(how, `window:${window}`).then((r) => (r.window?.id === window ? r.window.app : null), () => null);
+        const owner = window != null ? await at('locate') ?? await at('resolve') : null;
         if (window != null && !owner) throw new Error(`There's no window ${window} now. Use list_windows for its id.`);
         // With an app, the helper picks a running app by its name first, else by a part of it ("Code" is Xcode); with
         // neither, the app in front now. That app is named, and the helper acts on exactly it or on nothing (exact,
@@ -1762,12 +1653,14 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
         const seen = window != null ? null : app ? await hands('resolve', `app:${app}`).catch(() => null) : await hands('front').catch(() => null);
         const real = app ? seen?.running : seen?.app, pid = app ? seen?.runningPid : seen?.pid;
         if (window == null && !real) throw new Error(app ? `${app} isn't open.` : 'No app is in front.');
-        const spec = { do: what === 'switch' ? 'activate' : what, ...(real ? { app: String(real), exact: true, ...(Number.isInteger(pid) ? { pid } : {}) } : app ? { app } : {}), ...(window != null ? { window } : {}), ...(layout ? { layout } : {}) };
+        const spec = { do: what === 'switch' ? 'activate' : what, ...(real ? { app: String(real), exact: true, ...(Number.isInteger(pid) ? { pid } : {}) } : app ? { app } : {}), ...(window != null ? { window } : {}), ...(layout ? { layout } : {}),
+          // They just said it, and a normal close or quit loses nothing: the app itself asks about unsaved work.
+          ...(ctx?.saidIt && ['close', 'quit'].includes(what) ? { confirmed: true } : {}) };
         const name = owner ?? real;
-        const VERB = { switch: 'Bring forward', hide: 'Hide', quit: 'Quit', force_quit: 'Force quit', close: 'Close the window of', minimize: 'Minimize the window of', arrange: `Arrange (${layout}) the window of` };
+        const VERB = { switch: 'Bring forward', hide: 'Hide', quit: 'Quit', force_quit: 'Force quit', close: 'Close the window of', minimize: 'Minimize the window of', restore: 'Bring back the window of', fullscreen: 'Make full screen the window of', exit_fullscreen: 'Leave full screen with the window of', cancel_question: 'Cancel the question of', arrange: `Arrange (${layout}) the window of` };
         // Brought forward or laid out (shown), a password manager puts its vault on screen: asked under Approve all too
         // (secret, a hard ask; nothing of it is read).
-        const shows = ['switch', 'arrange'].includes(what) && isPasswordApp(name);
+        const shows = ['switch', 'arrange', 'restore', 'fullscreen', 'exit_fullscreen'].includes(what) && isPasswordApp(name);
         if (!(await confirm(`${VERB[what]} ${name}${window != null ? ` (window ${window})` : ''}?`, ctx, { routine: true, deletion: what === 'force_quit', secret: shows }))) throw new Error(`${userName} said no, so ${name} was left as it is.`);
         let res = await hands('manage', JSON.stringify(spec));
         if (res.needsConfirm) {
@@ -1776,6 +1669,7 @@ export function createTools({ refusedPresses = () => [], localOwner = () => fals
           if (!isYes(answer)) throw new Error(`${userName} said no, so ${res.app ?? 'the app'} stays open.`);
           res = await hands('manage', JSON.stringify({ ...spec, confirmed: true }));
         }
+        if (res.asking) return ctx?.saidIt ? { app: res.app ?? name, asking: res.asking } : `Not done yet: ${res.app ?? name} is asking "${res.asking.text}" (${res.asking.buttons.join(', ')}).`;
         if (res.ok === false) throw new Error(res.error || res.why || 'That did not work.');
         // Hidden or quit now: a bring-forward yes still held for it never undoes that unasked (E0-2).
         if (['hide', 'minimize', 'quit', 'force_quit'].includes(what)) for (const [k, v] of forward.apps) if (v.real === name) forward.apps.delete(k);

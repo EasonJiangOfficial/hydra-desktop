@@ -132,13 +132,15 @@ for (const command of ['okay', 'maybe', 'Yes, list all.', 'yes, open Finder', 'n
   assert.equal(track.interrupted(), 'One.');
 }
 
-for (const text of ['Actually, change the date.', 'Play the live version instead.', 'No, use the green one.', 'Don’t click that.']) {
-  assert.equal(voiceInstruction(text), 'redirect');
+// Stop is the one local word. Everything else is for the model, also "cancel" (an app may be asking).
+for (const text of ['Stop.', 'Hydra, stop now.', 'please stop', 'Para', '¡Detente!', 'Stopp', '停止', 'Стоп']) assert.equal(voiceInstruction(text), 'stop', text);
+for (const text of ['Actually, change the date.', 'No, use the green one.', 'Don’t click that.', 'and Rome', 'What does stop mean?', 'stopwatch', 'Cancel that!', 'Never mind.', 'para mañana', '', null, '查看明天的天气']) {
+  assert.equal(voiceInstruction(text), 'add', text);
 }
-for (const text of ['and Rome', 'also check Friday', 'What does stop mean?', 'stopwatch', '', null, '查看明天的天气']) {
-  assert.equal(voiceInstruction(text), 'add');
-}
-for (const text of ['Stop.', 'Hydra, stop now.', 'Cancel that!', 'Never mind.']) assert.equal(voiceInstruction(text), 'stop');
+// Said over running work, new words replace it, and "and …" adds to it.
+for (const text of ['Actually, change the date.', 'Open Finder', 'Never mind.']) assert.equal(voiceInstruction(text, false, true), 'redirect');
+assert.equal(voiceInstruction('also check Friday', false, true), 'add');
+assert.equal(voiceInstruction('cancel', true), 'answer');
 
 {
   const floor = createVoiceFloor(), sends = [];
@@ -219,17 +221,5 @@ for (const text of ['Stop.', 'Hydra, stop now.', 'Cancel that!', 'Never mind.'])
   const legacy = create();
   legacy.processing();
   assert.equal(await legacy.take('No partial delivered').p, 'App');
-}
-{
-  const said = [];
-  let talking = false, alive = true;
-  const progress = startProgress({ voice: { beat() {}, progress: (line) => (said.push(line), 'mark') }, live: () => alive, muted: () => talking, setTimer: () => ({}), clearTimer() {} });
-  progress.touch(5);
-  assert.equal(progress.aside('It’s 4:05.'), true, 'queued behind what is still being said');
-  talking = true;
-  assert.equal(progress.aside('No.'), false, 'never over the person');
-  talking = false; alive = false;
-  assert.equal(progress.aside('No.'), false, 'never after its turn');
-  assert.deepEqual(said, ['It’s 4:05.']);
 }
 console.log('voice turn: passed');

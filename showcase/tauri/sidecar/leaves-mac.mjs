@@ -296,6 +296,9 @@ export function createSplitSecrets({ now = Date.now } = {}) {
   };
 }
 
+/** Words that may be kept, or shown to a model again later. */
+export const safe = (text) => !!text && text.length <= 512 && !credentialTurn(text) && !secretSaid(text);
+
 /** An unfinished sentence that may still become one: any number, or a word for a password, a code or a sign-in. */
 export function maySaySecret(text) {
   const words = wordsOf(text).filter((word) => !/^(?:me|us|my|the|a|an|this|that|our|your)$/.test(word));
@@ -307,6 +310,9 @@ export function maySaySecret(text) {
     return credentialLabel(word) || credentialLabel(pair) || signinPage(pair);
   });
 }
+
+/** Words of a sentence still being said that may already go to a model. */
+export const mayGoEarly = (text) => !maySaySecret(text) && !secretSaid(text);
 
 const TAKEN_OUT = '[kept on this Mac]';
 const LONG_RUN = /\d(?:[\s-]*\d){3,}/g;

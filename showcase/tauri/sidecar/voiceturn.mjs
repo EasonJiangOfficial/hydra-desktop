@@ -2,7 +2,7 @@
 // (test/voiceturn.test.mjs): what the owner really heard of a reply when he talked over it, the filler when no answer
 // has started, and words added while Hydra thinks.
 import { createHash } from 'node:crypto';
-import { MAC_SCREEN_TOOLS, ADDED_PREFIX as INPUT_PREFIX } from './relayschema.mjs';
+import { ADDED_PREFIX as INPUT_PREFIX } from './relayschema.mjs';
 import { spokenText } from './sysvoice.mjs';
 import { PROGRESS, pickFiller } from './speaker.mjs';
 import { isRiskyClick, riskyWords } from './safety.mjs';
@@ -192,7 +192,7 @@ const ACTION_LINES = new Map([
  */
 export function startProgress({ voice, live, muted = () => false, waiting = () => false, onLine = () => {}, ms = FILLER_MS, every = PROGRESS_MS, lines = PROGRESS,
   random = Math.random, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
-  if (!voice) return { touch() {}, stop() {}, pause() {}, resume() {}, action() { return false; }, say() { return false; }, aside() { return false; } };
+  if (!voice) return { touch() {}, stop() {}, pause() {}, resume() {}, action() { return false; }, say() { return false; } };
   let lastAction = null, pendingAudio = false;
   let t = null, stopped = false, paused = false, opened = false, quietFrom = now(), last = null;
   const arm = (at) => { if (t) clearTimer(t); t = stopped || paused ? null : setTimer(fire, Math.max(0, at - now())); t?.unref?.(); };
@@ -222,12 +222,6 @@ export function startProgress({ voice, live, muted = () => false, waiting = () =
       lastAction = line;
       opened = true;
       quietFrom = now();
-      arm(quietFrom + every);
-      return true;
-    },
-    aside(line) {
-      if (!line || stopped || !live() || muted() || !voice.progress?.(line, 'action')) return false;
-      quietFrom = Math.max(quietFrom, now());
       arm(quietFrom + every);
       return true;
     },
@@ -459,13 +453,12 @@ export function isStandaloneApprovalAnswer(text) {
   if (APPROVAL_ONLY.has(phrase) || YES_PHRASES.has(phrase)) return true;
   return !ACK.has(phrase) && !words.some((word) => VERB_WORDS.has(word)) && spokenAnswer(phrase) !== null;
 }
+/** The one word that works at once and offline. A model hears everything else. */
+const STOP_SAID = /^(?:(?:hey )?hydra )?(?:please )?(?:stop(?: now| everything)?|para|detente|alto|arrête|stopp|halt|ferma|fermati|pare|ストップ|止まって|停|停止|멈춰|रुको|توقف|עצור|стоп|zatrzymaj|dur|stanna)(?: please)?$/u;
 export function voiceInstruction(text, asked = false, interrupting = false) {
   const words = wordsOf(String(text ?? '').normalize('NFKC')).join(' ');
-  if (/^(?:hydra )?(?:please )?stop(?: now| everything)?(?: please)?$/.test(words)) return 'stop';
+  if (STOP_SAID.test(words)) return 'stop';
   if (asked) return 'answer';
-  if (/^(?:hydra )?(?:please )?(?:cancel|cancel that|never ?mind|wait|hold on)(?: please)?$/.test(words)) return 'stop';
-  if (/^(?:hydra )?(?:actually|instead|wait|no|scratch that|change that|i meant|don't|do not) .+/.test(words) ||
-      / instead$/.test(words)) return 'redirect';
   if (interrupting && words && !/^(?:and|also|plus|as well as) /.test(words)) return 'redirect';
   return 'add';
 }
@@ -478,9 +471,7 @@ export function createVoiceFloor() {
       if (on) listening ??= Promise.withResolvers();
       else { listening?.resolve(); listening = null; }
     },
-    tools(items, freefallOnly = false) {
-      if (freefallOnly) items = items.filter(({ name }) => !MAC_SCREEN_TOOLS.includes(name) &&
-        !['hydra_show', 'send_agent', 'mcp_call'].includes(name));
+    tools(items) {
       return items.map((tool) => typeof tool.execute !== 'function' ? tool : {
         ...tool,
         execute: (args, ctx) => this.dispatch(ctx.signal, () => tool.execute(args, ctx)),

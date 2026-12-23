@@ -5,14 +5,18 @@
 //   roamies-hands windows                      visible windows, front to back
 //   roamies-hands capture <out.jpg> front|app:<name>|window:<id>|screen
 //   roamies-hands locate front|app:<name>|window:<id>   which window that is, without capturing (for the animation)
+//   roamies-hands resolve window:<id>          that window, minimized or on another Space too
 //   roamies-hands resolve app:<name>           its window on screen and the running app it would bring forward, doing neither
 //                                              (only the app named in ROAMIES_FORWARD is ever brought forward for app:<name>)
-//   roamies-hands select-tab <json>           select one verified browser tab without sending a shortcut
+//   roamies-hands tab <json>                   {"do":"list|switch|close|new|reopen|back|forward|reload","window":12,"index":2,"title":"Inbox"}
+//   roamies-hands menu <json>                  {"app":"TextEdit","path":["Format","Make Plain Text"]}
+//   roamies-hands media-key play|pause|next|previous
+//   roamies-hands watch                        what is on screen, one JSON line now and after every change (until stdin closes)
 //   roamies-hands select <out.png>             drag to choose an area (built-in macOS selection UI)
 //   roamies-hands ui front|app:<name>          the window's buttons, fields, etc. with ids
 //   roamies-hands act <json>                   {"app":"Brave","steps":[{"do":"focus","id":3},{"do":"type","text":"hi"}]}
 //   roamies-hands trusted [--prompt]           Accessibility permission status
-//   roamies-hands manage <json>                {"do":"quit|force_quit|hide|activate|close|minimize|arrange","app":"Notes","window":12,"layout":"left","confirmed":false,"exact":false}
+//   roamies-hands manage <json>                {"do":"quit|force_quit|hide|activate|close|minimize|restore|fullscreen|exit_fullscreen|cancel_question|arrange","app":"Notes","window":12,"layout":"left","confirmed":false,"exact":false}
 //   roamies-hands locate-control <target> <id>  where one control (from `ui`) is on screen, for pointing
 //   roamies-hands screencheck                  takes (and deletes) one test screenshot: {"seen": true|false}
 //   roamies-hands guide accessibility|screen [<Roamies.app>] [--preview]  drag-me-in panel under System Settings (until stdin closes)
@@ -177,97 +181,6 @@ func browserStamp(_ info: [String: Any], pid: pid_t) -> String? {
     return windowFingerprint(current)
 }
 
-func requireBrowserTab(_ stamp: String, _ w: Win, _ app: AXUIElement) {
-    guard frontPid() == w.pid, let current = resolveWin("front"), current.id == w.id, current.pid == w.pid,
-          let focused = attr(app, kAXFocusedWindowAttribute), let win = axWindow(app, current),
-          CFEqual(focused, win), (attr(win, kAXModalAttribute) as? Bool) != true,
-          !(attr(win, kAXChildrenAttribute) as? [AXUIElement] ?? []).contains(where: { str($0, kAXRoleAttribute) == "AXSheet" }),
-          browserStamp(actionWindow(current), pid: w.pid) == stamp, frontPid() == w.pid else {
-        fail("The active browser tab changed. No shortcut was sent.")
-    }
-}
-
-struct SiteChange: Decodable {
-    let window: Int
-    let app: String
-    let previous: String
-    let next: String
-    let browserGuard: String
-
-    static func isRoot(_ value: String) -> Bool {
-        guard value.utf8.count <= 262,
-              value.range(of: #"\Ahttps://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}/\z"#, options: .regularExpression) != nil,
-              let url = URL(string: value), let host = url.host, value == "https://\(host)/",
-              !host.hasSuffix(".localhost"), !host.hasSuffix(".local") else { return false }
-        return true
-    }
-
-    func matches(_ info: [String: Any], pid: pid_t) -> Bool {
-        window > 0 && info["id"] as? Int == window && info["app"] as? String == app &&
-        previous != next && Self.isRoot(previous) && Self.isRoot(next) && info["url"] as? String == previous &&
-        browserStamp(info, pid: pid) == browserGuard
-    }
-}
-
-func isLocationField(_ role: String, _ label: String, _ value: String, previous: String) -> Bool {
-    guard ["AXTextField", "AXComboBox", "AXSearchField"].contains(role),
-          ["address and search bar", "search or enter website name", "address bar", "smart search field", "url bar", "omnibox"].contains(label.lowercased()),
-          let host = URL(string: previous)?.host else { return false }
-    let bare = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
-    return [previous, String(previous.dropLast()), host, bare].contains(value)
-}
-
-func locationField(_ win: AXUIElement, previous: String) -> AXUIElement? {
-    var stack = [win], fields = [AXUIElement](), seen = 0
-    while let el = stack.popLast() {
-        seen += 1
-        if seen > 400 { return nil }
-        let role = axRole(el)
-        if ["AXWebArea", "AXSheet", "AXDialog", "AXMenu", "AXList"].contains(role) { continue }
-        if ["AXTextField", "AXComboBox", "AXSearchField"].contains(role),
-           let value = str(el, kAXValueAttribute), !credentialEl(el), !inWebPage(el),
-           [kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXTitleAttribute, "AXIdentifier"].contains(where: {
-               isLocationField(role, str(el, $0) ?? "", value, previous: previous)
-           }) {
-            fields.append(el)
-        }
-        stack.append(contentsOf: attr(el, kAXChildrenAttribute) as? [AXUIElement] ?? [])
-    }
-    return fields.count == 1 ? fields[0] : nil
-}
-
-func replaceSite(_ change: SiteChange) {
-    guard AXIsProcessTrusted(), let w = resolveWin("front"), change.matches(actionWindow(w), pid: w.pid),
-          handsOff(w.pid) == nil, !vaultTitle(w.title), !signinTitle(w.title) else { fail("The active site changed.") }
-    let app = axApp(w)
-    guard let win = axWindow(app, w), let field = locationField(win, previous: change.previous) else { fail("No verified address field.") }
-    var actions: CFArray?
-    guard AXUIElementCopyActionNames(field, &actions) == .success, (actions as? [String])?.contains(kAXConfirmAction) == true else {
-        fail("Browser does not support address confirmation.")
-    }
-    requireBrowserTab(change.browserGuard, w, app)
-    guard AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success,
-          let focused = focusedEl(app), CFEqual(focused, field),
-          let value = str(field, kAXValueAttribute), [change.previous, String(change.previous.dropLast())].contains(value) else {
-        fail("The address field changed.")
-    }
-    requireBrowserTab(change.browserGuard, w, app)
-    guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, change.next as CFString) == .success,
-          str(field, kAXValueAttribute) == change.next else { fail("Browser refused the new address.") }
-    requireBrowserTab(change.browserGuard, w, app)
-    guard let current = focusedEl(app), CFEqual(current, field), str(field, kAXValueAttribute) == change.next,
-          AXUIElementPerformAction(field, kAXConfirmAction as CFString) == .success else { fail("Browser declined navigation.") }
-    _ = settle(app, w)
-    guard let now = resolveWin("front"), now.id == w.id, now.pid == w.pid, frontPid() == w.pid,
-          actionWindow(now)["url"] as? String == change.next else { fail("Browser navigation was not verified.") }
-    out(["ok": true])
-}
-
-func requireForeground(_ w: Win) {
-    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == w.pid,
-          resolveWin("front")?.id == w.id else { fail("Foreground changed.") }
-}
-
 func checkedFrame(_ target: String) -> [String: Any] {
     guard AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), let w = resolveWin(target),
           target == "window:\(w.id)", !signinTitle(w.title) else { fail("Window unavailable.") }
@@ -276,7 +189,6 @@ func checkedFrame(_ target: String) -> [String: Any] {
     guard let win = axWindow(app, w), frame(win) == CGRect(x: w.x, y: w.y, width: w.w, height: w.h),
           !walk(app, w).contains(where: { credentialEl($0.0, label: ($0.1["label"] as? String) ?? "") }),
           let current = resolveWin(target) else { fail("Window unavailable.") }
-    if args.count == 5 && args[4] == "observe" { requireForeground(current) }
     let info = actionWindow(current)
     guard windowFingerprint(info) == readback else { fail("Window changed.") }
     return info
@@ -534,23 +446,6 @@ func nearbyLabel(_ e: AXUIElement) -> String? {
     return nil
 }
 
-func pointedControls(_ w: Win, _ controls: [(AXUIElement, [String: Any])]) -> [String: Any]? {
-    guard let p = CGEvent(source: nil)?.location, CGRect(x: w.x, y: w.y, width: w.w, height: w.h).contains(p) else { return nil }
-    var hit: AXUIElement?
-    guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success,
-          var el = hit else { return nil }
-    var ids: [Int] = []
-    for _ in 0..<12 {
-        if let match = controls.first(where: { CFEqual($0.0, el) }),
-           match.1["offscreen"] == nil, let id = match.1["id"] as? Int { ids.append(id) }
-        guard let next = attr(el, kAXParentAttribute), CFGetTypeID(next) == AXUIElementGetTypeID() else { break }
-        el = next as! AXUIElement
-    }
-    return ids.isEmpty ? nil : ["at": [p.x, p.y], "ids": ids]
-}
-
-/// Controls scrolled out of view come after the visible ones (marked offscreen), so long pages and chat
-/// histories can't push what's actually on screen off the list.
 func walk(_ app: AXUIElement, _ w: Win? = nil, limit: Int = 260, marks: Bool = false) -> [(AXUIElement, [String: Any])] {
     guard let root = axWindow(app, w) else { return [] }
     let view = w.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h) } ?? frame(root) ?? .infinite
@@ -737,12 +632,9 @@ func pressCheck(_ s: String, role: String? = nil, tab: Bool = false) -> String? 
     if written.range(of: "[\\p{L}\\p{N}]", options: .regularExpression) == nil { return "blank" }
     return hits(UNREAD, written.lowercased()) || hits(MIXED, written) ? "unread" : nil
 }
-/// Presses the planner refused in this request: the same name asks whoever presses it.
-var refusedNames: Set<String> = []
-func refusedName(_ s: String) -> Bool { !refusedNames.isEmpty && labelParts(s).contains { refusedNames.contains(nameForms($0)[1]) } }
 /// Whether this press waits for a yes, and what the question says about it. nil: go on.
 func pressStop(_ s: String, role: String? = nil, tab: Bool = false) -> String? {
-    if stopsAt(s) || refusedName(s) { return "It could delete, send, quit or sign out." }
+    if stopsAt(s) { return "It could delete, send, quit or sign out." }
     switch pressCheck(s, role: role, tab: tab) {
     case "blank": return "It has no name I can read, so I can't tell what it does."
     case "unread": return "I can't read its name, so it could send, post or delete."
@@ -2657,208 +2549,15 @@ func allWindowCount(_ pid: pid_t) -> Int {
     }.count
 }
 
-// Use the Freefall AX press route only for a pinned native control. Never click a guessed point.
-struct VoiceWindow {
-    let window: Win
-    let app: AXUIElement
-    let ax: AXUIElement
-
-    init?(_ w: Win) {
-        guard handsOff(w.pid) == nil, !vaultTitle(w.title), !signinTitle(w.title) else { return nil }
-        let app = axApp(w)
+func windowAnywhere(_ id: Int) -> Win? {
+    for run in NSWorkspace.shared.runningApplications where run.activationPolicy == .regular && !isRoamies(run.processIdentifier) {
+        let app = AXUIElementCreateApplication(run.processIdentifier)
         AXUIElementSetMessagingTimeout(app, 0.25)
-        guard let win = axWindow(app, w, strict: true) else { return nil }
-        self.window = w
-        self.app = app
-        self.ax = win
-        guard unobstructed() else { return nil }
-    }
-
-    func unobstructed() -> Bool {
-        let fields = attrs(ax, [kAXRoleAttribute, kAXSubroleAttribute, kAXModalAttribute, kAXChildrenAttribute])
-        guard strOf(fields[0]) == "AXWindow", !["AXDialog", "AXSystemDialog"].contains(strOf(fields[1]) ?? ""),
-              fields[2] as? Bool != true, let children = fields[3] as? [AXUIElement] else { return false }
-        return !children.contains { str($0, kAXRoleAttribute) == "AXSheet" }
-    }
-
-    func focused() -> Bool {
-        frontPid() == window.pid && attr(app, kAXFocusedWindowAttribute).map { CFEqual($0, ax) } == true
-    }
-
-    func current() -> Win? {
-        guard focused(), let w = resolveWin("front"), w.id == window.id, w.pid == window.pid,
-              let match = axWindow(app, w, strict: true), CFEqual(match, ax), unobstructed() else { return nil }
-        return w
-    }
-
-    func raise() -> Bool {
-        guard let w = resolveWin("window:\(window.id)"), w.pid == window.pid, w.title == window.title,
-              let match = axWindow(app, w, strict: true), CFEqual(match, ax), unobstructed() else { return false }
-        if !focused() {
-            AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-            AXUIElementPerformAction(ax, kAXRaiseAction as CFString)
+        if let w = axWindows(app).first(where: { windowNumber($0) == id }) {
+            return Win(id: id, pid: run.processIdentifier, app: run.localizedName ?? "?", title: str(w, kAXTitleAttribute) ?? "", x: 0, y: 0, w: 0, h: 0)
         }
-        return waitForWindow { focused() && current() != nil }
     }
-}
-
-func waitForWindow(_ ready: () -> Bool) -> Bool {
-    let deadline = ProcessInfo.processInfo.systemUptime + 1.2
-    while !ready() {
-        guard ProcessInfo.processInfo.systemUptime < deadline else { return false }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.025))
-    }
-    return true
-}
-
-func voiceTarget(_ bounds: CGRect) {
-    guard let event = RingTarget(bounds)?.event(step: 0, foreground: true, interrupted: false) else { return }
-    progress(["ev":"step", "i":0, "do":"click"])
-    progress(event)
-}
-
-struct VoiceClose: Decodable {
-    let id: Int
-    let app: String
-    let bundle: String
-    let title: String
-    let bounds: [Int]
-
-    func matches(_ w: Win, bundleID: String?) -> Bool {
-        id == w.id && app == w.app && !app.isEmpty && !BROWSERS.contains(app) &&
-        !bundle.isEmpty && bundle == bundleID && title == w.title &&
-        bounds == [Int(w.x), Int(w.y), Int(w.w), Int(w.h)]
-    }
-
-    func unique(_ all: [Win]) -> Win? {
-        let found = all.filter { $0.app == app }
-        return found.count == 1 && found[0].id == id ? found[0] : nil
-    }
-
-    func perform(_ all: [Win]) -> Never {
-        let changed = "The requested window changed. Nothing was closed."
-        guard let w = unique(all), let owner = NSRunningApplication(processIdentifier: w.pid),
-              matches(w, bundleID: owner.bundleIdentifier), !BROWSERS.contains(owner.localizedName ?? ""),
-              let target = VoiceWindow(w) else { fail(changed) }
-        func checkEdits() {
-            if edited(target.ax) {
-                out(["ok":false, "needsConfirm":true, "why":"That window has unsaved changes.", "app":app])
-            }
-        }
-        checkEdits()
-        guard target.raise(), let current = target.current(), matches(current, bundleID: owner.bundleIdentifier),
-              let button = attr(target.ax, kAXCloseButtonAttribute), CFGetTypeID(button) == AXUIElementGetTypeID() else { fail(changed) }
-        let close = button as! AXUIElement
-        guard let box = frame(close), (attr(close, kAXEnabledAttribute) as? Bool) == true,
-              attr(close, kAXWindowAttribute).map({ CFEqual($0, target.ax) }) == true,
-              let fresh = target.current(), matches(fresh, bundleID: owner.bundleIdentifier),
-              attr(target.ax, kAXCloseButtonAttribute).map({ CFEqual($0, close) }) == true else { fail(changed) }
-        checkEdits()
-        guard let last = unique(windows()), last.pid == w.pid, matches(last, bundleID: owner.bundleIdentifier),
-              target.focused() && target.unobstructed() else { fail(changed) }
-        voiceTarget(box)
-        guard AXUIElementPerformAction(close, kAXPressAction as CFString) == .success else { fail("That window did not close.") }
-        let closed = waitForWindow {
-            var role: CFTypeRef?
-            let gone = owner.isTerminated || AXUIElementCopyAttributeValue(target.ax, kAXRoleAttribute as CFString, &role) == .invalidUIElement
-            return gone && !windows().contains { $0.id == id && $0.pid == w.pid }
-        }
-        guard closed else { fail("I couldn't verify that the window closed.") }
-        out(["ok":true, "done":"closed a \(app) window", "closed":true])
-    }
-}
-
-struct VoiceTab: Decodable {
-    let host: String
-    let path: String?
-    let video: Bool?
-
-    var domain: String { host.contains(".") ? host : host + ".com" }
-
-    func matches(_ address: String?) -> Bool {
-        guard let address, let url = URLComponents(string: address), url.scheme?.lowercased() == "https",
-              let site = url.host?.lowercased(), site == domain || (path == nil && site == "www." + domain),
-              url.user == nil, url.password == nil, url.port == nil,
-              path.map({ url.percentEncodedPath.hasPrefix($0) }) ?? true else { return false }
-        guard video == true else { return true }
-        return domain == "youtube.com" && ((url.percentEncodedPath == "/watch" && url.queryItems?.contains(where: { $0.name == "v" && !($0.value ?? "").isEmpty }) == true) ||
-            (url.percentEncodedPath.hasPrefix("/shorts/") && url.path.count > "/shorts/".count))
-    }
-
-    func hint(_ title: String) -> Bool {
-        guard !vaultTitle(title), !signinTitle(title) else { return false }
-        let site: String
-        switch (domain, path) {
-        case ("youtube.com",nil): site = "YouTube"
-        case ("mail.google.com",nil): site = "Gmail"
-        case ("github.com",nil): site = "GitHub"
-        case ("instagram.com",nil): site = "Instagram"
-        case ("netflix.com",nil): site = "Netflix"
-        case ("chatgpt.com",nil): site = "ChatGPT"
-        case ("tiktok.com",nil): site = "TikTok"
-        case ("docs.google.com","/document/"): site = "Google Docs"
-        case ("docs.google.com","/spreadsheets/"): site = "Google Sheets"
-        case ("docs.google.com","/presentation/"): site = "Google Slides"
-        default: return false
-        }
-        return (video != true && title == site) || [" - "," – "," — "].contains { title.hasSuffix($0 + site) }
-    }
-
-    func candidates(_ win: VoiceWindow) -> (selected: AXUIElement?, matches: [AXUIElement]) {
-        var stack = [win.ax], result: [AXUIElement] = []
-        var selected: AXUIElement?
-        var seen = 0
-        while let node = stack.popLast() {
-            seen += 1
-            if seen > 1000 { out(["ok":true,"ambiguous":true]) }
-            let data = attrs(node, [kAXRoleAttribute, kAXSubroleAttribute, kAXChildrenAttribute])
-            guard let role = strOf(data[0]), !["AXWebArea","AXSheet","AXMenu","AXDocument"].contains(role) else { continue }
-            guard role == "AXTab" || (role == "AXRadioButton" && strOf(data[1]) == "AXTabButton") else {
-                if let children = data[2] as? [AXUIElement] { stack.append(contentsOf: children) }
-                continue
-            }
-            let v = attrs(node,[kAXTitleAttribute,kAXDescriptionAttribute,"AXURL",kAXSelectedAttribute,kAXValueAttribute,kAXEnabledAttribute])
-            let title = strOf(v[0]) ?? strOf(v[1]) ?? ""
-            let address = (v[2] as? URL)?.absoluteString ?? strOf(v[2])
-            guard v[5] as? Bool != false, !vaultTitle(title), !signinTitle(title) else { continue }
-            if v[3] as? Bool == true || v[4] as? Bool == true {
-                selected = node
-            } else if (address == nil ? hint(title) : matches(address)), !inWebPage(node),
-                      attr(node,kAXWindowAttribute).map({ CFEqual($0,win.ax) }) == true, frame(node) != nil {
-                result.append(node)
-            }
-        }
-        return (selected,result)
-    }
-
-    func select() -> Never {
-        var found: [(VoiceWindow, AXUIElement?, Bool)] = []
-        for w in windows() where BROWSERS.contains(w.app) {
-            guard let win = VoiceWindow(w), documentPath(win.ax) == nil else { continue }
-            let tabs = candidates(win)
-            if matches(browserURL(win.ax)) { found.append((win, tabs.selected, false)) }
-            for tab in tabs.matches { found.append((win, tab, true)) }
-            if found.count > 1 { out(["ok":true,"ambiguous":true]) }
-        }
-        guard let (win,tab,press) = found.first else { out(["ok":true,"missing":true]) }
-        let changed = "The browser tab changed. No shortcut was sent."
-        guard win.raise(), let current = win.current(), current.title == win.window.title else { fail(changed) }
-        if press, let tab {
-            let fresh = candidates(win).matches
-            guard fresh.count == 1, CFEqual(fresh[0], tab), let box = frame(tab), win.current() != nil else { fail(changed) }
-            voiceTarget(box)
-            guard AXUIElementPerformAction(tab, kAXPressAction as CFString) == .success else { fail(changed) }
-        } else {
-            guard matches(browserURL(win.ax)) else { fail(changed) }
-            if let box = tab.flatMap(frame) ?? frame(win.ax) { voiceTarget(box) }
-        }
-        guard waitForWindow({ win.focused() && matches(browserURL(win.ax)) }), let front = win.current(),
-              !vaultTitle(front.title), !signinTitle(front.title) else { fail(changed) }
-        let info = actionWindow(front)
-        guard matches(info["url"] as? String), let stamp = browserStamp(info,pid:front.pid) else { fail(changed) }
-        requireBrowserTab(stamp,front,win.app)
-        out(["ok":true,"window":info,"browserGuard":stamp])
-    }
+    return nil
 }
 
 func manage(_ spec: [String: Any]) -> Never {
@@ -2866,16 +2565,12 @@ func manage(_ spec: [String: Any]) -> Never {
     let confirmed = spec["confirmed"] as? Bool == true
     let appName = (spec["app"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
     let all = windows()
-    if let voice = spec["voiceWindow"] {
-        guard what == "close", let fields = voice as? [String:Any],
-              let data = try? JSONSerialization.data(withJSONObject: fields),
-              let pin = try? JSONDecoder().decode(VoiceClose.self, from: data),
-              spec["window"] == nil || spec["window"] as? Int == pin.id,
-              spec["app"] == nil || appName == pin.app else { fail("Invalid window to close.") }
-        pin.perform(all)
-    }
     var target: Win? = nil
-    if let id = spec["window"] as? Int { target = all.first { $0.id == id }; if target == nil { fail("No window with id \(id) (it may have closed). Call list_windows again.") } }
+    if let id = spec["window"] as? Int {
+        // A minimized window, or one on another Space, is in no on-screen list: its app and number still name it.
+        target = all.first { $0.id == id } ?? windowAnywhere(id)
+        if target == nil { fail("No window with id \(id) (it may have closed). Call list_windows again.") }
+    }
     let running: NSRunningApplication? = {
         if let t = target { return NSRunningApplication(processIdentifier: t.pid) }
         // pid: the very process 'front' or 'resolve' named when the sidecar asked (two apps can share a name: Xcode and
@@ -2901,40 +2596,41 @@ func manage(_ spec: [String: Any]) -> Never {
     case "quit":
         let unsaved = axWins.filter(edited).count
         if !confirmed, let why = quitUnproved(name: name, bundle: app.bundleURL, listed: axWins.count, unlisted: max(0, allWindowCount(app.processIdentifier) - axWins.count), editedCount: unsaved) { needYes(why) }
-        // A polite quit: the app still asks about anything unsaved itself.
-        out(["ok": app.terminate(), "done": "asked \(name) to quit", "unsaved": unsaved])
+        quit(app, ax, name)
     case "force_quit":
         if !confirmed { needYes("Force quitting \(name) loses anything unsaved.") }
-        out(["ok": app.forceTerminate(), "done": "force quit \(name)"])
+        guard app.forceTerminate(), settles(2, { app.isTerminated }) else { fail("\(name) is still open.") }
+        out(["ok": true, "done": "\(name) was force quit"])
     case "hide":
-        out(["ok": app.hide(), "done": "hid \(name)"])
+        app.hide()
+        guard settles(1.5, { app.isHidden }) else { fail("\(name) is still on screen.") }
+        out(["ok": true, "done": "\(name) is hidden"])
     case "activate":
         app.unhide()
-        if let t = target {
-            guard let w = axWindow(ax, t) else { fail("That \(name) window can't be brought forward.") }
-            AXUIElementSetAttributeValue(w, kAXMainAttribute as CFString, kCFBooleanTrue)
-            AXUIElementPerformAction(w, kAXRaiseAction as CFString)
-            out(["ok": app.activate(options: []), "done": "switched to \(name)"])
+        guard let w = window() else {
+            app.activate(options: [.activateAllWindows])
+            guard settles(1.2, { frontPid() == app.processIdentifier }) else { fail("\(name) didn't come to the front.") }
+            out(["ok": true, "done": "\(name) is in front, with no window open"])
         }
-        let ok = app.activate(options: [.activateAllWindows])
-        out(["ok": ok, "done": "switched to \(name)"])
-    case "close":
+        guard raise(w, ax, app) else { fail("\(quoted(str(w, kAXTitleAttribute) ?? "", name)) didn't come to the front.") }
+        out(["ok": true, "done": "\(quoted(str(w, kAXTitleAttribute) ?? "", name)) is in front"])
+    case "cancel_question":
+        cancelQuestion(ax, name)
+    case "close", "minimize", "minimise", "restore", "fullscreen", "exit_fullscreen", "arrange":
         guard let w = window() else { fail("\(name) has no window open.") }
-        if edited(w) && !confirmed { needYes("That \(name) window has unsaved changes.") }
-        guard let b = attr(w, kAXCloseButtonAttribute) else { fail("That window can't be closed this way.") }
-        let r = AXUIElementPerformAction(b as! AXUIElement, kAXPressAction as CFString)
-        out(["ok": r == .success, "done": "closed a \(name) window"])
-    case "minimize", "minimise":
-        guard let w = window() else { fail("\(name) has no window open.") }
-        let r = AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
-        out(["ok": r == .success, "done": "minimised a \(name) window"])
-    case "arrange":
-        guard let w = window(), let cur = frame(w) else { fail("\(name) has no window open.") }
-        let layout = (spec["layout"] as? String ?? "").lowercased()
-        guard let r = layoutRect(layout, visible: visibleArea(for: cur), current: cur) else { fail("Layouts: left, right, top, bottom, full, center.") }
-        app.unhide(); _ = app.activate(options: [])
-        AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
-        out(["ok": setFrame(w, r), "done": "put the \(name) window \(layout == "full" || layout == "maximize" ? "full screen size" : "on the \(layout)")", "bounds": [Int(r.minX), Int(r.minY), Int(r.width), Int(r.height)]])
+        switch what {
+        case "close":
+            if edited(w) && !confirmed { needYes("That \(name) window has unsaved changes.") }
+            closeWindow(w, ax, name)
+        case "restore":
+            app.unhide()
+            minimize(axWins.first { target == nil && flag($0, kAXMinimizedAttribute) } ?? w, false, name)
+        case "fullscreen", "exit_fullscreen":
+            _ = raise(w, ax, app)
+            fullScreen(w, what == "fullscreen", name)
+        case "arrange": arrange(w, ax, app, (spec["layout"] as? String ?? "").lowercased(), name)
+        default: minimize(w, true, name)
+        }
     default:
         fail("unknown manage step \(what)")
     }
@@ -2954,25 +2650,11 @@ case "--press-check":
 case "--self-test":
     var bad = 0
     func check(_ name: String, _ ok: Bool) { print("\(ok ? "ok" : "FAIL") \(name)"); if !ok { bad += 1 } }
-    let movie = Win(id: 42, pid: 9, app: "QuickTime Player", title: "Clip.mov", x: -700, y: 38, w: 600, h: 400)
-    let playerID = "com.apple.QuickTimePlayerX"
-    let pin = VoiceClose(id: 42, app: movie.app, bundle: playerID, title: movie.title, bounds: [-700,38,600,400])
-    check("voice close pins an exact window on another display", pin.matches(movie,bundleID:playerID))
-    check("voice close requires one remaining matching window", pin.unique([movie])?.id == movie.id && pin.unique([movie,movie]) == nil && pin.unique([]) == nil)
-    check("voice close refuses another app", !pin.matches(movie,bundleID:"com.example.unrelated"))
-    check("voice close refuses a moved window", !VoiceClose(id:42,app:movie.app,bundle:playerID,title:movie.title,bounds:[0,38,600,400]).matches(movie,bundleID:playerID))
-    check("voice close refuses a different title", !VoiceClose(id:42,app:movie.app,bundle:playerID,title:"Other",bounds:pin.bounds).matches(movie,bundleID:playerID))
-    check("voice close refuses a different id", !VoiceClose(id:4,app:movie.app,bundle:playerID,title:movie.title,bounds:pin.bounds).matches(movie,bundleID:playerID))
-    let videoTab = VoiceTab(host:"youtube.com",path:nil,video:true)
-    check("video selection accepts only watch and shorts URLs", videoTab.matches("https://www.youtube.com/watch?v=42") && videoTab.matches("https://youtube.com/shorts/42"))
-    for address in ["https://youtube.com/", "http://youtube.com/watch?v=a", "https://youtube.com/watch?", "https://youtube.com/watch?v=", "https://youtube.com/shorts/", "https://youtube.com.attacker.test/watch?v=x", "https://youtube.com@bad.test/watch?v=1", "file:///watch?v=x"] {
-        check("video selection refuses \(address)", !videoTab.matches(address))
-    }
-    check("video hint alone never verifies a URL", videoTab.hint("A clip - YouTube") && !videoTab.matches(nil) && !videoTab.hint("YouTube"))
-    check("bare spoken site has a single exact domain", VoiceTab(host:"example",path:nil,video:nil).matches("https://example.com/"))
-    let docsTab = VoiceTab(host:"docs.google.com",path:"/document/",video:nil)
-    check("document selection keeps the path boundary", docsTab.matches("https://docs.google.com/document/d/1") && !docsTab.matches("https://docs.google.com/documentation/"))
-    check("document title hints are scoped to Docs", docsTab.hint("Test - Google Docs") && !docsTab.hint("Test - Google Sheets") && !docsTab.hint("Sign in - Google Docs"))
+    check("a tab's name is its page, whatever the tab is doing", tabTitle("Page - Memory usage - 32.6 MB") == "Page" && tabTitle("Song - Audio playing - Memory usage - 9 MB") == "Song" && tabTitle("Memory usage - notes") == "Memory usage - notes")
+    let areas = [CGRect(x: 0, y: 0, width: 1000, height: 800), CGRect(x: 1000, y: 0, width: 2000, height: 1000)]
+    check("next display keeps the window's relative place", nextDisplay(CGRect(x: 500, y: 400, width: 400, height: 300), areas) == CGRect(x: 2000, y: 500, width: 400, height: 300))
+    check("the last display goes round to the first, and the window fits it", nextDisplay(CGRect(x: 1000, y: 0, width: 1800, height: 900), areas) == CGRect(x: 0, y: 0, width: 1000, height: 800))
+    check("one display has no next one", nextDisplay(CGRect(x: 0, y: 0, width: 400, height: 300), [areas[0]]) == nil)
     let fixture: [String: Any] = ["id": 7, "pid": 42, "app": "TextEdit", "bounds": [0, 0, 800, 600]]
     let proof = windowFingerprint(fixture)
     check("same window matches", proof != nil && proof == windowFingerprint(fixture))
@@ -3021,18 +2703,6 @@ case "--self-test":
         }
         check("do not trust a page title alone", browserStamp(tab.filter { $0.key != "url" }, pid: 42) == nil)
     }
-    let oldSite = "https://www.example.org/"
-    let newSite = "https://example.com/"
-    let oldTab: [String: Any] = ["id": 7, "app": "Aside", "url": oldSite, "title": "First"]
-    let change = SiteChange(window: 7, app: "Aside", previous: oldSite, next: newSite, browserGuard: browserStamp(oldTab, pid: 42)!)
-    check("one exact root site in its original browser", change.matches(oldTab, pid: 42))
-    check("do not change a different page", !change.matches(oldTab.merging(["url": newSite]) { $1 }, pid: 42))
-    for (i, bad) in ["http://example.com/", "https://example.com/path", "https://example.com/?x", "https://example.com/#x", "https://host@example.com/", "https://localhost/", "https://host.local/", "https://127.0.0.1/", "https://evil.org/\n", "https://example.com:444/"].enumerated() {
-        check("reject non-root site \(i)", !SiteChange.isRoot(bad))
-    }
-    check("browser address field", isLocationField("AXTextField", "Address and search bar", "example.org", previous: oldSite))
-    check("no search form", !isLocationField("AXTextField", "Search", "example.org", previous: oldSite))
-    check("do not replace an unsubmitted edit", !isLocationField("AXTextField", "Address bar", "example.net", previous: oldSite))
     var boundary: [String: Any] = [:]
     func permit(_ reply: String?, switched: Bool = false) -> Bool {
         var owner: pid_t? = 7
@@ -3613,23 +3283,16 @@ case "front":
 // Which window 'app:X' uses on screen, and the running app it would bring forward when none is (manage acts on that one
 // too), doing neither: the sidecar names that app when it asks, then passes it back in ROAMIES_FORWARD.
 case "resolve":
-    guard args.count >= 2, args[1].hasPrefix("app:") else { fail("usage: resolve app:<name>") }
+    if args.count >= 2, args[1].hasPrefix("window:"), let id = Int(args[1].dropFirst(7)) {
+        guard let w = windows().first(where: { $0.id == id }) ?? windowAnywhere(id) else { fail("No window \(id) is open.") }
+        out(["ok": true, "window": winInfo(w)])
+    }
+    guard args.count >= 2, args[1].hasPrefix("app:") else { fail("usage: resolve app:<name>|window:<id>") }
     let name = String(args[1].dropFirst(4))
     var o: [String: Any] = ["ok": true]
     if let w = mainWindow(windows().filter { appMatches($0.app, name) }) { o["window"] = winInfo(w) }
     if let r = runningPick(name), let n = r.localizedName { o["running"] = n; o["runningPid"] = Int(r.processIdentifier) }
     out(o)
-
-case "select-tab":
-    guard args.count == 2, let tab = try? JSONDecoder().decode(VoiceTab.self, from: Data(args[1].utf8)),
-          SiteChange.isRoot("https://\(tab.domain)/"), tab.path.map({ $0.hasPrefix("/") }) ?? true else { fail("Invalid tab selection.") }
-    guard AXIsProcessTrusted() else { fail("Hydra needs Accessibility permission to select a browser tab.") }
-    tab.select()
-
-case "replace-site":
-    guard ProcessInfo.processInfo.environment["ROAMIES_REPLACE_SITE"] == "1", args.count == 2,
-          let change = try? JSONDecoder().decode(SiteChange.self, from: Data(args[1].utf8)) else { fail("Invalid site change.") }
-    replaceSite(change)
 
 case "locate":
     guard args.count >= 2 else { fail("usage: locate <target>") }
@@ -3637,18 +3300,7 @@ case "locate":
     guard let w = resolve(args[1]) else { fail("No matching window is open\(args[1].hasPrefix("app:") ? " for \(args[1].dropFirst(4))" : "").") }
     if args[1] == "front", BROWSERS.contains(w.app), AXIsProcessTrusted() { _ = axApp(w) }
     let info = actionWindow(w)
-    var result: [String: Any] = ["ok": true, "window": info]
-    if args[1] == "front" { result["browserGuard"] = browserStamp(info, pid: w.pid) }
-    if args.count == 3 && args[1] == "front" && args[2] == "observe" {
-        requireForeground(w)
-        result["proof"] = windowFingerprint(info.merging(["pid": w.pid]) { _, b in b })
-        result["pid"] = w.pid
-    }
-    out(result)
-
-case "voice-frame":
-    if #available(macOS 14.0, *), args.count == 5 { callFrame(args[2]) }
-    fail("Live window capture unavailable.")
+    out(["ok": true, "window": info])
 
 case "capture":
     // capture <out> <target> [max]: with max, the image is shrunk here to at most max px on its long side
@@ -3714,9 +3366,6 @@ case "select":
 case "ui":
     guard AXIsProcessTrusted() else { fail("Hydra needs Accessibility permission to read other apps.") }
     guard args.count >= 2, let w = resolve(args[1]) else { fail("No matching window is open.") }
-    let pointed = args.count == 4 && args[3] == "pointed"
-    let observing = (args.count == 3 || pointed) && args[1] == "front" && args[2] == "observe"
-    if observing { requireForeground(w) }
     let uiApp = axApp(w)
     let uiControls = walk(uiApp, w, marks: true)
     let uiWindow = winShows(w)
@@ -3728,12 +3377,7 @@ case "ui":
     // ui <target> controls: just the controls (to re-find ids before acting), without the page's text.
     if args.count >= 3, args[2] == "controls" { out(["ok": true, "window": uiWindow, "controls": items]) }
     let scan = scanText(uiApp, w)
-    if observing { requireForeground(w) }
-    var response: [String: Any] = ["ok": true, "window": winShows(w), "controls": items, "texts": pageText(uiApp, w, cap: 5000, scan: scan), "elsewhere": offscreenText(uiApp, w, cap: 4000, scan: scan), "note": items.isEmpty ? "This app shares no controls. Use a screenshot plus click at coordinates instead." : ""]
-    if observing && pointed {
-        if let pointer = pointedControls(w, uiControls) { response["pointer"] = pointer }
-        requireForeground(w)
-    }
+    let response: [String: Any] = ["ok": true, "window": winShows(w), "controls": items, "texts": pageText(uiApp, w, cap: 5000, scan: scan), "elsewhere": offscreenText(uiApp, w, cap: 4000, scan: scan), "note": items.isEmpty ? "This app shares no controls. Use a screenshot plus click at coordinates instead." : ""]
     out(response)
 
 case "locate-control":
@@ -3803,7 +3447,6 @@ case "act":
           let steps = plan["steps"] as? [[String: Any]] else { fail("bad plan") }
     let target = (plan["window"] as? Int).map { "window:\($0)" } ?? (plan["app"] as? String).map { "app:\($0)" } ?? "front"
     moneyPlan = (plan["money"] as? Bool) == true
-    refusedNames = Set((plan["refused"] as? [String] ?? []).map { nameForms($0)[1] })
     guard var w = resolve(target) else { fail("No matching window is open.") }
     let original = w
     var switched = false
@@ -3817,19 +3460,14 @@ case "act":
     }
     // Bring the target app forward so keystrokes land there, not in Roamies (in background mode it stays behind).
     let app = axApp(w)
-    let browserGuard = plan["browserGuard"] as? String
-    if let stamp = browserGuard {
-        guard steps.count == 1, ["key", "scroll"].contains(steps[0]["do"] as? String ?? "") else { fail("Expected one browser shortcut.") }
-        requireBrowserTab(stamp, w, app)
-    }
     bgWin = w; bgApp = app; bgPid = w.pid
     // Keys and clicks go to whichever app is in front, so the target must really be there first.
     // activate() alone is only a request since macOS 14 and is often ignored for a background helper.
-    if draft == nil, browserGuard == nil, !bringToFront(w, app) {
+    if draft == nil, !bringToFront(w, app) {
         out(["ok": false, "error": "Couldn't bring \(w.app) to the front, so nothing was typed or clicked. Ask the user to click its window once, then try again.", "done": []])
     }
     // With several windows of one app, keystrokes go to its main window: make that the one we read.
-    if draft == nil, browserGuard == nil, let axw = axWindow(app, w), (attr(axw, kAXMainAttribute) as? Bool) != true {
+    if draft == nil, let axw = axWindow(app, w), (attr(axw, kAXMainAttribute) as? Bool) != true {
         if !BG { AXUIElementPerformAction(axw, kAXRaiseAction as CFString) }
         AXUIElementSetAttributeValue(axw, kAXMainAttribute as CFString, kCFBooleanTrue)
         Thread.sleep(forTimeInterval: 0.15)
@@ -3838,7 +3476,6 @@ case "act":
     /// The window shows a password or credential field (B1, typing where focus can't be seen).
     func pageHasCredential() -> Bool { controls.contains { credentialEl($0.0, label: ($0.1["label"] as? String) ?? "") } }
     var done: [String] = []
-    var closingTab: AXUIElement?
     // Files the user said yes to acting in (the sidecar checked each against its write rules first).
     let docOk = Set((plan["docOk"] as? [String]) ?? [])
     // What the user said yes to as a whole plan, having seen every step: a file panel, Finder.
@@ -3945,12 +3582,13 @@ case "act":
             out(["ok": false, "error": "Blocked for safety: \(name) came to the front, and I never type or click in it.", "done": done])
         }
         // Raw keys and typing land in the front app: if another app took over, stop instead of typing into it.
-        if browserGuard == nil, ["key", "type", "click_at", "hover"].contains(what), frontPid() != w.pid, !bringToFront(w, app) {
+        if ["key", "type", "click_at", "hover"].contains(what), frontPid() != w.pid, !bringToFront(w, app) {
             let other = NSWorkspace.shared.frontmostApplication?.localizedName ?? "another app"
             out(["ok": false, "error": "Step \(i + 1): \(other) is in front instead of \(w.app), so I stopped before typing into the wrong app.", "done": done])
         }
         // A window with a file open: anything done there can change that file, so stop and ask (with its path) first.
-        if what != "wait", let d = openDocuments(app, w).first(where: { !docOk.contains($0) }) {
+        // Scrolling changes nothing in it.
+        if what != "wait", what != "scroll", let d = openDocuments(app, w).first(where: { !docOk.contains($0) }) {
             out(["ok": false, "needsConfirm": true, "step": i, "document": d, "app": w.app, "label": "document", "why": "\(w.app) has \(d) open: what I type or save there goes into that file.", "done": done])
         }
         if what != "wait", !wholeOk.contains("finder"), isFinder(frontPid()) {
@@ -4227,16 +3865,10 @@ case "act":
             else if let q = s["text"] as? String, let c = findTextEls(app, w, q).compactMap({ frame($0.0).flatMap(inWin) }).first { p = c }
             let (dy, dx): (Int32, Int32) = dir == "up" ? (3, 0) : dir == "left" ? (0, 3) : dir == "right" ? (0, -3) : (-3, 0)
             emitStep(i, "scroll", nil, at: p, label: (s["to_end"] as? Bool) == true ? "\(dir) to the end" : dir)
-            if let stamp = browserGuard {
-                let end = (s["to_end"] as? Bool) == true
-                requireBrowserTab(stamp, w, app)
+            if (s["to_end"] as? Bool) == true, dir == "up" || dir == "down", !BROWSERS.contains(w.app), let win = axWindow(app, w), scrollBarTo(win, top: dir == "up") {
                 emitTarget(i, RingTarget.spot(p))
-                let scale = Int32(end ? 10000 : n)
-                guard let event = CGEvent(scrollWheelEvent2Source: src, units: .line, wheelCount: 2, wheel1: dy * scale, wheel2: dx * scale, wheel3: 0) else { fail("Cannot scroll.") }
-                event.location = p
-                event.flags = []
-                event.postToPid(w.pid)
-                done.append("scrolled \(dir)")
+                done.append("scrolled to the \(dir == "up" ? "top" : "end")")
+                controls = walk(app, w)
                 break
             }
             if (s["to_end"] as? Bool) == true, dir == "up" || dir == "down" {
@@ -4318,21 +3950,6 @@ case "act":
             if inBackground, ["cmd+s", "command+s"].contains(combo), saveInBackground(w) { done.append("pressed \(s["key"]!) (saved)"); break }
             if inBackground, ["cmd+s", "command+s"].contains(combo) { if withRealCursor({ pressKey(combo) }) != nil { done.append("pressed \(s["key"]!)") }; break }
             let keyName = s["key"] as? String ?? ""
-            if let stamp = browserGuard {
-                let selectedTab = controls.first { el, info in
-                    guard let role = info["role"] as? String, role == "tab" ||
-                        (role == "radio" && str(el, kAXSubroleAttribute) == "AXTabButton") else { return false }
-                    return !inWebPage(el) && ((attr(el, kAXSelectedAttribute) as? Bool) == true ||
-                        (attr(el, kAXValueAttribute) as? Bool) == true)
-                }?.0
-                let targetBox = selectedTab.flatMap(frame)
-                requireBrowserTab(stamp, w, app)
-                emitTarget(i, targetBox)
-                if ["cmd+w", "command+w"].contains(combo) { closingTab = selectedTab }
-                guard pressKey(keyName, target: w.pid) else { fail("Invalid browser shortcut.") }
-                done.append("pressed \(keyName)")
-                break
-            }
             let item = inBackground ? pressMenuShortcut(app, keyName, press: MENU_WORKS_BEHIND) : MenuShortcut.notFound
             var sent: Bool? = true
             switch shortcutRoute(item: item, appInFront: !inBackground, trustMenu: MENU_WORKS_BEHIND) {
@@ -4425,7 +4042,6 @@ case "act":
         }
     }
     // Closing a tab does not authorize reading the next one.
-    if browserGuard != nil { out(["ok": true, "done": done]) }
     // A click or key may have changed the page: hand back what's there now, so no read_window round trip is needed.
     let changing = steps.contains { ["click", "click_text", "press_button", "key", "click_at", "fill", "choose", "scroll", "set", "hover"].contains($0["do"] as? String ?? "") }
     if changing {
@@ -4435,10 +4051,6 @@ case "act":
         let now = settle(app2, w2).map { $0.1 }
         let info = actionWindow(w2)
         var result: [String: Any] = ["ok": true, "done": done, "window": info, "controls": now, "texts": pageText(app2, w2, cap: 2000)]
-        if let closingTab {
-            var role: CFTypeRef?
-            result["tabClosed"] = AXUIElementCopyAttributeValue(closingTab, kAXRoleAttribute as CFString, &role) == .invalidUIElement
-        }
         if readback == "1", !switched, original.id == w2.id, original.pid == w2.pid {
             result["readback"] = windowFingerprint(info)
         }
@@ -4453,6 +4065,18 @@ case "manage":
     guard args.count > 1, let data = args[1].data(using: .utf8), let spec = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { fail("manage needs a JSON step") }
     guard AXIsProcessTrusted() else { fail("Hydra needs Accessibility permission to manage apps and windows.") }
     manage(spec)
+
+case "tab", "menu":
+    guard args.count > 1, let data = args[1].data(using: .utf8), let spec = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { fail("\(cmd) needs a JSON step") }
+    guard AXIsProcessTrusted() else { fail("Hydra needs Accessibility permission to use \(cmd == "tab" ? "browser tabs" : "menus").") }
+    if cmd == "tab" { tab(spec) }
+    menu(spec)
+
+case "media-key":
+    mediaKey(args.count > 1 ? args[1] : "")
+
+case "watch":
+    ScreenWatch().run()
 
 case "secret-get":
     if args.dropFirst(2).first == "--no-ui" {

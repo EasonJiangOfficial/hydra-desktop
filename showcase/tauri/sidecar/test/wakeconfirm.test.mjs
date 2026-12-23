@@ -2,11 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { launchTargets, resolveLaunch, prepareLaunch } from '../voice-launch.mjs';
 import { keepListening } from '../speech.mjs';
 import * as voiceTurn from '../voiceturn.mjs';
 import * as powerModule from '../power.mjs';
-import { callContext } from '../call-context.mjs';
 import { addOnTo, afterHeld, askForTake, bindAskForTake, createEarlyFront, trackAsk, createVoiceApprovalScope, createVoiceFloor, createVoicedLines, spokenAnswer, voiceInstruction, isStandaloneApprovalAnswer } from '../voiceturn.mjs';
 import { createChatVoice } from '../chatvoice.mjs';
 import { createTurnState } from '../turnstate.mjs';
@@ -80,7 +78,7 @@ const sidekick = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8
 const powerSource = sidekick.match(/^let [^\n]*pendingWake = null,[\s\S]*?^const power = createPower\(\{[\s\S]*?^\}\);/m)[0];
 const voiceSource = sidekick.match(/^const micPick = [^\n]*\n([\s\S]*?^function onVoice\(m\) \{[\s\S]*?^\})/m)[1];
 const spokenSource = sidekick.match(/^async function onSpoken\([\s\S]*?^\}/m)[0];
-const addOnSource = ["quickAside", "leaveOut", "stopForHeld", "addOn"].map((name) => sidekick.match(new RegExp(`^function ${name}\\([\\s\\S]*?^\\}`, "m"))[0]).join("\n");
+const addOnSource = ["leaveOut", "stopForHeld", "addOn"].map((name) => sidekick.match(new RegExp(`^function ${name}\\([\\s\\S]*?^\\}`, "m"))[0]).join("\n");
 const voiceInputSource = sidekick.match(/^const voiceInputEnabled = [^\n]+/m)?.[0] ?? '';
 const recoverSource = sidekick.match(/^function recoverVoice\([\s\S]*?^\}/m)[0];
 const stopMenu = sidekick.match(/^  else if \(id === 'stop'\) \{[\s\S]*?^  \}/m)?.[0] ?? '';
@@ -103,7 +101,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     ...powerModule,
     createPower: (options) => powerModule.createPower({ ...options, ...clock }),
     Date: { now: clock.now }, setTimeout: clock.setTimer, clearTimeout: clock.clearTimer,
-    config, HOME: "/fixture", launchTargets, resolveLaunch, prepareLaunch, hands: async () => null, createEarlyFront, hostedLiveModel: () => false, localTurnLife: new AbortController(), voiceFloor: createVoiceFloor(), dialogue: callContext(), voiceInstruction, chatVoice: null, notificationPull: null, vpsNativeInput: null,
+    config, HOME: "/fixture", hands: async () => null, createEarlyFront, hostedLiveModel: () => false, localTurnLife: new AbortController(), voiceFloor: createVoiceFloor(), voiceInstruction, chatVoice: null, notificationPull: null, vpsNativeInput: null,
     voiceApproval: createVoiceApprovalScope({ token: () => 'approval-' + sent.length, send: (token) => sent.push({ nativeApproval: token }) }),
     agentSettings: { current: {} }, servedNow: (field) => Object.hasOwn(state.agentSettings.current, field),
     VOICE_OK: true, HANDS_OK: false, MAC: mac, NEEDS_MODEL: false, viewGate: { owner: () => false, stop: noop, foregroundSignal: () => new AbortController().signal },
@@ -120,9 +118,10 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
     panelNote: noop, randomUUID: () => 'reset-old-process', volumeNow: () => 100, via: 'menu',
     resumedAt: -Infinity, talkHowLong: () => 'Try again', VOICE_ON: () => false,
     whileBusy: ({ busy }) => busy ? 'add_on' : 'new', overReply: () => holdReply ? 'hold' : 'stop',
-    quickAnswer: () => null, createBattery: () => ({ now: () => null, refresh() {} }), battery: { now: () => null, refresh() {} }, heldCounts: {}, afterHeld, spokenAnswer, KEPT_HERE, secretSaid, splitSecrets: createSplitSecrets(), takenOut: createTakenOut(), takeOutLater: [], restartWithout: false, changing: createChanging(), STOPPED_HERE, withoutSaid, voicedLines: createVoicedLines({ now: clock.now }), heardTrack: { said: () => '', finished: noop },
+    afterHeld, spokenAnswer, KEPT_HERE, secretSaid, splitSecrets: createSplitSecrets(), takenOut: createTakenOut(), takeOutLater: [], restartWithout: false, changing: createChanging(), STOPPED_HERE, withoutSaid, voicedLines: createVoicedLines({ now: clock.now }), heardTrack: { said: () => '', finished: noop },
+    createBattery: () => null, heldCounts: {}, brainSystem: () => '', userName: 'Sam', createVoiceBrain: () => null, brainRoutes: async () => [], brainContext: async () => '', createVoiceTools: () => [], createScreenWatch: () => null, voiceLimits: null,
     resumeCut: () => { state.cutTake = false; state.resumedAt = clock.now(); },
-    say: (line) => said.push(line), logLine: (kind, meta) => logged.push([kind, { ...meta }]), turnTrace: { begin() {}, mark() {} }, freefall: { brains: { drop() {}, warm() {} } },
+    say: (line) => said.push(line), logLine: (kind, meta) => logged.push([kind, { ...meta }]), turnTrace: { begin() {}, mark() {} }, voiceBrain: null, screenWatch: null,
     send: (message) => {
       sent.push({ ...message });
       if (wakeCueDelay && message.type === 'cue' && message.name === 'wake') clock.advance(wakeCueDelay);

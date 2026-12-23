@@ -98,5 +98,3 @@ export function pressCheck(label, { role = '', tab = false } = {}) {
 }
 export const pressNote = (label, why) => why === 'risky' ? `"${label}" could delete, send, quit or sign out.`
   : why === 'blank' ? "One control has no name I can read, so I can't tell what it does." : `I can't read what "${label}" says, so it could send, post or delete.`;
-/** One name for two reads of the same control: the refusal of a press travels by it. */
-export const sameName = (a, b) => latin(clean(a)) === latin(clean(b));

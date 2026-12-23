@@ -56,11 +56,11 @@ console.log(JSON.stringify(o));`);
 process.env.ROAMIES_HANDS = fake;
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-async function press(control, { answer = "Don't allow", refused = [], step = { do: 'click', id: 1 }, live, win } = {}) {
+async function press(control, { answer = "Don't allow", step = { do: 'click', id: 1 }, live, win } = {}) {
   const { createTools } = await import('../tools.mjs'), asks = [], noop = () => {};
   fs.writeFileSync(shown, JSON.stringify({ role: 'button', ...control, live, win }));
   fs.rmSync(acts, { force: true });
-  const { tools } = createTools({ localOwner: () => true, allowActions: () => true, refusedPresses: () => refused, ui: noop, ask: async (o) => { asks.push(o); return win?.app === 'Sparkasse' && asks.length === 1 ? 'Allow' : answer; }, openUrl: noop, onCommitments: noop, showList: noop, fmtWhen: String, commitmentsText: () => '', userName: 'Test', workdir: dir });
+  const { tools } = createTools({ localOwner: () => true, allowActions: () => true, ui: noop, ask: async (o) => { asks.push(o); return win?.app === 'Sparkasse' && asks.length === 1 ? 'Allow' : answer; }, openUrl: noop, onCommitments: noop, showList: noop, fmtWhen: String, commitmentsText: () => '', userName: 'Test', workdir: dir });
   const tool = (name) => tools.find((t) => t.name === name);
   await tool('read_window').execute({ target: 'front' }, { toolCallId: 'r' });
   await tool('act_in_app').execute({ target: 'front', steps: [step] }, { toolCallId: 'a', signal: new AbortController().signal }).catch(() => {});
@@ -94,15 +94,6 @@ test('that yes is for that button: another one in its place is asked about again
 test('a spot that keeps moving is asked about, never tried again and again', async () => {
   const { asks, ran } = await press({ label: 'Card', moving: true });
   assert.deepEqual([asks, ran.length], [1, 2]);
-});
-
-test('a press the planner refused asks again in the main agent, whatever its name', async () => {
-  const refused = [{ verb: 'el_press', label: 'Archive' }];
-  assert.equal((await press({ label: 'Archive' })).asks, 0);
-  assert.equal((await press({ label: 'Archive' }, { refused })).asks, 1);
-  assert.equal((await press({ label: 'Overview' }, { refused })).asks, 0);
-  assert.deepEqual((await press({ label: 'Overview' }, { refused })).ran[0].refused, ['Archive'], 'the helper stops at it by a spot or by its words too');
-  assert.equal((await press({ label: 'Overview' }, { refused: [{ verb: 'press', key: 'cmd+shift+d' }], step: { do: 'key', key: 'cmd+shift+d' } })).asks, 1);
 });
 
 test("a bare word for paying or booking asks at a checkout and in a bank's app, and stays quiet in a document", async () => {

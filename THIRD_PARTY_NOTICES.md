@@ -36,13 +36,7 @@ Adapted the macOS overlay and return animation for Hydra’s three rings. Adapte
 and [session.py](https://github.com/walidboulanouar/freefall/blob/67d375713405aab12cea4bc5eadab121d822af71/src/freefall/server/session.py#L650-L668)
 to prepare local foreground context during recognition, discard superseded results and fall back to the usual lookup.
 
-On macOS, [the local installer](scripts/install-freefall.sh) installs that revision in an isolated Python environment.
-During an active call Hydra uses Freefall’s transcript cleanup, instant matcher and local decision engine over a private pipe.
-For computer tasks the bundled adapter runs [Brain.run](https://github.com/walidboulanouar/freefall/blob/67d375713405aab12cea4bc5eadab121d822af71/src/freefall/brain/loop.py)
-with Freefall’s frame ring, element store, streamed command parser, safety gate, acting lock and in-memory task store.
-Hydra supplies the selected subscription model, foreground observations and action receipts.
-Hydra owns the microphone, interruption handling, target checks and native execution. This integration starts no Freefall
-server or additional model provider. With no local Python runtime the native command path remains available.
+Hydra no longer installs or runs Freefall itself.
 
 MIT License
 

@@ -1,6 +1,5 @@
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { safe } from './call-context.mjs';
-import { maySaySecret } from './leaves-mac.mjs';
+import { maySaySecret, safe } from './leaves-mac.mjs';
 
 const FRESH_MS = 10 * 60_000, KEEP = 4000, SHOWN = 200;
 const mayKeep = (text) => safe(text) && !maySaySecret(text);

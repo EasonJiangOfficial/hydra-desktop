@@ -23,7 +23,7 @@ async function run(before, after, at = 1) {
   fs.writeFileSync(scene, JSON.stringify(before));
   fs.rmSync(pressed, { force: true });
   const ask = async (o) => { asks.push(o.prompt ?? o.placeholder); if (after && asks.length === at) fs.writeFileSync(scene, JSON.stringify(after)); return asks.length <= (after ? at : 6) ? 'Allow' : "Don't allow"; };
-  const { tools } = createTools({ localOwner: () => true, allowActions: () => true, refusedPresses: () => [], ui: noop, ask, openUrl: noop, onCommitments: noop, showList: noop, fmtWhen: String, commitmentsText: () => '', userName: 'Test', workdir: dir });
+  const { tools } = createTools({ localOwner: () => true, allowActions: () => true, ui: noop, ask, openUrl: noop, onCommitments: noop, showList: noop, fmtWhen: String, commitmentsText: () => '', userName: 'Test', workdir: dir });
   const tool = (name) => tools.find((t) => t.name === name);
   await tool('read_window').execute({ target: 'front' }, { toolCallId: 'r' });
   asks.length = 0;

@@ -1,8 +1,28 @@
 # Handoff: Hydra voice agent in the Mac app
 
-Branch `claude/voice-overhaul`, local commits only. Nothing is pushed or installed.
+Branch `claude/voice-live` (from `claude/voice-overhaul` at `a265cec`), local commits only. Nothing is pushed or installed.
 
-## State on 2026-12-22
+## Voice: one brain, slice 1 (2026-12-22, evening)
+
+Brief: `~/HydraDev/briefs/2026-12-22-voice-one-brain.md`. Proof and numbers: `~/HydraDev/proof/2026-12-22-voice-live/README.md`.
+
+- Every spoken sentence goes to one conversation with one model that holds the real controls. The phrase lists, the lane that had
+  no tools, its reply filters and the Freefall planner are gone. Stop is the only word handled on the Mac.
+- `voice-brain.mjs` is the loop: thinking starts on the words so far, tools and speech wait until the sentence is final, the next service takes
+  over when one is down. `voice-models.mjs` runs a turn on ChatGPT, Claude, an API key or Ollama. `voice-tools.mjs` is the set of controls.
+  `voice-context.mjs` follows the screen through the helper's `watch`. `hands/windows.swift` holds the window, tab, menu and media commands,
+  and each reads its result back from the Mac.
+- The guards stay around the tools. `saidIt` in the tool context means the person just asked by voice: a normal close or quit goes ahead and
+  the app's own "Save changes?" is said, and reading the window does not ask. Money, sign-ins, secrets, deleting and sending ask as before.
+- Moving the mouse stops only clicking and typing, and nothing is said.
+- A hosted chat model (Qwen on the VPS) can't act, so voice uses the connected sign-ins while it is chosen. A model on this Mac stays alone.
+
+Next, in the order changed on 2026-12-22: slice 2 is the Gemini Live 1 adapter (`gemini-live-1`, thinking level minimal by default and configurable) with its
+key field, and the saved voice key macOS refuses (error -25293). Slice 3 is OpenAI live. Shape the live adapter on Gemini's events first: function calls
+are synchronous at minimal and asynchronous only at low and above; plan for interruptions, session resumption and `store: false`. The tools
+already run one after the other inside the brain (`step` in `voice-brain.mjs`), so an adapter only passes a call in and its result back.
+
+## State before that, 2026-12-22
 
 Round 9 (recheck 8 of `5ba791b`: 2 high, 3 medium, 4 low, one missing rule). See the commit that holds this text:
 

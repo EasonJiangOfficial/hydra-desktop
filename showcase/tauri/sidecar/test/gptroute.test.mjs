@@ -1,7 +1,5 @@
-import { createLiveActions } from '../freefall.mjs';
-import { createFreefallPlanner } from '../freefall-plan.mjs';
-import { callContext } from '../call-context.mjs';
-import { launchTargets, launchEvents, resolveLaunch, prepareLaunch, voiceAction, actionEvents } from '../voice-launch.mjs';
+import { brainSystem, createVoiceBrain, hasWords } from '../voice-brain.mjs';
+import { createVoiceTools } from '../voice-tools.mjs';
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fork } from 'node:child_process';
@@ -37,12 +35,9 @@ import * as voiceTurn from '../voiceturn.mjs';
 import { createViewGate } from '../viewgate.mjs';
 import { oneYesNoAtATime } from '../tools.mjs';
 import { createHydraPage, createWindowUi } from '../webpage.mjs';
-import { streamFreefall } from '../freefall-transport.mjs';
-import { macTool } from '../usemac.mjs';
-import { quickAnswer } from '../quick.mjs';
 import { createChanging, NOT_DONE_RULE, stepReport } from '../changing.mjs';
 import { createOpenTurn, leftOverLine, leftOverMessages } from '../openturn.mjs';
-import { KEPT_HERE, STOPPED_HERE, createSplitSecrets, createTakenOut, secretSaid, withoutSaid } from '../leaves-mac.mjs';
+import { KEPT_HERE, STOPPED_HERE, createSplitSecrets, createTakenOut, secretSaid, withoutSaid, mayGoEarly, safe } from '../leaves-mac.mjs';
 import { matchesLocalHistory, replaceLocalHistory } from '../local-history.mjs';
 import { appendVpsChat, streamVpsChat } from '../vps-chat.mjs';
 import { MAC_QWEN_MODEL, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from '../vps-model.mjs';
@@ -67,13 +62,14 @@ const outside = new Proxy(function () {}, {
 });
 function sidekick(stubs) {
   stubs.chatVoice ??= null;
-  stubs.streamFreefall ??= streamFreefall;
-  stubs.macTool ??= macTool;
-  stubs.quickAnswer ??= quickAnswer;
-  Object.assign(stubs, { secretSaid, KEPT_HERE, withoutSaid, splitSecrets: createSplitSecrets(), takenOut: createTakenOut(), takeOutLater: [], restartWithout: false, changing: createChanging(), NOT_DONE_RULE, stepReport, STOPPED_HERE, liveModel: null });
+  stubs.voiceBrain ??= null;
+  stubs.hasWords = hasWords;
+  stubs.safe = safe;
+  stubs.mayGoEarly = mayGoEarly;
+  stubs.pending ??= new Map();
+  Object.assign(stubs, { secretSaid, KEPT_HERE, withoutSaid, splitSecrets: createSplitSecrets(), takenOut: createTakenOut(), takeOutLater: [], restartWithout: false, changing: createChanging(), NOT_DONE_RULE, stepReport, STOPPED_HERE });
   stubs.runningStep ??= new AsyncLocalStorage();
   stubs.SpeechText ??= SpeechText;
-  stubs.voiceRoute ??= async () => null;
   stubs.voiceFloor ??= voiceTurn.createVoiceFloor();
   stubs.checkLocalHistory ??= async () => undefined;
   stubs.canReplayLocal ??= async (_session, signal) => !signal?.aborted;
@@ -83,11 +79,11 @@ function sidekick(stubs) {
     has: (_, key) => typeof key === 'string' && (key in stubs || !(key in globalThis)),
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
-  const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function quickAside', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
-  signatures.push('function resetAgentFromSession', 'function takeOutSaid', 'function tellLeftOver', 'function knowsItsStep', 'function stepAsks', 'function leaveOut', 'function stopForHeld', 'function screenTool', 'function liveCall', 'function startLiveActions', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
+  const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
+  signatures.push('function resetAgentFromSession', 'function takeOutSaid', 'function tellLeftOver', 'function knowsItsStep', 'function stepAsks', 'function leaveOut', 'function stopForHeld', 'function liveCall', 'function startBrain', 'async function brainTurn', 'async function brainRoutes', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
-  const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};'), source('const resultText =', '\n};'), source('const tracedStream =', '\n};')].join('\n');
+  const body = [localChatLimit, ...signatures.map((s) => source(`${s}(`)), source('const ui = (msg) =>', '\n};'), source('const resultText =', '\n};'), source('const mayThinkEarly =', ';'), source('const brainFree =', ';'), source('const BRAIN_BEAT_MS =', ';')].join('\n');
   const real = new Function('scope', `with (scope) { ${body}; return { ${names.join(', ')}, emitUi: ui, localChatLimit: LOCAL_CHAT_LIMIT_MS }; }`)(scope);
   const power = source('const power = createPower({', '\n});');
   const startPower = new Function('scope', `with (scope) { ${power}; return power; }`);
@@ -165,7 +161,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
   };
   let speechId = 0;
   const st = {
-    ...voiceTurn, AsyncLocalStorage, createLiveActions, launchTargets, launchEvents, resolveLaunch, prepareLaunch, voiceAction, actionEvents, SpeechText, CueFilter, ReplyStream, EchoFilter, FinalText, agentEvents, stallWatch,
+    ...voiceTurn, AsyncLocalStorage, SpeechText, CueFilter, ReplyStream, EchoFilter, FinalText, agentEvents, stallWatch,
     appendVpsChat, streamVpsChat, MAC_QWEN_MODEL, local: {}, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError, vpsNativeInput: null,
     openAIResponseSummary, responseFailureDiagnostic, responseFailureFields,
     brainFor, gptRoute, hostedLiveModel, OPENAI_ORG_PROVIDER, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, resolveEffort, pinnedRelayModel, relaySession, routineCallIdentity, toolFilter, turnPrompt, isSubturn, moneyTools, moneyTurn,
@@ -3427,38 +3423,6 @@ test('general agent cannot capture the screen on behalf of voice, including afte
 });
 
 
-for (const takeover of [false,true]) test(takeover
-  ? 'manual input pauses a live command between launches and leaves listening on'
-  : 'a final-only hands-free take uses Freefall for both launches and stays ready', async () => {
-  const {f,finish} = preparingVoice();
-  const calls = [];
-  Object.assign(f.st, {
-    HANDS_OK:true, onboarding:false, langInfo:{online:false}, pending:new Map(),
-    autoListenOn:()=>true, phraseOn:()=>true, bargeOn:()=>true, voiceHelperUp:true,
-    localChatTurn:null, saidPending:false, HOME:os.homedir(), hydraRevoked:false,
-    notePairing:()=> 'fixture', hands:async()=>({ok:true,app:'Safari'}),
-    freefall:{start:noop,recognize:async()=>null},
-    createTools:()=>({tools:f.st.tools,hands:f.st.hands,nextTurn:noop}),
-  });
-  f.st.config.allowActions = true;
-  f.st.tools.push(f.viewGate.wrap({name:'open',execute:async ({target},{signal})=>{
-    signal.throwIfAborted();
-    calls.push(target);
-    if (takeover) f.onVoice({type:'voice_manual_input'});
-    return 'Opened ' + target + '.';
-  }}));
-  const take = 'final-only';
-  f.onVoice({type:'voice_take_started',take});
-  f.onVoice({type:'voice_state',state:'listening',mode:'handsfree',via:'orb',take});
-  f.onVoice({type:'voice_manual_input'});
-  finish(take,'Open Finder and my browser');
-  await f.st.running;
-  assert.deepEqual(calls,takeover ? ['Finder'] : ['Finder','Safari']);
-  assert.deepEqual(f.runs,[]);
-  assert.equal(textOf(f.ui),takeover ? 'Paused. What would you like me to do next?' : 'Opened Finder and Safari.');
-  assert.ok(f.ui.at(-1).listen);
-  assert.equal(f.logs.filter(e=>e.kind==='voice_live_action').length,takeover ? 1 : 2);
-});
 
 test('a failed spoken model turn makes another hands-free turn possible without resending the request', async () => {
   const f = fixture({ script: async function* () { yield { type: 'error', error: new Error('Fixture model error') }; } });
@@ -3487,169 +3451,6 @@ test('Mac speech drives the action and listening state without echoing a draft o
   assert.equal(f.runs.length, 1);
   assert.ok(f.runs[0].text.includes('Open the calendar'));
   assert.equal(textOf(f.ui), 'Ready.');
-});
-
-test('a live Mac call accepts two distinct takes without preparing a model or duplicating a final', async () => {
-  const { f, reads, partial, finish } = preparingVoice();
-  const calls = [], warm = [];
-  f.st.freefall = { start: noop, recognize: async () => null };
-  f.st.createTools = () => ({ tools: f.st.tools, hands: f.st.hands, nextTurn: noop });
-  f.st.config.allowActions = true;
-  let sequence = 0, attempts = 0;
-  f.st.agentSettings.refreshForTurn = async () => { attempts++; return false; };
-  f.st.checkLocalHistory = async () => { attempts++; throw new Error('offline'); };
-  Object.assign(f.st, {
-    HANDS_OK: true, onboarding: false, langInfo: { online: false }, pending: new Map(),
-    autoListenOn: () => true, phraseOn: () => true, bargeOn: () => true, voiceHelperUp: true,
-    localChatTurn: null, saidPending: false, queued: 0, HOME: os.homedir(), hydraRevoked: false,
-    notePairing: () => 'fixture', hands: async () => ({ ok: true, app: 'Safari' }),
-    readyAgent: async () => { attempts++; return 'Model unavailable'; },
-    warmUp: () => { attempts++; }, nextTurn: () => ++sequence,
-    execFile: (file, args, options, done) => { warm.push([file, args]); done(null); },
-    noteTool: noop, anim: noop, panel: noop, redactArgs: (_name, args) => args,
-    activity: { asked: noop, stopped: () => [], start: noop, end: noop },
-    session: { id: 'local', messages: [] },
-  });
-  f.st.tools.push(f.viewGate.wrap({ name: 'open', execute: async ({ target }, { signal }) => {
-    signal.throwIfAborted();
-    calls.push(target);
-    return 'Opened ' + target + '.';
-  }}));
-  for (const [take, via, words] of [['first','orb','Navigate to YouTube'], ['second','conversation','Open Finder']]) {
-    f.onVoice({ type: 'voice_take_started', take });
-    f.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via, take });
-    partial(take, words);
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(calls.length, sequence + 1, 'dispatched while still speaking');
-    reads.at(-1)?.resolve('Synthetic active app');
-    finish(take, words);
-    await f.st.running;
-    assert.equal(attempts, 0);
-    assert.equal(f.ui.at(-1)?.type, 'done');
-    assert.equal(f.ui.at(-1)?.listen?.turn, sequence);
-    f.st.speech.playbackId = 'previously-finished';
-  }
-  assert.deepEqual(warm, []);
-  assert.deepEqual(calls, ['https://www.youtube.com/', 'Finder']);
-  assert.deepEqual(f.runs, []);
-  assert.deepEqual(f.logs.filter(e => e.kind === 'request_done').map(e => [e.calls, e.tools]), [[0,0],[0,0]]);
-  assert.equal(f.logs.filter(e => e.kind === 'voice_live_action' && e.early).length, 2);
-});
-
-test('a correction while the selected provider is preparing cancels the old instruction before it can act', async () => {
-  const { f, partial, finish } = preparingVoice();
-  const waiting = Promise.withResolvers(), ready = Promise.withResolvers(), actions = [];
-  Object.assign(f.st, {
-    HANDS_OK: true, onboarding: false, langInfo: { online: false }, pending: new Map(),
-    autoListenOn: () => true, phraseOn: () => true, bargeOn: () => true, localChatTurn: null,
-    readyAgent: () => { waiting.resolve(); return ready.promise; },
-    noteTool: noop, anim: noop, panel: noop, redactArgs: (_name, args) => args,
-    activity: { asked: noop, stopped: () => [], start: noop, end: noop },
-  });
-  f.st.tools.push(f.viewGate.wrap({ name: 'open', execute: async ({ target }) => {
-    actions.push(target);
-    return 'Opened ' + target + '.';
-  }}));
-  f.st.freefall = { start: noop, recognize: async () => null };
-  f.st.createTools = () => ({ tools: f.st.tools, hands: f.st.hands, nextTurn: noop });
-  f.st.config.allowActions = true;
-  Object.assign(f.st, {
-    voiceHelperUp: true, saidPending: false, HOME: os.homedir(), hydraRevoked: false,
-    notePairing: () => 'fixture', hands: async () => ({ ok: true, app: 'Safari' }),
-  });
-  const first = f.enqueue('Check my calendar for next Monday', { byVoice: true });
-  await waiting.promise;
-  assert.deepEqual(f.sent.filter(e => e.type === 'voice_turn').map(e => e.on), [true]);
-  const take = 'correction';
-  f.onVoice({ type: 'voice_take_started', take });
-  f.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'conversation', take });
-  partial(take, 'Open Safari');
-  finish(take, 'Open Finder');
-  ready.resolve('Late reply');
-  await first;
-  await f.st.running;
-  assert.deepEqual(actions, ['Finder']);
-  assert.equal(f.runs.length, 0);
-  assert.equal(f.ui.at(-1).type,'done');
-  assert.equal(f.ui.at(-1).listen.continuous,true);
-  assert.deepEqual(f.sent.filter(e => e.type === 'voice_turn').map(e => e.on), [true,true]);
-});
-
-test('a new voice action during provider preparation executes before its final and supersedes the pending request', async () => {
-  const { f, partial, finish } = preparingVoice();
-  const waiting = Promise.withResolvers(), ready = Promise.withResolvers(), actions = [];
-  Object.assign(f.st, {
-    HANDS_OK: true, onboarding: false, langInfo: { online: false }, pending: new Map(),
-    autoListenOn: () => true, phraseOn: () => true, bargeOn: () => true, localChatTurn: null,
-    readyAgent: () => { waiting.resolve(); return ready.promise; },
-    noteTool: noop, anim: noop, panel: noop, redactArgs: (_name, args) => args,
-    activity: { asked: noop, stopped: () => [], start: noop, end: noop },
-  });
-  f.st.tools.push(f.viewGate.wrap({ name: 'open', execute: async ({ target }) => {
-    actions.push(target);
-    return 'Opened ' + target + '.';
-  }}));
-  f.st.freefall = { start: noop, recognize: async () => null };
-  f.st.createTools = () => ({ tools: f.st.tools, hands: f.st.hands, nextTurn: noop });
-  f.st.config.allowActions = true;
-  Object.assign(f.st, {
-    voiceHelperUp: true, saidPending: false, HOME: os.homedir(), hydraRevoked: false,
-    notePairing: () => 'fixture', hands: async () => ({ ok: true, app: 'Safari' }),
-  });
-  const first = f.enqueue('Check my calendar for next Monday', { byVoice: true });
-  await waiting.promise;
-  assert.deepEqual(f.sent.filter(e => e.type === 'voice_turn').map(e => e.on), [true]);
-  const take = 'correction';
-  f.onVoice({ type: 'voice_take_started', take });
-  f.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'conversation', take });
-  partial(take, 'Open Finder');
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(actions, ['Finder'], 'while the old request is waiting and the user is still speaking');
-  finish(take, 'Open Finder');
-  ready.resolve('Late reply');
-  await first;
-  await f.st.running;
-  assert.deepEqual(actions, ['Finder']);
-  assert.equal(f.runs.length, 0);
-  assert.equal(f.ui.at(-1).type,'done');
-  assert.equal(f.ui.at(-1).listen.continuous,true);
-  assert.deepEqual(f.sent.filter(e => e.type === 'voice_turn').map(e => e.on), [true,true]);
-});
-
-test('ordinary speech over a reply never dispatches the echo, but verified owner words rejoin the live call', async () => {
-  const {f,partial,finish} = preparingVoice();
-  const calls = [];
-  f.st.config.allowActions = true;
-  Object.assign(f.st,{
-    freefall:{start:noop,recognize:async()=>null},
-    createTools:()=>({tools:f.st.tools,hands:f.st.hands,nextTurn:noop}),
-    HANDS_OK:true, onboarding:false, langInfo:{online:false}, pending:new Map(),
-    autoListenOn:()=>true, phraseOn:()=>true, bargeOn:()=>true, voiceHelperUp:true,
-    localChatTurn:null, queued:0, HOME:os.homedir(), hydraRevoked:false,
-    notePairing:()=>'fixture', hands:async()=>({ok:true,app:'Safari'}),
-    nextTurn:()=>1, VOICE_ON:()=>true, voiceMuted:true,
-    overReply:voiceTurn.overReply, afterHeld:voiceTurn.afterHeld,
-    noteInterrupted:()=>f.st.heardTrack.interrupted(),
-  });
-  f.st.voiceFloor.active=true;
-  f.st.speech.prewarm=noop;
-  f.st.tools.push({name:'open',execute:async({target})=>{calls.push(target);return 'Opened '+target+'.';}});
-  for (const [take,words] of [['echo','Open Safari'],['owner','Open Finder']]) {
-    f.st.heardTrack.start(take);
-    f.st.heardTrack.line('Open Safari');
-    f.st.takeVia={via:'barge',at:Date.now()};
-    f.st.saidPending=true;
-    f.onVoice({type:'voice_take_started',take});
-    f.onVoice({type:'voice_state',state:'listening',mode:'handsfree',via:'barge',take});
-    partial(take,words);
-    await new Promise(resolve=>setImmediate(resolve));
-    assert.deepEqual(calls,[]);
-    finish(take,words);
-    await f.st.running;
-  }
-  assert.deepEqual(calls,['Finder']);
-  assert.deepEqual(f.runs,[]);
-  assert.ok(f.ui.at(-1)?.listen?.continuous);
 });
 
 test('Qwen on this Mac connects from the picker, pins Ask and voice, then restores the same VPS selection', async () => {
@@ -3714,154 +3515,6 @@ test('a local Qwen override of an API selection stays local until the account ch
   assert.equal(f.menuModel().model, settings.model);
 });
 
-test('fourteen spoken turns in one call each get an answer or an action, whatever failed before them', async () => {
-  const { f, partial, finish } = preparingVoice();
-  const opened = [], shown = [], agentAsked = [];
-  const answers = new Map([
-    ['Hey how are you', ['reply Doing well, thanks.\n']],
-    ['Tell me something about whales', ['a line in no known format\n']],
-    ['Give me one tip for sleeping', [new Error('ECONNRESET')]],
-    ['Did you get that thing sorted', ['reply Done, I opened it.\n']],
-    ['Think about dinner for me', [new Promise(() => {})]],
-    ['Tell me about otters', ['tools\n']],
-    ['Say something nice to me', ['reply You are doing great work.\n']],
-  ]);
-  let sequence = 0;
-  const context = callContext();
-  Object.assign(f.st, {
-    HANDS_OK: true, onboarding: false, langInfo: { online: false }, pending: new Map(),
-    autoListenOn: () => true, phraseOn: () => true, bargeOn: () => true, voiceHelperUp: true,
-    localChatTurn: null, saidPending: false, HOME: os.homedir(), hydraRevoked: false, HOTKEYS_OK: true,
-    notePairing: () => 'fixture', hands: async () => ({ ok: true, app: 'Safari' }), nextTurn: () => ++sequence,
-    dialogue: context, createFreefallPlanner, voiceRoute: async () => ({ provider: 'openai', model: 'fixture', chatgptPlan: true, credsFor: async () => null }),
-    freefall: { start: noop, recognize: async () => null, decide: async () => ({ addressed: true, risky: false, stop: false }) },
-    voiceStream: async function* ({ text }) {
-      const said = JSON.parse(text).text.replace(/[.?!]+$/, '');
-      for (const part of answers.get(said) ?? assert.fail(said)) {
-        const value = await part;
-        if (value instanceof Error) throw value;
-        yield value;
-      }
-    },
-    createTools: () => ({ tools: f.st.tools, hands: f.st.hands, nextTurn: noop }),
-    showTool: () => ({ name: 'hydra_show', execute: async ({ page }) => { shown.push(page); return 'Shown.'; } }),
-    noteTool: noop, anim: noop, panel: noop, redactArgs: (_name, args) => args,
-    activity: { asked: noop, stopped: () => [], start: noop, end: noop },
-  });
-  Object.assign(f.st.config, { allowActions: true, voiceSubscriptionFallback: true, modelMode: 'shared' });
-  f.st.accountModel = () => ({ provider: f.st.config.provider, model: f.st.config.model });
-  f.st.tools.push(f.viewGate.wrap({ name: 'open', execute: async ({ target }) => {
-    if (target === 'Discord') return 'Discord did not open.';
-    opened.push(target);
-    return 'Opened ' + target + '.';
-  } }));
-  const turns = [
-    ['Hey how are you', 'say', /Doing well/],
-    ['Open Finder', 'open', 'Finder'],
-    ['Tell me something about whales', 'agent'],
-    ['Open Discord', 'say', /couldn’t verify/],
-    ['What is two plus two', 'say', /^4\.$/],
-    ['Give me one tip for sleeping', 'agent'],
-    ['Open Safari', 'open', 'Safari'],
-    ['Did you get that thing sorted', 'agent'],
-    ['Think about dinner for me', 'stop'],
-    ['Are you still there', 'say', /I’m here/],
-    ['Go to Entertainment', 'show'],
-    ['Tell me about otters', 'agent'],
-    ['Open Finder', 'open', 'Finder'],
-    ['Say something nice to me', 'say', /great work/],
-  ];
-  for (const [index, [words, kind, expected]] of turns.entries()) {
-    const take = `turn-${index}`, runs = f.runs.length, before = f.ui.length, launches = opened.length;
-    f.onVoice({ type: 'voice_take_started', take });
-    f.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: index ? 'conversation' : 'orb', take });
-    partial(take, words);
-    finish(take, words + '.');
-    if (kind === 'stop') {
-      await new Promise(resolve => setImmediate(resolve));
-      for (const turn of f.st.pendingLocalStop.turns) turn.abort();
-      f.st.voiceFloor.takeLife?.abort();
-      await f.st.running;
-      continue;
-    }
-    await f.st.running;
-    const ui = f.ui.slice(before), said = textOf(ui);
-    assert.equal(ui.at(-1)?.type, 'done', `${index} ${words}: ends`);
-    assert.ok(said.trim(), `${index} ${words}: says something`);
-    assert.ok(ui.at(-1).listen, `${index} ${words}: keeps listening`);
-    if (kind === 'agent') {
-      assert.equal(f.runs.length, runs + 1, `${index} ${words}: the full agent takes over`);
-      assert.ok(String(f.runs.at(-1).text).includes(words));
-      agentAsked.push(String(f.runs.at(-1).text));
-    }
-    else assert.equal(f.runs.length, runs, `${index} ${words}: no second model turn`);
-    if (kind === 'say') assert.match(said, expected);
-    if (kind === 'open') assert.deepEqual(opened.slice(launches), [expected]);
-    if (kind === 'show') assert.equal(shown.length, 1);
-    f.st.speech.playbackId = 'previously-finished';
-    f.st.heardTrack.interrupted?.();
-  }
-  assert.match(agentAsked.at(-1), /4\./, 'the full agent knows what was said earlier in the call');
-});
-
-async function liveOpen({ voiceOn, answer = async (target) => `Opened ${target}.`, planner }) {
-  const { f, partial, finish } = preparingVoice();
-  const opened = [], lines = [];
-  let sequence = 0;
-  Object.assign(f.st, {
-    HANDS_OK: true, onboarding: false, langInfo: { online: false }, pending: new Map(),
-    autoListenOn: () => true, phraseOn: () => true, bargeOn: () => true, voiceHelperUp: true,
-    localChatTurn: null, saidPending: false, HOME: os.homedir(), hydraRevoked: false, HOTKEYS_OK: true,
-    notePairing: () => 'fixture', hands: async () => ({ ok: true, app: 'Safari' }), nextTurn: () => ++sequence,
-    dialogue: callContext(), createFreefallPlanner, voiceRoute: async () => null,
-    freefall: { start: noop, recognize: async () => null, decide: async () => ({ addressed: true, risky: false, stop: false }) },
-    createTools: () => ({ tools: f.st.tools, hands: f.st.hands, nextTurn: noop }),
-    noteTool: noop, anim: noop, panel: noop, redactArgs: (_name, args) => args,
-    activity: { asked: noop, stopped: () => [], start: noop, end: noop },
-    actionLine: (name) => name === 'open' ? 'Opening that now.' : null, VOICE_ON: () => voiceOn, voiceMuted: false,
-    ...(planner && { createFreefallPlanner: planner, frontWithin: async () => '' }),
-  });
-  Object.assign(f.st.config, { allowActions: true, modelMode: 'shared' });
-  f.st.accountModel = () => ({ provider: f.st.config.provider, model: f.st.config.model });
-  f.st.speech.start = () => {
-    f.st.speech.playbackId = 'narration';
-    return { id: 'narration', say: (line) => lines.push(line), progress: (line) => !!lines.push(line), end: () => lines.push('end'), beat: noop };
-  };
-  f.st.speech.localOpts = () => ({});
-  f.st.speech.prewarm = noop;
-  Object.assign(f.st.heardTrack, { start: noop, line: noop });
-  f.st.tools.push(f.viewGate.wrap({ name: 'open', execute: async ({ target }) => {
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    opened.push(target);
-    return answer(target);
-  } }));
-  const before = f.ui.length, take = 'slow';
-  f.onVoice({ type: 'voice_take_started', take });
-  f.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: 'orb', take });
-  const words = planner ? 'Put this conversation away' : 'Open Finder';
-  partial(take, words);
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  finish(take, `${words}.`);
-  await f.st.running;
-  return { opened, lines, events: f.ui.slice(before), f };
-}
-
-test('an action Hydra narrated still ends with its spoken result and one done event', async () => {
-  const on = await liveOpen({ voiceOn: true });
-  assert.equal(on.opened.length, 1);
-  assert.deepEqual(on.lines, ['Opening that now.', 'Opened Finder.', 'end']);
-  assert.deepEqual(on.events.map((e) => e.type), ['start', 'text', 'done']);
-  assert.equal(on.events.at(-1).speech, 'narration');
-
-  const failed = await liveOpen({ voiceOn: true, answer: async () => 'Finder did not open.' });
-  assert.equal(failed.lines[0], 'Opening that now.');
-  assert.match(failed.lines.slice(1).join(' '), /couldn’t verify.* end$/);
-  assert.equal(failed.events.at(-1).type, 'done');
-
-  const off = await liveOpen({ voiceOn: false });
-  assert.deepEqual(off.lines.filter((line) => line !== 'end'), []);
-  assert.deepEqual(off.events.map((e) => e.type), ['start', 'text', 'done']);
-});
 
 test('a card number or a key never reaches the full agent, by voice or typed', async () => {
   const f = fixture({ script: async function* () { yield* reply('Ready.'); } });
@@ -3880,7 +3533,7 @@ test('a card number or a key never reaches the full agent, by voice or typed', a
 test('a card said over two turns never reaches the model whole, and its first half leaves the conversation', async () => {
   const f = fixture({ script: async function* () { yield* reply('Got 4242 4242, go on.'); } });
   const said = [], saved = [];
-  Object.assign(f.st, { say: (line) => said.push(line), dialogue: { forget: (texts) => saved.push(...texts) }, forDisk: (m) => m, withoutLive: (m) => m,
+  Object.assign(f.st, { say: (line) => said.push(line), voiceBrain: { forget: (texts) => saved.push(...texts), turns: [] }, forDisk: (m) => m, withoutLive: (m) => m,
     session: { messages: [] }, saveSession: (s) => saved.push(s.messages.length), closeSpare: noop, liveBlocks: new Map(), dropLearn: noop, contextChanged: noop });
   await f.enqueue('it starts with 4242 4242', { byVoice: true });
   assert.equal(f.runs.length, 1);
@@ -3903,7 +3556,7 @@ test('a card finished while a request runs stops it at once, and the request goe
     assert.equal(run.signal.aborted, true, 'the run that holds the half stops');
     run.signal.throwIfAborted();
   } });
-  Object.assign(f.st, { say: (line) => said.push(line), dialogue: { forget: noop, begin: noop, read: () => '' }, forDisk: (m) => m, withoutLive: (m) => m, notePairing: () => 'pair',
+  Object.assign(f.st, { say: (line) => said.push(line), forDisk: (m) => m, withoutLive: (m) => m, notePairing: () => 'pair',
     session: { messages: [] }, saveSession: noop, closeSpare: noop, liveBlocks: new Map(), dropLearn: noop, contextChanged: noop });
   f.st.localSync = { ...f.st.localSync, record: (turn) => { recorded.push(turn.user); return Promise.resolve({ ok: true }); } };
   f.enqueue('Book a table for two', { byVoice: true, pairBinding: 'pair' });
@@ -3917,25 +3570,9 @@ test('a card finished while a request runs stops it at once, and the request goe
   assert.deepEqual(said, [KEPT_HERE]);
 });
 
-test('the paid live session that heard the first half is closed, and early words wait after an open label', async () => {
-  const f = fixture({ script: async function* () { yield* reply('Go on.'); } });
-  let closed = 0;
-  Object.assign(f.st, { say: noop, dialogue: { forget: noop }, forDisk: (m) => m, withoutLive: (m) => m, session: { messages: [] }, saveSession: noop, closeSpare: noop, liveBlocks: new Map(), dropLearn: noop, contextChanged: noop,
-    liveModel: { live: { close: () => { closed++; } } } });
-  await f.enqueue('it starts with 4242 4242', { byVoice: true });
-  assert.equal(closed, 0);
-  await f.enqueue('4242 4242', { byVoice: true });
-  assert.equal(closed, 1);
-  let wait = null;
-  const { f: live } = await liveOpen({ voiceOn: false, planner: (options) => { wait = options.maySplitSecret; return async ({ final }) => { await final; return { reply: 'Fine.', failed: false }; }; } });
-  assert.equal(wait(), false);
-  live.st.splitSecrets.note('the code is');
-  assert.equal(wait(), true);
-});
-
 test('a half added to a request on the owner\'s server leaves this Mac\'s copy before the next request', async () => {
   const f = fixture({ script: async function* () { yield* reply('Fine.'); } });
-  Object.assign(f.st, { say: noop, dialogue: { forget: noop }, forDisk: (m) => m, withoutLive: (m) => m, session: { messages: [{ role: 'user', content: 'it starts with 4242 4242' }] }, saveSession: noop, closeSpare: noop, liveBlocks: new Map(),
+  Object.assign(f.st, { say: noop, forDisk: (m) => m, withoutLive: (m) => m, session: { messages: [{ role: 'user', content: 'it starts with 4242 4242' }] }, saveSession: noop, closeSpare: noop, liveBlocks: new Map(),
     dropLearn: noop, contextChanged: noop, agent: null, busy: true, controller: new AbortController(), turnWords: 'Plan my day', requestPair: f.st.notePairing(), vpsNativeInput: () => 'sent' });
   assert.equal(f.addOn('it starts with 4242 4242', f.st.notePairing(), true), true);
   assert.equal(f.addOn('4242 4242', f.st.notePairing(), true), true);
@@ -3943,14 +3580,6 @@ test('a half added to a request on the owner\'s server leaves this Mac\'s copy b
   Object.assign(f.st, { busy: false, vpsNativeInput: null });
   await f.enqueue('What time is it', { byVoice: true });
   assert.doesNotMatch(JSON.stringify([f.st.session.messages, f.runs.map((run) => run.text)]), /4242/);
-});
-
-test('a press the planner refused reaches the main agent in the same request, and the next request starts clean', async () => {
-  const { f } = await liveOpen({ voiceOn: false, planner: ({ onRefused }) => async ({ final }) => { await final; onRefused({ verb: 'el_press', label: 'Archive' }); return null; } });
-  assert.equal(f.runs.length, 1);
-  assert.deepEqual(f.st.turnRefused.map((press) => press.label), ['Archive']);
-  await f.enqueue('Now open my notes');
-  assert.deepEqual(f.st.turnRefused, []);
 });
 
 const SEND = { type: 'tool_call_start', toolCallId: 'c1', name: 'use_connection', args: { server: 'gmail', tool: 'send_message', args: { to: 'ana@example.com' } } };
@@ -3964,7 +3593,7 @@ async function halvesDuring(first, { request = 'Email Ana that I am late', queue
     const halves = () => { if (half) f.enqueue(half, { byVoice: true, interrupt: true, pairBinding: 'pair' }); queue?.(f); f.enqueue('4242 4242', { byVoice: true, interrupt: true, pairBinding: 'pair' }); };
     yield* first(run, halves, f);
   } });
-  Object.assign(f.st, { activity: { asked: noop, stopped: () => [], start: noop, end: noop }, say: (line) => said.push(line), dialogue: { forget: noop, begin: noop, read: () => '' }, forDisk: (m) => m, withoutLive: (m) => m, notePairing: () => 'pair',
+  Object.assign(f.st, { activity: { asked: noop, stopped: () => [], start: noop, end: noop }, say: (line) => said.push(line), forDisk: (m) => m, withoutLive: (m) => m, notePairing: () => 'pair',
     session: { messages: [] }, saveSession: noop, closeSpare: noop, liveBlocks: new Map(), dropLearn: noop, contextChanged: noop });
   f.st.syncSession = (_upTo, exchange = []) => { f.st.session.messages = [...(f.st.agent?.getMessages() ?? f.st.session.messages), ...exchange]; };
   if (record) f.st.localSync = { ...f.st.localSync, record: (turn) => { record.push(turn); return Promise.resolve({ ok: true }); } };
@@ -4054,4 +3683,165 @@ test('the relay reports Opus retention once, including on attached turns', async
       { type: 'error', code: 'opus_retention', message: 'Opus 5.6 needs 30-day data retention turned on for this Claude account.' },
     ]);
   }
+});
+
+/** A spoken call on the real loop and the real turn code: only the model's words, the Mac tools and the speaker are made up. */
+function call(script, { tools = {}, voiceOn = true, ...stubs } = {}) {
+  const { f, partial, finish } = preparingVoice();
+  const calls = [], did = [], lines = [];
+  let sequence = 0, take = 0;
+  Object.assign(f.st, {
+    HANDS_OK: true, onboarding: false, intro: null, langInfo: { online: false }, yesNoOpen: new Map(), approvalOpen: 0, autoListenOn: () => true, phraseOn: () => true, bargeOn: () => true,
+    voiceHelperUp: true, localChatTurn: null, saidPending: false, hydraRevoked: false, notePairing: () => 'fixture', nextTurn: () => ++sequence, brainPair: null, frontWithin: async () => '',
+    battery: { now: () => null, refresh: noop }, screenWatch: { start: noop, stop: noop, refresh: async () => null, soon: async () => null }, heldCounts: { list: () => 0, reminders: () => 0, agents: () => 0 },
+    noteTool: noop, anim: noop, panel: noop, redactArgs: (_name, args) => args, activity: { asked: noop, stopped: () => [], start: noop, end: noop }, VOICE_ON: () => voiceOn, voiceMuted: false,
+    stripEmotes: (text) => String(text), askTakeEnd: noop, heardSleepWord: () => false, sleepWordNow: () => '', overReply: voiceTurn.overReply, afterHeld: voiceTurn.afterHeld, ...stubs,
+  });
+  Object.assign(f.st.config, { allowActions: true, modelMode: 'shared' });
+  f.st.accountModel = () => null;
+  f.st.speech.start = () => { const id = `s${lines.length}`; f.st.speech.playbackId = id; return { id, say: (line) => lines.push(line), progress: () => false, beat: noop, end: noop, abort: noop }; };
+  f.st.speech.localOpts = () => ({});
+  f.st.speech.prewarm = noop;
+  Object.assign(f.st.heardTrack, { start: noop, line: noop });
+  const tool = (name) => ({ name, execute: async (args, ctx) => { did.push([name, args]); return tools[name] ? tools[name](args, ctx) : name === 'manage_app' ? `Done: ${args.do} worked.` : `${name} worked`; } });
+  f.st.voiceBrain = createVoiceBrain({
+    settleMs: 1, warm: noop, routes: async () => [{ provider: 'openai', model: 'fixture' }], context: async () => 'In front: TextEdit, window 7 "Notes"', system: brainSystem('Sam'),
+    tools: createVoiceTools({ tool, hands: async () => ({ ok: true }), look: async () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), latest: () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), show: () => tool('hydra_show'), confirm: async () => false, allowed: () => true }),
+    run: async function* (route, { tools: given, content, messages, signal }) {
+      const said = content.split('They said: ').at(-1).replace(/[.?!]+$/, '');
+      calls.push({ said, messages });
+      for (const part of script[said] ?? assert.fail(said)) {
+        await wait(1);
+        signal.throwIfAborted();
+        if (part instanceof Error) throw part;
+        if (typeof part === 'string') yield { type: 'text_delta', text: part };
+        else { yield { type: 'message_start' }; await given.find((t) => t.name === part[0]).execute(part[1] ?? {}, { signal }).catch((error) => { if (signal.aborted) throw error; }); }
+      }
+    },
+  });
+  const open = (via = 'conversation') => {
+    const id = `take-${++take}`;
+    f.onVoice({ type: 'voice_take_started', take: id });
+    f.onVoice({ type: 'voice_state', state: 'listening', mode: 'handsfree', via: take === 1 ? 'orb' : via, take: id });
+    return id;
+  };
+  const say = async (words, { early = true } = {}) => {
+    const id = open(), from = f.ui.length;
+    if (early) { partial(id, words); await wait(8); }
+    finish(id, `${words}.`);
+    await f.st.running;
+    return f.ui.slice(from);
+  };
+  return { f, say, open, partial, finish, calls, did, lines };
+}
+const close = ['window', { do: 'close' }], quiet = '.';
+
+test('every sentence of a call goes to the same conversation, and the second one works like the first', async () => {
+  const { f, say, calls, did, lines } = call({
+    'Open Finder': [['open', { target: 'Finder' }], quiet], 'now close it': [close, quiet], 'no, the other one': [['window', { do: 'close', window: 9 }], quiet],
+    'What is two plus two': ['Four.'], 'make it bigger': [['window', { do: 'maximize' }], quiet], 'Cierra eso': [close, quiet],
+  });
+  for (const words of ['Open Finder', 'now close it', 'no, the other one', 'What is two plus two', 'make it bigger', 'Cierra eso']) {
+    f.st.saidPending = false;
+    const ui = await say(words);
+    assert.deepEqual([ui[0].type, ui.at(-1).type], ['start', 'done'], words);
+    assert.equal(ui.at(-1).listen?.continuous, true, `${words}: keeps listening`);
+  }
+  assert.deepEqual(did.map(([name, args]) => [name, args.do ?? args.target]), [['open', 'Finder'], ['manage_app', 'close'], ['manage_app', 'close'], ['manage_app', 'arrange'], ['manage_app', 'close']]);
+  assert.equal(calls.length, 6, 'one request each: the early start is the one that is used');
+  assert.equal(calls.at(-1).messages.filter((m) => m.role === 'user').length, 5);
+  assert.deepEqual(lines, ['Four.'], 'what the screen shows is not said aloud');
+  assert.deepEqual(f.runs, [], "Hydra's full agent was never needed");
+});
+
+test('moving the mouse never cancels a window step, and stops typing without a word', async () => {
+  const hold = (args, { signal }) => new Promise((done, fail) => { f.onVoice({ type: 'voice_manual_input' }); signal.addEventListener('abort', () => fail(new Error('Stopped.'))); setTimeout(done, 15, 'Done: closed.'); });
+  const { f, say, lines } = call({ 'Close it': [close, 'Closed.'], 'Type hello': [['press', { steps: [{ do: 'type', text: 'hello' }] }], 'Typed.'], 'What now': ['Ready.'] }, { tools: { manage_app: hold, act_in_app: hold } });
+  assert.equal(textOf(await say('Close it')), 'Closed.');
+  const stopped = await say('Type hello');
+  assert.equal(textOf(stopped), '');
+  assert.equal(stopped.at(-1).type, 'done');
+  assert.equal(textOf(await say('What now')), 'Ready.');
+  assert.deepEqual(lines, ['Closed.', 'Ready.']);
+});
+
+test('a request for the full agent carries its words, what was done, and the call so far', async () => {
+  const { f, say, calls } = call({ 'Open Notes': [['open', { target: 'Notes' }], quiet], 'Close it and tell me what I spent': [close, ['hand_off']], 'and last month': ['More.'] });
+  await say('Open Notes');
+  await say('Close it and tell me what I spent');
+  assert.equal(f.runs.length, 1);
+  assert.match(String(f.runs[0].text), /Close it and tell me what I spent[^]*Already done for this request, never repeat it: [^]*close worked[^]*earlier in this call[^]*Open Notes/);
+  await say('and last month');
+  assert.deepEqual(calls.at(-1).messages.slice(-2).map((m) => m.content), ['Close it and tell me what I spent.', 'Ready.']);
+});
+
+test('new words stop the full agent and are answered at once', async () => {
+  const ready = Promise.withResolvers(), waiting = Promise.withResolvers();
+  const { f, say, did } = call({ 'Open Finder': [['open', { target: 'Finder' }], quiet] }, { readyAgent: () => { waiting.resolve(); return ready.promise; } });
+  const first = f.enqueue('Check my calendar for next Monday', { byVoice: true, pairBinding: 'fixture' });
+  await waiting.promise;
+  const second = say('Open Finder', { early: false });
+  ready.resolve('Late reply');
+  await Promise.all([first, second]);
+  assert.deepEqual(did, [['open', { target: 'Finder' }]]);
+  assert.equal(f.runs.length, 0);
+});
+
+test('Stop ends a voice turn at once, and nothing of it is said', async () => {
+  const begun = Promise.withResolvers();
+  const { f, open, finish, lines } = call({ 'Close it': [close, 'Closed.'], }, { tools: { manage_app: (_, { signal }) => new Promise((_, fail) => { begun.resolve(); signal.addEventListener('abort', () => fail(new Error('Stopped.'))); }) } });
+  finish(open(), 'Close it.');
+  await begun.promise;
+  for (const turn of f.st.pendingLocalStop.turns) turn.abort();
+  await f.st.running;
+  assert.deepEqual(lines, []);
+  assert.equal(f.ui.at(-1).type, 'error');
+  assert.equal(f.st.busy, false);
+});
+
+test('with every model unreachable the spoken line names the connection', async () => {
+  const lost = () => new TypeError('fetch failed');
+  const { say, lines } = call({ 'Who wrote Hamlet': [lost()] });
+  const ui = await say('Who wrote Hamlet');
+  assert.match(textOf(ui), /ChatGPT: it can't be reached\. Check the internet connection\./);
+  assert.ok(lines.join(' ').includes('ChatGPT'));
+});
+
+test('words that may be part of a card wait on the Mac, and a finished card leaves the conversation', async () => {
+  const { f, say, open, partial, finish, calls } = call({ 'it starts with 4242 4242': ['Go on.'], 'Hello': ['Hi.'] });
+  Object.assign(f.st, { say: noop, forDisk: (m) => m, withoutLive: (m) => m, session: { messages: [] }, saveSession: noop, closeSpare: noop, liveBlocks: new Map(), dropLearn: noop, contextChanged: noop });
+  const id = open();
+  partial(id, 'it starts with 4242 4242');
+  await wait(8);
+  assert.equal(calls.length, 0, 'nothing leaves before the sentence is whole');
+  finish(id, 'it starts with 4242 4242.');
+  await f.st.running;
+  await say('4242 4242');
+  assert.equal(calls.length, 1, 'the second half never leaves');
+  assert.deepEqual(f.st.voiceBrain.turns, [], 'and the first half is forgotten');
+  assert.equal(textOf(await say('Hello')), 'Hi.');
+});
+
+test("Hydra's own words back in the microphone never act, the person's do", async () => {
+  const { f, open, partial, finish, did } = call({ 'Open Finder': [['open', { target: 'Finder' }], quiet], 'Open Safari': [['open', { target: 'Safari' }], quiet] }, { noteInterrupted: noop });
+  f.st.voiceFloor.active = true;
+  for (const words of ['Open Safari', 'Open Finder']) {
+    f.st.heardTrack.said = () => 'Open Safari';
+    Object.assign(f.st, { takeVia: { via: 'barge', at: Date.now() }, saidPending: true });
+    const id = open('barge');
+    partial(id, words);
+    finish(id, words);
+    await f.st.running;
+  }
+  assert.deepEqual(did, [['open', { target: 'Finder' }]]);
+});
+
+test('a hosted model that only talks leaves acting to the connected sign-ins, and a Mac model stays alone', async () => {
+  const { f } = preparingVoice();
+  const routes = async (stubs) => { Object.assign(f.st, { SETTINGS_DEFAULTS: { model: 'claude-opus-5-5' }, config: { provider: 'openai', model, voiceSubscriptionFallback: true, modelMode: 'shared' }, WORKDIR: '/fixture', localPick: () => null, hostedLiveModel: () => false,
+    oauthOn: new Map([['openai', true], ['anthropic', true]]), claudeCodeRoute: async () => ({ executable: 'claude' }), ...stubs }); return (await f.brainRoutes()).map((r) => r.provider); };
+  assert.deepEqual(await routes({}), ['openai', 'anthropic']);
+  assert.deepEqual(await routes({ hostedLiveModel: () => true }), ['openai', 'anthropic']);
+  assert.deepEqual(await routes({ localPick: () => 'qwen', config: { provider: 'local', model: 'qwen', voiceSubscriptionFallback: true }, claudeCodeRoute: async () => null }), ['local']);
+  assert.deepEqual(await routes({ hostedLiveModel: () => true, oauthOn: new Map(), claudeCodeRoute: async () => null }), []);
 });
