@@ -37,6 +37,8 @@ import { oneYesNoAtATime } from '../tools.mjs';
 import { createHydraPage, createWindowUi } from '../webpage.mjs';
 import { matchesLocalHistory, replaceLocalHistory } from '../local-history.mjs';
 import { appendVpsChat, streamVpsChat } from '../vps-chat.mjs';
+import { OFF_TEXT, WAKING_TEXT } from '../mac-model.mjs';
+import { OLLAMA, OLLAMA_KEY } from '../local.mjs';
 import { MAC_QWEN_MODEL, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from '../vps-model.mjs';
 
 assert.ok(fs.realpathSync(os.homedir()).startsWith(fs.realpathSync(os.tmpdir()) + path.sep), 'run with a temp HOME');
@@ -68,7 +70,7 @@ function sidekick(stubs) {
     has: (_, key) => typeof key === 'string' && (key in stubs || !(key in globalThis)),
     get: (s, key) => key === Symbol.unscopables ? undefined : key in s ? s[key] : outside,
   });
-  const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
+  const signatures = ['function localHydraTools', 'function makeAgent', 'function migrateNativeDefault', 'function rememberNativeSharedBaseline', 'function accountModel', 'function applyHydraSettings', 'function menuModel', 'async function saveSharedPreference', 'function syncSharedModel', 'function settleNativeModel', 'function macSelected', 'function useMacModel', 'function useAccountModel', 'function ensureModel', 'function thinkingFor', 'function sharedChatGPT', 'function credentialsForModel', 'async function chatgptCredentials', 'async function sideRoute', 'async function agentModel', 'async function prompt', 'function sayAside', 'async function relayTurn', 'async function connectorGate', 'async function onSpoken', 'function enqueue', 'function addOn', 'async function pairHere', 'function onVoice', 'function discardVoiceArea', 'function storePairing', 'function revokePairing', 'function leaveSharedRoute', 'async function onGuide', 'async function introTurn', 'function endIntro', 'async function memoryPass', 'function startSpeech', 'async function typeToAsk', 'async function areaSnap', 'function onLocalChat', 'function interruptQuietly', 'async function onMenu', 'function cancelLocalTurns', 'async function waitForModel', 'function publishLocalStop'];
   signatures.push('function liveCall', 'function startLiveActions', 'function permitVisualReadback', 'async function runVpsNativeTurn', 'function nativeContext');
   const names = signatures.map((s) => s.split(' ').at(-1));
   const localChatLimit = side.split('\n').find((line) => line.startsWith('const LOCAL_CHAT_LIMIT_MS = '));
@@ -170,6 +172,7 @@ function fixture({ script, provider = 'openai', chatgpt = true, Claude = ClaudeC
     oauthOn: new Map([['openai', chatgpt]]), refreshAuth: noop, claudeCodeRoute: async () => ({}),
     relayAsker: noop, noteSync: { turnEnded: (turn) => lifecycle.push(['turnEnded', turn]) },
     system: () => '', getModel: () => ({}), forProvider: () => [], thinkingFor: () => 'low',
+    macModel: { state: 'ready', look: async () => 'ready', wait: async () => 'ready' }, macModelChanged: noop, storedKeys: new Set(), OLLAMA, OLLAMA_KEY, WAKING_TEXT, MAC_WAIT_MS: 1, storedKey: async () => undefined,
     preferAccountModel: false, hydraRevoked: false, intro: null, retryInfo: null, retryNext: null, session: null, hydraKey: null, pendingNativeModel: null, skillsUsed: new Set(),
     heardSleepWord: () => false, takeAt: null, addOnTake: false, takeSnap: () => null, queued: 0, localStopSequence: 0, pendingLocalStop: null, running: Promise.resolve(),
     routeForTurn: () => null, foldFirst: () => null, frontWithin: async () => '', whereNow: async () => '', briefNote: () => null,
@@ -3464,7 +3467,7 @@ test('Qwen on this Mac connects from the picker, pins Ask and voice, then restor
   let connected = false;
   const pins = [];
   Object.assign(f.st, {
-    MAC: true, MAC_QWEN_MODEL: name, connectMacQwen: async () => { connected = true; return true; },
+    MAC: true, MAC_QWEN_MODEL: name, auth: { setLocalEndpoint: async () => { connected = true; } },
     canRun: (provider, id) => connected && provider === 'local' && id === name,
     getModel: id => id === name && connected ? { id: name, name: 'Qwen' } : getModel(id),
     routeForTurn: (_, options) => { pins.push(options.pinDefault); return null; },
@@ -3492,17 +3495,47 @@ test('Qwen on this Mac connects from the picker, pins Ask and voice, then restor
 test('an unavailable or late Ollama connection cannot change the last confirmed model', async () => {
   const { f } = await linkedVoiceFixture({ settings: () => ({ model, effortLive: 'low' }) });
   const pick = 'model:local:' + MAC_QWEN_MODEL;
-  Object.assign(f.st, { MAC: true, menu: noop, connectMacQwen: async () => false });
+  Object.assign(f.st, { MAC: true, menu: noop, auth: { setLocalEndpoint: noop }, macModel: { state: 'off', offText: OFF_TEXT.closed, look: async () => 'off' } });
   await f.onMenu(pick, 'desktop-settings');
   assert.equal(f.menuModel().model, model);
   assert.match(f.sent.at(-1).msg.text, /Open Ollama/);
   const pending = Promise.withResolvers();
-  f.st.connectMacQwen = () => pending.promise;
+  f.st.macModel.look = () => pending.promise;
   const stale = f.onMenu(pick, 'desktop-settings');
   await f.onMenu('model:gemini:gemini-3.8-flash');
-  pending.resolve(true);
+  pending.resolve('ready');
   await stale;
   assert.equal(f.menuModel().model, 'gemini-3.8-flash');
+});
+
+test('a pick made during a request is in use after it, and going back during one restores the account model', async () => {
+  const { f } = await linkedVoiceFixture({ settings: () => ({ model, effortLive: 'low' }) });
+  Object.assign(f.st, { MAC: true, menu: noop, auth: { setLocalEndpoint: noop }, isSmallModel: () => false, measureLocal: async () => {}, busy: true });
+  assert.deepEqual(await f.useMacModel(), { ok: true });
+  assert.equal(f.macSelected(), true);
+  assert.notEqual(f.st.config.model, MAC_QWEN_MODEL);
+  f.st.macModel = { state: 'off', offText: OFF_TEXT.closed, look: async () => 'off', wait: async () => 'off' };
+  f.st.canRun = () => false;
+  f.st.busy = false;
+  f.settleNativeModel();
+  assert.equal(f.st.config.model, MAC_QWEN_MODEL, 'an accepted pick stays, also when its server closed since');
+  f.st.busy = true;
+  assert.deepEqual(f.useAccountModel(), { ok: true });
+  assert.equal(f.macSelected(), false);
+  assert.equal(f.st.config.model, MAC_QWEN_MODEL, 'the running request keeps its model');
+  f.st.busy = false;
+  f.syncSharedModel();
+  assert.equal(f.st.config.model, model);
+});
+
+test('a request while this Mac wakes waits for it, then says so in plain words', async () => {
+  const { f } = await linkedVoiceFixture({
+    config: { provider: 'local', model: MAC_QWEN_MODEL, modelMode: 'native', lastSharedModel: model }, settings: () => ({ model, effortLive: 'low' }),
+  });
+  let waited = 0;
+  Object.assign(f.st, { MAC: true, menu: noop, macModel: { state: 'waking', wait: async () => { waited += 1; return 'waking'; } } });
+  assert.equal(await f.st.readyAgent(() => true), WAKING_TEXT);
+  assert.equal(waited, 1);
 });
 
 test('a local Qwen override of an API selection stays local until the account changes', async () => {

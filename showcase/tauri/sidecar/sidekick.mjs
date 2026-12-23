@@ -19,6 +19,7 @@ import { fetchRoutineXaiKey, negotiatedDefaultRoutine, routineFailureReason, rou
 import { hostedLiveModel, SETTINGS_DEFAULTS, OPENAI_ORG_PROVIDER, avatarStyle, brainFor, CLAP_LEVELS, cleanWakePhrase, createSettingsWatch, gptRoute, hydraModelPick, legacyNativeDefault, sharedEfforts, sharedModelProvider, sharedVoiceModel, wakePhraseFor } from './agentsettings.mjs';
 import { matchesLocalHistory, replaceLocalHistory } from './local-history.mjs';
 import { appendVpsChat, streamVpsChat } from './vps-chat.mjs';
+import { WAKING_TEXT, createMacModel } from './mac-model.mjs';
 import { MAC_QWEN_MODEL, VPS_QWEN_MODEL, VPS_QWEN_NAME, VPS_QWEN_PROVIDER, vpsQwenError } from './vps-model.mjs';
 import { BLOCK, SAFE, checkDrawAction, checkLink, checkMcpCall, checkOpen, checkRead, checkWrite, approveAllSays, credentialArgs, deletesCall, isYes, moneyCall, redactArgs } from './safety.mjs';
 import { credentialTurn } from './hardlimits-core.mjs';
@@ -79,7 +80,7 @@ import { showTrayIcon } from './wintray.mjs';
 import { createActivity } from './activity.mjs';
 import { canCircle, canSnap, cleanMics, talkChords, hasHands, hasHotkeys, hasVoice, hasWakeWord, linuxSession, micTrouble, needsVoiceModel, platformLine, samePair, seesPointer, writeChord, writeChords } from './platform.mjs';
 import { openAuth, accountKeys, fallbackModel, keyCards, keyKinds, seesImages, signInCards } from './providers.mjs';
-import { OLLAMA, connectLocal, contextNote, downNote, forgetLocal, isSmallModel, newServer, noModelsNote, serverFor, serverList, syncLocal as syncServers, withWindow } from './local.mjs';
+import { OLLAMA, OLLAMA_KEY, connectLocal, contextNote, downNote, forgetLocal, isSmallModel, newServer, noModelsNote, serverFor, serverList, storedKey, syncLocal as syncServers, withWindow } from './local.mjs';
 import { activityLogs, buildReport, redact, reportDir, reportName, reveal, run, scrubConfig, tail } from './diagnostics.mjs';
 import { detailsText, explain, openAIResponseSummary, responseFailureDiagnostic, responseFailureFields } from './errors.mjs';
 import { aboutHydra } from './about.mjs';
@@ -924,19 +925,71 @@ async function measureLocal(id, current = () => true) {
 const HOW_TO_GET = { ollama: ' Open it (get it at ollama.com), then try again.', lmstudio: ' Open it (get it at lmstudio.ai), turn on its server (Developer → Start Server), then try again.' };
 const connectedNote = (s, r) => (r.models.length ? `${s.label} is connected: ${r.models.length} model${r.models.length === 1 ? '' : 's'} that can see your screen.`
   : `${s.label} is connected, but I can't talk through any of its models yet. ${noModelsNote(s, r.all)}${r.text ? ` ${r.text === 1 ? 'Its model' : `Its ${r.text} models`} can still be subagents (Model → Subagents).` : ''}`);
-async function connectMacQwen() {
-  const result = await connectLocal(auth, OLLAMA, { windows: local.windows, save: true, requiredModel: MAC_QWEN_MODEL });
-  local.status.set(OLLAMA.id, result);
-  if (!result.models.some(m => m.id === MAC_QWEN_MODEL)) return false;
-  await refreshAuth();
-  return canRun('local', MAC_QWEN_MODEL);
+const macModel = createMacModel({
+  id: MAC_QWEN_MODEL,
+  ask: async (timeoutMs) => {
+    const result = await connectLocal(auth, OLLAMA, { windows: local.windows, timeoutMs });
+    if (storedKeys.has(OLLAMA_KEY)) local.status.set(OLLAMA.id, result);
+    return result;
+  },
+  onChange: (state) => { logLine('mac_model', { state }); menu(); },
+});
+const MAC_WAIT_MS = 15_000;
+/** This Mac's own model is what Ask and voice use now, or will once the request that's running is over. */
+function macSelected() {
+  if (pendingNativeModel) return pendingNativeModel.model === MAC_QWEN_MODEL;
+  const selected = menuModel();
+  return selected.provider === 'local' && selected.model === MAC_QWEN_MODEL;
+}
+const macModelView = () => (MAC && macModel.state ? { id: MAC_QWEN_MODEL, name: VPS_QWEN_NAME, selected: macSelected(), state: macModel.state } : null);
+let macModelSent = 'null';
+function macModelChanged() {
+  const localModel = macModelView(), now = JSON.stringify(localModel);
+  if (now === macModelSent) return;
+  macModelSent = now;
+  pushWeb({ localModel });
+}
+/** Picks this Mac's own model, from the panel or Hydra's page. → { ok } or { ok: false, message }, and then nothing changed. */
+function useMacModel({ announce = false } = {}) {
+  if (local.qwenChoice) return local.qwenChoice.done;
+  if (macSelected() && storedKeys.has(OLLAMA_KEY)) return { ok: true };
+  if (hydraKey && (!agentSettings.modelServed || agentSettings.saving)) return { ok: false, message: 'Wait for Hydra to check the current model, then try again.' };
+  const choice = { pair: notePairing() };
+  const stale = () => local.qwenChoice !== choice || choice.pair !== notePairing();
+  const dropped = { ok: false, message: 'Another choice came after this one.' };
+  local.qwenChoice = choice;
+  choice.done = (async () => {
+    const state = await macModel.look();
+    if (stale()) return dropped;
+    if (state === 'off') { menu(); return { ok: false, message: macModel.offText }; }
+    // A server that's only slow is taken at once: the model answers when it wakes.
+    await auth.setLocalEndpoint(OLLAMA.id, OLLAMA.baseUrl, await storedKey(auth, OLLAMA.id));
+    await refreshAuth();
+    if (stale()) return dropped;
+    pendingNativeModel = { provider: 'local', model: MAC_QWEN_MODEL, pair: choice.pair, lastSharedModel: agentSettings.modelServed ? agentSettings.current.model : config.lastSharedModel };
+    if (!queued && !busy) settleNativeModel({ announce }); else menu();
+    return { ok: true };
+  })().finally(() => { if (local.qwenChoice === choice) local.qwenChoice = null; });
+  return choice.done;
+}
+/** Back to the account's model, also when it's the same one as before the pick. */
+function useAccountModel() {
+  local.qwenChoice = null;
+  if (pendingNativeModel?.model === MAC_QWEN_MODEL) pendingNativeModel = null;
+  if (macSelected()) {
+    if (!agentSettings.modelServed || hydraRevoked) return { ok: false, message: "Hydra could not check your account's model. Try again in a moment. Your model did not change." };
+    preferAccountModel = true;
+    if (!queued && !busy) syncSharedModel();
+  }
+  menu();
+  return { ok: true };
 }
 
 async function connectServer(id) {
   const s = servers().find((x) => x.id === id);
   if (!s) return;
-  const r = await connectLocal(auth, s, { save: true, windows: local.windows }).catch(() => ({ ok: false, models: [], all: 0 }));
-  if (!r.ok) return panelNote(`${downNote(s, r.reason)}${/rejected/.test(r.reason ?? '') ? '' : HOW_TO_GET[s.id] ?? ' Start it, then try again.'}`, true);
+  const r = await connectLocal(auth, s, { save: true, windows: local.windows, timeoutMs: 10_000 }).catch(() => ({ ok: false, models: [], all: 0 }));
+  if (!r.ok) return panelNote(`${downNote(s, r.reason)}${/rejected/.test(r.reason ?? '') ? '' : r.slow ? ' Try again in a moment.' : HOW_TO_GET[s.id] ?? ' Start it, then try again.'}`, true);
   local.status.set(s.id, r);
   await refreshAuth(); ensureModel(); menu();
   panelNote(connectedNote(s, r), !r.models.length);
@@ -946,7 +999,7 @@ async function addServer({ label, baseUrl, key, images }) {
   const made = newServer(config.localServers, { label, baseUrl, images });
   if (made.error) return panelNote(made.error, true);
   const s = serverList([made.server]).at(-1);
-  const r = await connectLocal(auth, s, { save: true, apiKey: key || undefined, windows: local.windows }).catch(() => ({ ok: false, models: [], all: 0 }));
+  const r = await connectLocal(auth, s, { save: true, apiKey: key || undefined, windows: local.windows, timeoutMs: 10_000 }).catch(() => ({ ok: false, models: [], all: 0 }));
   if (!r.ok) return panelNote(/rejected/.test(r.reason ?? '') ? `${s.label} rejected that key. Check it and try again.` : `I couldn't reach ${s.baseUrl}. Check the address and that the server is running, then try again.`, true);
   config.localServers = [...(Array.isArray(config.localServers) ? config.localServers : []), made.server]; saveConfig();
   local.status.set(s.id, r);
@@ -1055,7 +1108,7 @@ function syncSharedModel() {
 function settleNativeModel({ announce = false } = {}) {
   const selected = pendingNativeModel;
   pendingNativeModel = null;
-  if (!selected || selected.pair !== notePairing() || !canRun(selected.provider, selected.model)) return;
+  if (!selected || selected.pair !== notePairing() || selected.model !== MAC_QWEN_MODEL && !canRun(selected.provider, selected.model)) return;
   routeBack();
   const { provider, model } = selected;
   preferAccountModel = false;
@@ -1064,7 +1117,8 @@ function settleNativeModel({ announce = false } = {}) {
   agent = null;
   saveConfig(); menu();
   const small = provider === 'local' && !config.lite && isSmallModel(model);
-  if (announce) say(`Switched to ${getModel(model)?.name ?? model}.${small ? ' It looks like a small model, so Lite mode may suit it better: switch it on on the Model page.' : ''}`, small ? 'concerned' : 'happy');
+  const waking = model === MAC_QWEN_MODEL && macModel.state !== 'ready';
+  if (announce) say(`Switched to ${model === MAC_QWEN_MODEL ? VPS_QWEN_NAME : getModel(model)?.name ?? model}.${waking ? ' It is still waking up on this Mac.' : ''}${small ? ' It looks like a small model, so Lite mode may suit it better: switch it on on the Model page.' : ''}`, small ? 'concerned' : 'happy');
   if (small) panelNote('A small model like this works best with Lite mode on (just below).');
   if (provider === 'local') measureLocal(model).catch(() => {});
 }
@@ -2350,13 +2404,18 @@ async function readyAgent(current) {
   }
   if (subscriptionOnly && config.provider === 'anthropic' && !oauthOn.get('anthropic')) throw Object.assign(new Error('Claude is signed out.'), {code:'mac_signed_out'});
   if (config.modelMode && !routed && !plan && !runnableSpec(config.provider, config.model)) return `${PROVIDER_LABELS[config.provider]} is not connected in Hydra Desktop. Connect it on this Mac to use the selected model.`;
+  if (config.model === MAC_QWEN_MODEL && macModel.state !== 'ready') {
+    const state = await macModel.wait(MAC_WAIT_MS);
+    if (!current()) return null;
+    if (state === 'waking') return WAKING_TEXT;
+  }
   if (config.provider === 'local') {
     if (!getModel(config.model)) await syncLocal();
     if (!current()) return null;
     const s = serverFor(servers(), config.model), r = s && local.status.get(s.id);
     if (!getModel(config.model)) {
       if (!s) return `That model's server isn't on the Model page in ${PANEL} anymore. Pick another model there.`;
-      return r?.ok ? `${s.label} doesn't have ${parseLocalModelId(config.model)?.rawId ?? 'that model'} anymore. Pick another model on the Model page in ${PANEL}.` : /rejected/.test(r?.reason ?? '') ? downNote(s, r.reason) : `${downNote(s, r?.reason)} ${s.custom ? 'Start it' : 'Open it'}, then ask me again!`;
+      return r?.ok ? `${s.label} doesn't have ${parseLocalModelId(config.model)?.rawId ?? 'that model'} anymore. Pick another model on the Model page in ${PANEL}.` : /rejected/.test(r?.reason ?? '') ? downNote(s, r.reason) : `${downNote(s, r?.reason)} ${r?.slow ? 'Ask me again in a moment.' : `${s.custom ? 'Start it' : 'Open it'}, then ask me again!`}`;
     }
     await measureLocal(config.model, current);
     if (!current()) return null;
@@ -3684,6 +3743,7 @@ function setPhoneView(on) {
 function menu() {
   const selected = menuModel();
   if (contextModel !== selected.model) { contextModel = selected.model; contextChanged(); }
+  macModelChanged();
   const isVps = selected.model === VPS_QWEN_MODEL;
   const isMacQwen = selected.provider === 'local' && selected.model === MAC_QWEN_MODEL;
   const current = isVps || isMacQwen ? { name: VPS_QWEN_NAME } : selected.provider === OPENAI_ORG_PROVIDER ? selected : getModel(selected.model);
@@ -3779,7 +3839,6 @@ function panelState(settingsOnly = false) {
   const isVps = selected.model === VPS_QWEN_MODEL;
   const paired = !!notePairing();
   const vpsAvailable = paired && agentSettings.vpsQwenAvailable;
-  const macAvailable = MAC && canRun('local', MAC_QWEN_MODEL);
   const isMacQwen = selected.provider === 'local' && selected.model === MAC_QWEN_MODEL;
   const current = isVps || isMacQwen ? { name: VPS_QWEN_NAME } : selected.provider === OPENAI_ORG_PROVIDER ? selected : getModel(selected.model);
   const efforts = Object.fromEntries(SLOTS.map((k) => [k, config.efforts?.[k] ?? '']));
@@ -3789,7 +3848,7 @@ function panelState(settingsOnly = false) {
     version: VERSION, whatsNewFrom: config.whatsNewFrom ?? null, os: MAC ? 'mac' : process.platform === 'win32' ? 'win' : LINUX ? 'linux' : 'other', snap: SNAP_OK,
     // Wayland: shortcuts are commands bound in the desktop's settings (bind), and there's no Cursor size.
     wayland: WAYLAND, bind: HOTKEYS_OK ? null : BIND,
-    status: busy ? { state: 'busy', text: doing ?? 'Thinking' } : loggingIn ? { state: 'busy', text: loginStatus || `Signing in to ${PROVIDER_LABELS[loggingIn]}` } : (isVps && !vpsAvailable || isMacQwen && !macAvailable) ? { state: 'off', text: 'Offline' } : current ? { state: 'ready', text: 'Ready' } : { state: 'off', text: 'Not signed in' },
+    status: busy ? { state: 'busy', text: doing ?? 'Thinking' } : loggingIn ? { state: 'busy', text: loginStatus || `Signing in to ${PROVIDER_LABELS[loggingIn]}` } : isMacQwen && macModel.state !== 'ready' ? { state: 'off', text: macModel.state === 'off' ? 'Offline' : 'Waking up' } : isVps && !vpsAvailable ? { state: 'off', text: 'Offline' } : current ? { state: 'ready', text: 'Ready' } : { state: 'off', text: 'Not signed in' },
     busy, canNew: !busy && (isVps || selected.provider === OPENAI_ORG_PROVIDER ? !!localSync.threadId : !!session?.messages.length),
     // The type-to-ask shortcut, for the Ask button's tooltip (none on Wayland).
     askKeys: HOTKEYS_OK ? writeSymbols() || null : null,
@@ -3802,7 +3861,7 @@ function panelState(settingsOnly = false) {
     writeKeys: HOTKEYS_OK ? { value: keys().write ? sortMods(keys().write).join('+') : 'off',
       pairs: writeChords(process.platform).filter((c) => !samePair(c, keys().talk)).map((c) => [sortMods(c).join('+'), pairWords(c)]) } : null,
     model: current ? { provider: selected.provider, id: selected.model, name: current.name, providerLabel: PROVIDER_LABELS[selected.provider] ?? selected.provider, ...(!isVps && selected.effort && { sharedEfforts: selected.efforts ?? sharedEfforts(selected.model) }) } : null,
-    ...(MAC ? { macQwen: { id: MAC_QWEN_MODEL, name: VPS_QWEN_NAME, selected: isMacQwen, connected: macAvailable } } : {}),
+    ...(MAC ? { macQwen: { id: MAC_QWEN_MODEL, name: VPS_QWEN_NAME, selected: isMacQwen, connected: macModel.state === 'ready', state: macModel.state ?? 'waking' } } : {}),
     ...(vpsAvailable || isVps || MAC && paired ? { vpsModel: { provider: VPS_QWEN_PROVIDER, id: VPS_QWEN_MODEL, name: VPS_QWEN_NAME, label: PROVIDER_LABELS[VPS_QWEN_PROVIDER], available: vpsAvailable } } : {}),
     providers: MENU_PROVIDERS.map((p) => {
       const meta = AUTH_PROVIDERS.find((x) => x.value === p);
@@ -4558,19 +4617,12 @@ async function onMenu(id, via, localTurnId) {
     const [, p, ...rest] = id.split(':');
     const model = rest.join(':');
     if (model === VPS_QWEN_MODEL && !agentSettings.vpsQwenAvailable) return;
-    if (MAC) local.qwenChoice = null;
     if (MAC && p === 'local' && model === MAC_QWEN_MODEL) {
-      if (hydraKey && (!agentSettings.modelServed || agentSettings.saving)) return settingProblem('Wait for Hydra to check the current model, then try again.');
-      const choice = { pair: notePairing() };
-      local.qwenChoice = choice;
-      const ready = await connectMacQwen().catch(() => false);
-      if (local.qwenChoice !== choice || choice.pair !== notePairing()) return;
-      local.qwenChoice = null;
-      if (!ready) {
-        menu();
-        return settingProblem('Open Ollama on this Mac with Qwen3.5 4B installed, then try again. Your model did not change.');
-      }
+      const picked = await useMacModel({ announce: true });
+      if (!picked.ok && picked.message) settingProblem(picked.message);
+      return;
     }
+    if (MAC) local.qwenChoice = null;
     if (hydraKey && !hydraRevoked && sharedModelProvider(model) === p) {
       pendingNativeModel = null;
       await saveSharedPreference({ model }, { forModel: agentSettings.modelServed ? agentSettings.current.model : undefined });
@@ -5577,6 +5629,10 @@ async function onBridge(m) {
       answer(oauthOn.get('anthropic') ? { ok: true } : { ok: false, error: 'Claude sign-in did not finish.' });
     } else if (m.cmd === 'signInChatGPT') answer(await signInChatGPTFromSettings());
     else if (m.cmd === 'unpair') { await unpairHere(); answer(null); }
+    else if (m.cmd === 'localModel' && MAC) {
+      if (!macModel.state) await macModel.look(); else void macModel.look();
+      answer(macModelView());
+    } else if (m.cmd === 'useLocalModel' && MAC) answer(m.on === true ? await useMacModel() : useAccountModel());
     else if (m.cmd === 'testNotificationSound' && MAC) {
       if (m.testId) void notificationPreviews.identify(m.testId);
       send(notificationTestPreview(id, !!notePairing(), config.sound ? volumeNow() : 0, m.testId));
@@ -5718,7 +5774,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'local_chat_speech_stop' && typeof m.listen === 'boolean') chatVoice.stop(m.id, m.listen);
   else if (m.type === 'local_chat_speech_approval' && (m.scope === null || typeof m.scope === 'string' && /^[a-z0-9_.:-]{1,128}$/i.test(m.scope))) chatVoice.setApproval(m.id, m.scope);
   else if (m.type === 'movie_answer') moviePlayer.answer(m);
-  else if (m.type === 'bridge_voice_state') pushWeb({ muted: voiceMuted, deafened: config.voiceDeafened === true, chatSpeech: chatVoice.snapshot() });
+  else if (m.type === 'bridge_voice_state') pushWeb({ muted: voiceMuted, deafened: config.voiceDeafened === true, chatSpeech: chatVoice.snapshot(), localModel: macModelView() });
   else if (m.type === 'bridge_voice') {
     if (typeof m.muted === 'boolean') setVoiceMuted(m.muted);
     if (typeof m.deafened === 'boolean') setVoiceDeafened(m.deafened);
@@ -5815,6 +5871,7 @@ await refreshAuth();
 if (oauthOn.get('anthropic')) claudeCode.start();
 // Before ensureModel, so a local model that's picked is still there (and an OpenRouter or OpenCode one).
 if (signedIn.get('local')) await syncLocal();
+if (MAC) void macModel.look();
 await catalogs.load();
 ensureModel();
 refreshCatalogs();

@@ -594,7 +594,7 @@
           : el('option', { value: '', textContent: 'Pick a model', disabled: true, selected: true }),
         modelOptgroups(model, false, mac?.id),
         mac || vps ? el('optgroup', { label: mac?.name ?? vps.label },
-          mac ? el('option', { value: 'local:' + mac.id, textContent: mac.name + ' · This Mac', selected: mac.selected }) : null,
+          mac ? el('option', { value: 'local:' + mac.id, textContent: mac.name + ' · This Mac' + (mac.connected ? '' : mac.state === 'waking' ? ' (waking up)' : ' (offline)'), selected: mac.selected }) : null,
           vps ? el('option', { value: vpsValue, textContent: vps.name + ' · VPS' + (vps.available ? '' : ' (offline)'), disabled: !vps.available, selected: selectedVps }) : null) : null)) : null;
     // The accounts, then each local server (Ollama, LM Studio, the ones added) and the Add a server row.
     const servers = state.localServers ?? [];
@@ -624,6 +624,7 @@
       mac?.selected || selectedVps ? el('p', { className: 'why wrap effort-hint', textContent: selectedVps
         ? 'Your account uses the VPS for text and voice transcripts.'
         : mac.connected ? 'Ask and voice use Ollama on this Mac. Web and phone keep your account model.'
+          : mac.state === 'waking' ? 'Waking up on this Mac. It can take a moment.'
           : 'Open Ollama on this Mac, then ask again.' }) : effortRow('default', model, true),
       toggle('Lite mode', 'For small or local models. Fewer features.', state.lite, () => act('lite'), 'lite'))]))];
   }

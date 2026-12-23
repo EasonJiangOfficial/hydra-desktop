@@ -250,6 +250,17 @@ pub(crate) fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<Br
         "context-usage" if url.path().is_empty() && url.fragment().is_none() && url.username().is_empty()
             && url.password().is_none() && url.port().is_none()
             && url.query_pairs().count() == 2 && id().is_some_and(|n| n > 0) => req("contextUsage", json!({})),
+        // This Mac's own model (docs/BRIDGE.md). Mac only: the page has no such calls elsewhere.
+        "local-model" if cfg!(target_os = "macos") && url.path().is_empty() && url.fragment().is_none() && url.username().is_empty()
+            && url.password().is_none() && url.port().is_none()
+            && url.query_pairs().count() == 2 && id().is_some_and(|n| n > 0) => req("localModel", json!({})),
+        "use-local-model" if cfg!(target_os = "macos") && url.path().is_empty() && url.fragment().is_none() && url.username().is_empty()
+            && url.password().is_none() && url.port().is_none()
+            && url.query_pairs().count() == 3 && id().is_some_and(|n| n > 0) => match param("on").as_deref() {
+            Some("1") => req("useLocalModel", json!({ "on": true })),
+            Some("0") => req("useLocalModel", json!({ "on": false })),
+            _ => None,
+        },
         "app-completion" if url.path().is_empty() && url.fragment().is_none()
             && url.username().is_empty() && url.password().is_none() && url.port().is_none() => {
             let kind = param("kind").filter(|kind| matches!(kind.as_str(), "workout" | "task" | "goal"))?;
@@ -479,6 +490,9 @@ const BRIDGE_JS: &str = r#"(() => {
     beginChatTurn: () => { const id = ++n; call('chat-start', '', id); return id; },
     endChatTurn: (id) => { if (Number.isInteger(id) && id > 0 && id <= 999999999) call('chat-end', '&turn=' + id); },
     ...(hasDesktopSettings ? {
+      localModel: () => ask('local-model', '', 15000),
+      useLocalModel: (on) => typeof on === 'boolean' ? ask('use-local-model', '&on=' + (on ? 1 : 0), 15000)
+        : Promise.resolve({ ok: false, message: 'Pick a model, then try again.' }),
       playCompletionSound(kind, entity) {
         if (!['workout', 'task', 'goal'].includes(kind)
           || (entity !== undefined && (kind === 'task' || !notificationTestId(entity)))) return;
@@ -911,6 +925,13 @@ pub fn movie_request(app: &AppHandle, kind: &str, msg: &Value) {
     crate::to_sidecar(app, &answer);
 }
 
+/// This Mac's own model as the page may see it (docs/fixtures/local-model.json), or nothing when a field is off.
+fn clean_local_model(m: &Value) -> Option<Value> {
+    let words = |k: &str| m.get(k).and_then(Value::as_str).filter(|v| !v.is_empty() && v.chars().count() <= 200);
+    let state = words("state").filter(|s| ["ready", "waking", "off"].contains(s))?;
+    Some(json!({ "id": words("id")?, "name": words("name")?, "selected": m.get("selected").and_then(Value::as_bool)?, "state": state }))
+}
+
 /// What may go to the page from the app: the orb's state and levels, attached or not (version 2); muted, paused, the
 /// reply being spoken, the words heard, a UI action and a promise call's answer (version 3). Anything else is dropped.
 pub fn clean_push(msg: &Value) -> Option<Value> {
@@ -954,6 +975,11 @@ pub fn clean_push(msg: &Value) -> Option<Value> {
         Some(h) => if let Some(t) = h.get("text").and_then(text) {
             out.insert("heard".into(), json!({ "text": t, "final": h.get("final").and_then(Value::as_bool).unwrap_or(false) }));
         },
+        None => {}
+    }
+    match msg.get("localModel") {
+        Some(Value::Null) => { out.insert("localModel".into(), Value::Null); }
+        Some(m) => if let Some(m) = clean_local_model(m) { out.insert("localModel".into(), m); },
         None => {}
     }
     if let Some(saved) = msg.get("savedLocalTurn") {
@@ -1627,6 +1653,38 @@ mod tests {
         assert_eq!(p(json!({ "woke": { "at": 5, "from": "web" } })), None, "only a clap or the phrase");
         assert_eq!(p(json!({ "woke": { "at": 1.5, "from": "clap" } })), None, "at is whole ms");
         assert_eq!(p(json!({ "woke": { "at": "5", "from": "clap" } })), None);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn this_macs_own_model_follows_the_shared_fixture() {
+        let fixture: Value = serde_json::from_str(include_str!("../../../../docs/fixtures/local-model.json")).unwrap();
+        for case in fixture["models"].as_array().unwrap() {
+            let model = &case["value"];
+            assert_eq!(clean_push(&json!({ "localModel": model })), Some(json!({ "localModel": model })), "{}", case["case"]);
+        }
+        assert_eq!(clean_push(&json!({ "localModel": null })), Some(json!({ "localModel": null })), "not said yet");
+        for model in fixture["invalidModels"].as_array().unwrap().iter().filter(|m| !m.is_null()) {
+            assert_eq!(clean_push(&json!({ "localModel": model })), None, "{model}");
+        }
+        let extra = json!({ "id": "local/ollama/x", "name": "X", "selected": true, "state": "ready", "path": "/Users/someone" });
+        assert_eq!(clean_push(&json!({ "localModel": extra })).unwrap()["localModel"].get("path"), None, "only the four fields");
+        let t = "s3cret";
+        let b = |s: &str| bridge_action(&format!("hydra-desktop://{s}").parse().unwrap(), t, true);
+        let want = [json!({ "type": "bridge_req", "id": 7, "cmd": "localModel" }),
+            json!({ "type": "bridge_req", "id": 7, "cmd": "useLocalModel", "on": true }),
+            json!({ "type": "bridge_req", "id": 7, "cmd": "useLocalModel", "on": false })];
+        for (call, want) in fixture["calls"].as_array().unwrap().iter().zip(want) {
+            let (cmd, args) = (call["command"].as_str().unwrap(), call["args"].as_str().unwrap());
+            assert_eq!(b(&format!("{cmd}?t={t}&id=7{args}")), Some(BridgeAct::Sidecar(want)));
+            assert_eq!(b(&format!("{cmd}?t=guess&id=7{args}")), None, "a wrong secret");
+            assert_eq!(bridge_action(&format!("hydra-desktop://{cmd}?t={t}&id=7{args}").parse().unwrap(), t, false), None, "not Hydra's page");
+            assert_eq!(b(&format!("{cmd}?t={t}{args}")), None, "no id");
+            assert_eq!(b(&format!("{cmd}?t={t}&id=7{args}&model=other")), None, "the page can't name a model");
+        }
+        for on in ["&on=yes", "", "&on=1&on=0"] {
+            assert_eq!(b(&format!("use-local-model?t={t}&id=7{on}")), None, "{on}");
+        }
     }
 
     #[test]
