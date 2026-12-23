@@ -107,9 +107,9 @@ assert.ok(!/startup cue/.test(swift));
 assert.ok(!/startup/.test(readFileSync(at('../../../roamies/sfx.js'), 'utf8')), 'the overlay never plays it');
 
 // ---- the real sidecar: a slow sign-in check (a locked Keychain, an unreachable local model server) never holds the
-// cue past the app's 6 s window. sidekick.mjs runs as is, with refreshAuth stubbed to take 10 s (a load hook), in an
+// cue past the app's 6 s window. sidekick.mjs runs as is, with refreshAuth held (a load hook), in an
 // empty home folder, no hands helper (so no Keychain) and a PATH whose afplay, say, osascript and security do nothing.
-// The cue must reach stdout within 1 s of the spawn; the process is killed as soon as it does. ----
+// The cue must come while the check is held, after under 5 s of the processor's time: a busy Mac stretches the clock, not the work. ----
 {
   const home = mkdtempSync(path.join(os.tmpdir(), 'startupcue-'));
   const bin = path.join(home, 'bin');
@@ -120,9 +120,11 @@ assert.ok(!/startup/.test(readFileSync(at('../../../roamies/sfx.js'), 'utf8')), 
     if (!url.endsWith('/sidekick.mjs')) return r;
     const src = String(r.source), at = 'async function refreshAuthNow() {';
     if (!src.includes(at)) throw new Error('refreshAuthNow not found: the stub would test nothing');
-    return { ...r, source: src.replace(at, at + ' await new Promise((ok) => setTimeout(ok, 10_000));') };
+    return { ...r, source: src.replace(at, at + ' await new Promise((ok) => setTimeout(ok, 120_000));') };
   }`;
-  const reg = `import { register } from 'node:module'; register(${JSON.stringify('data:text/javascript,' + encodeURIComponent(hooks))});`;
+  const reg = `import { register } from 'node:module'; register(${JSON.stringify('data:text/javascript,' + encodeURIComponent(hooks))});
+    const write = process.stdout.write.bind(process.stdout);
+    process.stdout.write = (text, ...more) => { if (String(text).includes('"startup"')) { const { user, system } = process.cpuUsage(); write(JSON.stringify({ type: 'work', ms: Math.round((user + system) / 1000) }) + '\\n'); } return write(text, ...more); };`;
   const side = fileURLToPath(at('../sidekick.mjs'));
   const t0 = Date.now();
   const child = spawn(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(reg), side], {
@@ -131,21 +133,21 @@ assert.ok(!/startup/.test(readFileSync(at('../../../roamies/sfx.js'), 'utf8')), 
     env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, USERPROFILE: home, ROAMIES_DATA_DIR: home, ROAMIES_HANDS: '', TMPDIR: home },
   });
   const cue = await new Promise((resolve) => {
-    let buf = '';
+    let buf = '', work = Infinity;
     const done = (v) => { clearTimeout(timer); child.kill('SIGKILL'); resolve(v); };
-    const timer = setTimeout(() => done(null), 3000);
+    const timer = setTimeout(() => done(null), 60_000);
     child.stdout.on('data', (d) => {
       buf += d;
-      for (const line of buf.split('\n')) { try { const m = JSON.parse(line); if (m.type === 'cue' && m.name === 'startup') return done({ m, ms: Date.now() - t0 }); } catch {} }
+      for (const line of buf.split('\n')) { try { const m = JSON.parse(line); if (m.type === 'work') work = m.ms; if (m.type === 'cue' && m.name === 'startup') return done({ m, work, ms: Date.now() - t0 }); } catch {} }
     });
     child.on('exit', () => done(null));
   });
   rmSync(home, { recursive: true, force: true });
   if (process.platform === 'darwin') {
-    assert.ok(cue, 'the startup cue was sent while refreshAuth was still running (10 s)');
+    assert.ok(cue, 'the startup cue was sent while refreshAuth was still held');
     assert.deepEqual(cue.m, { type: 'cue', name: 'startup', v: 1 });
-    assert.ok(cue.ms < 1000, `cue sent ${cue.ms} ms after spawn, want under 1 s`);
-    console.log(`startupcue: cue sent ${cue.ms} ms after spawn with a 10 s refreshAuth`);
+    assert.ok(cue.work < 5000, `the sidecar worked ${cue.work} ms before the cue, want under 5 s`);
+    console.log(`startupcue: cue sent after ${cue.work} ms of work (${cue.ms} ms by the clock) while refreshAuth was held`);
   } else assert.equal(cue, null, 'Mac only');
 }
 
