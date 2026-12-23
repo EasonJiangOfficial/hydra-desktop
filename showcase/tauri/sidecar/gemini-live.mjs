@@ -317,8 +317,8 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
     show(system, screen) { if (link?.up && link.sound) look(link, system, screen); },
     /** The last thing Google heard is not for it. */
     discard(heard) { if (link && !link.now?.turn) discard(link, heard); },
-    /** A call can begin: the line to the conversation there is. A new one waits for their first words. */
-    warm(given) { setup = given; return open(given, true).then(() => { retryAt = 0; }, () => {}); },
+    /** A call can begin: the line to the conversation there is. A new one waits for their first words, which can come before this does. */
+    warm(given) { setup = given; return open(given, true).then(() => { retryAt = 0; }, () => { if (spokeAt && hearing()) begin(); }); },
     /** The sentence is not for the model. What was sent of it goes with the session. No id: every sentence. */
     forgetTake(...ids) { (ids.length ? ids : [...link?.of ?? []]).forEach(forget); },
     /** The sentence is over and was answered: what Google has of it stays in the conversation. */
