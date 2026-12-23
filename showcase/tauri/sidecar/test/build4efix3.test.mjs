@@ -281,7 +281,7 @@ const hard = (x) => x.asks.map((a) => [a.auto, a.secret]);
   assert.deepEqual(tags(ok), [[true, false]], 'typing alone runs under Approve all');
   const tools = fs.readFileSync(new URL('../tools.mjs', import.meta.url), 'utf8');
   assert.match(tools, /it replaces what's there\)\?\\n\$\{m\.text\}`, undefined, \{ deletion: true \}/, "draw's clipboard replace asks");
-  assert.match(tools, /\{ deletion: planDeletion\(steps, \[where, app\.app\]\) \}/, "draw's typing takes the same rule");
+  assert.match(tools, /\{ deletion: planDeletion\(steps, \[where, app\.app\]\), sends: maySend\(steps\) \}/, "draw's typing takes the same rule");
   // 11. Password managers and 2FA apps, by the list and by a name or bundle id pattern.
   for (const a of ['MacPass', 'Secrets 4', '1Password Beta', 'Authy Desktop', 'Google Authenticator', 'KeePassXC', 'Bitwarden', 'Strongbox', 'Dashlane', 'Keeper', 'LastPass', 'Enpass', 'NordPass',
     'Proton Pass', 'RoboForm', 'Keychain Access', 'Apple Passwords', 'Passwords', 'Microsoft Authenticator', '2FAS', 'Raivo', 'Step Two', 'OTP Auth', 'com.agilebits.onepassword7', 'OTP Manager', 'Vault 7', 'Passwordless Demo']) {

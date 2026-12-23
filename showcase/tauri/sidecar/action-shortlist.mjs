@@ -13,7 +13,7 @@ export const CONTROL_WORDS = {
   menu: 'menu bar file new document save as view zoom print duplicate rename bookmark export',
   read: 'what does say read window page screen document answer summarize shows about error look at this',
   press: 'click press button link type write fill scroll scrolling down up top bottom select choose check box field enter return key shortcut paste',
-  edit: 'undo redo take back bring back oops zoom in out bigger smaller larger text page delete remove erase word last words select all copy change',
+  edit: 'undo redo take back bring back oops zoom in out bigger smaller larger text page delete remove erase word last words select all copy change press hit enter return escape backspace arrow key left right up down',
   mac: 'volume sound loud louder quiet quieter turn up down mute unmute percent bit brightness brighter dim dimmer dark light mode wifi internet speakers headphones output microphone mac computer',
   media: 'play pause resume stop music song track video skip next last previous spotify podcast',
   menu_bar: 'do not disturb focus bluetooth airdrop control center stage manager screen mirroring airplay menu bar turn on off',

@@ -64,7 +64,7 @@ function declared(tool) {
 export function createGeminiLive({ key, thinking = () => 'minimal', voice = () => null, WebSocketImpl = globalThis.WebSocket, log = () => {}, openMs = OPEN_MS, quietMs = QUIET_MS, idleMs = IDLE_MS, hearMs = HEAR_MS,
   listening = () => false, onAnswer = () => {}, onSpeech = () => {}, onTrouble = () => {}, book = createLiveBook({ log }), tendMs = TEND_MS }) {
   let setup = null, waiting = [], soundAt = 0, soundFrom = 0, retryAt = 0, spokeAt = 0, tending = null;
-  let lately = [], typedAt = 0; // what Google heard last, and when it last got words instead
+  let lately = [], typedAt = 0, ended = 0; // what Google heard last, and when it last got words instead
   let link = null, turn = null, rest = null, last = Promise.resolve(), controls = null; // controls: the ones the conversation was told
 
   /** The line closes. The conversation stays at Google, and the next line goes on in it. */
@@ -95,10 +95,11 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
     discard(on);
     on.sound = false;
     on.still = true;
+    ended = 0;
   }
   /** What is on the screen, and that something they said doesn't count, when that is so. */
   function look(on, system, screen) { on.toldBack = book.takenBack; on.out.screen(book.takenBack ? system + TAKEN_BACK : system, screen); }
-  const hearing = () => listening() && Date.now() - soundAt < RECENT_MS;
+  const hearing = () => (listening() || !!ended) && Date.now() - soundAt < RECENT_MS;
   function resting() {
     clearTimeout(rest);
     rest = setTimeout(() => { if (!turn && !hearing() && Date.now() - spokeAt >= idleMs) drop('idle'); else resting(); }, idleMs);
@@ -302,6 +303,7 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
     hear(pcm) {
       if (!listening()) { waiting = []; return; }
       if (link) link.resting = link.over = false;
+      ended = 0;
       if (Date.now() - soundAt > RECENT_MS) soundFrom = Date.now();
       soundAt = Date.now();
       if (link?.up) { link.sound = true; link.out.sound(pcm); return; }
@@ -312,6 +314,8 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
     speaks() { spokeAt = Date.now(); if (listening()) begin(); },
     /** The microphone stopped: asleep, or a password field has the keyboard. */
     hush() { waiting = []; soundAt = 0; if (link?.up && link.sound) link.out.hush(); },
+    /** One request with no call around it is over: Google hears nothing more, and what it heard is that request. */
+    ends() { waiting = link?.up ? [] : waiting; if (!link) return; if (link.up && link.sound) link.out.hush(); link.resting = true; ended = Date.now(); },
     /** The call is over, or Hydra sleeps: the line goes still, now or right after the answer under way. */
     rest() {
       waiting = []; soundAt = 0;

@@ -10,7 +10,8 @@ import { ourWindows, shownTitle, withoutTitles } from './voice-context.mjs';
 export { siteSaid } from './address.mjs';
 
 /** What nearly every app calls the same. A small model guesses the shortcut wrong (ctrl+z, or a bare minus). */
-const EDITS = { undo: 'cmd+z', redo: 'cmd+shift+z', zoom_in: 'cmd+plus', zoom_out: 'cmd+minus', delete_word: 'option+delete', select_all: 'cmd+a', copy: 'cmd+c' };
+const EDITS = { undo: 'cmd+z', redo: 'cmd+shift+z', zoom_in: 'cmd+plus', zoom_out: 'cmd+minus', delete_word: 'option+delete', select_all: 'cmd+a', copy: 'cmd+c',
+  enter: 'return', escape: 'escape', backspace: 'backspace', arrow_up: 'up', arrow_down: 'down', arrow_left: 'left', arrow_right: 'right' };
 const PAGES = [
   ['Home', '/'], ['Planning', '/planning'], ['Money', '/money'], ['Transactions', '/money/transactions'], ['Budgets', '/money/budgets'], ['Accounts', '/money/accounts'],
   ['Taxes', '/money/taxes'], ['File return', '/money/taxes/file-return'], ['Content', '/content'], ['Personal brand', '/content/brand'], ['Settings', '/settings'],
@@ -254,6 +255,25 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
     return `${done}.${now || ` In front now: "${shownTitle({ app: where, title: result.front }).slice(0, 80)}".`}`;
   }
 
+  async function pressed({ app, steps: given }, ctx) {
+    act();
+    const steps = spelledOut(given);
+    // The app the helper will really use: "Settings" is System Settings.
+    // An app they never named, while another was just asked for: the model has lost its place.
+    if (app && ctx?.aim?.app && !named(app, [ctx.aim.app]).length && !named(ctx.aim.app, [app]).length && !named(app, [ctx.said ?? app]).length) throw new Error(`Nothing was typed or pressed: they asked for ${ctx.aim.app} last, not ${app}.`);
+    const at = app ? { app: (await hands('resolve', `app:${app}`).catch(() => null))?.running ?? app } : await inFront(ctx), before = latest()?.front;
+    // Typed into a browser, an address goes out as surely as an opened one. It counts as one from the moment the field got the focus.
+    if (ctx?.others && inBrowser(at.app)) {
+      const page = (await look())?.front?.url ?? '', earlier = (ctx.calls ?? []).flatMap((c) => (c.name === 'press' ? c.args?.steps ?? [] : c.name === 'open' ? [{ do: 'open' }] : []));
+      const held = [...heldBy([...earlier, { from: true }, ...steps], page)], sites = held.filter(isWeb);
+      for (const text of sites) if (!sites.some((x) => x !== text && x.startsWith(text))) await addressFor(text, { ...ctx, in_app: at.app, typed: true });
+      // A page gets what is typed in it. A number or a code they never said is theirs to give.
+      const typed = steps.filter((s) => s.do === 'type' || s.do === 'fill').map((s) => s.text ?? ''), codes = typed.filter((t) => !sites.some((x) => x.includes(t)) && codeIn(t, ctx.said));
+      if (codes.length && !await confirm(`Type ${some(codes)} into this page?`, ctx, { hard: true })) throw new Error('The person said no, so nothing was typed.');
+    }
+    if (isSettingsApp(at.app)) await theirs(`In System Settings: ${steps.map(stepLine).join(', then ')}?`, ctx);
+    return manual(await tool('act_in_app').execute({ target: app ?? `window:${at.window}`, steps }, { ...ctx, saidIt: true, checked: true }), ctx, before);
+  }
   return [
     {
       name: 'open',
@@ -378,39 +398,19 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       hand: true,
       outside: ({ app }) => !isSettingsApp(app ?? latest()?.front?.app),
       brought: (text) => text.includes('\n'),
-      execute: async ({ app, steps: given }, ctx) => {
-        act();
-        const steps = spelledOut(given);
-        // The app the helper will really use: "Settings" is System Settings.
-        // An app they never named, while another was just asked for: the model has lost its place.
-        if (app && ctx?.aim?.app && !named(app, [ctx.aim.app]).length && !named(ctx.aim.app, [app]).length && !named(app, [ctx.said ?? app]).length) throw new Error(`Nothing was typed or pressed: they asked for ${ctx.aim.app} last, not ${app}.`);
-        const at = app ? { app: (await hands('resolve', `app:${app}`).catch(() => null))?.running ?? app } : await inFront(ctx), before = latest()?.front;
-        // Typed into a browser, an address goes out as surely as an opened one. It counts as one from the moment the field got the focus.
-        if (ctx?.others && inBrowser(at.app)) {
-          const page = (await look())?.front?.url ?? '', earlier = (ctx.calls ?? []).flatMap((c) => (c.name === 'press' ? c.args?.steps ?? [] : c.name === 'open' ? [{ do: 'open' }] : []));
-          const held = [...heldBy([...earlier, { from: true }, ...steps], page)], sites = held.filter(isWeb);
-          for (const text of sites) if (!sites.some((x) => x !== text && x.startsWith(text))) await addressFor(text, { ...ctx, in_app: at.app, typed: true });
-          // A page gets what is typed in it. A number or a code they never said is theirs to give.
-          const typed = steps.filter((s) => s.do === 'type' || s.do === 'fill').map((s) => s.text ?? ''), codes = typed.filter((t) => !sites.some((x) => x.includes(t)) && codeIn(t, ctx.said));
-          if (codes.length && !await confirm(`Type ${some(codes)} into this page?`, ctx, { hard: true })) throw new Error('The person said no, so nothing was typed.');
-        }
-        if (isSettingsApp(at.app)) await theirs(`In System Settings: ${steps.map(stepLine).join(', then ')}?`, ctx);
-        return manual(await tool('act_in_app').execute({ target: app ?? `window:${at.window}`, steps }, { ...ctx, saidIt: true, checked: true }), ctx, before);
-      },
+      execute: pressed,
     },
     {
       name: 'edit',
       shows: true,
       several: true,
       acts: ({ do: what, times }) => pressActs({ steps: [{ do: 'key', key: EDITS[what], times }] }),
-      description: 'Undo or redo the last change, zoom in or out, delete the word before the cursor, select all or copy, in the window in front. times: how often they want it.',
+      description: 'One key or shortcut in the window in front: undo or redo the last change, zoom in or out, delete the word before the cursor, select all, copy, enter, escape, backspace, an arrow key. times: how often they want it.',
       parameters: z.object({ do: z.enum(Object.keys(EDITS)), app: z.string().max(100).optional(), times: z.coerce.number().int().min(1).max(MOST).optional() }),
       hand: true,
-      execute: async ({ do: what, app, times }, ctx) => {
-        act();
-        const at = app ? null : await inFront(ctx), before = latest()?.front;
-        return manual(await tool('act_in_app').execute({ target: app ?? `window:${at.window}`, steps: spelledOut([{ do: 'key', key: EDITS[what], times }]) }, { ...ctx, saidIt: true, checked: true }), ctx, before);
-      },
+      outside: ({ app }) => !isSettingsApp(app ?? latest()?.front?.app),
+      brought: (text) => text.includes('\n'),
+      execute: ({ do: what, app, times }, ctx) => pressed({ app, steps: [{ do: 'key', key: EDITS[what], times }] }, ctx),
     },
     {
       name: 'mac',

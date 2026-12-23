@@ -9,8 +9,10 @@ const NEXT_FIELD = /^(?:shift\+)?tab$/i;
 const label = (what, text) => ({ what, content: String(text ?? '').trim().toLowerCase(), harm: isRiskyClick(text) || isPayClick(text) || /^(?:close|quit)\b/i.test(String(text).trim()) ? 'once' : 'again' });
 export const MOST = 20;
 
+/** "Press enter twice" typed as two line ends is two presses of Return. */
+const returns = (steps) => steps.map((s) => (s.do === 'type' && /^(?:\r\n?|\n)+$/.test(s.text ?? '') ? { do: 'key', key: 'return', times: (s.times ?? 1) * s.text.match(/\r\n?|\n/g).length } : s));
 /** What each step of a press does. field: the cursor goes somewhere else. */
-export const pressActs = ({ steps }) => steps.map((s) => {
+export const pressActs = ({ steps }) => returns(steps).map((s) => {
   const n = s.times ?? 1, counted = s.times != null;
   if (s.do === 'scroll') return { what: 'scroll', harm: 'free', n, counted };
   if (s.do === 'type') return { what: 'text', content: s.text ?? '', harm: 'text', n, counted };
@@ -64,4 +66,4 @@ export function landed(acts, failure) {
   return texts.filter((a, i) => i < typed || !!plain(a.words ?? a.content) && first.includes(a.words ?? a.content));
 }
 /** Each step as often as it says, for the Mac's own tools, which take them one by one. */
-export const spelledOut = (steps) => steps.flatMap(({ times = 1, ...step }) => Array.from({ length: Math.min(times, MOST) }, () => step));
+export const spelledOut = (steps) => returns(steps).flatMap(({ times = 1, ...step }) => Array.from({ length: Math.min(times, MOST) }, () => step));

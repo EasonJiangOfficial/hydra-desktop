@@ -512,8 +512,20 @@ function liveCall(on) {
   liveSound();
   power.busy();
 }
+/** Auto listen is off: Hydra hears one request and no more. Google hears it too, from the wake phrase to the last word. */
+let oneTake = null;
+function hearOne(take) {
+  if (oneTake === take) return;
+  const said = !take && oneTake.finalized && !power.asleep;
+  oneTake = take;
+  liveSound(said);
+  if (!take && !said && !voiceFloor.active) screenWatch?.stop();
+}
+const mayHearOne = (m, take, id) => MAC && HANDS_OK && !!id && voiceInputEnabled() && !langInfo?.online && !power.asleep && !intro && !onboarding && !take.onboarding && !take.captureDeclined && !take.chatSpeech &&
+  !localChatTurn?.active && !pending.size && !yesNoOpen.size && !approvalOpen && !take.hadApproval && !take.nativeApproval && !m.chatApproval && !m.ask && !m.capture && !m.area?.file && !take.pairingSignal.aborted;
 function clearWakeTake() {
   liveCall(false);
+  hearOne(null);
   wakeTake = pendingWake = autoTurn = null;
   if (voicePairing?.continuous) voicePairing.finalized = true;
 }
@@ -1224,7 +1236,8 @@ function pickLiveVoice(id) {
 }
 /** May Google hear the microphone right now? Only awake, in an open call (somebody else in the room is no request), picked and able to answer, and never while a password field has the keyboard. */
 // A pairing that Hydra took back leaves this Mac like one that was never linked: the voice still controls it, Hydra's own data is out of reach.
-const googleHears = () => MAC && HANDS_OK && !power.asleep && !!voiceFloor.active && liveUp() && !liveSecure && voiceInputEnabled() && config.voiceDeafened !== true && !config.lite && !intro && !onboarding && !voiceLimits.infoFor({ provider: 'gemini-live', spec: `gemini-live:${GEMINI_LIVE}` });
+const googleHears = () => !power.asleep && !liveSecure && (!!voiceFloor.active || !!oneTake) && googleCould();
+const googleCould = () => MAC && HANDS_OK && liveUp() && voiceInputEnabled() && config.voiceDeafened !== true && !config.lite && !intro && !onboarding && !voiceLimits.infoFor({ provider: 'gemini-live', spec: `gemini-live:${GEMINI_LIVE}` });
 /** This Mac's own model. It can be ready without ever being picked, and then its address was never saved. */
 function macRoute() {
   const saved = (m) => credentialsForModel({ provider: 'local', model: m, chatgptPlan: false });
@@ -4345,14 +4358,17 @@ let liveKey = null, liveState = 'missing';
 const liveBook = createLiveBook({ store: bookFile(path.join(DATA_DIR, 'live-conversation.json')), log: logLine });
 const geminiLive = createGeminiLive({ book: liveBook, key: async () => liveKey, thinking: () => (THINKING.includes(config.liveThinking) ? config.liveThinking : 'minimal'), log: logLine,
   listening: googleHears, onAnswer: (heard) => void googleAnswers(heard), onSpeech: talkedOver, onTrouble: (error) => liveFailed(error) });
-let liveSecure = false, liveSoundOn = null, googleTakes = 0;
-/** The helper hands over the microphone while a call is open, and only then. */
-function liveSound() {
-  const on = googleHears() || liveSecure && liveSoundOn === true && !power.asleep && !!voiceFloor.active && liveUp() && voiceInputEnabled() && config.voiceDeafened !== true;
-  if (on === liveSoundOn) return;
-  liveSoundOn = on;
-  send({ type: 'live_sound', on });
-  if (on) voiceBrain?.ready(); else { liveSecure = false; geminiLive.rest(); }
+let liveSecure = false, liveSoundOn = null, liveKeep = null, googleTakes = 0;
+/** The helper hands over the microphone while a call or one request is open, and only then. keep: it remembers the last seconds, so that what follows
+ *  the wake phrase in one breath can be handed over too. said: the request was heard to its end, and its answer is still to come. */
+function liveSound(said = false) {
+  const on = googleHears() || liveSecure && liveSoundOn === true && !power.asleep && (!!voiceFloor.active || !!oneTake) && liveUp() && voiceInputEnabled() && config.voiceDeafened !== true;
+  const keep = googleCould(), was = liveSoundOn;
+  if (on === was && keep === liveKeep) return;
+  liveSoundOn = on; liveKeep = keep;
+  send({ type: 'live_sound', on, keep });
+  if (on === was) return;
+  if (on) voiceBrain?.ready(); else { liveSecure = false; if (said) geminiLive.ends(); else geminiLive.rest(); }
 }
 let overTimer = null;
 /** Google hears a voice while Hydra speaks: Hydra is quiet at once. The words then decide: "mm-hm" lets it go on, anything else ends it. */
@@ -4558,6 +4574,7 @@ async function brainTurn(text, { signal, drawPair, listenEpoch, request, pairing
   } finally {
     progress.stop();
     if (turnProgress === progress) turnProgress = null;
+    if (!voiceFloor.active && !oneTake) screenWatch?.stop();
     for (const [id, w] of yesNoOpen) if (w.voice && w.voice === voice) { w.a.unvoice(); w.took = true; askTakeEnd(id); }
     syncVoiceApproval();
     localMcpTurn = null;
@@ -4638,6 +4655,10 @@ function onVoice(m) {
       take.captureDeclined = true;
     }
   }
+  if (listening && take && !take.continuous && !take.finalized && !voiceFloor.active && ['wake', 'orb', 'clap', 'phrase', 'keys'].includes(m.via) && mayHearOne(m, take, takeID) && brainFree()) {
+    take.one = true;
+    hearOne(take);
+  }
   if (playbackInterrupt && (typeof m.playback !== 'string' || m.playback !== speech.playbackId)) {
     if (take.captureDeclined !== true) send({ type: 'chat_listen_cancel', take: takeID });
     take.captureDeclined = true;
@@ -4655,8 +4676,8 @@ function onVoice(m) {
     if (claim === false) send({ type: 'chat_listen_cancel', take: takeID });
     if (claim === undefined && !take.chatSpeech && !take.hadApproval && !take.nativeApproval && !m.ask &&
         !take.onboarding && !viewGate.owner()) {
-      if (take.continuous) take.brain ??= startBrain(take);
-      if (!take.continuous && !hostedLiveModel(agentSettings.current)) take.earlyFront ??= createEarlyFront({
+      if (take.continuous || take.one) take.brain ??= startBrain(take);
+      if (!take.brain && !take.continuous && !hostedLiveModel(agentSettings.current)) take.earlyFront ??= createEarlyFront({
         read: whereNow, signals: [take.pairingSignal, localTurnLife.signal, viewGate.foregroundSignal()],
       });
     }
@@ -4676,6 +4697,7 @@ function onVoice(m) {
     const display = { kind: 'voice', type: final ? 'final' : 'partial', text: m.text ?? null, ...(final && m.area ? { area: m.area } : {}) };
     if (final) {
       take.finalized = true;
+      if (oneTake === take) hearOne(null);
       if (Number.isFinite(m.quiet)) turnTrace.mark('voice_end', { at: Date.now() - m.quiet });
       turnTrace.mark('words_final');
     } else if (m.text?.trim() && (take.heardAny = true) && !take.spoke) {
@@ -4706,7 +4728,7 @@ function onVoice(m) {
     if (!final) {
       if (MAC && takeID !== null && take.voiceEpoch === voiceTakeEpoch) {
         take.earlyFront?.feed(m.text);
-        if (take.continuous && !take.chatSpeech && !take.hadApproval && !take.nativeApproval && !take.onboarding && !take.captureDeclined) take.brain ??= startBrain(take);
+        if ((take.continuous || take.one) && !take.chatSpeech && !take.hadApproval && !take.nativeApproval && !take.onboarding && !take.captureDeclined) take.brain ??= startBrain(take);
         if (take.brain) voiceBrain.feed(m.text, mayThinkEarly(m.text), takeID);
       }
       return;
@@ -4814,6 +4836,7 @@ function onVoice(m) {
       if (cut && held === 'stop') noteInterrupted();
       take.brain ??= startBrain(take);
     }
+    else if (take.one && mayHearOne(m, take, takeID)) take.brain ??= startBrain(take);
     take.spoken = true;
     // Google did this one already, together with the sentence before it or ahead of this Mac's words. Stop, sleep and a yes or no always count.
     if (!answering && !m.area?.file && voiceInstruction(m.text) !== 'stop' && !heardSleepWord(m.text, sleepWordNow(), { strict: busy }) && geminiLive.had(take.capturedAt, m.text)) {
@@ -4824,11 +4847,11 @@ function onVoice(m) {
     }
     onSpoken(m.text.trim(), m.area, take);
   }
-  else if (m.type === 'voice_state' && m.state === 'idle') { voicePairing = null; addOnTake = false; hush(false); askTake = null; for (const [id, w] of yesNoOpen) if (w.a.voiced && !w.took) askArm(id, w); if (takeID !== null && !take?.spoken) voiceBrain?.dropTake(takeID); if (emptyTake) { emptyTake = false; emptyTakeEnded(); } if (snap?.waitingVoice) snap.waitingVoice = false; if (cutTake) resumeCut(); } // the take ended (its words came first)
+  else if (m.type === 'voice_state' && m.state === 'idle') { hearOne(null); voicePairing = null; addOnTake = false; hush(false); askTake = null; for (const [id, w] of yesNoOpen) if (w.a.voiced && !w.took) askArm(id, w); if (takeID !== null && !take?.spoken) voiceBrain?.dropTake(takeID); if (emptyTake) { emptyTake = false; emptyTakeEnded(); } if (snap?.waitingVoice) snap.waitingVoice = false; if (cutTake) resumeCut(); } // the take ended (its words came first)
   else if (m.type === 'voice_ready') {
     if (MAC) send({ type: 'ring_cursor', reset: true });
     if (voiceBusy || voicePairing) resetLostTake();
-    micPick(); voiceHelperUp = true; voiceConfigSent = ''; liveSoundOn = null; voiceConfig(); voiceState.send('helper_ready');
+    micPick(); voiceHelperUp = true; voiceConfigSent = ''; liveSoundOn = liveKeep = null; voiceConfig(); voiceState.send('helper_ready');
     voiceApproval.resend(); chatVoice?.resendApproval();
     ui({ kind: 'volume', v: volumeNow() / 100 });
     if (trayClapMeter || desktopClapMeter) send({ type: 'voice_clap_meter', on: true });
@@ -5305,7 +5328,7 @@ let snapping = false;
 /** One spoken sentence. Its sound stays only when the voice's own model answers it; on every other way it is thrown away here. */
 async function onSpoken(text, area, take = {}) {
   let kept = false;
-  const goes = (soon) => { kept = !!soon?.brain; if (!kept) geminiLive.discard(); if (!kept && take.takeID != null) voiceBrain?.dropTake(take.takeID); };
+  const goes = (soon) => { kept = !!soon?.brain; if (!kept) { geminiLive.discard(); if (!voiceFloor.active) screenWatch?.stop(); } if (!kept && take.takeID != null) voiceBrain?.dropTake(take.takeID); };
   try { return await routeSpoken(text, area, take, goes); }
   finally { if (!kept) goes(null); }
 }

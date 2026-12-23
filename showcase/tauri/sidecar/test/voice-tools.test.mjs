@@ -203,7 +203,8 @@ test('the watch answers a look with what is there now, survives a slow or dead h
 });
 
 test('undo, redo, zoom and a word back are actions of their own, as often as asked, and the same step as their shortcut', async () => {
-  for (const [args, key, n] of [[{ do: 'undo', times: 3 }, 'cmd+z', 3], [{ do: 'redo' }, 'cmd+shift+z', 1], [{ do: 'zoom_in', times: 2 }, 'cmd+plus', 2], [{ do: 'zoom_out' }, 'cmd+minus', 1], [{ do: 'delete_word', times: 4 }, 'option+delete', 4]]) {
+  for (const [args, key, n] of [[{ do: 'undo', times: 3 }, 'cmd+z', 3], [{ do: 'redo' }, 'cmd+shift+z', 1], [{ do: 'zoom_in', times: 2 }, 'cmd+plus', 2], [{ do: 'zoom_out' }, 'cmd+minus', 1], [{ do: 'delete_word', times: 4 }, 'option+delete', 4],
+    [{ do: 'enter', times: 2 }, 'return', 2], [{ do: 'backspace', times: 2 }, 'backspace', 2], [{ do: 'arrow_down', times: 4 }, 'down', 4], [{ do: 'escape' }, 'escape', 1]]) {
     const { did, call } = rig({ screen: desk });
     await call('edit', args);
     assert.deepEqual(did.at(-1)[1].steps, Array.from({ length: n }, () => ({ do: 'key', key })), args.do);
@@ -211,4 +212,11 @@ test('undo, redo, zoom and a word back are actions of their own, as often as ask
   }
   const { tools } = rig({ screen: desk }), acts = (name, args) => tools.find((t) => t.name === name).acts(args).map(({ what, content }) => [what, content]);
   assert.deepEqual(acts('edit', { do: 'undo' }), acts('press', { steps: [{ do: 'key', key: 'cmd+z' }] }));
+  // "Press enter twice", typed by this Mac's model as two line ends (recorded 2026-12-23).
+  for (const [text, n] of [['\r\r', 2], ['\n', 1], ['\r\n\r\n', 2]]) {
+    const { did, call } = rig({ screen: desk });
+    await call('press', { steps: [{ do: 'type', text }] });
+    assert.deepEqual(did.at(-1)[1].steps, Array.from({ length: n }, () => ({ do: 'key', key: 'return' })), JSON.stringify(text));
+    assert.deepEqual(acts('press', { steps: [{ do: 'type', text }] }), acts('edit', { do: 'enter' }));
+  }
 });
