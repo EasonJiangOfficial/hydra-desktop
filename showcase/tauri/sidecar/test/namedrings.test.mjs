@@ -22,6 +22,13 @@ for (const [words, app] of [
   ['Hydra take me home', null], ['what is the plan for the day at work today', null], ['I like this music', null], ['call mom', null], ['Call Mom', null], ['the weather', null], ['I got mail and messages', null], ['my notes are a mess', null],
   ['close music', 'Music'], ['please bring up messages', 'Messages'], ['Put Safari on the left', 'Safari'], ['I meant Safari', 'Safari'], ['open plan for work', 'Mail'],
 ]) test(`everyday words: ${words}`, () => assert.equal(windowNamed(words, EVERYDAY, { called: 'Hey Hydra' })?.app ?? null, app));
+// A language whose requests this Mac can't tell: no name counts by itself, and the model's step sends the rings.
+for (const words of ['mets safari à gauche', 'przesuń safari w lewo', 'sett safari til venstre']) test(`falls back to the step: ${words}`, () => assert.equal(windowNamed(words, SCREEN), null));
+test('German writes every noun with a capital: that makes none of them a name', () => {
+  const screen = { windows: [{ id: 1, app: 'Musik', title: 'Musik', bounds: [0, 0, 5, 5] }] };
+  assert.equal(windowNamed('Ich mag Musik', screen, { capitals: false }), null);
+  assert.equal(windowNamed('Schließ Musik', screen, { capitals: false }).id, 1);
+});
 test('two windows of one app: the one nearest the front', () => assert.equal(windowNamed('Close Notes', { windows: [SAFARI, NOTES, { ...NOTES, id: 10 }] }).id, 9));
 test('a private title is never matched, the app still is', () => {
   const bank = { id: 1, app: 'Safari', title: 'Log in to Chase bank', url: 'https://chase.com/login', bounds: [0, 0, 5, 5] };
@@ -149,6 +156,12 @@ for (const [path, speak] of Object.entries(OFF)) {
     brain.dropTake(1);
   });
 }
+test('no name found, in any language: the step of the guess sends them', async () => {
+  const { brain, log } = brainWith({ says: () => [{ id: 7 }] });
+  brain.feed('mets safari à gauche', true, 1, { paused: true, request: true }); assert.deepEqual(log, []);
+  await tick(60); assert.deepEqual(log, ['5,0,900,700']);
+  brain.dropTake(1);
+});
 test('off: once the sentence is over, the step of the guess has them, one flight', async () => {
   const { brain, log, done } = brainWith({ on: () => false, says: () => [{ id: 9 }] });
   brain.feed('Close it', true, 1, { paused: true, request: true }); await tick(40); assert.deepEqual(log, []);

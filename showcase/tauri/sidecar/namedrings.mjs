@@ -11,14 +11,15 @@ const plain = (text) => String(text ?? '').toLowerCase().normalize('NFKC').repla
 /**
  * The window said last in these words: by its app or its title, the one nearest the front. called: what Hydra itself is called by, which is no window when it opens the sentence.
  * Many names are everyday words too ("Home", "Mom", "Music"), so a name counts only in a request or when it was heard as a name, with its capital, and a title of
- * one word never does: the rings go there once the model means that window.
+ * one word never does: the rings go there once the model means that window. That is also how it goes in a language whose requests this Mac can't tell.
+ * capitals: false where every noun is written with one, as in German. All of this decides only when the rings leave, never what Hydra does.
  */
-export function windowNamed(text, screen, { called = '', home } = {}) {
+export function windowNamed(text, screen, { called = '', capitals = true, home } = {}) {
   let said = ` ${plain(text)} `;
   const opener = [plain(called), plain(called).split(' ').at(-1)].find((name) => name && said.startsWith(` ${name} `));
   if (opener) said = said.slice(opener.length + 1);
   const spoken = String(text ?? '').normalize('NFKC').match(/[\p{L}\p{M}\p{N}]+/gu) ?? [], inside = new Set(spoken.slice(1)), asked = startsAsRequest(said.trim().split(' '));
-  const heardAsName = (name) => (name.normalize('NFKC').match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).every((word) => inside.has(word) && !/^\p{Ll}/u.test(word));
+  const heardAsName = (name) => capitals && (name.normalize('NFKC').match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).every((word) => inside.has(word) && !/^\p{Ll}/u.test(word));
   let best = null;
   for (const window of screen?.windows ?? []) {
     if (!window.bounds) continue;

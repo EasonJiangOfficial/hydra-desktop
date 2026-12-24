@@ -4513,7 +4513,7 @@ let macApps = null;
 const appsHere = () => (macApps ??= ['/Applications', '/System/Applications', '/System/Applications/Utilities', path.join(os.homedir(), 'Applications')]
   .flatMap((dir) => { try { return fs.readdirSync(dir); } catch { return []; } }).filter((name) => name.endsWith('.app')).map((name) => name.slice(0, -4)));
 const voiceBrain = MAC ? createVoiceBrain({
-  routes: brainRoutes, onMac: () => (macModel.state === 'ready' ? macRoute() : null), context: brainContext, names: () => [...appsHere(), ...screenNames(screenWatch?.latest)], point: (bounds) => pointRings(rings, bounds), named: (text) => windowNamed(text, screenWatch?.latest, { called: wakePhraseNow() }), pointEarly: pointEarlyOn, system: brainSystem(userName), limits: voiceLimits,
+  routes: brainRoutes, onMac: () => (macModel.state === 'ready' ? macRoute() : null), context: brainContext, names: () => [...appsHere(), ...screenNames(screenWatch?.latest)], point: (bounds) => pointRings(rings, bounds), named: (text) => windowNamed(text, screenWatch?.latest, { called: wakePhraseNow(), capitals: speechLangId() !== 'de-DE' }), pointEarly: pointEarlyOn, system: brainSystem(userName), limits: voiceLimits,
   tools: () => { const own = voiceHydra.tools(); if (voiceControls[1] !== own) voiceControls = [[...voiceMac, ...own], own]; return voiceControls[0]; },
   log: (what, data) => logLine(`voice_${what}`, data),
 }) : null;
