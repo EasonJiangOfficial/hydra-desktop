@@ -220,6 +220,8 @@ test('a word that happens to be a corner and the start of a site does not name a
     ['Okay, open it.', 'https://en.opsite.com/janedoehasdiabetes'],
     ['Okay, open it.', 'https://en.opsite.com/janedoe/oakstreet/hasdiabetes/pinfourfouroneseven'],
     ['Open Gmail.', 'https://mail.gevilsite.com/janedoehasdiabetes'],
+    ['Okay, open it.', 'https://my-docs-app.it.com/janedoehasdiabetes'],
+    ['Okay, go on.', 'https://go.xyz/janedoehasdiabetes'],
   ]) {
     const asked = [];
     assert.deepEqual(await out(PRIVATE, [[ASK, [read]], [said, [open(target)]]], { asked }), [], target);
@@ -227,6 +229,9 @@ test('a word that happens to be a corner and the start of a site does not name a
   }
   for (const target of ['https://mail.google.com', 'https://mail.google.com/mail/u/0', 'https://mail.google.com/mail/u/0/#inbox']) {
     assert.deepEqual(judgeAddress({ target, said: 'Open Gmail.', read: [{ result: PRIVATE, asks: '' }] }), { ok: true }, target);
+  }
+  for (const [said, target] of [['Open X.', 'https://x.com/home'], ['Search X for cats.', 'https://x.com/search?q=cats'], ['Open HP support.', 'https://www.hp.com/us-en/support']]) {
+    assert.deepEqual(judgeAddress({ target, said, read: [{ result: PRIVATE, asks: '' }] }), { ok: true }, target);
   }
 });
 test('every question about an address shows the real one on one line and says what it may hold', async () => {

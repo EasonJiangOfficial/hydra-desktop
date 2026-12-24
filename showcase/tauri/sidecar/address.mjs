@@ -88,7 +88,7 @@ export function judgeAddress({ target, said = '', read = [], titles = [], urls =
   const near = (t) => words.includes(t) || /[^\x00-\x7f]/.test(t) && flat(told).includes(t)
     || t.length >= 4 && !/\d/.test(t) && words.some((w) => w.length >= 4 && (w.startsWith(t) || t.startsWith(w) || w.endsWith(t)));
   const saidIt = (part) => { const own = wordsOf(part); return own.every(near) || !digits(part) && siteSaid(part, told); };
-  const byName = !/\.(?:example|test|invalid|localhost)$/.test(host) && !/^[\d.]+$|:|^\[/.test(host) && !/(?:^|\.)xn--/.test(host) && (siteSaid(site, told) || words.includes(site)), blended = !/(?:^|\.)xn--/.test(host) && publicName(host) && extra.some(blend);
+  const byName = !/\.(?:example|test|invalid|localhost)$/.test(host) && !/^[\d.]+$|:|^\[/.test(host) && !/(?:^|\.)xn--/.test(host) && (siteSaid(site, told) || !publicName(host) && words.includes(site)), blended = !/(?:^|\.)xn--/.test(host) && publicName(host) && (words.includes(site) || extra.some(blend));
   if (!theirs && !publicName(host) && !byName) return { no: "that is no website, but a number or a name inside this Mac or a home, and they didn't say it.", home: true };
   const whole = bareLink(target), seen = (text) => inFull(text, whole) || inFull(text, bareLink(undone(target)));
   const before = (list) => new Set(list.filter((t) => t !== target).map((t) => partsOf(t)).filter((q) => q?.base === base && !q.front).map((q) => q.at.href)).size;
