@@ -189,6 +189,8 @@ enum EndBench {
         let file: String, samples: [Float], rate: Double, started = uptime()
         var rec: Recognizer?, text = "", heardAt = uptime(), voiceAt = 0.0, pos = 0
         var old: (Double, String)?, new: (Double, String)?, lastVoice = 0.0, timer: Timer?, words: [(Double, String)] = [], tries: [String: [String: Any]] = [:]
+        let last = LastWords()
+        var ahead: [(Double, String)] = [], fed: [(Double, AVAudioPCMBuffer)] = []
         init(file: String, samples: [Float], rate: Double) { self.file = file; self.samples = samples; self.rate = rate }
     }
     static func level(_ b: UnsafePointer<Float>, _ n: Int) -> Double {
@@ -217,9 +219,13 @@ enum EndBench {
                     job.samples.withUnsafeBufferPointer { b.floatChannelData![0].update(from: $0.baseAddress! + job.pos, count: 1024) }
                     job.pos += 1024
                     if level(b.floatChannelData![0], 1024) > 0.2 { job.voiceAt = now; job.lastVoice = Double(job.pos) / rate }
-                    job.rec?.append(b)
+                    job.rec?.append(b); job.fed.append((Double(job.pos - 1024) / rate, b))
                 }
                 let at = now - job.started
+                if #available(macOS 26, *), job.voiceAt > 0 {
+                    job.last.look(now: now, voiceAt: job.voiceAt, sound: { let from = job.rec?.stretch; let since = from?.start ?? at - LastWords.keep; return (at - since > LastWords.keep ? [] : job.fed.filter { $0.0 + 1024 / rate > since }.map(\.1), from?.before ?? "") },
+                        make: { AnalyzerRecognizer($0) }, done: { [voiceAt = job.voiceAt] in job.ahead.append((uptime() - job.started, job.last.text(voiceAt: voiceAt) ?? "")) })
+                }
                 if job.old == nil, !job.text.isEmpty, now - max(job.heardAt, job.voiceAt) > 1.2 || now - job.heardAt > 2.5 { job.old = (at, job.text) }
                 if job.new == nil, TurnEnd.ended(text: job.text, now: now, heardAt: job.heardAt, voiceAt: job.voiceAt, approving: approving).ended { job.new = (at, job.text) }
                 for t in TurnEnd.tries where job.tries[t.name] == nil {
@@ -227,7 +233,7 @@ enum EndBench {
                 }
                 guard job.pos + 1024 > job.samples.count else { return }
                 t.invalidate(); job.rec?.cancel()
-                let row: [String: Any] = ["file": f, "speechEnd": job.lastVoice, "old": job.old?.0 ?? -1, "oldText": job.old?.1 ?? "", "new": job.new?.0 ?? -1, "newText": job.new?.1 ?? "", "text": job.text, "tries": job.tries]
+                let row: [String: Any] = ["file": f, "speechEnd": job.lastVoice, "old": job.old?.0 ?? -1, "oldText": job.old?.1 ?? "", "new": job.new?.0 ?? -1, "newText": job.new?.1 ?? "", "text": job.text, "tries": job.tries, "ahead": job.ahead.map { ["at": $0.0, "text": $0.1] as [String: Any] }, "words": job.words.map { ["at": $0.0, "text": $0.1] as [String: Any] }]
                 if let d = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) { print(String(decoding: d, as: UTF8.self)); fflush(stdout) }
                 live[ObjectIdentifier(job)] = nil
                 next()
