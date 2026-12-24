@@ -358,7 +358,7 @@ export function pointRings(ringCursor, bounds) {
   return () => ringCursor({ id, on: false });
 }
 
-export function createTools({ exec = run, localOwner = () => false, visualReadback = null, voiceFloor = null, ringCursor = null, onAction = null, allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, pointScale = () => 'pixels', jobs = null, skills = null, readClipboard = defaultClipboard, remote = () => false, onDrawn = () => {} }) {
+export function createTools({ exec = run, localOwner = () => false, visualReadback = null, voiceFloor = null, ringCursor = null, pointEarly = () => true, onAction = null, allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, pointScale = () => 'pixels', jobs = null, skills = null, readClipboard = defaultClipboard, remote = () => false, onDrawn = () => {} }) {
   // Relative paths start in workdir: ~/Roamies for the chat, its own folder for an agent.
   const at = (p) => { const s = String(p ?? ''); return /^~(?=$|\/|\\)/.test(s) || path.isAbsolute(s) || /^[a-z]:[\\/]/i.test(s) ? s : path.join(workdir, s); };
   let axNudged = 0;
@@ -443,8 +443,10 @@ export function createTools({ exec = run, localOwner = () => false, visualReadba
     return look ? real.trim().toLowerCase() : null;
   }
   let nextCursor = 0;
+  /** With "Point as you speak" off, an act done before the sentence is over leaves the rings where they are. */
+  const mayPoint = () => !!ringCursor && (pointEarly() || !toolCall.getStore()?.early);
   async function withWindowCursor(ctx, run) {
-    if (!ringCursor || remote() || ctx?.signal?.aborted) return run(null);
+    if (!mayPoint() || remote() || ctx?.signal?.aborted) return run(null);
     const id = nextCursor = ++cursorSequence;
     ringCursor({ id, on: true });
     try {
@@ -460,7 +462,7 @@ export function createTools({ exec = run, localOwner = () => false, visualReadba
     return Array.isArray(bounds) && bounds.length === 4 && bounds.every(Number.isFinite) && bounds[2] > 0 && bounds[3] > 0;
   }
   async function pointAtOpenedWindow(ctx, name) {
-    if (!HANDS || !ringCursor || remote()) return;
+    if (!HANDS || !mayPoint() || remote()) return;
     await withWindowCursor(ctx, async point => {
       if (!point) return;
       const result = name
@@ -542,7 +544,7 @@ export function createTools({ exec = run, localOwner = () => false, visualReadba
     let r;
     const execute = () => {
       if (still && !still()) throw new Error('The request ended.');
-      if (acting && ringCursor) { cursor = nextCursor = ++cursorSequence; ringCursor({ id: cursor, on: true }); }
+      if (acting && mayPoint()) { cursor = nextCursor = ++cursorSequence; ringCursor({ id: cursor, on: true }); }
       const env = { ...process.env, ROAMIES_FORWARD: fwd ?? '', ROAMIES_ACT_STEP_GATE: gate ? '1' : '', ROAMIES_READBACK: readback };
       stepSignal?.throwIfAborted();
       if (gate) signal?.addEventListener('abort', stop, { once: true });

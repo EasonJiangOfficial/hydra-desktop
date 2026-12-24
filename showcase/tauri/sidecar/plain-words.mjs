@@ -24,10 +24,14 @@ const KNOWN = set(`youtube google gmail drive docs sheets slides maps photos tra
   mercury capcut metricool higgsfield obsidian evernote dropbox trello asana todoist espn cnn bbc nyt times bloomberg yahoo bing duckduckgo soundcloud bandcamp shazam vlc blender photoshop illustrator premiere davinci resolve steam epic roblox minecraft`);
 
 const wordsIn = (names) => new Set(names.flatMap((name) => String(name ?? '').toLowerCase().normalize('NFC').replace(/’/g, "'").match(/[\p{L}\p{M}\p{N}']+/gu) ?? []));
+/** It begins as a request to a control does. words: lower case. */
+export function startsAsRequest(words) {
+  const first = words.find((word) => !['um', 'uh', 'hey', 'hydra', 'okay', 'ok', 'please', 'now', 'so', 'and', 'then', 'can', 'could', 'would', 'will', 'you'].includes(word));
+  return first !== undefined && STARTS.has(first);
+}
 /** Every word is a control, a small word, or a name that is known already. words: lower case. */
 export function onlyControls(words, names = []) {
-  const at = words.findIndex((word) => !['um', 'uh', 'hey', 'hydra', 'okay', 'ok', 'please', 'now', 'so', 'and', 'then', 'can', 'could', 'would', 'will', 'you'].includes(word));
-  if (at < 0 || !STARTS.has(words[at])) return false;
+  if (!startsAsRequest(words)) return false;
   const named = wordsIn(names);
   return words.every((word) => STARTS.has(word) || SMALL.has(word) || CONTROLS.has(word) || KNOWN.has(word) || named.has(word));
 }

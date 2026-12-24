@@ -105,10 +105,10 @@ export const fellBackLine = ({ provider, kind, by, until }) => `${provider === '
  * routes(): the connected models in order. tools: createVoiceTools. context(): the screen now, { text, screen }: what the model reads, and the
  * same look for the tools, so that "it" stays what was there when they spoke. id: which sentence it is.
  * names(): the apps on this Mac and the names on the screen now, which may be said before the sentence is over.
- * point(bounds): the rings go there; what it gives back lets them go home again. named(text): the open window these words name, or null.
+ * point(bounds): the rings go there; what it gives back lets them go home again. named(text): the open window these words name, or null. pointEarly(): the setting; off, the rings wait until the sentence is over.
  * onMac(): the route of the model on this Mac, or null while it is off. It answers from what may not leave.
  */
-export function createVoiceBrain({ routes, tools, context, names = () => [], point = () => null, named = () => null, homeMs, onMac = () => null, system, limits, run = runTurn, warm = warmModel, log = () => {}, now = Date.now, settleMs = SETTLE_MS, liveSettleMs = LIVE_SETTLE_MS, firstMs = FIRST_MS, aloneMs = ALONE_MS }) {
+export function createVoiceBrain({ routes, tools, context, names = () => [], point = () => null, named = () => null, pointEarly = () => true, homeMs, onMac = () => null, system, limits, run = runTurn, warm = warmModel, log = () => {}, now = Date.now, settleMs = SETTLE_MS, liveSettleMs = LIVE_SETTLE_MS, firstMs = FIRST_MS, aloneMs = ALONE_MS }) {
   let turns = [], lastAt = 0, active = null, guess = null, guesses = 0, timer = null, order = null;
   let lead = null, pageRead = false, anyRead = false;
   // All that was read in this conversation, for the check of an address: a live model still knows it when it is long gone from `turns`. Kept in memory only.
@@ -136,7 +136,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], poi
   };
 
   const rings = createNamedRings({ point, homeMs });
-  const nameIn = (text, id) => { if (hasWords(text)) rings.hears(id, named(text)?.bounds ?? null); };
+  const nameIn = (text, id) => { if (hasWords(text)) rings.hears(id, pointEarly() ? named(text)?.bounds ?? null : null); };
   const hand = createEarly({ log }), scouts = new Set(); // scouts: guesses at fewer words than there are by now. They may still act early, and never answer.
   /** What every step is told about this request, early or not: what was said, read and seen. shown: the screen it was asked about. */
   function facts(turn, shown = turn.shown) {
@@ -173,11 +173,12 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], poi
     turn.open++;
     let home = null;
     const mine = turn.queue.then(async () => {
-      if (!ctx.signal.aborted) home = aimed(turn, tool, args);
+      if (!ctx.signal.aborted && pointEarly()) home = aimed(turn, tool, args);
       await ahead(turn, tool, args, facts(turn, shown));
       await turn.confirmed.promise;
       ctx.signal.throwIfAborted();
       turn.signal.throwIfAborted();
+      home ??= aimed(turn, tool, args);
       if (turn.handedOff) throw new Error('Handed over.');
       if (turn.closed) throw new Error('Not done: they switched the microphone off.');
       if (turn.steps.length >= MAX_STEPS) throw new Error('Too many steps for one request. Stop here and say what is left.');
@@ -492,6 +493,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], poi
       log('heard', { guessed: !!turn });
       if (signal?.aborted) {
         if (turn) drop(turn);
+        rings.drop((said) => said === id);
         await hand.undo('stopped');
         sentences.delete(id);
         throw signal.reason;

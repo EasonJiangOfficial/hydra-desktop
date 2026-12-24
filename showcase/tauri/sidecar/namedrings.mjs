@@ -2,24 +2,30 @@
  * The rings on their way while the person still speaks: they go to an open window as soon as this Mac hears its name, before any model has answered.
  * They only point. Nothing is clicked, moved or brought to the front, and no word leaves the Mac for it.
  */
+import { startsAsRequest } from './plain-words.mjs';
 import { PRIVATE, shownTitle } from './voice-context.mjs';
 
 const HOME_MS = 1000, LOST_MS = 3000; // LOST_MS: no more words came, and nobody said that the sentence is over
 const plain = (text) => String(text ?? '').toLowerCase().normalize('NFKC').replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
 
-/** The window said last in these words: by its app or its title, the one nearest the front. called: what Hydra itself is called by, which is no window when it opens the sentence. */
+/**
+ * The window said last in these words: by its app or its title, the one nearest the front. called: what Hydra itself is called by, which is no window when it opens the sentence.
+ * Many names are everyday words too ("Home", "Mom", "Music"), so a name counts only in a request or when it was heard as a name, with its capital, and a title of
+ * one word never does: the rings go there once the model means that window.
+ */
 export function windowNamed(text, screen, { called = '', home } = {}) {
   let said = ` ${plain(text)} `;
   const opener = [plain(called), plain(called).split(' ').at(-1)].find((name) => name && said.startsWith(` ${name} `));
   if (opener) said = said.slice(opener.length + 1);
-  const spoken = new Set(String(text ?? '').normalize('NFKC').match(/[\p{L}\p{N}]+/gu));
+  const spoken = String(text ?? '').normalize('NFKC').match(/[\p{L}\p{M}\p{N}]+/gu) ?? [], inside = new Set(spoken.slice(1)), asked = startsAsRequest(said.trim().split(' '));
+  const heardAsName = (name) => (name.normalize('NFKC').match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).every((word) => inside.has(word) && !/^\p{Ll}/u.test(word));
   let best = null;
   for (const window of screen?.windows ?? []) {
     if (!window.bounds) continue;
     const title = shownTitle(window, home), last = window.app?.split(/\s+/).at(-1);
     // "Chrome" for Google Chrome, but only as a name: "word" is no Microsoft Word.
-    const names = [window.app, title === PRIVATE ? '' : title, last !== window.app && /^\p{Lu}/u.test(last ?? '') && spoken.has(last) ? last : ''];
-    for (const name of names.map(plain)) {
+    const names = [window.app, title === PRIVATE || !plain(title).includes(' ') ? '' : title, last !== window.app && /^\p{Lu}/u.test(last ?? '') && spoken.includes(last) ? last : ''];
+    for (const name of names.filter((n) => n && (asked || heardAsName(n))).map(plain)) {
       const at = name.length > 2 ? said.lastIndexOf(` ${name} `) : -1;
       if (at < 0) continue;
       const end = at + name.length;

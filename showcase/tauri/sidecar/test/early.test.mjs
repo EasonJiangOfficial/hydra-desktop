@@ -19,7 +19,7 @@ const NOTES = { id: 9, app: 'Notes', title: 'List', pid: 2, bounds: [0, 0, 800, 
 const PIDS = { Safari: 1, Notes: 2, Music: 3, Spotify: 4 };
 
 /** A Mac that remembers: windows front to back, what is put away, hidden and running, and its settings. */
-function mac({ slow = 0, media = 'it is quiet now' } = {}) {
+function mac({ slow = 0, pointEarly = () => true, media = 'it is quiet now' } = {}) {
   const at = { shown: [SAFARI, NOTES], minimized: [], hidden: [], running: ['Safari', 'Notes', 'Music'], volume: 60, muted: false, brightness: 50, dark_mode: false, playing: true, tab: 0, tabs: ['Inbox', 'News', 'Weather'], closed: [], unsaved: [], fails: null }, log = [];
   const front = () => at.shown.find((w) => !at.hidden.includes(w.app));
   const screen = () => { const f = front(); return { displays: 1, front: f && { app: f.app, pid: f.pid, window: f.id, title: f.title, ...(f.app === 'Safari' ? { tabs: at.tabs.map((title, i) => ({ title, selected: i === at.tab })) } : {}) },
@@ -76,14 +76,15 @@ function mac({ slow = 0, media = 'it is quiet now' } = {}) {
   const look = async () => { const s = screen(); looks.set(JSON.stringify(s), copy()); return s; };
   const asked = [];
   const floor = createVoiceFloor(), now = { live: false };
-  const real = createTools({ exec, voiceFloor: floor, localOwner: () => now.live, allowActions: () => true, ui() {}, ask: async ({ placeholder }) => { asked.push(placeholder); return "Don't allow"; }, openUrl: async () => {}, onCommitments() {}, showList() {}, fmtWhen: String, commitmentsText: () => '', userName: 'Sam' });
+  const own = []; // what the tools' own hands send the rings
+  const real = createTools({ exec, ringCursor: (event) => { if (event.bounds) own.push(event.bounds.join()); }, pointEarly, voiceFloor: floor, localOwner: () => now.live, allowActions: () => true, ui() {}, ask: async ({ placeholder }) => { asked.push(placeholder); return "Don't allow"; }, openUrl: async () => {}, onCommitments() {}, showList() {}, fmtWhen: String, commitmentsText: () => '', userName: 'Sam' });
   const tools = createVoiceTools({ tool: (name) => (['manage_app', 'open'].includes(name) ? real.tools.find((t) => t.name === name) : { execute: other(name) }), hands: real.hands, look, latest: screen, show: () => ({ execute: other('show') }), allowed: () => true,
     confirm: async (question) => { asked.push(question); return false; }, hydra: { state: () => ({}), apply: other('hydra') }, apps: () => ['Safari', 'Notes', 'Music', 'Spotify', 'Google Chrome', '1Password'], lookup: async () => [{ address: '93.184.216.34' }], stillMs: 1 });
-  return { at, log, asked, tools, look, copy, raise, placed, floor, now };
+  return { at, log, own, asked, tools, look, copy, raise, placed, floor, now };
 }
 /** says: what the model asks for, by the words it was given. ms: how long it thinks. */
-function rig(says, { ms = 5, line = () => '.', route = { provider: 'openai', model: 'm' }, ...options } = {}) {
-  const m = mac(options), calls = [];
+function rig(says, { ms = 5, line = () => '.', route = { provider: 'openai', model: 'm' }, pointEarly = () => true, ...options } = {}) {
+  const m = mac({ pointEarly, ...options }), calls = [];
   async function* run(_route, { text, content, tools, signal }) {
     const words = content.split('They said: ').at(-1); calls.push(words);
     await tick(typeof ms === 'function' ? ms(words) : ms); signal.throwIfAborted();
@@ -93,7 +94,7 @@ function rig(says, { ms = 5, line = () => '.', route = { provider: 'openai', mod
   }
   const logged = [], rings = [];
   const point = (bounds) => { rings.push(bounds.join()); return () => rings.push('home'); };
-  const brain = createVoiceBrain({ routes: async () => [route], tools: m.tools, context: async () => ({ text: 'screen', screen: await m.look() }), names: () => ['Spotify', 'Notes', 'Safari', 'Music', 'News', 'Weather'], system: '', run, warm() {}, point, settleMs: 5, log: (what, data) => logged.push([what, data]) });
+  const brain = createVoiceBrain({ routes: async () => [route], tools: m.tools, context: async () => ({ text: 'screen', screen: await m.look() }), names: () => ['Spotify', 'Notes', 'Safari', 'Music', 'News', 'Weather'], system: '', run, warm() {}, point, pointEarly, settleMs: 5, log: (what, data) => logged.push([what, data]) });
   // As in the app: while they speak nothing that waits its turn gets it, and no request is theirs yet.
   const { feed, finish } = brain;
   brain.feed = (...said) => { m.floor.speaking(true); feed(...said); };
@@ -330,6 +331,14 @@ test('the rings go where the last guess points, and home when it was nothing', a
   assert.deepEqual(r.rings.filter((x) => x !== 'home'), ['0,0,800,600', '0,0,900,700']);
   await r.whole('Quit Notes no Safari never mind');
   assert.equal(r.rings.filter((x) => x === 'home').length, 2); assert.equal(r.rings.at(-1), 'home');
+});
+for (const on of [true, false]) test(`"Point as you speak" ${on ? 'on' : 'off'}: an early act ${on ? 'has' : 'sends no'} rings, by the brain or by its own hands`, async () => {
+  const r = rig(naming, { pointEarly: () => on });
+  await r.half('Open Notes');
+  assert.deepEqual(r.log, ['open Notes'], 'done early either way');
+  assert.deepEqual([r.rings.length > 0, r.own.length > 0], [on, on]);
+  await r.whole('Open Notes');
+  assert.deepEqual(r.log, ['open Notes']); assert.equal(r.rings.at(-1), 'home');
 });
 test('nothing on the screen to point at: the rings stay home', async () => {
   const r = rig(naming);

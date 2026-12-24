@@ -16,6 +16,12 @@ for (const [words, id] of [
   ['把 Safari 放到左边', 7], ['Hydra, close Safari', 7], ['Hey Hydra bring up Hydra', 5],
   ['Hydra, what time is it', null], ['Hey Hydra', null], ['Now make it bigger', null], ['Change the word to blue', null], ['Open Mail', null], ['Play Music', null], ['Take a notebook', null], ['Open Spotify', null], ['', null], [null, null],
 ]) test(`the window named in ${JSON.stringify(words)}`, () => assert.equal(windowNamed(words, SCREEN, { called: 'Hey Hydra' })?.id ?? null, id));
+// Windows named by everyday words: only a sentence about a window or app sends the rings, and a title of one word waits for the model.
+const EVERYDAY = { windows: [['Safari', 'Home'], ['Finder', 'Work'], ['Messages', 'Mom'], ['Notes', 'Weather'], ['Music', 'Music'], ['Mail', 'Plan for work']].map(([app, title], i) => ({ id: i + 1, app, title, bounds: [i, 0, 800, 600] })) };
+for (const [words, app] of [
+  ['Hydra take me home', null], ['what is the plan for the day at work today', null], ['I like this music', null], ['call mom', null], ['Call Mom', null], ['the weather', null], ['I got mail and messages', null], ['my notes are a mess', null],
+  ['close music', 'Music'], ['please bring up messages', 'Messages'], ['Put Safari on the left', 'Safari'], ['I meant Safari', 'Safari'], ['open plan for work', 'Mail'],
+]) test(`everyday words: ${words}`, () => assert.equal(windowNamed(words, EVERYDAY, { called: 'Hey Hydra' })?.app ?? null, app));
 test('two windows of one app: the one nearest the front', () => assert.equal(windowNamed('Close Notes', { windows: [SAFARI, NOTES, { ...NOTES, id: 10 }] }).id, 9));
 test('a private title is never matched, the app still is', () => {
   const bank = { id: 1, app: 'Safari', title: 'Log in to Chase bank', url: 'https://chase.com/login', bounds: [0, 0, 5, 5] };
@@ -89,7 +95,7 @@ function brainWith({ says = () => [], route = { provider: 'openai', model: 'm' }
   }
   const tools = [{ name: 'window', description: '', parameters: { parse: (x) => x }, points: ({ id }) => SCREEN.windows.find((w) => w.id === id)?.bounds ?? null, execute: async ({ id }) => { done.push(id); return 'Done.'; } }];
   const brain = createVoiceBrain({ routes: async () => [route], tools, context: async () => ({ text: 'screen', screen: SCREEN }), names: () => ['Notes'], system: '', run, warm() {}, homeMs: 40, settleMs: 5,
-    point: (bounds) => { log.push(bounds.join()); return () => log.push('home'); }, named: (text) => (on() ? windowNamed(text, SCREEN) : null) });
+    point: (bounds) => { log.push(bounds.join()); return () => log.push('home'); }, named: (text) => windowNamed(text, SCREEN), pointEarly: on });
   return { brain, log, done };
 }
 test('half a sentence: the rings are there before any model was asked, and nothing was touched', () => {
@@ -122,6 +128,37 @@ test('a slow answer without a step: they wait for it, stay a moment, then home',
 test('Stop: home at once', async () => {
   const { brain, log } = brainWith({ ms: 30 }), stop = new AbortController(), over = brain.finish('Close notes', { id: 1, signal: stop.signal });
   stop.abort(); await over.catch(() => {}); assert.equal(log.at(-1), 'home');
+});
+// "Point as you speak" off: every way the rings can leave before the sentence is over. The last one, an early act's own hands, is in early.test.mjs.
+const OFF = {
+  'a name in half a sentence': (brain) => brain.feed('Bring up notes', true, 1),
+  'a name in words that stay on this Mac': (brain) => brain.feed('Bring up notes', false, 1),
+  'a name before a pause': (brain) => brain.feed('Bring up notes', true, 1, { paused: true, request: true }),
+  'the step of a guess': (brain) => brain.feed('Close it', true, 1, { paused: true, request: true }),
+  'the step of a guess that more words overtook': async (brain) => { brain.feed('Close it', true, 1, { paused: true, request: true }); await tick(5); brain.feed('Close it and then', true, 1); },
+};
+for (const [path, speak] of Object.entries(OFF)) {
+  test(`off: ${path} leaves them home`, async () => {
+    const { brain, log } = brainWith({ on: () => false, says: () => [{ id: 9 }] });
+    await speak(brain); await tick(60); assert.deepEqual(log, []);
+    brain.dropTake(1);
+  });
+  test(`on: ${path} sends them`, async () => {
+    const { brain, log } = brainWith({ says: () => [{ id: 9 }] });
+    await speak(brain); await tick(60); assert.equal(log[0], '0,0,800,600');
+    brain.dropTake(1);
+  });
+}
+test('off: once the sentence is over, the step of the guess has them, one flight', async () => {
+  const { brain, log, done } = brainWith({ on: () => false, says: () => [{ id: 9 }] });
+  brain.feed('Close it', true, 1, { paused: true, request: true }); await tick(40); assert.deepEqual(log, []);
+  await brain.finish('Close it', { id: 1 }); assert.deepEqual([log, done], [['0,0,800,600', 'home'], [9]]);
+});
+test('a sentence that was stopped before its turn began: home at once', async () => {
+  const { brain, log, done } = brainWith({ says: () => [{ id: 9 }] });
+  brain.feed('Close notes', true, 1); assert.deepEqual(log, ['0,0,800,600']);
+  await assert.rejects(brain.finish('Close notes', { id: 1, signal: AbortSignal.abort() }));
+  assert.deepEqual([log.at(-1), done], ['home', []]);
 });
 test('switched off in Settings: they stay home until a step', async () => {
   const { brain, log } = brainWith({ on: () => false });
