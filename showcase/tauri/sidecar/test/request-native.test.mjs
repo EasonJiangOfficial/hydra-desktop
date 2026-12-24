@@ -29,7 +29,7 @@ test('only a request may leave before the sentence is over', { skip: process.pla
 });
 
 test('the verdict goes from the helper to the voice brain, and none is a no', () => {
-  assert.match(read('voice/main.swift'), /"paused": true, "request": Request\.made\(best, speech: speechLang == "auto" \? Locale\.preferredLanguages\.first : speechLang\)/);
+  assert.match(read('voice/main.swift'), /"text": (\w+), "take": currentTake \?\? "", "paused": true, "request": Request\.made\(\1, speech: speechLang == "auto" \? Locale\.preferredLanguages\.first : speechLang\)/);
   assert.match(read('src/voice.rs'), /"paused": msg\.get\("paused"\), "request": msg\.get\("request"\)/);
   assert.match(readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8'), /\{ paused: m\.paused === true, request: m\.request === true \}/);
 });
