@@ -438,5 +438,5 @@ export async function testGeminiKey(secret, { fetch = globalThis.fetch } = {}) {
   const text = await response.text().catch(() => '');
   if (response.status === 404) return 'no_model';
   if (response.status === 429) return 'limit';
-  return /billing/i.test(text) ? 'billing' : response.status >= 500 ? 'offline' : 'refused';
+  return response.status >= 500 ? 'offline' : /billing/i.test(text) ? 'billing' : 'refused';
 }

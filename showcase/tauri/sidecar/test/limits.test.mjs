@@ -70,7 +70,7 @@ assert.equal(limitFrom(err('429 resets in 90 hours'), now).until, now + 24 * HOU
   assert.equal(lim.until('anthropic'), now + 10 * MIN);
   lim.mark('anthropic', now + 5 * MIN); // a shorter one never shortens it
   assert.equal(lim.until('anthropic'), now + 10 * MIN);
-  assert.deepEqual(lim.list(), [{ key: 'anthropic', until: now + 10 * MIN, kind: 'limit' }]);
+  assert.deepEqual(lim.list(), [{ key: 'anthropic', until: now + 10 * MIN, since: now, kind: 'limit' }]);
   t = now + 11 * MIN;
   assert.equal(lim.isLimited('anthropic'), false, 'reset');
   assert.deepEqual(lim.list(), []);

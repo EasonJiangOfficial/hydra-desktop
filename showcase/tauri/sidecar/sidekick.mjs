@@ -61,6 +61,8 @@ import { downloadModel, isReady, modelDir, sizeLabel, totalBytes } from './voice
 import { windowNamed } from './namedrings.mjs';
 import { agentTalk, readWith } from './agenttalk.mjs';
 import { createMacVoice } from './macvoice.mjs';
+import { createMacSettings, macSettingsView } from './macsettings.mjs';
+import { face } from './faces.mjs';
 import { menuItems } from './menubar.mjs';
 import { copyText, createTools, expand, fitImage, imageBlock, oneYesNoAtATime, pointRings, winOpen } from './tools.mjs';
 import { describeMarks } from './marks.mjs';
@@ -1072,32 +1074,34 @@ function useAccountModel() {
 
 async function connectServer(id) {
   const s = servers().find((x) => x.id === id);
-  if (!s) return;
+  if (!s) return 'not_changed';
   const r = await connectLocal(auth, s, { save: true, windows: local.windows, timeoutMs: 10_000 }).catch(() => ({ ok: false, models: [], all: 0 }));
-  if (!r.ok) return panelNote(`${downNote(s, r.reason)}${/rejected/.test(r.reason ?? '') ? '' : r.slow ? ' Try again in a moment.' : HOW_TO_GET[s.id] ?? ' Start it, then try again.'}`, true);
+  if (!r.ok) { panelNote(`${downNote(s, r.reason)}${/rejected/.test(r.reason ?? '') ? '' : r.slow ? ' Try again in a moment.' : HOW_TO_GET[s.id] ?? ' Start it, then try again.'}`, true); return /rejected/.test(r.reason ?? '') ? 'refused' : 'offline'; }
   local.status.set(s.id, r);
   await refreshAuth(); ensureModel(); menu();
   panelNote(connectedNote(s, r), !r.models.length);
+  return null;
 }
 // The Add a server form: saved only once the server answers, with its key (if any) in auth.json.
 async function addServer({ label, baseUrl, key, images }) {
   const made = newServer(config.localServers, { label, baseUrl, images });
-  if (made.error) return panelNote(made.error, true);
+  if (made.error) { panelNote(made.error, true); return made.why; }
   const s = serverList([made.server]).at(-1);
   const r = await connectLocal(auth, s, { save: true, apiKey: key || undefined, windows: local.windows, timeoutMs: 10_000 }).catch(() => ({ ok: false, models: [], all: 0 }));
-  if (!r.ok) return panelNote(/rejected/.test(r.reason ?? '') ? `${s.label} rejected that key. Check it and try again.` : `I couldn't reach ${s.baseUrl}. Check the address and that the server is running, then try again.`, true);
+  if (!r.ok) { panelNote(/rejected/.test(r.reason ?? '') ? `${s.label} rejected that key. Check it and try again.` : `I couldn't reach ${s.baseUrl}. Check the address and that the server is running, then try again.`, true); return /rejected/.test(r.reason ?? '') ? 'refused' : 'offline'; }
   config.localServers = [...(Array.isArray(config.localServers) ? config.localServers : []), made.server]; saveConfig();
   local.status.set(s.id, r);
   logLine('local_server', { kind: 'add', models: r.models.length, all: r.all });
   await refreshAuth(); ensureModel(); menu();
   panelNote(connectedNote(s, r), !r.models.length);
+  return null;
 }
 async function removeServer(id) {
   const s = servers().find((x) => x.id === id);
-  if (!s) return;
+  if (!s) return 'not_changed';
   try { await auth.removeLocalEndpoint(id); } catch (e) {
     console.error('remove server', e);
-    return panelNote(`I couldn't remove ${s.label}. Try again in a moment.`, true);
+    panelNote(`I couldn't remove ${s.label}. Try again in a moment.`, true); return 'not_taken';
   }
   forgetLocal(id); local.status.delete(id);
   if (s.custom) { config.localServers = config.localServers.filter((x) => x?.id !== id); saveConfig(); }
@@ -1105,6 +1109,7 @@ async function removeServer(id) {
   if (config.provider === 'local' && config.model !== MAC_QWEN_MODEL && serverFor([s], config.model)) { config.provider = null; config.model = null; ensureModel(); saveConfig(); }
   agent = null; menu();
   panelNote(`${s.label} is ${s.custom ? 'removed' : 'disconnected'}.`);
+  return null;
 }
 // Some models run on only one kind of key (Kimi K2.8 Preview on a Kimi Code plan key, MiMo UltraSpeed on API Credits).
 const canRun = (p, id) => !!signedIn.get(p) && seesImages(p, id) && getAuthStorageKeys(p, id).some((k) => k === p || storedKeys.has(k));
@@ -3720,12 +3725,15 @@ function setGeminiVoice(v) {
   if (tts().id === 'gemini' && VOICE_ON()) speakLine('This is how I sound.');
 }
 
+/** Fish Audio took the saved key since Hydra started. */
+let fishTested = false;
 async function removeVoiceKey(id = tts().id) {
   const t = TTS[id];
   if (!t) return;
   try { await secrets.delete(t.secret); } catch { return say(`I couldn't remove the key${MAC ? ' from your Keychain' : LINUX ? ' from your keyring' : ''}. Try again in a moment.`, 'concerned'); }
   if (config[`${id}KeySaved`]) { config[`${id}KeySaved`] = false; saveConfig(); }
   ttsKeys[id] = false;
+  if (id === 'fish') fishTested = false;
   const used = t === tts();
   if (used) { speech.stop(); await useTts(tts().id); } // back to the Mac's voice
   else ttsKeys[id] = (await voiceKey(id).catch(() => [null, false]))[1];
@@ -3737,33 +3745,37 @@ async function removeVoiceKey(id = tts().id) {
 // A key for Fish Audio or Gemini: checked, saved, and that service is then the one that speaks.
 // note(text, bad, problem): typed into the panel or the setup guide, so how it went shows there too, next to the field.
 const KEY_STORE = MAC ? 'Keychain' : LINUX ? 'keyring' : '';
-async function voiceKeyLogin({ provider = tts().id, thenVoice = false, given = null, note = null } = {}) {
+async function voiceKeyLogin({ provider = tts().id, thenVoice = false, given = null, note = null, why = () => {} } = {}) {
   const t = TTS[provider];
   if (!t) return;
   const say = note ? (text, mood, p) => { sayOut(text, mood); note(text, mood === 'concerned', p); } : sayOut;
   const key = (given ?? (await ask({ prompt: `Paste your ${t.name} API key`, placeholder: `${t.name} API key`, mask: true })))?.trim();
   if (!key) return note?.(`Paste your ${t.name} key first.`, true);
-  if (!/^[\x21-\x7e]{8,512}$/.test(key)) return say(`That doesn't look like a ${t.name} key. Copy it again from ${t.site}.`, 'concerned');
+  if (!/^[\x21-\x7e]{8,512}$/.test(key)) { why('refused'); return say(`That doesn't look like a ${t.name} key. Copy it again from ${t.site}.`, 'concerned'); }
   const was = tts().id;
   await useTts(t.id, key);
   const a = await speech.check();
   if (!a.ok) {
     await useTts(was);
+    why(a.reason === 'key' ? 'refused' : 'offline');
     return say(a.reason === 'key' ? `That key didn't work. Copy it again from ${t.site} and retry.` : `I couldn't reach ${t.name}. Check the connection and try again.`, 'concerned');
   }
   // Gemini's account check passes for keys it then won't speak with (a region it refuses, say): try a word first.
   const tried = t.id === 'gemini' ? await speech.probe() : { ok: true };
   if (!tried.ok && tried.status >= 400 && tried.status < 500 && tried.status !== 429) {
     await useTts(was);
+    why('refused');
     return say(`${t.name} took that key but won't speak with it: ${voiceWhy(tried.message)}.`, 'concerned');
   }
   try { await secrets.set(t.secret, key); config[`${t.id}KeySaved`] = true; } catch (e) {
     console.error('voice key save', e.message);
     await useTts(was);
+    why('not_saved');
     const p = problem('key', e, { store: KEY_STORE });
     return say(p.text, 'concerned', p);
   }
   ttsKeys[t.id] = 'own';
+  if (t.id === 'fish') fishTested = true;
   keyDoor.opened(t.secret);
   config.tts = t.id;
   if (thenVoice || config.replies !== 'voice') config.replies = 'voice';
@@ -4015,6 +4027,18 @@ function menu() {
   macModelChanged();
   if (MAC) sendMacMenu(); else send({ type: 'menu', items: trayItems(selected) });
   panel();
+  settingsMoved();
+}
+/** The Settings page reads again only when something it was shown has changed; once it stops reading, nothing is compared. */
+let settingsShown = null, settingsLook = null;
+function settingsMoved() {
+  if (!settingsShown) return;
+  settingsLook ??= setTimeout(() => {
+    settingsLook = null;
+    if (!settingsShown || JSON.stringify(macSettings.view()) === settingsShown) return;
+    settingsShown = null;
+    macMoved();
+  }, 250);
 }
 /** Windows and Linux: the menu beside the panel. */
 function trayItems(selected = menuModel()) {
@@ -4150,7 +4174,7 @@ function panelState(settingsOnly = false) {
     // The Shortcuts page: the talk pairs, and the other shortcuts as people on this computer say them.
     shortcuts: HOTKEYS_OK ? {
       talk: VOICE_OK ? { value: sortMods(keys().talk).join('+'), pairs: talkChords(process.platform).map((c) => [sortMods(c).join('+'), pairWords(c)]) } : null,
-      keys: ['summon', ...(SNAP_OK ? ['snap'] : []), 'list'].map((w) => ({ id: w, words: keyWords(keys()[w]) })),
+      keys: ['summon', ...(SNAP_OK ? ['snap'] : []), 'list'].map((w) => ({ id: w, words: keyWords(keys()[w]), accel: keys()[w] })),
     } : null,
     // The Shortcuts page's type-to-ask pick: the pairs talk isn't using, or off.
     writeKeys: HOTKEYS_OK ? { value: keys().write ? sortMods(keys().write).join('+') : 'off',
@@ -4281,6 +4305,8 @@ const startVoiceDownload = () => {
 const PRIVACY = { microphone: 'Privacy_Microphone', speech: 'Privacy_SpeechRecognition' };
 // The mics the voice helper last listed (asked whenever the panel opens), and the pick sent to it ('' is automatic).
 let mics = { list: [], auto: '' };
+/** The picked microphone's name, kept so it can still be named while it is unplugged. */
+const nameMic = () => { const name = mics.list.find((x) => x.id === config.mic)?.name ?? (config.mic ? config.micName : ''); const moved = name !== config.micName; config.micName = name ?? ''; return moved; };
 const micPick = () => send({ type: 'voice_mic', id: config.mic ?? '' });
 function voiceTakeChanged(wasBusy, state) {
   voiceFloor.speaking(voiceBusy);
@@ -4501,7 +4527,7 @@ async function saveLiveKey(given) {
   const key = given.trim();
   const before = liveKey, was = liveState, keeps = before || was === 'unreadable';
   const fits = /^[\x21-\x7e]{8,512}$/.test(key), state = fits ? await checkLiveKey(key) : 'refused';
-  if (['refused', 'no_model'].includes(state)) { liveNow(keeps ? was : state); return state; }
+  if (['refused', 'no_model', 'billing'].includes(state)) { liveNow(keeps ? was : state); return state; }
   const unasked = ['offline', 'limit'].includes(state);
   if (unasked && keeps && !['refused', 'billing', 'no_model'].includes(was)) { liveNow(was); return 'unchecked'; }
   try { await saveOver(secrets, LIVE_SECRET, key); } catch (error) { console.error('live key save', error.message); liveNow(keeps ? was : 'missing'); throw new Error('The key was not saved.'); }
@@ -4942,7 +4968,7 @@ function onVoice(m) {
   }
   else if (m.type === 'voice_clap_level') panelNotice({ kind: 'clap_level', db: Number(m.db) || -120, floor: Number(m.floor) || -120, needs: Number(m.needs) || -40 });
   else if (m.type === 'voice_play_failed') { nativeFailed = true; logLine('voice_native', { failed: String(m.why ?? '') }); nativeNow(); }
-  else if (m.type === 'voice_mics') { mics = cleanMics(m); panel(); }
+  else if (m.type === 'voice_mics') { mics = cleanMics(m); if (config.mic && nameMic()) saveConfig(); settingsMoved(); panel(); }
   else if (m.type === 'voice_lang') { langInfo = { id: String(m.id ?? ''), engine: String(m.engine ?? ''), online: !!m.online }; logLine('speech_lang', langInfo); panel(); }
   else if (m.type === 'voice_error') {
     take?.earlyFront?.cancel();
@@ -5173,18 +5199,18 @@ async function onMenu(id, via, localTurnId) {
     if (['summon', 'snap', 'list'].includes(which)) keysFromPanel({ [which]: accel });
   } else if (id.startsWith('login:')) oauthLogin(id.slice(6));
   else if (id.startsWith('key:')) apiKeyLogin(id.slice(4));
-  else if (id.startsWith('signout:')) signOut(id.slice(8));
+  else if (id.startsWith('signout:')) await signOut(id.slice(8));
   else if (id.startsWith('local:connect:')) connectServer(id.slice(14));
   else if (id.startsWith('local:remove:')) removeServer(id.slice(13));
   else if (id.startsWith('size:') && SIZES.some(([s]) => s === id.slice(5))) { config.size = id.slice(5); saveConfig(); ui({ kind: 'size', size: config.size }); menu(); }
   else if (id.startsWith('look:')) setLook(id.slice(5));
-  else if (id === 'replies:text') setReplies('text');
-  else if (id === 'replies:voice') setReplies('voice');
+  else if (id === 'replies:text') await setReplies('text');
+  else if (id === 'replies:voice') await setReplies('voice');
   else if (id.startsWith('fishmodel:') && FISH_CHOICES.some((c) => c.id === id.slice(10))) {
     config.fishModel = id.slice(10); saveConfig(); speech.setModel(config.fishModel); menu();
   }
   else if (id === 'fishkey') voiceKeyLogin({ provider: 'fish' });
-  else if (id === 'fishkey_remove') removeVoiceKey('fish');
+  else if (id === 'fishkey_remove') await removeVoiceKey('fish');
   else if (id === 'keys_allow') void keyDoor.allow();
   else if (id === 'livekey_test') { if (liveKey) checkLiveKey(); }
   else if (id === 'livekey_remove') removeLiveKey().catch((e) => panelNote(e.message, true));
@@ -5292,7 +5318,7 @@ async function onMenu(id, via, localTurnId) {
   else if (id === 'intro') send({ type: 'onboarding', mode: 'chat' });
   else if (id === 'snap') areaSnap();
   else if (id === 'list') showList({ seconds: 20 });
-  else if (id.startsWith('mic:') && VOICE_OK) { endConversation(); config.mic = id.slice(4, 304); saveConfig(); micPick(); menu(); }
+  else if (id.startsWith('mic:') && VOICE_OK) { endConversation(); config.mic = id.slice(4, 304); nameMic(); saveConfig(); micPick(); menu(); }
   // 'mutetalk' ("Mute Mac while talking") is gone: Hydra never mutes the Mac (nosystemmute.mjs). An old panel's click does nothing.
   else if (id === 'autolisten') { config.autoListen = !config.autoListen; if (!config.autoListen) endConversation(); saveConfig(); menu(); }
   else if (id === 'listenevery') { config.listenEvery = !config.listenEvery; saveConfig(); agentStale = true; menu(); }
@@ -6200,6 +6226,27 @@ const macVoice = MAC ? createMacVoice({
     thinking: THINKING.includes(config.liveThinking) ? config.liveThinking : 'minimal', mac: voicesNow().find((v) => v.id === 'mac')?.needs?.short ?? null }),
   pick: pickLiveVoice, think: setLiveThinking, save: saveLiveKey, test: async () => { if (liveKey) await checkLiveKey(); }, remove: removeLiveKey, allow: () => void keyDoor.allow(),
 }) : null;
+/** The keys the Settings page can hand over: '' or null when it was saved, else why it wasn't. Nothing here repeats the key. */
+async function saveKeyFor(slot, value) {
+  let why = null;
+  if (slot === 'fish') { await voiceKeyLogin({ provider: 'fish', given: value, why: (w) => { why = w; } }); return why; }
+  if (slot === 'server') {
+    let given;
+    try { given = JSON.parse(value); } catch { return 'not_changed'; }
+    const { name, address, key, pictures } = given ?? {};
+    if (typeof name !== 'string' || typeof address !== 'string') return 'not_changed';
+    return addServer({ label: name.slice(0, 200), baseUrl: address.slice(0, 500), key: typeof key === 'string' ? key.trim().slice(0, 1000) : '', images: pictures === true });
+  }
+  const provider = storageKeyProvider(slot);
+  if (!macSettings.view().accounts.some((a) => a.id === provider && a.key && (slot === provider || a.kinds.some((k) => k.id === slot)))) return 'not_changed';
+  try { await apiKeyLogin(slot, value); } catch { return 'not_saved'; }
+  return signedIn.get(provider) ? null : 'refused';
+}
+const macSettings = MAC ? createMacSettings({
+  // Spoken replies with no voice to speak in would ask for a key on the Mac: not from here.
+  held: () => !!viewGate.owner(), run: (id) => (id === 'replies:voice' && !speech.on ? undefined : onMenu(id, 'settings')), saveKey: saveKeyFor, server: { connect: connectServer, remove: removeServer },
+  view: () => macSettingsView({ ...panelState(true), langs: SPEECH_LANGS }, { face, limits: limits.list(), speechTested: fishTested, speechLocked: keyDoor.shut.includes(TTS.fish.secret), micName: config.micName ?? '', signingIn: loggingIn }),
+}) : null;
 async function onBridge(m) {
   const id = Number(m.id);
   if (!Number.isInteger(id) || id < 1) return;
@@ -6233,6 +6280,12 @@ async function onBridge(m) {
       answer(macModelView());
     } else if (m.cmd === 'macVoice' && MAC) answer(macVoice.view());
     else if (m.cmd === 'setMacVoice' && MAC) answer(await macVoice.change(m.change ?? {}));
+    else if (m.cmd === 'macSettings' && MAC) {
+      const view = macSettings.view();
+      if (!settingsShown && VOICE_OK) send({ type: 'voice_mics' });
+      settingsShown = JSON.stringify(view);
+      answer(view);
+    } else if (m.cmd === 'setMacSettings' && MAC) answer(await macSettings.change(m.change));
     else if (m.cmd === 'agentTalk' && MAC) answer(readAgentTalk(String(m.agent ?? '')));
     else if (m.cmd === 'useLocalModel' && MAC) answer(m.on === true ? await useMacModel() : useAccountModel());
     else if (m.cmd === 'testNotificationSound' && MAC) {
@@ -6311,7 +6364,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       .catch((e) => { const p = problem('key', e, { store: KEY_STORE }); panelNote(p.text, true, p); });
   } else if (m.type === 'panel_local_add' && typeof m.label === 'string' && typeof m.baseUrl === 'string') {
     addServer({ label: m.label.slice(0, 200), baseUrl: m.baseUrl.slice(0, 500), key: typeof m.key === 'string' ? m.key.trim().slice(0, 1000) : '', images: m.images === true }).catch((e) => console.error('add server', e));
-  } else if (m.type === 'panel_livekey' && typeof m.key === 'string') saveLiveKey(m.key.slice(0, 1000)).then((state) => { if (liveKey && ['refused', 'no_model'].includes(state)) panelNote('Google refused that key. The saved one is still in use.', true); else if (state === 'unchecked') panelNote('Google couldn’t check that key. The saved one is still in use.', true); }, (e) => panelNote(e.message, true));
+  } else if (m.type === 'panel_livekey' && typeof m.key === 'string') saveLiveKey(m.key.slice(0, 1000)).then((state) => { if (liveKey && ['refused', 'no_model', 'billing'].includes(state)) panelNote('Google refused that key. The saved one is still in use.', true); else if (state === 'unchecked') panelNote('Google couldn’t check that key. The saved one is still in use.', true); }, (e) => panelNote(e.message, true));
   else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
   else if (m.type === 'answer') { pending.get(m.id)?.(m.text ?? null); pending.delete(m.id); }
   else if (m.type === 'app_quit') openTurn.end();

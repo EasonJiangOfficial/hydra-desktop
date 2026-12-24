@@ -58,11 +58,11 @@ export function serverUrl(text) {
 export function newServer(saved, { label, baseUrl, images } = {}) {
   const list = Array.isArray(saved) ? saved.filter(okServer) : [];
   const name = String(label ?? '').trim().replace(/\s+/g, ' ').slice(0, 40);
-  if (!name) return { error: 'Give the server a name.' };
+  if (!name) return { error: 'Give the server a name.', why: 'name' };
   const url = serverUrl(baseUrl);
-  if (!url) return { error: 'That address doesn\'t look right. It should start with http:// or https://, like http://127.0.0.1:8080/v1' };
-  if (list.length >= MAX_SERVERS) return { error: `You can add up to ${MAX_SERVERS} servers. Remove one first.` };
-  if (list.some((s) => s.baseUrl === url)) return { error: 'That server is already on the list.' };
+  if (!url) return { error: 'That address doesn\'t look right. It should start with http:// or https://, like http://127.0.0.1:8080/v1', why: 'address' };
+  if (list.length >= MAX_SERVERS) return { error: `You can add up to ${MAX_SERVERS} servers. Remove one first.`, why: 'full' };
+  if (list.some((s) => s.baseUrl === url)) return { error: 'That server is already on the list.', why: 'there' };
   const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'server';
   const taken = new Set([...BUILT_IN, ...list].map((s) => s.id));
   let id = base;

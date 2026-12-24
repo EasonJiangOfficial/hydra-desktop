@@ -97,15 +97,15 @@ export const isQuota = (kind) => kind === 'limit' || kind === 'credit';
 
 /** The platforms (key: the provider) and single models (key: 'provider:model') that can't be used now, until when. */
 export function createLimits({ now = () => Date.now() } = {}) {
-  const until = new Map(), kinds = new Map();
-  const live = () => { const t = now(); for (const [k, v] of until) if (v <= t) { until.delete(k); kinds.delete(k); } };
+  const until = new Map(), kinds = new Map(), since = new Map();
+  const live = () => { const t = now(); for (const [k, v] of until) if (v <= t) { until.delete(k); kinds.delete(k); since.delete(k); } };
   return {
-    mark(key, ms, kind = 'limit') { if (ms >= (until.get(key) ?? 0)) { until.set(key, ms); kinds.set(key, kind); } },
+    mark(key, ms, kind = 'limit') { if (!since.has(key)) since.set(key, now()); if (ms >= (until.get(key) ?? 0)) { until.set(key, ms); kinds.set(key, kind); } },
     isLimited(key) { live(); return until.has(key); },
     until(key) { live(); return until.get(key) ?? null; },
     kind(key) { live(); return kinds.get(key) ?? null; },
-    clear(key) { until.delete(key); kinds.delete(key); },
-    list() { live(); return [...until].map(([key, ms]) => ({ key, until: ms, kind: kinds.get(key) })); },
+    clear(key) { until.delete(key); kinds.delete(key); since.delete(key); },
+    list() { live(); return [...until].map(([key, ms]) => ({ key, until: ms, since: since.get(key), kind: kinds.get(key) })); },
     /** { until, kind } for a pick ({ provider, spec }) that's unavailable (its model first, else its platform), or null. */
     infoFor(p) { live(); const key = until.has(p.spec) ? p.spec : until.has(p.provider) ? p.provider : null; return key ? { key, until: until.get(key), kind: kinds.get(key) } : null; },
   };

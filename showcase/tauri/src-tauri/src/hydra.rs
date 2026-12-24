@@ -162,7 +162,7 @@ pub fn bridge_token() -> &'static str {
 /// What a bridge call does: tell the sidecar something, open a link in the default browser, or (version 3, answered
 /// through the push channel with the call's id) report setup or ask macOS for a permission.
 #[derive(Debug, PartialEq)]
-pub(crate) enum BridgeAct { Sidecar(Value), OnSettings(Value), KeyFromSettings(u32), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64, test_id: Option<String> }, OpenDesktopSettings, AppCompletion { kind: String, entity: Option<String> }, SetAppearance(Appearance), NotificationTest { id: u32, preview_ids: Vec<String>, pull: bool }, Page { path: String, document_id: Option<String> } }
+pub(crate) enum BridgeAct { Sidecar(Value), OnSettings(Value), KeyFromSettings(u32), SecretFromSettings(u32, String), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64, test_id: Option<String> }, OpenDesktopSettings, AppCompletion { kind: String, entity: Option<String> }, SetAppearance(Appearance), NotificationTest { id: u32, preview_ids: Vec<String>, pull: bool }, Page { path: String, document_id: Option<String> } }
 
 pub(super) fn is_settings_page(url: &Url) -> bool {
     is_hydra(url) && matches!(url.path(), "/settings" | "/settings/")
@@ -200,22 +200,38 @@ fn on_settings(act: BridgeAct) -> BridgeAct {
     match act { BridgeAct::Sidecar(msg) => BridgeAct::OnSettings(msg), other => other }
 }
 
+/// The changes Hydra's Settings page may ask of this Mac (macsettings.mjs checks each value). Keys and servers' addresses are not among them.
+const MAC_CHANGES: [&str; 36] = ["replies", "volume", "effects", "mic", "voice", "wake", "clap", "interrupt", "reminders", "point", "lang", "keep", "wait", "quality",
+    "shortcut", "place", "orb", "size", "game", "lite", "jobs", "agents", "backup", "handOff", "allJobs", "job", "agent", "backupModel", "effort", "signIn", "signOut",
+    "app", "connectApp", "allow", "forgetSpeechKey", "server"];
+
+fn is_change_value(value: &str) -> bool { value.len() <= 400 && !value.contains(char::is_control) }
+
+/// Whose key is handed over: a provider's id, "fish", or "server" for a server's name, address and key together.
+fn is_key_slot(slot: &str) -> bool {
+    (1..=40).contains(&slot.len()) && slot.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// What the page handed over for one call: a key as a person pastes it, or None.
-fn key_from_page(answer: &str) -> Option<String> {
-    serde_json::from_str::<Option<String>>(answer).ok().flatten().filter(|key| (1..=1000).contains(&key.len()) && !key.contains(char::is_control))
+fn key_from_page(answer: &str, longest: usize) -> Option<String> {
+    serde_json::from_str::<Option<String>>(answer).ok().flatten().filter(|key| (1..=longest).contains(&key.len()) && !key.contains(char::is_control))
 }
 
 /// The key never travels in an address. The page holds it under the call's id, and only this asks for it, once, while Settings is still open.
 #[cfg(target_os = "macos")]
-fn take_key(app: &AppHandle, id: u32) {
+fn take_key(app: &AppHandle, id: u32, slot: Option<String>) {
     let refuse = |app: &AppHandle| answer(app, id, json!({ "ok": false }));
     let Some(main) = app.get_webview_window(MAIN_LABEL).filter(|w| w.url().is_ok_and(|u| is_settings_page(&u))) else { return refuse(app) };
     let script = format!("location.origin === {HYDRA_ORIGIN:?} && window.top === window ? (window.__hydraDesktopTake?.({:?}, {id}) ?? null) : null", bridge_token());
     let back = app.clone();
     let asked = main.eval_with_callback(script, move |given| {
         let here = back.get_webview_window(MAIN_LABEL).is_some_and(|w| w.url().is_ok_and(|u| is_settings_page(&u)));
-        match key_from_page(&given).filter(|_| here) {
-            Some(key) => crate::to_sidecar(&back, &json!({ "type": "bridge_req", "id": id, "cmd": "setMacVoice", "change": { "do": "key", "value": key } })),
+        let longest = if slot.as_deref() == Some("server") { 2000 } else { 1000 };
+        match key_from_page(&given, longest).filter(|_| here) {
+            Some(key) => crate::to_sidecar(&back, &match &slot {
+                None => json!({ "type": "bridge_req", "id": id, "cmd": "setMacVoice", "change": { "do": "key", "value": key } }),
+                Some(slot) => json!({ "type": "bridge_req", "id": id, "cmd": "setMacSettings", "change": { "do": "key", "for": slot, "value": key } }),
+            }),
             None => answer(&back, id, json!({ "ok": false })),
         }
     });
@@ -310,6 +326,12 @@ pub(crate) fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<Br
                 _ => return None,
             };
             req("setMacVoice", json!({ "change": change })).map(on_settings)
+        }
+        "mac-settings" if cfg!(target_os = "macos") && exact_call(url, &[]) => req("macSettings", json!({})).map(on_settings),
+        "mac-settings-key" if cfg!(target_os = "macos") && exact_call(url, &["for"]) => Some(BridgeAct::SecretFromSettings(id()?, param("for").filter(|slot| is_key_slot(slot))?)),
+        "mac-settings-set" if cfg!(target_os = "macos") && exact_call(url, &["do", "value"]) => {
+            let (what, value) = (param("do").filter(|what| MAC_CHANGES.contains(&what.as_str()))?, param("value").filter(|value| is_change_value(value))?);
+            req("setMacSettings", json!({ "change": { "do": what, "value": value } })).map(on_settings)
         }
         "agent-talk" if cfg!(target_os = "macos") && exact_call(url, &["agent"]) => req("agentTalk", json!({ "agent": param("agent").filter(|a| is_agent_id(a))? })),
         "app-completion" if url.path().is_empty() && url.fragment().is_none()
@@ -558,6 +580,17 @@ const BRIDGE_JS: &str = r#"(() => {
         if (what === 'test' || what === 'remove' || what === 'allow') return ask('mac-voice-set', '&do=' + what, 60000);
         return (what === 'voice' || what === 'thinking') && typeof value === 'string' ? ask('mac-voice-set', '&do=' + what + '&value=' + encodeURIComponent(value), 15000) : refusedChange();
       },
+      macSettings: () => ask('mac-settings', '', 5000),
+      setMacSettings: (change) => {
+        const what = change?.do, value = change?.value ?? '';
+        if (typeof what !== 'string' || typeof value !== 'string') return refusedChange();
+        if (what === 'key') {
+          const slot = change.for;
+          return typeof slot === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(slot) && value.trim() && value.length <= (slot === 'server' ? 2000 : 1000)
+            ? ask('mac-settings-key', '&for=' + slot, 60000, 0, value.trim()) : refusedChange();
+        }
+        return value.length <= 400 ? ask('mac-settings-set', '&do=' + encodeURIComponent(what) + '&value=' + encodeURIComponent(value), 30000) : refusedChange();
+      },
       agentTalk: (id) => typeof id === 'string' && /^[a-z0-9-]{1,40}$/.test(id) ? ask('agent-talk', '&agent=' + id, 5000) : Promise.resolve(null),
       localModel: () => ask('local-model', '', 15000),
       useLocalModel: (on) => typeof on === 'boolean' ? ask('use-local-model', '&on=' + (on ? 1 : 0), 15000)
@@ -766,9 +799,11 @@ pub fn open_main(app: &AppHandle) {
                         else if let Some(id) = call_id(url) { answer(&nav_app, id, json!({ "ok": false })); }
                     }
                     #[cfg(target_os = "macos")]
-                    Some(BridgeAct::KeyFromSettings(id)) => take_key(&nav_app, id),
+                    Some(BridgeAct::KeyFromSettings(id)) => take_key(&nav_app, id, None),
+                    #[cfg(target_os = "macos")]
+                    Some(BridgeAct::SecretFromSettings(id, slot)) => take_key(&nav_app, id, Some(slot)),
                     #[cfg(not(target_os = "macos"))]
-                    Some(BridgeAct::KeyFromSettings(_)) => {}
+                    Some(BridgeAct::KeyFromSettings(_) | BridgeAct::SecretFromSettings(..)) => {}
                     Some(BridgeAct::Open(link)) => open_in_browser(&link),
                     Some(BridgeAct::Setup(id)) => crate::bridge_setup(&nav_app, id),
                     Some(BridgeAct::Permission(id, kind)) => crate::bridge_permission(&nav_app, id, kind),
@@ -1479,11 +1514,39 @@ mod tests {
             assert_eq!(is_settings_page(&page.parse().unwrap()), yes, "{page}");
         }
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn every_mac_setting_needs_hydras_own_settings_a_known_name_and_nothing_extra() {
+        let t = "0123456789abcdef";
+        let call = |rest: &str, on_hydra| bridge_action(&format!("hydra-desktop://{rest}").parse().unwrap(), t, on_hydra);
+        let mut good = vec![(format!("mac-settings?t={t}&id=7"), BridgeAct::OnSettings(json!({ "type": "bridge_req", "id": 7, "cmd": "macSettings" }))),
+            (format!("mac-settings-key?t={t}&id=7&for=fish"), BridgeAct::SecretFromSettings(7, "fish".into()))];
+        for what in MAC_CHANGES {
+            good.push((format!("mac-settings-set?t={t}&id=7&do={what}&value=a%3Ab"),
+                BridgeAct::OnSettings(json!({ "type": "bridge_req", "id": 7, "cmd": "setMacSettings", "change": { "do": what, "value": "a:b" } }))));
+        }
+        for (link, act) in good {
+            assert_eq!(call(&link, true), Some(act), "{link}");
+            assert_eq!(call(&link, false), None, "{link} from another origin");
+            assert_eq!(call(&link.replace(t, "guessed"), true), None, "{link} forged");
+            assert_eq!(call(&link.replace(&format!("t={t}&"), ""), true), None, "{link} with no token");
+            assert_eq!(call(&link.replace("id=7", "id=0"), true), None, "{link} with no call");
+            assert_eq!(call(&format!("{link}&key=fixture"), true), None, "{link} with a key in the address");
+            assert_eq!(call(&format!("{link}&id=8"), true), None, "{link} twice");
+            assert_eq!(call(&format!("{link}#x"), true), None, "{link} with a fragment");
+            assert_eq!(call(&link.replacen('?', "/x?", 1), true), None, "{link} with a path");
+        }
+        for bad in ["mac-settings-set?T&do=key&value=fixture", "mac-settings-set?T&do=actions&value=on", "mac-settings-set?T&do=approveEverything&value=on", "mac-settings-set?T&do=volume",
+                    "mac-settings-set?T&value=1", "mac-settings-set?T&do=mic&value=a%0Ab", "mac-settings-key?T", "mac-settings-key?T&for=", "mac-settings-key?T&for=../x"] {
+            assert_eq!(call(&bad.replace('T', &format!("t={t}&id=7")), true), None, "{bad}");
+        }
+        assert_eq!(call(&format!("mac-settings-set?t={t}&id=7&do=mic&value={}", "a".repeat(401)), true), None);
+    }
     #[test]
     fn a_key_is_taken_from_the_page_only_as_one_plain_line() {
-        assert_eq!(key_from_page("\"AIzaFixture\"").as_deref(), Some("AIzaFixture"));
-        for bad in ["null", "", "{}", "\"\"", "\"a\\nb\"", "[\"x\"]", "7"] { assert_eq!(key_from_page(bad), None, "{bad}"); }
-        assert_eq!(key_from_page(&format!("\"{}\"", "a".repeat(1001))), None);
+        assert_eq!(key_from_page("\"AIzaFixture\"", 1000).as_deref(), Some("AIzaFixture"));
+        for bad in ["null", "", "{}", "\"\"", "\"a\\nb\"", "[\"x\"]", "7"] { assert_eq!(key_from_page(bad, 1000), None, "{bad}"); }
+        assert_eq!(key_from_page(&format!("\"{}\"", "a".repeat(1001)), 1000), None);
     }
     #[test]
     fn an_agent_to_open_reaches_the_page_as_a_name_and_a_time_only() {

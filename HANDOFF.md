@@ -183,3 +183,9 @@ Brief: `~/HydraDev/briefs/2026-12-24-menu-bar.md`. Table and pictures: `~/HydraD
 - Try on the installed app: a real crash while a mail is being sent, then "try again".
 - Running the tests: scoped with a temporary `HOME`; everything with `npm test` in `showcase/tauri/sidecar`, which stops at the
   first failing file. `startupcue` can fail on timing when the Mac is very busy.
+
+Slice 3, decided by the lead on Dec 24:
+- Models only this Mac has join the one Model row, in the Mac app only, before the old panel goes. Elsewhere the row still names the true current choice, not selectable.
+- Account keys (Grok, Kimi and the rest, `apiKeyLogin`) are saved untested and replace a working key. Same fault as the Gemini one: test first, keep the working key.
+
+The keychain drawing follows macOS 27.0's own dialog (`SecurityAgent.bundle` `ConfirmAccess.nib`, read as a file): Always Allow is leftmost, in line with the text, then Deny and Allow, with the password field above.
