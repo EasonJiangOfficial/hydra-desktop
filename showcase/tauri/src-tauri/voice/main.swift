@@ -364,6 +364,7 @@ final class Feed {
     private var playing = false
     private var playbackBoundary = -Double.infinity
     private var given = 0.0, places: [(second: Double, start: Double)] = [] // where each buffer sits in the recogniser's own time
+    private var lately: [(second: Double, audio: AVAudioPCMBuffer)] = [] // what the recogniser got in the last seconds (LastWords)
     static let keep = 0.7
 
     func setPlayback(_ on: Bool, at time: Double) {
@@ -397,13 +398,24 @@ final class Feed {
         lock.lock(); defer { lock.unlock() }
         if endingTake && target != nil { discardRecent(at: uptime()) }
         expirePreroll(at: uptime())
-        given = 0; places.removeAll(keepingCapacity: true)
-        if let r, preroll, !playing { for b in recent { r.append(b.audio); place(b.start, b.duration) } }
+        given = 0; places.removeAll(keepingCapacity: true); lately.removeAll(keepingCapacity: true)
+        if let r, preroll, !playing { for b in recent { r.append(b.audio); remember(b.audio); place(b.start, b.duration) } }
         target = r
     }
     private func place(_ start: Double, _ duration: Double) {
         places.append((given, start)); given += duration
         if places.count > 2000 { places.removeFirst(1000) }
+    }
+    private func remember(_ audio: AVAudioPCMBuffer) {
+        lately.append((given, audio))
+        while let first = lately.first, first.second < given - LastWords.keep { lately.removeFirst() }
+    }
+    /// What the recogniser got from that second of its own on, or in the last seconds when it has no words yet. Empty when that is too long ago.
+    func sound(from second: Double?) -> [AVAudioPCMBuffer] {
+        lock.lock(); defer { lock.unlock() }
+        guard let second else { return lately.map(\.audio) }
+        guard let first = lately.first, first.second <= second || first.second == 0 else { return [] }
+        return lately.filter { $0.second + Double($0.audio.frameLength) / $0.audio.format.sampleRate > second }.map(\.audio)
     }
     /// When the recogniser's own second was said.
     func when(_ second: Double) -> Double? {
@@ -420,7 +432,7 @@ final class Feed {
             recentDuration += duration
             expirePreroll(at: arrived)
         }
-        if t != nil { place(start, duration) }
+        if t != nil { remember(buffer); place(start, duration) }
         lock.unlock()
         sound.append(buffer, start: start)
         t?.append(buffer)
@@ -770,6 +782,7 @@ final class Voice {
     private let autoGain = AutoGain()
     private var rec: Recognizer?
     private var best = ""
+    private let last = LastWords()
     private var restedOn = "" // the words of this take the app was told they paused after
     private var finishTimer: Timer?
     private let feed = Feed()
@@ -1514,9 +1527,9 @@ final class Voice {
             // Steady sound in the room (a fan, music) keeps the level up, so words that stopped coming end it too.
             let turn = TurnEnd.ended(text: best, now: now, heardAt: heardAt, voiceAt: voiceAt, approving: approvalOpen)
             if turn.ended { end(turn.quiet ? "pause" : "no new words"); finish(alreadyQuiet: turn.quiet) }
-            else if best != restedOn, TurnEnd.rests(text: best, now: now, voiceAt: voiceAt) {
-                restedOn = best
-                emit(["type": "partial", "text": best, "take": currentTake ?? "", "paused": true, "request": Request.made(best, speech: speechLang == "auto" ? Locale.preferredLanguages.first : speechLang)])
+            else if let known = restingOn(now) {
+                restedOn = known
+                emit(["type": "partial", "text": known, "take": currentTake ?? "", "paused": true, "request": Request.made(known, speech: speechLang == "auto" ? Locale.preferredLanguages.first : speechLang)])
             }
             else if best.isEmpty && now - listenAt > nothingWait {
                 if inConversation { refreshConversation(now) }
@@ -2152,6 +2165,7 @@ final class Voice {
 
     /// The take or wake window is over: its recogniser hears nothing more. The mic stays with whoever else listens.
     private func stopAudio() {
+        last.stop()
         feed.set(nil, endingTake: true)
         feed.sound.over()
     }
@@ -2170,6 +2184,22 @@ final class Voice {
         guard hub.has("bands"), !audibleSpeech, now - levelAt >= 0.05 else { return }
         levelAt = now
         emit(["type": "level", "v": (v * 100).rounded() / 100])
+    }
+
+    /// The words they rest on, once for each. The last ones come from the second reader when the first is not there yet; the end of the sentence never does.
+    private func restingOn(_ now: Double) -> String? {
+        let engine = takeEngine()
+        if #available(macOS 26, *), engine.analyzer, voiceAt > listenAt + 0.05 {
+            last.look(now: now, voiceAt: voiceAt, sound: { let at = rec?.stretch; return (feed.sound(from: at?.start), at?.before ?? "") }, make: { AnalyzerRecognizer($0, locale: engine.locale) })
+        }
+        let known = LastWords.fuller(best, last.text(voiceAt: voiceAt).map(spoken))
+        return TurnEnd.words(known) != TurnEnd.words(restedOn) && TurnEnd.rests(text: known, now: now, voiceAt: voiceAt) ? known : nil
+    }
+    /// A take started by the wake phrase: the phrase itself isn't part of what was said.
+    private func spoken(_ raw: String) -> String {
+        let wakeRest = takeVia == "barge_name" ? WakeWord.interruption(raw)?.rest : WakeWord.match(raw)
+        let heard = woke ? (wakeRest ?? WakeWord.dropping(wakeWords, from: raw)) : raw
+        return inConversation ? WakeWord.conversationText(heard) : heard
     }
 
     private func onText(_ raw: String) {
@@ -2193,17 +2223,14 @@ final class Voice {
             bargeWoke = false
             wakeLog("heard the sleep word over Hydra's voice: \"\(raw.prefix(120))\""); emit(["type": "sleep_word"]); cancel(); return
         }
-        // A take started by the wake phrase: the phrase itself isn't part of what was said.
-        let wakeRest = takeVia == "barge_name" ? WakeWord.interruption(raw)?.rest : WakeWord.match(raw)
-        let heard = woke ? (wakeRest ?? WakeWord.dropping(wakeWords, from: raw)) : raw
-        let text = inConversation ? WakeWord.conversationText(heard) : heard
+        let text = spoken(raw)
         // Speech already running while the chime plays does not confirm the take. Words after the chime do.
         if Self.chimeCovers(quietEmpty: quietEmpty && takeVia != "barge_name", via: takeVia, now: uptime(), cueUntil: Cue.until) { return }
         guard text != best else { return }
         if !text.isEmpty { feed.sound.goesOn() }
         if !inConversation || WakeWord.wordsChanged(from: best, to: text) { heardAt = uptime() }
         best = text
-        if phase != .armed && phase != .idle { emit(["type": "partial", "text": text, "take": currentTake ?? ""]) }
+        if phase != .armed && phase != .idle, !LastWords.behind(text, last.text(voiceAt: voiceAt).map(spoken)) { emit(["type": "partial", "text": text, "take": currentTake ?? ""]) }
     }
 
     private func onError(_ error: Error) {
@@ -2275,6 +2302,7 @@ let args = CommandLine.arguments
 if args.contains("--test-live-sound") {
     var bad = 0
     LiveSound.test { name, ok in print("\(ok ? "ok" : "FAIL") \(name)"); if !ok { bad += 1 } }
+    LastWords.test { name, ok in print("\(ok ? "ok" : "FAIL") \(name)"); if !ok { bad += 1 } }
     exit(bad == 0 ? 0 : 1)
 }
 if args.contains("--test-gain") {
