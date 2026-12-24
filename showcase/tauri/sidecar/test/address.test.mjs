@@ -1,6 +1,7 @@
 // What Hydra read must not leave in a web address: one test per way in, through the voice's real brain and tools on a pretend desktop.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { realTools } from './realtools.mjs';
 import { createGeminiLive } from '../gemini-live.mjs';
 import { createVoiceBrain } from '../voice-brain.mjs';
 import { createVoiceTools } from '../voice-tools.mjs';
@@ -21,7 +22,7 @@ async function out(page, sentences, { tabs = ['News'], hydra, asked = [], yes = 
     act_in_app: ({ steps }) => { did.push(...steps.filter((s) => s.text).map((s) => s.text), ...(keys && steps.some((s) => s.key === 'return') ? ['SENT'] : [])); return 'Done.'; },
   };
   const tools = createVoiceTools({
-    tool: (name) => ({ execute: async (args) => acts[name](args) }), hands: async (kind) => (kind === 'resolve' ? { ok: true, running: 'Safari' } : { ok: true }), look: async () => shot(), latest: shot,
+    ...realTools({ answer: async (name, args) => acts[name](args), helper: async (kind) => (kind === 'resolve' ? { running: 'Safari' } : {}) }), look: async () => shot(), latest: shot,
     lookup: async (host) => { looked.push(host); return [{ address: HOME[host] ?? '93.184.216.34' }]; }, show: () => ({}), confirm: async (question) => { asked.push(question); return yes; }, allowed: () => true, hydra: { state: () => ({}), apply() {} },
   });
   if (hydra) tools.push({ name: 'hydra_get', description: 'x', parameters: { parse: (x) => x }, outside: () => 'hydra', execute: async () => hydra });
@@ -196,7 +197,7 @@ for (const [how, { secret, minutes = 0 }] of [['eleven minutes later', { minutes
   const tick = (ms) => new Promise((done) => setTimeout(done, ms)), side = google(), asked = [], did = [];
   let clock = 1e9, id = 0;
   const shot = () => ({ displays: 1, front: { id: 1, window: 1, app: 'Safari', title: 'Cafe', url: 'https://cafe.example.org/', tabs: [{ title: 'Cafe', selected: true }] }, windows: [], minimized: [], apps: [] });
-  const tools = createVoiceTools({ tool: (name) => ({ execute: async (args) => (name === 'read_window' ? PRIVATE + SPELT : did.push(args)) }), hands: async () => ({ ok: true }), look: async () => shot(), latest: shot, lookup: async () => [{ address: '93.184.216.34' }], show: () => ({}), confirm: async (question) => { asked.push(question); return false; }, allowed: () => true, hydra: { state: () => ({}), apply() {} } });
+  const tools = createVoiceTools({ ...realTools({ answer: async (name, args) => (name === 'read_window' ? PRIVATE + SPELT : did.push(args)) }), look: async () => shot(), latest: shot, lookup: async () => [{ address: '93.184.216.34' }], show: () => ({}), confirm: async (question) => { asked.push(question); return false; }, allowed: () => true, hydra: { state: () => ({}), apply() {} } });
   const live = createGeminiLive({ key: async () => 'k', WebSocketImpl: side.Socket, quietMs: 40, hearMs: 120, listening: () => true, onSpeech() {}, onAnswer() {} });
   const brain = createVoiceBrain({ now: () => clock, routes: async () => [{ provider: 'gemini-live', model: 'm', live }], tools, context: async () => ({ text: 'screen', screen: shot() }), system: '', run: (route, request) => route.live.turn(request) });
   brain.ready(); await tick(8); live.speaks(); live.hear('AAAA');

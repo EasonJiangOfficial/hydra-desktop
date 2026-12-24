@@ -1,6 +1,7 @@
 import './ownhome.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { realTools } from './realtools.mjs';
 import http from 'node:http';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
@@ -30,7 +31,7 @@ async function rig({ yes = true, extra = [] } = {}) {
   } } });
   await link.refresh();
   const hydra = createVoiceHydra({ source: () => link.tools({ requestContext: () => ({ turnId: UUID }) }), quiet: () => link.tools(), revision: () => link.revision, confirm: async (question) => { asked.push(question); return yes; } });
-  const mac = createVoiceTools({ tool: () => {}, hands: () => {}, look: () => {}, latest: () => {}, show: () => {}, confirm: () => {}, allowed: () => true, hydra: { state: () => ({}), apply() {} } })
+  const mac = createVoiceTools({ ...realTools(), look: () => {}, latest: () => {}, show: () => {}, confirm: () => {}, allowed: () => true, hydra: { state: () => ({}), apply() {} } })
     .map((tool) => ({ ...tool, execute: async (args) => { did.push([tool.name, args]); return tool.name === 'read' ? 'words of a stranger' : 'ok'; } }));
   const tools = [...mac, ...hydra.tools()];
   const talk = (route, options) => createVoiceBrain({ routes: async () => [route], tools, context: async () => screen, system: brainSystem('Sam'), warm: () => {}, ...options });

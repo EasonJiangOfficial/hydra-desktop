@@ -3,6 +3,7 @@
 import './ownhome.mjs';
 import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { realTools } from './realtools.mjs';
 import { createGeminiLive } from '../gemini-live.mjs';
 import { createVoiceBrain } from '../voice-brain.mjs';
 import { createVoiceTools } from '../voice-tools.mjs';
@@ -41,7 +42,6 @@ function desktop({ stuck = [], thief } = {}) {
       return `Opened ${target}.`;
     },
   };
-  const tool = (name) => ({ execute: async (args) => acts[name](args) });
   const hands = async (kind, arg) => {
     if (kind === 'resolve') return { ok: true, ...(app(arg.slice(4)) ? { running: app(arg.slice(4)).app } : {}) };
     if (kind === 'media') { did.push(arg); return { ok: true, done: arg }; }
@@ -54,7 +54,7 @@ function desktop({ stuck = [], thief } = {}) {
     if (a.do !== 'list') { did.push(`${a.do} ${a.title ?? 'tab'}`); up(w); }
     return { ok: true, done: `${a.do} ${a.title ?? ''}`, tabs: w.pages.map((p, i) => ({ title: p.title, selected: i === w.at })) };
   };
-  return { did, shot, tools: createVoiceTools({ lookup: async () => [], tool, hands, look: async () => { await tick(1); return shot(); }, latest: shot, show: () => ({ execute: async ({ href }) => { did.push(`page ${href}`); return 'Shown.'; } }), confirm: async () => true, allowed: () => true, hydra: { state: () => ({}), apply() {} } }) };
+  return { did, shot, tools: createVoiceTools({ lookup: async () => [], ...realTools({ answer: async (name, args) => acts[name](args), helper: hands }), look: async () => { await tick(1); return shot(); }, latest: shot, show: () => ({ execute: async ({ href }) => { did.push(`page ${href}`); return 'Shown.'; } }), confirm: async () => true, allowed: () => true, hydra: { state: () => ({}), apply() {} } }) };
 }
 
 /** Says one sentence with the model making these calls, one after the other: gives what happened on the desktop, and each answer. */

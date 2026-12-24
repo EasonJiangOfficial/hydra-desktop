@@ -1,6 +1,7 @@
 import './ownhome.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { realTools } from './realtools.mjs';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { createScreenWatch, screenText, shownTitle } from '../voice-context.mjs';
@@ -15,8 +16,8 @@ function rig({ screen = desk, answers = {}, yes = false, allowed = true, apps = 
   const did = [], asked = [];
   const tools = createVoiceTools({
     lookup: async (host) => (/nip\.io$|localtest\.me$/.test(host) ? [{ address: '127.0.0.1' }] : [{ address: '93.184.216.34' }]),
-    tool: (name) => ({ execute: async (args, context) => { did.push([name, args, !!context.saidIt]); return answers[name] ?? 'Done: it is done.'; } }),
-    hands: async (kind, json) => { did.push([kind, JSON.parse(json)]); const a = answers[kind]; return typeof a === 'function' ? a(JSON.parse(json)) : a ?? { ok: true, done: 'it is done', front: 'List' }; },
+    ...realTools({ answer: async (name, args, context) => { did.push([name, args, !!context.saidIt]); return answers[name] ?? 'Done: it is done.'; },
+      helper: async (kind, json) => { did.push([kind, JSON.parse(json)]); const a = answers[kind]; return typeof a === 'function' ? a(JSON.parse(json)) : a ?? { ok: true, done: 'it is done', front: 'List' }; } }),
     look: async () => screen, latest: () => screen, show: () => ({ execute: async (args) => { did.push(['show', args]); return 'Shown.'; } }),
     confirm: async (question, _ctx, kind) => { asked.push([question, kind]); return yes; }, allowed: () => allowed, apps: () => apps,
   });

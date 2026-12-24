@@ -1,3 +1,4 @@
+import { realTools } from './realtools.mjs';
 import { brainSystem, createVoiceBrain, hasWords } from '../voice-brain.mjs';
 import { judgeAddress } from '../address.mjs';
 import { createTalk, heldIn, withTalk } from '../talk.mjs';
@@ -3781,7 +3782,7 @@ function call(script, { tools = {}, voiceOn = true, apps = () => [], ...stubs } 
   const tool = (name) => ({ name, execute: async (args, ctx) => { did.push([name, args]); return tools[name] ? tools[name](args, ctx) : name === 'manage_app' ? `Done: ${args.do} worked.` : `${name} worked`; } });
   f.st.voiceBrain = createVoiceBrain({
     settleMs: 1, warm: noop, routes: async () => [{ provider: 'openai', model: 'fixture' }], context: async () => 'In front: TextEdit, window 7 "Notes"', system: brainSystem('Sam'),
-    tools: createVoiceTools({ tool, hands: async () => ({ ok: true }), look: async () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), latest: () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), show: () => tool('hydra_show'), confirm: async () => false, apps, allowed: () => true }),
+    tools: createVoiceTools({ ...realTools({ answer: (name, args, ctx) => tool(name).execute(args, ctx) }), look: async () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), latest: () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), show: () => tool('hydra_show'), confirm: async () => false, apps, allowed: () => true }),
     run: async function* (route, { tools: given, content, messages, signal }) {
       const said = content.split('They said: ').at(-1).replace(/[.?!]+$/, '');
       calls.push({ said, messages });
@@ -4118,7 +4119,7 @@ async function hostileCall(seed) {
     voiceBrain: createVoiceBrain({
       settleMs: 2, liveSettleMs: 4, routes: async () => [{ provider: 'gemini-live', model: 'gemini-live-1', live }], system: brainSystem('Sam'),
       context: async () => { await wait(Math.floor(roll() * 25)); return { text: `In front: Safari, window 7 "Bank"\nYour bank PIN is ${codeOnScreen}`, screen: { windows: [{ id: 7, app: 'Safari', title: 'Bank' }], front: { app: 'Safari', window: 7 } } }; },
-      tools: createVoiceTools({ tool, hands: async () => ({ ok: true, done: 'done' }), look: async () => ({ windows: [], front: { app: 'Safari', window: 7 } }), latest: () => ({ windows: [], front: { app: 'Safari', window: 7 } }), show: () => tool('hydra_show'), confirm: async () => false, allowed: () => true }),
+      tools: createVoiceTools({ ...realTools({ answer: (name) => tool(name).execute(), helper: async () => ({ done: 'done' }) }), look: async () => ({ windows: [], front: { app: 'Safari', window: 7 } }), latest: () => ({ windows: [], front: { app: 'Safari', window: 7 } }), show: () => tool('hydra_show'), confirm: async () => false, allowed: () => true }),
       run: (route, request) => route.live.turn(request),
     }),
   });
@@ -4208,7 +4209,7 @@ function switched(on, script, options = {}) {
   f.st.speech.stop = () => { stops++; f.st.speech.playbackId = null; };
   f.st.speech.start = () => { const id = `v${sounds.length}`, voice = start(); let dead = stops; return { ...voice, id, say: (line) => { if (dead === stops) voice.say(line); }, sound: (pcm) => { if (dead === stops) sounds.push(pcm); } }; };
   const live = f.st.geminiLive = createGeminiLive({ key: async () => f.st.liveKey, WebSocketImpl: g.Socket, quietMs: 20, hearMs: options.hearMs ?? 150, listening: app.googleHears, onAnswer: (heard) => void app.googleAnswers(heard), onSpeech: app.talkedOver });
-  const mac = f.st.voiceBrain, tools = createVoiceTools({ tool: (name) => ({ name, execute: async (args, ctx) => { c.did.push([name, args]); return options.tools?.[name] ? options.tools[name](args, ctx) : 'worked'; } }), hands: async () => ({ ok: true }), look: async () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), latest: () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), show: () => ({ name: 'hydra_show', execute: async () => 'shown' }), confirm: options.confirm ?? (async () => false), allowed: () => true });
+  const mac = f.st.voiceBrain, tools = createVoiceTools({ ...realTools({ answer: async (name, args, ctx) => { c.did.push([name, args]); return options.tools?.[name] ? options.tools[name](args, ctx) : 'worked'; } }), look: async () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), latest: () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), show: () => ({ name: 'hydra_show', execute: async () => 'shown' }), confirm: options.confirm ?? (async () => false), allowed: () => true });
   if (on === 'google') f.st.voiceBrain = createVoiceBrain({ settleMs: 1, routes: async () => (app.liveVoiceNow() === 'google' ? [{ provider: 'gemini-live', model: 'gemini-live-1', live }] : []), context: async () => 'In front: TextEdit', system: brainSystem('Sam'), tools, run: (route, request) => route.live.turn(request) });
   /** Google's end of one sentence: what it hears, then the same script the Mac's model follows. */
   async function play(server, words) {

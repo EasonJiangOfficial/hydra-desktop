@@ -2,17 +2,10 @@
 import './ownhome.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-
-// The controls run on the app's own Mac tools (tools.mjs): their questions, their rules and the wait until nobody speaks are the real ones.
-// Only what would leave this process is a stand-in: the hands helper and `open`, both through exec. Should one be started anyway, it finds nothing.
-const none = fs.mkdtempSync(path.join(os.tmpdir(), 'early-bin-'));
-for (const name of ['open', 'osascript']) fs.writeFileSync(path.join(none, name), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-process.env.PATH = `${none}:${process.env.PATH}`;
-process.env.ROAMIES_HANDS = '/nowhere/hands';
-const { createVoiceBrain } = await import('../voice-brain.mjs'), { createVoiceTools } = await import('../voice-tools.mjs'), { createTools } = await import('../tools.mjs'), { createVoiceFloor } = await import('../voiceturn.mjs');
+import { realTools } from './realtools.mjs';
+import { createVoiceBrain } from '../voice-brain.mjs';
+import { createVoiceTools } from '../voice-tools.mjs';
+import { createVoiceFloor } from '../voiceturn.mjs';
 
 const tick = (ms = 0) => new Promise((done) => setTimeout(done, ms));
 const NOTES = { id: 9, app: 'Notes', title: 'List', pid: 2, bounds: [0, 0, 800, 600] }, SAFARI = { id: 7, app: 'Safari', title: 'Inbox', pid: 1, bounds: [0, 0, 900, 700] };
@@ -68,17 +61,12 @@ function mac({ slow = 0, pointEarly = () => true, media = 'it is quiet now' } = 
     if (kind === 'tab') { const o = JSON.parse(json); if (o.do === 'list') return { tabs: at.tabs.map((title, i) => ({ title, selected: i === at.tab })) }; log.push(`tab ${o.title}`); at.tab = o.index - 1; return { done: `tab “${o.title}” is in front` }; }
     return {};
   };
-  const exec = async (cmd, args) => {
-    if (cmd === 'open') { await opens(args.at(-1)); return { err: null, stdout: '', stderr: '' }; }
-    assert.equal(cmd, '/nowhere/hands');
-    return { err: null, stdout: JSON.stringify({ ok: true, ...await helper(...args) }), stderr: '' };
-  };
   const look = async () => { const s = screen(); looks.set(JSON.stringify(s), copy()); return s; };
   const asked = [];
   const floor = createVoiceFloor(), now = { live: false };
   const own = []; // what the tools' own hands send the rings
-  const real = createTools({ exec, ringCursor: (event) => { if (event.bounds) own.push(event.bounds.join()); }, pointEarly, voiceFloor: floor, localOwner: () => now.live, allowActions: () => true, ui() {}, ask: async ({ placeholder }) => { asked.push(placeholder); return "Don't allow"; }, openUrl: async () => {}, onCommitments() {}, showList() {}, fmtWhen: String, commitmentsText: () => '', userName: 'Sam' });
-  const tools = createVoiceTools({ tool: (name) => (['manage_app', 'open'].includes(name) ? real.tools.find((t) => t.name === name) : { execute: other(name) }), hands: real.hands, look, latest: screen, show: () => ({ execute: other('show') }), allowed: () => true,
+  const real = realTools({ helper, opens, ringCursor: (event) => { if (event.bounds) own.push(event.bounds.join()); }, pointEarly, voiceFloor: floor, localOwner: () => now.live, ask: async ({ placeholder }) => { asked.push(placeholder); return "Don't allow"; } });
+  const tools = createVoiceTools({ tool: (name) => (['manage_app', 'open'].includes(name) ? real.tool(name) : { execute: other(name) }), hands: real.hands, look, latest: screen, show: () => ({ execute: other('show') }), allowed: () => true,
     confirm: async (question) => { asked.push(question); return false; }, hydra: { state: () => ({}), apply: other('hydra') }, apps: () => ['Safari', 'Notes', 'Music', 'Spotify', 'Google Chrome', '1Password'], lookup: async () => [{ address: '93.184.216.34' }], stillMs: 1 });
   return { at, log, own, asked, tools, look, copy, raise, placed, floor, now };
 }

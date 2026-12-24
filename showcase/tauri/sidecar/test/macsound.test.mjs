@@ -2,6 +2,7 @@ import './ownhome.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { realTools } from './realtools.mjs';
 import { createVoiceBrain } from '../voice-brain.mjs';
 import { createVoiceTools } from '../voice-tools.mjs';
 import { SETTINGS, pickSetting, settingNow } from '../hydra-settings.mjs';
@@ -13,8 +14,7 @@ function rig({ now = {}, yes = true, front = 'Safari', hydra } = {}) {
   const mac = { ...START, ...now }, asked = [], wrote = [];
   const screen = { displays: 1, front: { app: front, window: 7, title: 'A page' }, windows: [{ id: 7, app: front, title: 'A page' }], minimized: [], apps: [] };
   const tools = createVoiceTools({
-    tool: (name) => ({ execute: async (args) => { wrote.push([name, args]); return 'Set the volume to 100 now.'; } }),
-    hands: async (kind, arg) => {
+    ...realTools({ answer: async (name, args) => { wrote.push([name, args]); return 'Set the volume to 100 now.'; }, helper: async (kind, arg) => {
       if (kind === 'media') { wrote.push([kind, arg]); return { ok: true, done: 'it is quiet now' }; }
       const spec = JSON.parse(arg);
       if (kind === 'menu-bar') { wrote.push([kind, spec]); return { ok: true, opened: spec.open, pressed: spec.press, controls: [{ name: 'Focus', kind: 'CheckBox', value: '1' }] }; }
@@ -24,7 +24,7 @@ function rig({ now = {}, yes = true, front = 'Safari', hydra } = {}) {
       const was = mac[spec.set];
       mac[spec.set] = spec.value;
       return { ok: true, was, is: mac[spec.set], now: { ...mac } };
-    },
+    } }),
     look: async () => screen, latest: () => screen, show: () => ({}), allowed: () => true, hydra,
     confirm: async (question, _ctx, kind) => { asked.push([question, kind]); return yes; },
   });

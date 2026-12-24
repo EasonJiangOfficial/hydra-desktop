@@ -1,6 +1,7 @@
 import './ownhome.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { realTools } from './realtools.mjs';
 import { createVoiceBrain, brainSystem } from '../voice-brain.mjs';
 import { createVoiceTools } from '../voice-tools.mjs';
 import { createFakeMac } from './fakemac.mjs';
@@ -21,7 +22,7 @@ async function call(windows, script, { yes = true, during, settings, answers = {
   };
   const hands = (kind, json) => (kind === 'resolve' ? { running: /settings/i.test(json) ? 'System Settings' : json.replace(/^app:/, '') } : mac.hands(kind, json));
   const tools = createVoiceTools({
-    tool: (name) => ({ name, execute: (args) => extra(name, args) }), hands: async (kind, json) => hands(kind, json), look: mac.look, latest: mac.latest, show: () => ({ execute: async () => 'Shown.' }), allowed: () => true,
+    ...realTools({ answer: extra, helper: hands }), look: mac.look, latest: mac.latest, show: () => ({ execute: async () => 'Shown.' }), allowed: () => true,
     confirm: async (question, _ctx, kind) => { asked.push({ question, ...kind }); await during?.(mac); return yes; },
   });
   let at = 0;
