@@ -211,6 +211,9 @@ fn allows_playback_urls(top: &str, embed: &str) -> bool {
     let (Ok(top), Ok(embed)) = (Url::parse(top), Url::parse(embed)) else {
         return false;
     };
+    if allows_page_embed(&top, &embed) {
+        return true;
+    }
     let Some((media, top_id)) = playback_title(&top) else {
         return false;
     };
@@ -229,6 +232,22 @@ fn allows_playback_urls(top: &str, embed: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// Which sites may sit in a Hydra page is decided once, by the web app's `frame-src`, which WebKit enforces.
+/// Entertainment stays closed here: the player's ad frames are not direct children, so `frame-src` does not reach them.
+fn allows_page_embed(top: &Url, embed: &Url) -> bool {
+    super::is_hydra(top)
+        && top.username().is_empty()
+        && top.password().is_none()
+        && !super::is_hydra_player_url(top)
+        && !top.path().split('/').any(|part| part.eq_ignore_ascii_case("entertainment"))
+        && embed.scheme() == "https"
+        && embed.port().is_none()
+        && embed.username().is_empty()
+        && embed.password().is_none()
+        && !super::is_hydra_player_url(embed)
+        && !is_player_origin(embed)
 }
 
 fn playback_title(top: &Url) -> Option<(&str, u64)> {
@@ -281,6 +300,38 @@ mod tests {
         assert!(!denies_popup(Some(&chat), true, Some(&chat)));
         assert!(!denies_popup(Some(&chat), false, Some(&plaid)));
         assert!(!denies_popup(Some(&details), false, Some(&lookalike)));
+    }
+
+    #[test]
+    fn pages_show_embeds_and_entertainment_does_not() {
+        let note = format!("{HYDRA_ORIGIN}/notes/3f0c");
+        for embed in [
+            "https://www.instagram.com/p/DgFi_XrSsB6/embed",
+            "https://www.instagram.com/reel/DhHT8qvBQMJ/embed",
+            "https://www.youtube-nocookie.com/embed/aqz-KE-bpKQ",
+            "https://www.tiktok.com/player/v1/6718335390845095173",
+        ] {
+            assert!(allows_playback_urls(&note, embed), "{embed}");
+            assert!(allows_playback_urls(&format!("{HYDRA_ORIGIN}/"), embed), "{embed}");
+            for top in [
+                format!("{HYDRA_ORIGIN}/entertainment"),
+                format!("{HYDRA_ORIGIN}/entertainment/play/movie/42"),
+                "https://evil.test/notes/3f0c".into(),
+                "tauri://localhost/launch/index.html".into(),
+            ] {
+                assert!(!allows_playback_urls(&top, embed), "{top} {embed}");
+            }
+        }
+        for embed in [
+            "http://www.instagram.com/p/DgFi_XrSsB6/embed",
+            "https://www.instagram.com:8443/p/DgFi_XrSsB6/embed",
+            "https://name@www.instagram.com/p/DgFi_XrSsB6/embed",
+            "https://embed.vidrift.net/embed/movie/42",
+            "hydra-desktop://open",
+            "file:///etc/hosts",
+        ] {
+            assert!(!allows_playback_urls(&note, embed), "{embed}");
+        }
     }
 
     #[test]
