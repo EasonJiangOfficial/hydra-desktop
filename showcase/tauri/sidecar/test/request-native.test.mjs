@@ -21,7 +21,7 @@ test('only a request may leave before the sentence is over', { skip: process.pla
   try {
     writeFileSync(path.join(dir, 'turn.swift'), read('voice/turnend.swift').split('/// Silences Hydra')[0]);
     writeFileSync(path.join(dir, 'main.swift'), 'while let line = readLine() { print(Request.made(line, speech: "en")) }\n');
-    execFileSync('swiftc', [path.join(dir, 'turn.swift'), path.join(native, 'voice/request.swift'), path.join(dir, 'main.swift'), '-o', path.join(dir, 'request')], { stdio: 'pipe' });
+    execFileSync('swiftc', ['-swift-version', '5', '-target', `${process.arch === 'arm64' ? 'arm64' : 'x86_64'}-apple-macos11.0`, path.join(dir, 'turn.swift'), path.join(native, 'voice/request.swift'), path.join(dir, 'main.swift'), '-o', path.join(dir, 'request')], { stdio: 'pipe' });
     const said = execFileSync(path.join(dir, 'request'), { input: [...STAY, ...LEAVE].join('\n') + '\n', encoding: 'utf8' }).trim().split('\n').map((line) => line === 'true');
     assert.deepEqual(STAY.filter((_, i) => said[i]), [], 'may leave');
     assert.deepEqual(LEAVE.filter((_, i) => !said[STAY.length + i]), [], 'waits for nothing');

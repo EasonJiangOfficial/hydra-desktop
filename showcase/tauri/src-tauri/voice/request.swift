@@ -25,7 +25,7 @@ enum Request {
         let reader = NLLanguageRecognizer()
         reader.processString(text)
         let sure = reader.languageHypotheses(withMaximum: 1).first.flatMap { $0.value >= 0.8 ? $0.key : nil }
-        let known = speech.flatMap { Locale(identifier: $0).language.languageCode?.identifier }.map { NLLanguage(rawValue: $0) }
+        let known = speech.flatMap { Locale(identifier: $0).languageCode }.map { NLLanguage(rawValue: $0) }
         guard let language = sure ?? known, NLTagger.availableTagSchemes(for: .word, language: language).contains(.lexicalClass) else { return nil }
         return language
     }
