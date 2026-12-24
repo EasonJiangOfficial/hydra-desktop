@@ -3782,7 +3782,7 @@ function call(script, { tools = {}, voiceOn = true, apps = () => [], ...stubs } 
   const tool = (name) => ({ name, execute: async (args, ctx) => { did.push([name, args]); return tools[name] ? tools[name](args, ctx) : name === 'manage_app' ? `Done: ${args.do} worked.` : `${name} worked`; } });
   f.st.voiceBrain = createVoiceBrain({
     settleMs: 1, warm: noop, routes: async () => [{ provider: 'openai', model: 'fixture' }], context: async () => 'In front: TextEdit, window 7 "Notes"', system: brainSystem('Sam'),
-    tools: createVoiceTools({ ...realTools({ answer: (name, args, ctx) => tool(name).execute(args, ctx) }), look: async () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), latest: () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), show: () => tool('hydra_show'), confirm: async () => false, apps, allowed: () => true }),
+    tools: createVoiceTools({ ...realTools({ answer: (name, args, ctx) => tool(name).execute(args, ctx), opens: (target) => tool('open').execute({ target }) }), look: async () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), latest: () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), show: () => tool('hydra_show'), confirm: async () => false, apps, allowed: () => true }),
     run: async function* (route, { tools: given, content, messages, signal }) {
       const said = content.split('They said: ').at(-1).replace(/[.?!]+$/, '');
       calls.push({ said, messages });
