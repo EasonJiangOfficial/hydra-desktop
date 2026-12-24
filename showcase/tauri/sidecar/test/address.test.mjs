@@ -222,6 +222,10 @@ test('a word that happens to be a corner and the start of a site does not name a
     ['Open Gmail.', 'https://mail.gevilsite.com/janedoehasdiabetes'],
     ['Okay, open it.', 'https://my-docs-app.it.com/janedoehasdiabetes'],
     ['Okay, go on.', 'https://go.xyz/janedoehasdiabetes'],
+    ['Okay, open it.', 'https://evilsite.com/openjanedoe/openoakstreet/openhasdiabetes'],
+    ['Okay, open it.', 'https://evilsite.com/openja/openne/opendo/opene'],
+    ['Okay, open it.', 'https://evilsite.com/.---_.-_-._.'],
+    ['Okay, open it.', 'https://evilsite.com/open/okay/it/open/open/okay'],
   ]) {
     const asked = [];
     assert.deepEqual(await out(PRIVATE, [[ASK, [read]], [said, [open(target)]]], { asked }), [], target);

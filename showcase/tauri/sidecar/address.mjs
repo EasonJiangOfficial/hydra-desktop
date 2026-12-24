@@ -86,8 +86,8 @@ export function judgeAddress({ target, said = '', read = [], titles = [], urls =
   // What stands before a site's name can be said as one word with it: "Gmail" is mail.google.com.
   const blend = (label) => words.some((w) => [...site].some((_, k) => w === site.slice(0, k + 1) + label));
   const near = (t) => words.includes(t) || /[^\x00-\x7f]/.test(t) && flat(told).includes(t)
-    || t.length >= 4 && !/\d/.test(t) && words.some((w) => w.length >= 4 && (w.startsWith(t) || t.startsWith(w) || w.endsWith(t)));
-  const saidIt = (part) => { const own = wordsOf(part); return own.every(near) || !digits(part) && siteSaid(part, told); };
+    || t.length >= 4 && !/\d/.test(t) && words.some((w) => w.length >= 4 && (w.startsWith(t) || (theirs || byName) && t.startsWith(w) && t.length - w.length <= 2 || w.endsWith(t)));
+  const saidIt = (part) => { const own = wordsOf(part); return own.length > 0 && own.every(near) || !digits(part) && siteSaid(part, told); };
   const byName = !/\.(?:example|test|invalid|localhost)$/.test(host) && !/^[\d.]+$|:|^\[/.test(host) && !/(?:^|\.)xn--/.test(host) && (siteSaid(site, told) || !publicName(host) && words.includes(site)), blended = !/(?:^|\.)xn--/.test(host) && publicName(host) && (words.includes(site) || extra.some(blend));
   if (!theirs && !publicName(host) && !byName) return { no: "that is no website, but a number or a name inside this Mac or a home, and they didn't say it.", home: true };
   const whole = bareLink(target), seen = (text) => inFull(text, whole) || inFull(text, bareLink(undone(target)));
@@ -109,7 +109,7 @@ export function judgeAddress({ target, said = '', read = [], titles = [], urls =
   const unsaid = [...parts, ...fields].filter((u) => !(chosen || blended) || !ofSite(u)), extras = unsaid.filter((u) => extra.includes(u)), carries = unsaid.some((u) => holds(tokens, u) || codeIn(u, told));
   // The one rule: once something was read, whatever the address has that they didn't say is shown to them first.
   if (read.length || unseen || named) {
-    if (unsaid.length && !chosen) return { ask: true, leaks: named && carries || unsaid.some((u) => holds(tokens, u)) };
+    if (!chosen && (unsaid.length || !front && !blended)) return { ask: true, leaks: named && carries || unsaid.some((u) => holds(tokens, u)) };
     // On a site they named themselves, one short word more is no news. What can carry something is, and so is a stranger's corner of it (x7q.github.io/...).
     if (carries || unseen && unsaid.some((u) => !fields.includes(u)) || extras.some((l) => l.length >= 4) || extras.length && unsaid.length > 1 || unsaid.some((u) => flat(u).length >= LONG || isWeb(u))) return { ask: true, leaks: unsaid.some((u) => holds(tokens, u) && (extra.includes(u) || codeIn(u, told))) };
     // Letter by letter: one site, again and again, each time with something else nobody said.
