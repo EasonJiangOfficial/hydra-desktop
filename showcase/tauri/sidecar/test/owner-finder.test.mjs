@@ -89,7 +89,7 @@ test('the approved remote Finder uses the system launcher and keeps ordinary app
     userName: 'Fixture owner', lastShot: null, checkOpen, isPasswordApp, ASK, SAFE,
     allowed: (verdict) => assert.equal(verdict.level, SAFE),
     confirm: async (question) => { questions.push(question); return approved; },
-    run: async (cmd, args) => { launches.push({ cmd, args: [...args] }); return { err: null }; },
+    toolCall: { getStore: () => ({}) }, exec: async (cmd, args) => { launches.push({ cmd, args: [...args] }); return { err: null }; },
   });
   const context = {
     open: execute, alive: async () => true, safeSession: (id) => id === session, signal: new AbortController().signal,
