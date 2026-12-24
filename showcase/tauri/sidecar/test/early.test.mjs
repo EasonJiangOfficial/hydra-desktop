@@ -193,3 +193,17 @@ test('while they go on talking the first guess is let finish, and at most four c
   assert.ok(r.calls.length <= 4, `${r.calls.length}`);
   await r.whole('Open Spotify f'); assert.deepEqual(r.log, ['open Spotify']);
 });
+
+test('a sentence costs four calls at most, however slowly it is said, and its last name still gets one', async () => {
+  const r = rig(naming), words = 'Open Safari or maybe Music or News or Weather no open Spotify'.split(' ');
+  for (let i = 1; i <= words.length; i++) await r.half(words.slice(0, i).join(' '), 1, 30);
+  await r.whole('Open Spotify after all this');
+  assert.ok(r.calls.length <= 4, `${r.calls.length} calls`);
+});
+test('one word alone waits until the voice rests', async () => {
+  const r = rig(naming);
+  r.brain.feed('Close', true, 1); await tick(150);
+  assert.equal(r.calls.length, 0);
+  r.brain.feed('Close this', true, 1); await tick(150);
+  assert.equal(r.calls.length, 1);
+});

@@ -8,7 +8,7 @@ import { MISSING_LINE, OFFLINE_LINE, SLOW_LINE } from './ollama-live.mjs';
 import { landed, stillToDo } from './repeats.mjs';
 import { runTurn, warmModel } from './voice-models.mjs';
 
-export const SETTLE_MS = 80, LIVE_SETTLE_MS = 150, MAX_GUESSES = 4, FIRST_MS = 6000, ALONE_MS = 20_000;
+export const SETTLE_MS = 80, LIVE_SETTLE_MS = 150, MAX_GUESSES = 3, FIRST_MS = 6000, ALONE_MS = 20_000;
 const EARLY_MS = 8000, MAX_STEPS = 16, MAX_ALIKE = 3;
 const KEEP_MS = 10 * 60_000, KEEP_TURNS = 12, OLD_RESULT = 400, KEEP_READ = 100;
 
@@ -445,9 +445,11 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       if (!hasWords(text)) return;
       said.seen ??= look();
       said.seen.catch(() => { said.seen = null; });
-      if (guesses >= MAX_GUESSES) return;
+      // One word is no request until the voice rests, and the last guess is kept for a rest or a name: a sentence gets three, and the answer.
+      const named = leaves && namesOne(text), ripe = paused || named;
+      if (guesses >= (ripe ? MAX_GUESSES : MAX_GUESSES - 1) || !ripe && !/\S\s+\S/.test(text)) return;
       // Quiet for a moment: it thinks now, unheard, while the Mac makes sure the sentence is over.
-      timer = { sentence: id, at: setTimeout(() => { guesses++; hand.begin(id); guess = start(text, id, false, !leaves); }, paused || leaves && namesOne(text) ? 0 : lead ? liveSettleMs : settleMs) };
+      timer = { sentence: id, at: setTimeout(() => { guesses++; hand.begin(id); guess = start(text, id, false, !leaves); }, ripe ? 0 : lead ? liveSettleMs : settleMs) };
       timer.at.unref?.();
     },
     /** The sentence is whole. on: { text, step, stepEnd }. signal: Stop, sleep, unpairing. */
