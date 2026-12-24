@@ -2599,7 +2599,13 @@ func manage(_ spec: [String: Any]) -> Never {
         return axWins.first
     }
     func needYes(_ why: String) -> Never { out(["ok": false, "needsConfirm": true, "why": why, "app": name]) }
+    // Asked before anything is put away for it: is nothing unsaved in there? An app that doesn't tell counts as unsaved.
+    func clean(_ wins: [AXUIElement], unlisted: Int = 0) -> Never {
+        out(["ok": true, "clean": quitUnproved(name: name, bundle: app.bundleURL, listed: wins.count, unlisted: unlisted, editedCount: wins.filter(edited).count) == nil])
+    }
     switch what {
+    case "ready_to_quit": clean(axWins, unlisted: max(0, allWindowCount(app.processIdentifier) - axWins.count))
+    case "ready_to_close": clean(window().map { [$0] } ?? [])
     case "quit":
         let unsaved = axWins.filter(edited).count
         if !confirmed, let why = quitUnproved(name: name, bundle: app.bundleURL, listed: axWins.count, unlisted: max(0, allWindowCount(app.processIdentifier) - axWins.count), editedCount: unsaved) { needYes(why) }

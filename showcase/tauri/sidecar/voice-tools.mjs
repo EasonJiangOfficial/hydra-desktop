@@ -258,18 +258,40 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
     }
     return seen;
   }
-  /** Windows and apps moved, and the way back: only what still stands as Hydra left it (hands/place.swift). */
-  const placed = (is, act, final) => ({ is, final, run: async () => {
+  const pidOf = (screen, app) => { const all = (screen?.apps ?? []).filter((a) => a.app === app); return all.length === 1 ? all[0].pid : undefined; };
+  /** What opening this app made, by its number: the app when it did not run, or the one window it had none of. Null when that can't be told. */
+  function madeBy(before, after, app, front) {
+    const pid = pidOf(after, app), had = [...(before.windows ?? []), ...(before.minimized ?? [])];
+    if (!pid || !before.apps) return null;
+    if (!before.apps.some((a) => a.pid === pid)) return { pid };
+    const fresh = (after.windows ?? []).filter((w) => w.pid === pid && !had.some((x) => x.id === w.id));
+    return before.all && !had.some((w) => w.pid === pid) && fresh.length === 1 && fresh[0].id === front?.window && !before.all.includes(fresh[0].id) ? { pid, window: fresh[0].id } : null;
+  }
+  /**
+   * Windows and apps moved, and the way back: only the one it was about, only what still stands as Hydra left it, and closed or quit only
+   * what this very act opened (hands/place.swift). of: { window } or { app }. opens: it can make that app or a window of it.
+   * real, show: only a stand-in was done (a window put away for one to be closed), and this is the act that is still to come.
+   */
+  const placed = (is, of, act, { opens = false, real, show } = {}) => ({ is, run: async () => {
     const before = await look();
     if (!before) throw new Error('The screen is not known.');
-    const undo = async (after) => { if (after) await hands('place', JSON.stringify({ before, after })); };
-    let result;
-    try { result = await act(); } catch (error) { await undo(await stillScreen()).catch(() => {}); throw error; }
-    const after = await stillScreen();
-    return { result, undo: () => undo(after) };
+    const about = (after) => ({ window: of.window, pid: of.window == null ? pidOf(before, of.app) ?? (opens ? pidOf(after, of.app) : undefined) : windowIn(before, of.window)?.pid });
+    if (!opens && !about(null).pid) throw new Error('It is not clear which one that is.');
+    const undo = async (after, more) => { if (after) await hands('place', JSON.stringify({ before, after, act: { ...about(after), ...more } })); };
+    let result, front;
+    try { result = await act((screen) => { front = screen?.front; }); } catch (error) { await undo(await stillScreen(), { failed: true }).catch(() => {}); throw error; }
+    const after = await stillScreen(), back = () => undo(after, { opened: opens ? madeBy(before, after, of.app, front) : null });
+    // When it asks something, that is shown again. When it fails or is stopped, everything is as it was.
+    const final = real && (async (_args, ctx) => {
+      let said;
+      try { said = await real(ctx); } catch (error) { await back().catch(() => {}); throw error; }
+      if (String(said).startsWith('WAITING')) await show(ctx).catch(back).catch(() => {});
+      return said;
+    });
+    return { result, undo: back, final };
   } });
-  /** The real close or quit, after its window or app was put out of sight. When it asks something, that is shown again. */
-  const forReal = (run, show) => async function (_args, ctx) { const result = await run(ctx); if (String(result).startsWith('WAITING')) await show(ctx).catch(() => {}); return result; };
+  /** Nothing unsaved in it, as far as the app tells. Not known counts as unsaved: then the whole sentence is waited for. */
+  const saved = async (spec) => { try { return (await hands('manage', JSON.stringify(spec))).clean === true; } catch { return false; } };
   const isApp = (name) => (/[/~:]/.test(name) || isWeb(name) ? null : appMeant(name, apps()));
   /** Is what this step brought to the front still there? Asked before calling it done already. where: the window and address it left. */
   async function stands(args, where) {
@@ -346,7 +368,7 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       points: ({ target, in_app }, ctx) => boundsOf(windowOf(in_app ?? isApp(target), ctx), ctx),
       early: ({ target, in_app }, ctx) => {
         const app = in_app ? null : isApp(target);
-        return app && !isPasswordApp(app) ? placed(`app ${app}`, () => tools.open({ target: app }, ctx)) : null;
+        return app && !isPasswordApp(app) ? placed(`app ${app}`, { app }, (seen) => tools.open({ target: app }, { ...ctx, saw: (...now) => { seen(now[0]); ctx.saw?.(...now); } }), { opens: true }) : null;
       },
       execute: async ({ target, in_app, another }, ctx) => {
         act();
@@ -376,12 +398,13 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       description: 'An open app as a whole. switch: bring it to the front. hide. quit: a normal quit, it still asks about unsaved work itself. force_quit: only when it is frozen.',
       parameters: z.object({ do: z.enum(['switch', 'hide', 'quit', 'force_quit']), name: z.string().max(100) }),
       points: ({ name }, ctx) => boundsOf(windowOf(name, ctx), ctx),
-      early: ({ do: what, name }, ctx) => {
+      early: async ({ do: what, name }, ctx) => {
         const running = (ctx.shown?.apps ?? []).map((a) => a.app), app = running[named(name, running)[0] - 1];
         if (!app || isPasswordApp(app)) return null;
-        if (what === 'switch') return placed(`app ${app}`, () => manage({ do: 'switch', app }, ctx));
-        if (what === 'hide') return placed(`hide ${app}`, () => manage({ do: 'hide', app }, ctx));
-        return what === 'quit' ? placed(`quit ${app}`, () => manage({ do: 'hide', app }, ctx), forReal((real) => manage({ do: 'quit', app }, real), (real) => manage({ do: 'switch', app }, real))) : null;
+        if (what === 'switch') return placed(`app ${app}`, { app }, () => manage({ do: 'switch', app }, ctx));
+        if (what === 'hide') return placed(`hide ${app}`, { app }, () => manage({ do: 'hide', app }, ctx));
+        if (what !== 'quit' || ctx.early !== 'same' && !await saved({ do: 'ready_to_quit', app, exact: true, pid: pidOf(ctx.shown, app) })) return null;
+        return placed(`quit ${app}`, { app }, () => manage({ do: 'hide', app }, ctx), { real: (now) => manage({ do: 'quit', app }, now), show: (now) => manage({ do: 'switch', app }, now) });
       },
       execute: ({ do: what, name }, ctx) => manage({ do: what, app: name }, ctx),
     },
@@ -398,13 +421,14 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       needs: ['window'],
       parameters: z.object({ do: z.enum(['close', 'minimize', 'restore', 'focus', 'full_screen', 'exit_full_screen', 'cancel_question', ...Object.keys(LAYOUTS)]), window: z.coerce.string().max(200).optional() }),
       points: ({ window }, ctx) => boundsOf(windowSeen(window, ctx), ctx),
-      early: ({ do: what, window }, ctx) => {
-        const id = windowSeen(window, ctx), is = `window ${what} ${id}`;
+      early: async ({ do: what, window }, ctx) => {
+        const id = windowSeen(window, ctx), of = { window: id }, is = `window ${what} ${id}`;
         if (id == null) return null;
-        if (LAYOUTS[what]) return placed(is, () => manage({ do: 'arrange', layout: LAYOUTS[what], window: id }, ctx));
-        if (['focus', 'minimize', 'restore'].includes(what)) return placed(is, () => manage({ do: what === 'focus' ? 'switch' : what, window: id }, ctx));
+        if (LAYOUTS[what]) return placed(is, of, () => manage({ do: 'arrange', layout: LAYOUTS[what], window: id }, ctx));
+        if (['focus', 'minimize', 'restore'].includes(what)) return placed(is, of, () => manage({ do: what === 'focus' ? 'switch' : what, window: id }, ctx));
         const away = ctx.shown.minimized?.some((w) => w.id === id);
-        return what === 'close' && !away ? placed(is, () => manage({ do: 'minimize', window: id }, ctx), forReal((real) => manage({ do: 'close', window: id }, real), (real) => manage({ do: 'restore', window: id }, real))) : null;
+        if (what !== 'close' || away || ctx.early !== 'same' && !await saved({ do: 'ready_to_close', window: id })) return null;
+        return placed(is, of, () => manage({ do: 'minimize', window: id }, ctx), { real: (now) => manage({ do: 'close', window: id }, now), show: (now) => manage({ do: 'restore', window: id }, now) });
       },
       execute: async ({ do: what, window }, ctx) => {
         const id = await windowMeant(window, ctx);

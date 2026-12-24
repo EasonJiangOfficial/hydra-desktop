@@ -161,7 +161,7 @@ const actionsOff = `File edits and commands are switched off. Tell the user to t
 // "hands": the bundled helper that captures one window or area and reads/controls other apps (hands/main.swift on
 // macOS, hands-win on Windows; same commands and JSON). A .mjs one (a test's fake) runs on this Node.
 const HANDS = process.env.ROAMIES_HANDS || '';
-const runHands = (args, opts) => (HANDS.endsWith('.mjs') ? run(process.execPath, [HANDS, ...args], opts) : run(HANDS, args, opts));
+const runHands = (args, { exec = run, ...opts } = {}) => (HANDS.endsWith('.mjs') ? exec(process.execPath, [HANDS, ...args], opts) : exec(HANDS, args, opts));
 // A relay turn's whole screen (R11b-B): asked every time, naming it, whatever the helper lists on it.
 const WHOLE_SCREEN = 'Look at your whole screen? Every app and window on it, with banners, pop-ups and alerts, is in it.';
 // The helpers' own act messages that quote nothing from a window (an app's name at most, never a quote): main.swift and
@@ -358,7 +358,7 @@ export function pointRings(ringCursor, bounds) {
   return () => ringCursor({ id, on: false });
 }
 
-export function createTools({ localOwner = () => false, visualReadback = null, voiceFloor = null, ringCursor = null, onAction = null, allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, pointScale = () => 'pixels', jobs = null, skills = null, readClipboard = defaultClipboard, remote = () => false, onDrawn = () => {} }) {
+export function createTools({ exec = run, localOwner = () => false, visualReadback = null, voiceFloor = null, ringCursor = null, onAction = null, allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, pointScale = () => 'pixels', jobs = null, skills = null, readClipboard = defaultClipboard, remote = () => false, onDrawn = () => {} }) {
   // Relative paths start in workdir: ~/Roamies for the chat, its own folder for an agent.
   const at = (p) => { const s = String(p ?? ''); return /^~(?=$|\/|\\)/.test(s) || path.isAbsolute(s) || /^[a-z]:[\\/]/i.test(s) ? s : path.join(workdir, s); };
   let axNudged = 0;
@@ -474,6 +474,8 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
   }
   function dispatch(signal, runAction) {
     if (signal?.aborted) throw new Error('Stopped.');
+    // Everything else waits here until they stop speaking. What can be put back is meant for the middle of the sentence.
+    if (toolCall.getStore()?.early) return runAction();
     return voiceFloor && signal && !remote() ? voiceFloor.dispatch(signal, runAction) : runAction();
   }
   const canRequestImage = process.platform === 'darwin' && typeof visualReadback === 'function';
@@ -544,7 +546,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
       const env = { ...process.env, ROAMIES_FORWARD: fwd ?? '', ROAMIES_ACT_STEP_GATE: gate ? '1' : '', ROAMIES_READBACK: readback };
       stepSignal?.throwIfAborted();
       if (gate) signal?.addEventListener('abort', stop, { once: true });
-      return runHands(args, { timeout: 120_000, onLine, env, signal: gate?.signal ?? signal });
+      return runHands(args, { exec, timeout: 120_000, onLine, env, signal: gate?.signal ?? signal });
     };
     try {
       if (signal?.aborted) throw new Error('Stopped.');
@@ -604,9 +606,13 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
   }
   async function confirm(question, ctx, { routine = false, deletion = false, sends = false, pay = false, secret = false, mustAsk = false, approvalTarget } = {}) {
     if (ctx?.signal?.aborted) return false;
-    if (ctx?.early) throw new Error('Not before the sentence is over.'); // what asks is never done on a guess
     // mustAsk: no switch answers it. On the web it goes as a send, which its own switch leaves alone too.
     if (mustAsk) deletion = sends = true;
+    // A guess in the middle of a sentence: only what nobody is ever asked about. What asks waits for the end.
+    if (ctx?.early) {
+      if (routine && !deletion && !sends && !pay && !secret && !remote()) return true;
+      throw new Error('Not before the sentence is over.');
+    }
     if (routine && !deletion && !pay && !secret && !remote() && localOwner()) {
       if (voiceFloor && ctx?.signal) await voiceFloor.dispatch(ctx.signal, () => {});
       return !ctx?.signal?.aborted && !remote() && localOwner();
@@ -1852,7 +1858,7 @@ A drawing stays on screen until the user closes it. Every drawing is saved to th
             const url = isUrl ? URL.parse(t) : null;
             const youtube = url?.protocol === 'https:' && ['www.youtube.com', 'youtube.com', 'm.youtube.com'].includes(url.hostname);
             onAction?.(youtube ? (url.pathname === '/results' ? 'youtube_search' : 'youtube') : 'open');
-            return run(systemFinder ? '/usr/bin/open' : 'open', args, { signal: ctx?.signal });
+            return exec(systemFinder ? '/usr/bin/open' : 'open', args, { signal: ctx?.signal });
           });
         }
         else if (process.platform === 'win32') r = await winOpen(isPath ? expand(t) : t, app && (isUrl || isPath) ? String(app) : '');
@@ -2152,7 +2158,7 @@ A drawing stays on screen until the user closes it. Every drawing is saved to th
     const run = t.execute;
     if (typeof run !== 'function') continue;
     t.execute = (...a) => {
-      const call = { signal: a[1]?.signal }; // execute(args, ctx): Stop aborts ctx.signal
+      const call = { signal: a[1]?.signal, early: !!a[1]?.early }; // execute(args, ctx): Stop aborts ctx.signal
       return toolCall.run(call, async () => { try { return await run(...a); } finally { for (const [k, v] of forward.apps) if (v.call === call) forward.apps.delete(k); } });
     };
   }
