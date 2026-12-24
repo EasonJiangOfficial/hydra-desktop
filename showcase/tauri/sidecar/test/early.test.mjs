@@ -52,7 +52,7 @@ function mac({ slow = 0, media = 'it is quiet now' } = {}) {
   const look = async () => { const s = screen(); looks.set(JSON.stringify(s), copy()); return s; };
   const asked = [];
   const tools = createVoiceTools({ tool: (name) => ({ execute: { manage_app: manage, open: opens }[name] ?? other(name) }), hands, look, latest: screen, show: () => ({ execute: other('show') }), allowed: () => true,
-    confirm: async (question) => { asked.push(question); return false; }, hydra: { state: () => ({}), apply: other('hydra') }, apps: () => ['Safari', 'Notes', 'Music', 'Spotify', 'Google Chrome', '1Password'], lookup: async () => [{ address: '93.184.216.34' }] });
+    confirm: async (question) => { asked.push(question); return false; }, hydra: { state: () => ({}), apply: other('hydra') }, apps: () => ['Safari', 'Notes', 'Music', 'Spotify', 'Google Chrome', '1Password'], lookup: async () => [{ address: '93.184.216.34' }], stillMs: 1 });
   return { at, log, asked, tools, look, copy, raise };
 }
 /** says: what the model asks for, by the words it was given. ms: how long it thinks. */
@@ -67,7 +67,9 @@ function rig(says, { ms = 5, route = { provider: 'openai', model: 'm' }, ...opti
   }
   const logged = [];
   const brain = createVoiceBrain({ routes: async () => [route], tools: m.tools, context: async () => ({ text: 'screen', screen: await m.look() }), names: () => ['Spotify', 'Notes', 'Safari', 'Music', 'News', 'Weather'], system: '', run, warm() {}, settleMs: 5, log: (what, data) => logged.push([what, data]) });
-  const half = async (text, id = 1, wait = 40) => { brain.feed(text, true, id, { paused: true, request: true }); await tick(wait); };
+  // Without a given wait: until nothing more happens, however busy this Mac is.
+  const quiet = async () => { for (let seen = -1, same = 0, i = 0; same < 3 && i < 200; i++) { await tick(15); const now = calls.length ? calls.length + m.log.length : -i; same = now === seen ? same + 1 : 0; seen = now; if (!calls.length && i > 20) return; } };
+  const half = async (text, id = 1, wait = null) => { brain.feed(text, true, id, { paused: true, request: true }); await (wait == null ? quiet() : tick(wait)); };
   const whole = (text, more = {}) => brain.finish(text, { id: 1, on: {}, ...more });
   return { ...m, brain, calls, logged, half, whole };
 }

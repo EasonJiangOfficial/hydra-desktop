@@ -76,7 +76,7 @@ const waitingLine = (app, { text, buttons }) => `WAITING: nothing is closed yet.
  * front, when it asked for both at once. ctx.saw(screen, left): what this step's answer tells it about the screen; left: the step took something away.
  * ctx.outside: the model has read a window or the web in this request, so what it asks for may be their words, not the person's.
  */
-export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: true }), tool, hands, look: watch, latest, show, confirm: asks, allowed, hydra, apps = () => [] }) {
+export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: true }), tool, hands, look: watch, latest, show, confirm: asks, allowed, hydra, apps = () => [], stillMs = 1200 }) {
   const look = async () => ourWindows(await watch());
   const confirm = (question, ctx, kind) => { if (ctx?.early) throw new Error('Not before the sentence is over.'); return asks(question, ctx, kind); };
   const act = () => { if (!allowed()) throw new Error("Acting on the Mac is turned off in Hydra's settings. Say so."); };
@@ -243,14 +243,26 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
     const fits = [...new Set([...named(which, all.map((w) => w.app)), ...named(which, all.map((w) => shownTitle(w)))])];
     return fits.length === 1 ? all[fits[0] - 1].id : null;
   }
+  /** The screen once the windows stand still: macOS tells a moved window's new place a little late, and it would look moved by the person. */
+  async function stillScreen() {
+    const places = (screen) => JSON.stringify([screen?.front?.window, screen?.windows?.map((w) => [w.id, w.bounds]), screen?.minimized?.map((w) => w.id), screen?.apps]);
+    let seen = await look();
+    for (const until = performance.now() + stillMs; performance.now() < until;) {
+      await new Promise((done) => setTimeout(done, stillMs / 8));
+      const now = await look(), same = places(now) === places(seen);
+      seen = now;
+      if (same) break;
+    }
+    return seen;
+  }
   /** Windows and apps moved, and the way back: only what still stands as Hydra left it (hands/place.swift). */
   const placed = (is, act, final) => ({ is, final, run: async () => {
     const before = await look();
     if (!before) throw new Error('The screen is not known.');
     const undo = async (after) => { if (after) await hands('place', JSON.stringify({ before, after })); };
     let result;
-    try { result = await act(); } catch (error) { await undo(await look()).catch(() => {}); throw error; }
-    const after = await look();
+    try { result = await act(); } catch (error) { await undo(await stillScreen()).catch(() => {}); throw error; }
+    const after = await stillScreen();
     return { result, undo: () => undo(after) };
   } });
   /** The real close or quit, after its window or app was put out of sight. When it asks something, that is shown again. */
