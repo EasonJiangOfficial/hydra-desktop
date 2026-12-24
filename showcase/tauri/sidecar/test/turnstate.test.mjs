@@ -189,7 +189,9 @@ test('a request cut off by a restart is told once, and an old or finished one is
     const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
     assert.match(side, /m\.type === 'app_quit'\) openTurn\.end\(\);/);
     const shell = fs.readFileSync(new URL('../../src-tauri/src/main.rs', import.meta.url), 'utf8');
-    assert.match(shell, /!restarting \{\s*to_sidecar\(app, &json!\(\{ "type": "app_quit" \}\)\);/, 'quitting on purpose is not a cut-off request, a crash or an update is');
+    assert.match(shell, /sidecar::finish\(app, !restarting\);/, 'quitting on purpose is not a cut-off request, a crash or an update is');
+    const quits = fs.readFileSync(new URL('../../src-tauri/src/sidecar.rs', import.meta.url), 'utf8');
+    assert.match(quits, /if tell \{\s*to_sidecar\(&app, &json!\(\{ "type": "app_quit" \}\)\);/);
   } finally { fs.rmSync(dir, { recursive: true }); }
 });
 
