@@ -162,8 +162,11 @@ pub(crate) fn desktop_settings_event(window: WebviewWindow, msg: Value) {
                 &json!({ "type": "desktop_settings_phone_view", "on": msg["on"] }),
             );
         }
+        Some("approve_session") if msg["id"].as_str().is_some_and(|id| id.starts_with("approve-session:") && id.len() <= 64) => {
+            crate::to_sidecar(app, &json!({ "type": "desktop_settings_approve_session", "id": msg["id"] }));
+        }
         Some("settings_answer") => send_setting_answer(app, &msg),
-        Some("menu") if msg["id"].as_str().is_none_or(|id| id == "phoneview") => {}
+        Some("menu") if msg["id"].as_str().is_none_or(|id| id == "phoneview" || id.starts_with("approve-session:")) => {}
         Some(
             "menu" | "panel_key" | "panel_local_add" | "panel_fishkey" | "panel_geminikey" | "panel_livekey"
             | "open_link" | "copy_problem",

@@ -144,6 +144,18 @@ Logged on 52bd151, not fixed:
 - German nouns can draw the rings when the speech language is automatic.
 - One short sentence with a fast model ended about 150 ms later than dc51dfa.
 
+## Menu bar and Mac settings, slice 1 (2026-12-24)
+
+Brief: `~/HydraDev/briefs/2026-12-24-menu-bar.md`. Table and pictures: `~/HydraDev/proof/2026-12-24-menu-bar/README.md`. Web side: `claude/mac-settings`.
+
+- The Mac's menu is a real one on both clicks and holds no settings: Talk to Hydra, the agents, Open, Settings, Quit (`menubar.mjs`, `src/agent_menu.rs`).
+  The faces come from `faces.mjs` for the menu and the web alike. Windows and Linux keep their panel and list (`trayItems`).
+- The bridge got `macVoice`, `setMacVoice` and `agentTalk` (`docs/BRIDGE.md`), the first two only on Hydra's Settings page. A key is taken from the page
+  once, over stdin, never in an address, and no answer, error or log holds it (`macvoice.mjs`).
+- "Approve everything until I quit" is a switch in the Mac's own settings sheet, by a real click only.
+- Next: slice 2 (Voice and sound, Look, the rest of AI and connections), slice 3 (Account, Approvals, Developer, Memory, Skills), then the old panel goes.
+- Known: Cmd+, works from the menu only while it is open.
+
 ## Decisions
 
 - One yes, one target: doubt always asks again. Do not add a special case beside `covers`; change the target instead.

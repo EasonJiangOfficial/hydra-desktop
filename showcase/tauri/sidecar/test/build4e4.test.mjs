@@ -80,11 +80,12 @@ const voiceRs = read('../../src-tauri/src/voice.rs'), macConf = JSON.parse(read(
   assert.ok(at(/m\.type === 'auto_listen' && m\.turn === 'wake'/) < at(/else if \(m\.type === 'auto_listen'\) \{/), "the 'wake' branch comes first");
   assert.equal([...side.matchAll(/m\.type === 'auto_listen' && m\.turn === 'wake'/g)].length, 1, 'one wake branch');
   assert.ok(at(/m\.type === 'voice_trigger'/) < at(/m\.type\?\.startsWith\('voice'\)\) onVoice\(m\)/), "voice_trigger before the voice* catch-all");
-  const tap = side.match(/\n  else if \(m\.type === 'orb_listen' &&[^\n]+\n  else if \(m\.type === 'orb_listen'\) \{[\s\S]*?\n  \}\n/)?.[0];
+  const tap = side.match(/\nfunction tapToTalk\(where\) \{\n  if \(!voiceInputEnabled\(\) \|\| !prepareOrbTap\(where\)\) return;[\s\S]*?\n\}\n/)?.[0];
+  assert.match(side, /\n  else if \(m\.type === 'orb_listen'\) tapToTalk\(m\.from\);\n/);
   assert.ok(tap, 'the orb route includes its input guard');
   const run = (m, asleep, voiceBusy, enabled = true) => {
     const sent = [], woke = [];
-    vm.runInNewContext('(() => { if (false) {}' + tap + ' })()', {
+    vm.runInNewContext('(() => {' + tap + ' tapToTalk(m.from); })()', {
       m: { type: 'orb_listen', ...m }, voiceBusy, voiceInputEnabled: () => enabled, prepareOrbTap: () => true,
       logLine() {}, send: (x) => sent.push(x), power: { asleep, wake: (f) => woke.push(f) },
     });

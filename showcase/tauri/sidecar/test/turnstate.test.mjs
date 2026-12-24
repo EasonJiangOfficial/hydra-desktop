@@ -291,7 +291,7 @@ test('a page that reloads is told the state it missed, with the time it began', 
   assert.deepEqual(r.v.last, r.shown.at(-1));
   assert.equal(r.v.last.state, 'working');
   const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
-  assert.match(side, /m\.type === 'bridge_voice_state'\) pushWeb\(\{[^\n]*voice: voiceState\.last \}\);/);
+  assert.match(side, /m\.type === 'bridge_voice_state'\) pushWeb\(\{[^\n]*voice: voiceState\.last[,} ]/);
 });
 
 test('the fixture holds every state, both restarts and a state the page does not know', () => {

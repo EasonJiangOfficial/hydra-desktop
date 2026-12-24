@@ -1,4 +1,3 @@
-import { voiceChoices, voiceLabel } from '../voicepick.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -14,6 +13,7 @@ function part(start, end) {
 }
 const fixture = (mac = true) => {
   const sent = [], prompts = [];
+  let offer;
   const env = {
     MAC: mac, approveAllSays, goesUnasked, isYes, hydraKey: 'k', hydraRevoked: false, randomUUID, changingPairing: false, pairingLife: new AbortController(),
     notePairing: () => env.pair, pair: 'pair-a', viewGate: { owner: () => env.remote }, remote: false,
@@ -23,18 +23,17 @@ const fixture = (mac = true) => {
     oneYesNoAtATime: fn => fn, showAsk: async opts => { prompts.push(opts); return null; },
     menuModel: () => ({ model: 'fixture' }), contextModel: 'fixture', VPS_QWEN_MODEL: 'vps', OPENAI_ORG_PROVIDER: 'openai',
     stepAsks() {}, getModel: () => null, phoneConsent: { state: () => ({}) }, power: { asleep: false }, config: {}, update: {},
-    lookName: () => 'Hydra', busy: false, loggingIn: false, voiceMuted: false, liveVoiceNow: () => 'google', voiceLabel, voicesNow: () => voiceChoices([{ id: 'google', name: 'Google Gemini' }], { google: env.liveState }), liveState: 'missing', orbDetached: () => false,
+    lookName: () => 'Hydra', busy: false, loggingIn: false, voiceMuted: false, orbDetached: () => false,
     HOTKEYS_OK: false, SNAP_OK: false, phoneViewAvailable: () => false, diagnosing: false,
-    send: msg => sent.push(msg), menuItems: () => sent.at(-1).items, macModelChanged() {}, logLine() {}, panel() {}, askDesktopSetting() {},
+    send: msg => sent.push(msg), macModelChanged() {}, logLine() {}, panel() {}, askDesktopSetting() {}, menu: () => { offer = app.offerSession(); },
   };
   const app = runInNewContext([
     part('const approveEverything =', 'const previewFile ='),
     part('let askSeq =', '// While the orb lives'),
-    part('function menu()', '// ---------- panel'),
     part('async function onMenu(', '\n}\n') + '\n}',
-    '({ menu, onMenu, ask, sessionApproves })',
+    '({ onMenu, ask, sessionApproves, offerSession })',
   ].join('\n'), env);
-  const item = () => sent.at(-1).items.find(it => it.id?.startsWith('approve-session:'));
+  const item = () => offer;
   const begin = () => {
     env.busy = true;
     env.request = { submitted: true, turnId: 't1', pairBinding: env.pair, pairingSignal: env.pairingLife.signal };
@@ -45,29 +44,24 @@ const fixture = (mac = true) => {
     await app.onMenu(item().id, ...args);
     env.request = request;
   };
-  app.menu();
-  return { ...app, env, begin, item, toggle, prompts };
+  env.menu();
+  return { ...app, env, menu: env.menu, begin, item, toggle, prompts };
 };
 
 const f = fixture();
-assert.equal(fixture(false).item(), undefined);
-assert.equal(f.item()?.checked, false, 'native Mac session starts off');
-assert.match(f.item().label, /Approve everything \(including deletions\).*this session/i);
+assert.equal(f.item()?.on, false, 'native Mac session starts off');
 const id = f.item().id;
 const deletion = { choices: ['Allow', "Don't allow"], deletion: true, always: true };
 const ordinary = { ...deletion, deletion: false };
 const signal = f.env.controller.signal;
-{ const voice = () => { f.menu(); return f.env.menuItems().find((it) => it.id === 'livevoice').label; };
-  assert.equal(voice(), 'Voice: Google Gemini (needs a key)'); f.env.liveState = 'works'; assert.equal(voice(), 'Voice: Google Gemini'); f.env.liveState = 'limit'; assert.equal(voice(), 'Voice: Google Gemini (at its limit)');
-  const labels = f.env.menuItems().map((it) => it.label); assert.ok(labels.includes('Mute Hydra') && labels.includes('Mic off')); }
 assert.equal(f.sessionApproves(deletion), false);
 await f.onMenu('approve-session:forged');
 await f.onMenu(id, 'desktop-settings');
 await f.onMenu(id, 'voice');
-assert.equal(f.item().checked, false);
+assert.equal(f.item().on, false);
 f.env.remote = true;
 await f.toggle();
-assert.equal(f.item().checked, false);
+assert.equal(f.item().on, false);
 f.env.remote = false;
 f.begin();
 assert.equal(await f.ask(deletion, signal), null);
@@ -76,14 +70,14 @@ assert.equal(await f.ask(ordinary, signal), 'yes');
 assert.equal(await f.ask(deletion, signal), null, 'shared setting alone cannot authorize deletion');
 f.env.agentSettings.current.approveEverything = false;
 await f.onMenu(f.item().id);
-assert.equal(f.item().checked, false, 'agent context cannot opt in');
+assert.equal(f.item().on, false, 'agent context cannot opt in');
 const first = f.item().id;
 const primary = f.env.request;
 f.env.request = null;
 await Promise.all([f.onMenu(first), f.onMenu(first)]);
-assert.equal(f.item().checked, true);
+assert.equal(f.item().on, true);
 await f.onMenu(first);
-assert.equal(f.item().checked, true);
+assert.equal(f.item().on, true);
 f.env.request = primary;
 assert.equal(f.env.agentSettings.current.approveEverything, false);
 assert.equal(f.sessionApproves(deletion), true);
@@ -127,14 +121,14 @@ f.env.pairingLife = new AbortController();
 f.env.pair = null;
 f.menu();
 assert.equal(f.item().enabled, false);
-assert.equal(f.item().checked, false);
+assert.equal(f.item().on, false);
 f.env.pair = 'pair-a';
 f.env.request = null;
 f.menu();
 await f.onMenu(stale);
 f.begin();
 assert.equal(await f.ask(deletion, signal), null, 're-pairing the same owner requires a fresh opt-in');
-assert.equal(fixture().item().checked, false, 'restart forgets the grant');
+assert.equal(fixture().item().on, false, 'restart forgets the grant');
 
 const shell = readFileSync(new URL('../../src-tauri/src/main.rs', import.meta.url), 'utf8');
 const send = shell.slice(shell.indexOf('fn sidecar_send('), shell.indexOf('\n}', shell.indexOf('fn sidecar_send(')));

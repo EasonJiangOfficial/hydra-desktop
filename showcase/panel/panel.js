@@ -979,6 +979,9 @@
           state.phoneView.live ? el('div', { className: 'links' },
             link('End Phone View', (e) => { if (e.isTrusted) act('phoneview:end'); }, { k: 'phoneview:end' })) : null,
         ] : null,
+        DESKTOP_SETTINGS && state.session ? toggle('Approve everything, deletions too, until I quit', null, state.session.on, (e) => {
+          if (e.isTrusted) send({ type: 'approve_session', id: state.session.id });
+        }, 'session', !state.session.enabled) : null,
         toggle('Sound effects', null, state.sound, () => act('sound'), 'sound'),
         state.notch != null ? group('Where I appear', 'Beside your cursor, or from the top of the screen.', null,
           picks('Where I appear', [['off', 'Beside the cursor'], ['drop', 'Capsule'], ...(state.notchReal ? [['spread', 'Notch']] : [])], state.notch, (x) => act(`notch_${x}`), 'notch',

@@ -53,5 +53,5 @@ assert.doesNotMatch(page('works', 'google', null).text, /instead/);
 assert.doesNotMatch(page('missing', 'mac', null).text, /instead|Add key/, 'nothing about Google under another choice');
 
 const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
-assert.match(side, /function liveNow\(state\) \{ liveState = state; liveSound\(\); menu\(\); void lookWhoAnswers\(\); \}/);
+assert.match(side, /function liveNow\(state\) \{ liveState = state; liveSound\(\); menu\(\); macMoved\(\); void lookWhoAnswers\(\); \}/);
 console.log('voicepick ok');

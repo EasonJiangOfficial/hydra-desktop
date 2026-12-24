@@ -87,7 +87,8 @@ const stopMenu = sidekick.match(/^  else if \(id === 'stop'\) \{[\s\S]*?^  \}/m)
 const sleepWordSource = sidekick.match(/^const sleepWordNow = [^\n]+/m)[0];
 const voiceConfigSource = sidekick.match(/^let voiceConfigSent = [^\n]*\n[\s\S]*?^const voiceConfig = \(\) => \{[\s\S]*?^\};/m)[0];
 const wakeSource = readFileSync(new URL('../voiceturn.mjs', import.meta.url), 'utf8').match(/^export (function wakeActions\(why\) \{[\s\S]*?^\})/m)[1];
-const wakeRoutes = sidekick.match(/^  else if \(m\.type === 'agent_power'\)[\s\S]*?^  else if \(m\.type === 'orb_listen'\) \{[\s\S]*?^  \}/m)[0];
+const wakeRoutes = sidekick.match(/^  else if \(m\.type === 'agent_power'\)[\s\S]*?^  else if \(m\.type === 'orb_listen'\) tapToTalk\(m\.from\);/m)[0];
+const tapToTalk = sidekick.match(/^function tapToTalk\(where\) \{[\s\S]*?^\}/m)[0];
 const autoRoute = sidekick.match(/^  else if \(m\.type === 'auto_listen'\) \{[\s\S]*?^  \}/m)[0];
 const scheduleFollowUp = sidekick.match(/^    const follow = !stalled[\s\S]*?^    autoTurn = [^\n]*/m)[0];
 const localChatSource = sidekick.match(/^function onLocalChat\(m\) \{[\s\S]*?^\}/m)[0];
@@ -143,7 +144,7 @@ function sidecar({ busy = false, holdReply = false, wakeCueDelay = 0, realSpoken
   };
   state.voiceState = createTurnState({ publish: noop, recover: (what, was) => state.recoverVoice(what, was), now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
   if (!launched) state.voiceState.send('wake');
-  const routeSource = `function route(m) { if (false) {}\n${autoRoute}\n${wakeRoutes}\n${cancelRoute}\n}`;
+  const routeSource = `${tapToTalk}\nfunction route(m) { if (false) {}\n${autoRoute}\n${wakeRoutes}\n${cancelRoute}\n}`;
   const menuSource = `function menuAction(id) { if (false) {}\n${panelWake}\n${stopMenu}\n}`;
   const { power, onVoice, onLocalChat, route, menuAction, voiceConfig, setDeafened, setMuted } = runInNewContext(
     `${wakeSource}\n${voiceInputSource}\n${powerSource}\n${sleepWordSource}\n${voiceConfigSource}\n${voiceSource}\n${recoverSource}\nthis.recoverVoice = recoverVoice;\n${realSpoken ? spokenSource + addOnSource : ""}\n${localChatSource}\n${routeSource}\n${menuSource}\n({ power, onVoice, onLocalChat, route, menuAction, voiceConfig,

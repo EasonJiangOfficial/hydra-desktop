@@ -184,6 +184,21 @@ current tests remain eligible. The receipt suppresses a repeated cue for the exa
 The optional `notificationDeliveryStatus()` reports the authenticated pull and local permission independently
 from test creation. It does not promise an OS banner or sound played.
 
+Settings that only this Mac has, one part at a time, macOS only. Each member is absent in an older app, so test for it.
+`macVoice()` answers `{ voice: "google"|"mac", key, saved, asking, thinking, answers, mac }`. `key` is a state and never
+the key: `missing`, `testing`, `works`, `refused`, `billing`, `limit`, `no_model`, `offline` or `unreadable`. `answers` names
+who answers while the picked voice can't, `mac` says why this Mac's own voice isn't ready, `asking` means macOS is asking
+about the saved key. `setMacVoice(change)` takes one of `{ do: "voice"|"thinking", value }`, `{ do: "key", value }`,
+`{ do: "test" }`, `{ do: "remove" }`, `{ do: "allow" }` and answers with the same view, or `{ ok: false }`. Both work only
+while the window shows Hydra's own `/settings`, and nothing changes while Phone View is controlling the Mac.
+A key is never in an address, a snapshot, an answer or a log. The page keeps it in a private slot under the call's id. The
+app takes it from there once, with the launch token, after checking the page again, and hands it to the sidecar on stdin.
+A refused key leaves the saved one in use. `macRev` in a snapshot changes when any of this moved: read again.
+
+`openAgent: { id, at }` in a snapshot means the menu bar asked for that agent's conversation. `agentTalk(id)` answers
+`{ id, name, rings, jobs }`: what the agent was asked and answered, newest last, with its three rings for a face. Reading
+marks its finished work as seen and clears `openAgent`. It never answers a question. `agentsRev` changes when work moved.
+
 On `/settings`, render the `button[data-hydra-desktop-settings]` only when `window.hydraDesktop.desktopSettings === true`.
 A trusted activation opens the bundled This Mac sheet attached to the main macOS window. Closing it returns focus to
 the Settings page. The hosted page gets no commands, settings values, credentials or Phone View status from the sheet.

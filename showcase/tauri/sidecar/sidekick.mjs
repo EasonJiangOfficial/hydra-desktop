@@ -59,6 +59,9 @@ import { KEY_NAME as SYNC_KEY, MIN_PASSPHRASE, checkFolder, folderReady, merge a
 import { EMOTES, EchoFilter, StreamingReply, FinalText, ReplyStream, stripEmotes } from './reply.mjs';
 import { downloadModel, isReady, modelDir, sizeLabel, totalBytes } from './voicemodel.mjs';
 import { windowNamed } from './namedrings.mjs';
+import { agentTalk, readWith } from './agenttalk.mjs';
+import { createMacVoice } from './macvoice.mjs';
+import { menuItems } from './menubar.mjs';
 import { copyText, createTools, expand, fitImage, imageBlock, oneYesNoAtATime, pointRings, winOpen } from './tools.mjs';
 import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
@@ -638,6 +641,7 @@ async function voiceKey(id, how) {
   return shared ? [shared, 'shared'] : [null, false];
 }
 const secrets = createSecrets({ hands: process.env.ROAMIES_HANDS || '', dataDir: DATA_DIR });
+let agentJobs = () => []; // filled once the agents exist; the menu can be built before that
 const keyDoor = createKeyDoor({ log: (key, why) => console.error(key, why), changed: () => menu() });
 let voiceProblemAt = 0;
 // Hydra's data (hydralink.mjs): the URL and device key; its tools join the agent's once both are set.
@@ -687,11 +691,11 @@ function autoYes(opts) {
     !!request.turnId && request.turnId === receipt?.turnId && request.pairBinding === receipt.pairBinding &&
     request.pairBinding === sessionGrant.pair && request.pairingSignal === sessionGrant.signal ? sessionGrant : false;
 }
-function sessionMenuItem() {
+/** Approve everything, deletions too, until Hydra quits. Only the switch in the Mac's own settings sheet turns it, by the id offered last. */
+function offerSession() {
   if (!currentSession(sessionGrant)) sessionGrant = null;
   sessionOffer = { id: `approve-session:${randomUUID()}`, signal: pairingLife.signal, pair: notePairing() };
-  return { id: sessionOffer.id, label: 'Approve everything (including deletions) — this session',
-    checked: !!sessionGrant, enabled: currentSession(sessionOffer) };
+  return { id: sessionOffer.id, on: !!sessionGrant, enabled: currentSession(sessionOffer) };
 }
 const previewFile = path.join(DATA_DIR, 'notification-previews.json');
 const notificationPreviews = MAC ? createNotificationPreviewLedger({
@@ -1242,6 +1246,7 @@ async function lookWhoAnswers() {
   if (name === voiceAnswers) return;
   voiceAnswers = name;
   menu();
+  macMoved();
 }
 function pickLiveVoice(id) {
   if (id === liveVoiceNow()) return;
@@ -1254,6 +1259,7 @@ function pickLiveVoice(id) {
   liveSound();
   voiceBrain?.ready();
   menu();
+  macMoved();
 }
 /** May Google hear the microphone right now? Only awake, in an open call (somebody else in the room is no request), picked and able to answer, and never while a password field has the keyboard. */
 // A pairing that Hydra took back leaves this Mac like one that was never linked: the voice still controls it, Hydra's own data is out of reach.
@@ -1526,7 +1532,7 @@ tools.push({
 let turnImage = null; // the picture sent with the request being answered, for send_agent's "snap"
 const skillsUsed = new Set(); // skills followed during the request being answered (the learning pass may improve one)
 const agents = createAgents({
-  fork, ui, root: agentsRoot(), userName, runner: fileURLToPath(new URL('./agentrun.mjs', import.meta.url)),
+  fork, ui: (m) => { ui(m); agentsMoved(); }, root: agentsRoot(), userName, runner: fileURLToPath(new URL('./agentrun.mjs', import.meta.url)),
   safety: { checkRead, checkWrite, checkOpen, checkLink }, log: (kind, data) => { logLine(kind, data); if (kind === 'agent_end') panel(); }, // a scheduled job's row shows how its run went
   config: {
     model: agentModel, subagent: (name) => { const s = config.subagents ? findSubagent(name, crewNow()) : null; return s ? { id: s.id, label: s.label, type: s.type, role: s.role, spec: s.spec.spec, slot: s.slot } : null; }, userWords: () => turnWords, openUrl: (u) => openUrl(u), creds: credentialsForModel, allowActions: () => !!config.allowActions, image: () => turnImage,
@@ -1539,6 +1545,7 @@ const agents = createAgents({
   },
 });
 tools.push(...agents.tools);
+agentJobs = () => agents.list();
 // Connections (mcp.mjs): apps and services through their MCP servers, added only by asking the Roamie. Connected the
 // first time one is needed (or a moment after launch, when some are saved).
 const mcp = createMcp({ secrets, log: (kind, data) => logLine(kind, data) });
@@ -4001,17 +4008,20 @@ function setPhoneView(on) {
   return phoneConsent.set(on);
 }
 
-// The right-click menu: the basics. The panel and Desktop Settings hold the preferences.
 function menu() {
   const selected = menuModel();
   if (contextModel !== selected.model) { contextModel = selected.model; contextChanged(); }
   macModelChanged();
+  if (MAC) sendMacMenu(); else send({ type: 'menu', items: trayItems(selected) });
+  panel();
+}
+/** Windows and Linux: the menu beside the panel. */
+function trayItems(selected = menuModel()) {
   const isVps = selected.model === VPS_QWEN_MODEL;
   const isMacQwen = selected.provider === 'local' && selected.model === MAC_QWEN_MODEL;
   const current = isVps || isMacQwen ? { name: VPS_QWEN_NAME } : selected.provider === OPENAI_ORG_PROVIDER ? selected : getModel(selected.model);
-  const phone = phoneConsent.state();
   const status = busy ? `${lookName()} is working…` : loggingIn ? `Signing in to ${PROVIDER_LABELS[loggingIn]}…` : current ? `${current.name} · ${isVps && !agentSettings.vpsQwenAvailable ? 'Offline' : isMacQwen ? 'This Mac' : PROVIDER_LABELS[selected.provider] ?? selected.provider}` : 'Not signed in';
-  const items = [
+  return [
     { id: 'status', label: status, enabled: false },
     { sep: true },
     { id: 'open_main', label: 'Open Hydra' },
@@ -4019,26 +4029,47 @@ function menu() {
     ...(power.asleep && voiceInputEnabled() ? [{ id: 'power:wake', label: 'Wake Hydra' }] : []),
     { id: 'voice:mute', label: 'Mute Hydra', checked: voiceMuted },
     { id: 'voice:deafen', label: 'Mic off', checked: config.voiceDeafened === true },
-    ...(MAC ? [{ id: 'livevoice', label: `Voice: ${voiceLabel(voicesNow().find((v) => v.id === liveVoiceNow()))}`, items: voicesNow().map((v) => ({ id: `livevoice:${v.id}`, label: voiceLabel(v), checked: v.id === liveVoiceNow() })) }] : []),
-    ...(MAC ? [sessionMenuItem()] : []),
     { id: orbDetached() ? 'orb:attach' : 'orb:detach', label: orbDetached() ? 'Attach Orb' : 'Detach Orb' },
     { id: 'show', label: `Show ${lookName()}`, ...(HOTKEYS_OK ? { accel: keys().summon } : {}) },
     { id: 'ask', label: `Ask ${lookName()}…`, enabled: !busy },
     ...(SNAP_OK ? [{ id: 'snap', label: 'Ask About an Area…', accel: keys().snap }] : []),
     { id: 'stop', label: 'Stop', enabled: !power.asleep || busy || voiceBusy || !!pendingLocalStop },
-    ...(phoneViewAvailable() ? [
-      { id: 'phoneview', label: 'Phone View', checked: phone.on, enabled: !phone.saving },
-      { id: 'phoneview:end', label: 'End Phone View', enabled: remoteView.live() },
-      ...(phone.issue ? [{ id: 'phoneview:status', label: phone.issue, enabled: false }] : []),
-      ...(phone.unsavedOptOut ? [{ id: 'phoneview:retry-off', label: 'Retry saving Off', enabled: !phone.saving }] : []),
-    ] : []),
     { id: 'diagnostics', label: 'Save Diagnostics…', enabled: !diagnosing },
     ...(update.available ? [{ sep: true }, { id: 'install_update', label: update.page ? `Get Hydra ${update.available}…` : update.installing ? `Installing ${update.available}…` : `Install Update ${update.available} and Restart`, enabled: !update.installing }] : []),
     { sep: true },
     { id: 'quit', label: 'Quit Hydra' },
   ];
+}
+let menuSent = '';
+function sendMacMenu() {
+  const items = menuItems({ name: lookName(), talk: HOTKEYS_OK && VOICE_OK ? keys().talk : [], busy, jobs: agentJobs() });
+  const next = JSON.stringify(items);
+  if (next === menuSent) return;
+  menuSent = next;
   send({ type: 'menu', items });
-  panel();
+}
+/** Hydra's window hears that something moved and reads it again, at most four times a second. */
+const movedSoon = (key) => { let timer = null; return () => { timer ??= setTimeout(() => { timer = null; pushWeb({ [key]: Date.now() }); }, 250); }; };
+const macMoved = MAC ? movedSoon('macRev') : () => {}, agentsTold = movedSoon('agentsRev');
+function agentsMoved() { if (MAC) { sendMacMenu(); agentsTold(); } }
+let agentAsked = null;
+function openAgentTalk(id) {
+  agentAsked = { id, at: Date.now() };
+  pushWeb({ openAgent: agentAsked });
+}
+function readAgentTalk(id) {
+  const talk = agentTalk(id, agentJobs(), { name: lookName() });
+  if (!talk) return null;
+  if (agentAsked?.id === id) { agentAsked = null; pushWeb({ openAgent: null }); }
+  agents.markTold(readWith(id, agentJobs()));
+  sendMacMenu();
+  return talk;
+}
+/** Talk to Hydra, from the menu. With the microphone off, the chat opens to type in. */
+function talkFromMenu() {
+  if (voiceInputEnabled() && config.voiceDeafened !== true) return tapToTalk('web');
+  send({ type: 'main_show' });
+  openAgentTalk('hydra');
 }
 
 // ---------- panel ----------
@@ -4058,7 +4089,7 @@ function panel() {
   setImmediate(() => {
     panelQueued = false;
     if (panelOpen) { send({ type: 'panel', msg: { kind: 'state', state: { ...panelState(), tab: panelTab } } }); panelTab = null; }
-    if (desktopSettingsOpen) send({ type: 'desktop_settings', msg: { kind: 'state', state: panelState(true) } });
+    if (desktopSettingsOpen) send({ type: 'desktop_settings', msg: { kind: 'state', state: { ...panelState(true), ...(MAC && { session: offerSession() }) } } });
   });
 }
 // Opens the panel on a page (the one-time tab rides on its next state).
@@ -4439,9 +4470,9 @@ async function googleAnswers(heard) {
   await onSpoken(text, null, take);
 }
 /** The saved Google key can't be opened (another build saved it): said once with the next answer, never a silent change of voice. */
-const KEY_SHUT = 'Hydra can’t read its saved key. Allow it once in Settings, under Speaking.';
+const KEY_SHUT = 'Hydra can’t read its saved key. Allow it once in Settings, under AI and connections.';
 let toldUnreadable = false;
-function liveNow(state) { liveState = state; liveSound(); menu(); void lookWhoAnswers(); }
+function liveNow(state) { liveState = state; liveSound(); menu(); macMoved(); void lookWhoAnswers(); }
 function liveFailed({ code, until } = {}) { if (code === 'gemini_key') liveNow('refused'); else if (code === 'gemini_billing') liveNow('billing'); else if (code === 'gemini_quota') liveRests(until ?? liveBook.fullUntil ?? Date.now() + LIVE_REST_MS); else if (['gemini_down', 'slow'].includes(code)) voiceLimits.mark('gemini-live', Date.now() + 60_000, 'down'); }
 // A used-up free allowance: Google is left alone until the time it named (an hour when it named none), and the key is never moved to paid use.
 const LIVE_REST_MS = 60 * 60_000;
@@ -4463,17 +4494,18 @@ async function checkLiveKey(key = liveKey) {
 }
 async function saveLiveKey(given) {
   const key = given.trim();
-  if (!/^[\x21-\x7e]{8,512}$/.test(key)) return liveNow('refused');
-  const before = liveKey, state = await checkLiveKey(key);
-  if (['refused', 'no_model'].includes(state)) { liveKey = before; return liveNow(state); }
-  try { await saveOver(secrets, LIVE_SECRET, key); } catch (error) { console.error('live key save', error.message); return liveNow(before ? 'works' : 'unreadable'); }
+  const before = liveKey, was = liveState, keeps = before || was === 'unreadable';
+  const fits = /^[\x21-\x7e]{8,512}$/.test(key), state = fits ? await checkLiveKey(key) : 'refused';
+  if (['refused', 'no_model'].includes(state)) { liveNow(keeps ? was : state); return state; }
+  try { await saveOver(secrets, LIVE_SECRET, key); } catch (error) { console.error('live key save', error.message); liveNow(keeps ? was : 'missing'); throw new Error('The key was not saved.'); }
   keyDoor.opened(LIVE_SECRET);
   if (key !== before) anotherLiveKey('another key');
   liveKey = key;
   if (liveBook.fullUntil) liveRests(liveBook.fullUntil); else liveNow(state);
+  return liveState;
 }
 async function removeLiveKey() {
-  try { await deleteAll(secrets, LIVE_SECRET); } catch (error) { console.error('live key remove', error.message); }
+  try { await deleteAll(secrets, LIVE_SECRET); } catch (error) { console.error('live key remove', error.message); throw new Error('The key was not removed.'); }
   keyDoor.opened(LIVE_SECRET);
   anotherLiveKey('the key was removed');
   liveKey = null;
@@ -4485,6 +4517,8 @@ if (MAC) keyDoor.load(LIVE_SECRET, async (how) => {
   if (key && !liveKey) { liveKey = key; if (liveBook.fullUntil) liveRests(liveBook.fullUntil); else liveNow('works'); }
   else if (!key && liveState === 'unreadable') liveNow('missing');
 }, 'live key').then(() => { if (keyDoor.shut.includes(LIVE_SECRET)) liveNow('unreadable'); });
+
+function setLiveThinking(level) { config.liveThinking = level; saveConfig(); menu(); macMoved(); }
 
 const screenWatch = MAC && HANDS_OK ? createScreenWatch({ command: process.env.ROAMIES_HANDS, log: logLine, changed: () => { if (geminiLive.hearing) void voiceBrain?.show(); } }) : null;
 /** Everything "it" and "back" can mean, ready before the sentence ends. The screen follows the Mac's own events. */
@@ -4985,6 +5019,13 @@ function onWriteTap() {
   else typeToAsk({ interrupt: true }).catch((e) => console.error('ask', e));
 }
 
+function tapToTalk(where) {
+  if (!voiceInputEnabled() || !prepareOrbTap(where)) return;
+  const from = where === 'orb' ? 'orb' : 'web';
+  logLine('orb_listen', { from, asleep: power.asleep, taking: voiceBusy });
+  if (power.asleep) power.wake(from); else if (voiceBusy) send({ type: 'listen_finish' }); else send({ type: 'listen', via: 'orb' });
+}
+
 async function onMenu(id, via, localTurnId) {
   // Escape reaches every overlay. A duplicate from a retired submission cannot stop a newer one.
   if (localTurnId !== undefined && (id !== 'stop' || via !== 'esc' || localTurnId !== pendingLocalStop?.id)) return;
@@ -4992,6 +5033,7 @@ async function onMenu(id, via, localTurnId) {
     if (via !== undefined || !MAC || id !== sessionOffer?.id) return;
     if (currentSession(sessionOffer) && !viewGate.owner() && !relayAsk.getStore() && !localRequestPair.getStore()) {
       sessionGrant = sessionGrant ? null : sessionOffer;
+      sessionOffer = null;
     }
     menu();
     return;
@@ -5001,6 +5043,8 @@ async function onMenu(id, via, localTurnId) {
     ? send({ type: 'desktop_settings', msg: { kind: 'note', text, bad: true } }) : say(text, 'concerned');
   if (id === 'show') ui({ kind: 'summon', show: true });
   else if (id === 'ask') await typeToAsk();
+  else if (id === 'talk' && MAC) talkFromMenu();
+  else if (/^agent:[a-z0-9-]{1,40}$/.test(id) && MAC) openAgentTalk(id.slice(6));
   else if (id === 'phoneview') await setPhoneView(!phoneConsent.state().on); // RV
   else if (id === 'phoneview:retry-off' && phoneConsent.state().unsavedOptOut) await setPhoneView(false);
   else if (id === 'phoneview:end' && phoneViewAvailable()) remoteView.endNow(); // RV
@@ -5134,9 +5178,9 @@ async function onMenu(id, via, localTurnId) {
   else if (id === 'fishkey_remove') removeVoiceKey('fish');
   else if (id === 'keys_allow') void keyDoor.allow();
   else if (id === 'livekey_test') { if (liveKey) checkLiveKey(); }
-  else if (id === 'livekey_remove') removeLiveKey();
+  else if (id === 'livekey_remove') removeLiveKey().catch((e) => panelNote(e.message, true));
   else if (id.startsWith('livevoice:') && LIVE_VOICES.some((v) => v.id === id.slice(10))) pickLiveVoice(id.slice(10));
-  else if (id.startsWith('livethinking:') && THINKING.includes(id.slice(13))) { config.liveThinking = id.slice(13); saveConfig(); menu(); }
+  else if (id.startsWith('livethinking:') && THINKING.includes(id.slice(13))) setLiveThinking(id.slice(13));
   else if (id === 'geminikey') voiceKeyLogin({ provider: 'gemini' });
   else if (id === 'geminikey_remove') removeVoiceKey('gemini');
   else if (id.startsWith('tts:')) setTts(id.slice(4));
@@ -6141,6 +6185,12 @@ function signInChatGPTFromSettings() {
 }
 /** The Hydra window isn't left waiting while macOS's own question is open. */
 const SETUP_KEY_MS = 5_000;
+const macVoice = MAC ? createMacVoice({
+  voices: LIVE_VOICES.map((v) => v.id), thinking: THINKING, held: () => !!viewGate.owner(),
+  state: () => ({ voice: liveVoiceNow(), key: liveState, saved: !!liveKey || liveState === 'unreadable', asking: keyDoor.asking, answers: voiceAnswers,
+    thinking: THINKING.includes(config.liveThinking) ? config.liveThinking : 'minimal', mac: voicesNow().find((v) => v.id === 'mac')?.needs?.short ?? null }),
+  pick: pickLiveVoice, think: setLiveThinking, save: saveLiveKey, test: async () => { if (liveKey) await checkLiveKey(); }, remove: removeLiveKey, allow: () => void keyDoor.allow(),
+}) : null;
 async function onBridge(m) {
   const id = Number(m.id);
   if (!Number.isInteger(id) || id < 1) return;
@@ -6172,7 +6222,10 @@ async function onBridge(m) {
     else if (m.cmd === 'localModel' && MAC) {
       if (!macModel.state) await macModel.look(); else void macModel.look();
       answer(macModelView());
-    } else if (m.cmd === 'useLocalModel' && MAC) answer(m.on === true ? await useMacModel() : useAccountModel());
+    } else if (m.cmd === 'macVoice' && MAC) answer(macVoice.view());
+    else if (m.cmd === 'setMacVoice' && MAC) answer(await macVoice.change(m.change ?? {}));
+    else if (m.cmd === 'agentTalk' && MAC) answer(readAgentTalk(String(m.agent ?? '')));
+    else if (m.cmd === 'useLocalModel' && MAC) answer(m.on === true ? await useMacModel() : useAccountModel());
     else if (m.cmd === 'testNotificationSound' && MAC) {
       if (m.testId) void notificationPreviews.identify(m.testId);
       send(notificationTestPreview(id, !!notePairing(), config.sound ? volumeNow() : 0, m.testId));
@@ -6240,6 +6293,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'desktop_settings_phone_view' && typeof m.on === 'boolean' && localSettingsInput()) {
     setPhoneView(m.on)?.catch((e) => console.error('phone view setting', e));
   }
+  else if (m.type === 'desktop_settings_approve_session' && typeof m.id === 'string' && localSettingsInput()) onMenu(m.id);
   else if (m.type === 'panel_key' && typeof m.provider === 'string' && typeof m.key === 'string') {
     const id = typeof m.kind === 'string' ? m.kind : m.provider;
     const label = PROVIDER_LABELS[m.provider] ?? m.provider;
@@ -6248,7 +6302,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       .catch((e) => { const p = problem('key', e, { store: KEY_STORE }); panelNote(p.text, true, p); });
   } else if (m.type === 'panel_local_add' && typeof m.label === 'string' && typeof m.baseUrl === 'string') {
     addServer({ label: m.label.slice(0, 200), baseUrl: m.baseUrl.slice(0, 500), key: typeof m.key === 'string' ? m.key.trim().slice(0, 1000) : '', images: m.images === true }).catch((e) => console.error('add server', e));
-  } else if (m.type === 'panel_livekey' && typeof m.key === 'string') saveLiveKey(m.key.slice(0, 1000)).catch((e) => console.error('live key', e.message));
+  } else if (m.type === 'panel_livekey' && typeof m.key === 'string') saveLiveKey(m.key.slice(0, 1000)).then((state) => { if (liveKey && ['refused', 'no_model'].includes(state)) panelNote('Google refused that key. The saved one is still in use.', true); }, (e) => panelNote(e.message, true));
   else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
   else if (m.type === 'answer') { pending.get(m.id)?.(m.text ?? null); pending.delete(m.id); }
   else if (m.type === 'app_quit') openTurn.end();
@@ -6308,12 +6362,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   }
   // An orb tap (the web orb's bridge listen, or the desktop orb): asleep it wakes Hydra (and listens); during a take it
   // ends the take; otherwise it opens one, with the listen chime.
-  else if (m.type === 'orb_listen' && (!voiceInputEnabled() || !prepareOrbTap(m.from))) return;
-  else if (m.type === 'orb_listen') {
-    const from = m.from === 'orb' ? 'orb' : 'web';
-    logLine('orb_listen', { from, asleep: power.asleep, taking: voiceBusy });
-    if (power.asleep) power.wake(from); else if (voiceBusy) send({ type: 'listen_finish' }); else send({ type: 'listen', via: 'orb' });
-  }
+  else if (m.type === 'orb_listen') tapToTalk(m.from);
   // The web app's bridge (window.hydraDesktop.attach / detach), passed on by the shell from Hydra's own page only.
   else if (m.type === 'orb_set') setOrbMode(!!m.detached, m.from ?? 'web', m.drag);
   else if (m.type === 'local_chat_turn') onLocalChat(m);
@@ -6321,7 +6370,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   else if (m.type === 'local_chat_speech_stop' && typeof m.listen === 'boolean') chatVoice.stop(m.id, m.listen);
   else if (m.type === 'local_chat_speech_approval' && (m.scope === null || typeof m.scope === 'string' && /^[a-z0-9_.:-]{1,128}$/i.test(m.scope))) chatVoice.setApproval(m.id, m.scope);
   else if (m.type === 'movie_answer') moviePlayer.answer(m);
-  else if (m.type === 'bridge_voice_state') pushWeb({ muted: voiceMuted, deafened: config.voiceDeafened === true, chatSpeech: chatVoice.snapshot(), localModel: macModelView(), voice: voiceState.last });
+  else if (m.type === 'bridge_voice_state') pushWeb({ muted: voiceMuted, deafened: config.voiceDeafened === true, chatSpeech: chatVoice.snapshot(), localModel: macModelView(), voice: voiceState.last, ...(agentAsked && Date.now() - agentAsked.at < 60_000 ? { openAgent: agentAsked } : {}) });
   else if (m.type === 'bridge_voice') {
     if (typeof m.muted === 'boolean') setVoiceMuted(m.muted);
     if (typeof m.deafened === 'boolean') setVoiceDeafened(m.deafened);

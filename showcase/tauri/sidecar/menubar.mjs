@@ -1,4 +1,5 @@
 // The menu bar menu: talk, the agents, and the three ways in and out. No settings. main.rs builds it; agent_menu.rs draws the faces.
+import { face } from './faces.mjs';
 import { SUBAGENTS } from './subagents.mjs';
 
 const HOLD = { shift: 1 << 17, control: 1 << 18, option: 1 << 19, command: 1 << 20 };
@@ -11,7 +12,7 @@ function agentRow({ id, label }, jobs, busy) {
   const unread = asks || jobs.some((a) => a.told === false && ['done', 'failed'].includes(a.state));
   const note = asks ? 'Has a question' : null;
   const said = [label, asks ? 'has a question' : working ? 'working' : null, unread && !asks ? 'unread' : null].filter(Boolean).join(', ');
-  return { id: `agent:${id}`, label, face: id, working: working && !asks, unread, said, ...(note && { note }) };
+  return { id: `agent:${id}`, label, rings: face(id), working: working && !asks, unread, said, ...(note && { note }) };
 }
 
 export function menuItems({ name = 'Hydra', talk = [], busy = false, jobs = [], agents = SUBAGENTS } = {}) {

@@ -275,6 +275,31 @@ for (const delay of [2000, WINDOW_MS]) {
   win.__hydraDesktopPush({ res: { id: earlier, result: pending } });
   assert.equal(await first, pending, 'a late answer reaches only its own promise');
 }
+// A key never travels in an address: the page keeps it until the app, which knows the token, takes it once.
+{
+  const { win, navs, bridge } = page({ mac: true });
+  const saved = bridge.setMacVoice({ do: 'key', value: ' AIza-fixture ' });
+  const { cmd, id, q } = parse(navs[0][0]);
+  assert.equal(cmd, 'mac-voice-key');
+  assert.deepEqual([...q.keys()].sort(), ['id', 't']);
+  assert.ok(!navs.flat().join().includes('AIza'));
+  for (const guess of ['', 'guessed', undefined, null]) assert.equal(win.__hydraDesktopTake(guess, Number(id)), null, 'another script has no token');
+  assert.equal(win.__hydraDesktopTake(TOKEN, Number(id) + 1), null);
+  assert.equal(win.__hydraDesktopTake(TOKEN, Number(id)), 'AIza-fixture');
+  assert.equal(win.__hydraDesktopTake(TOKEN, Number(id)), null, 'once');
+  win.__hydraDesktopPush({ ack: Number(id) });
+  win.__hydraDesktopPush({ res: { id: Number(id), result: { key: 'works' } } });
+  assert.deepEqual(await saved, { key: 'works' });
+  assert.ok(!JSON.stringify(bridge.snapshot()).includes('AIza'));
+  const before = navs.length;
+  for (const bad of [undefined, {}, { do: 'key' }, { do: 'key', value: ' ' }, { do: 'key', value: 'a'.repeat(1001) }, { do: 'approveEverything', value: 'on' }, { do: 'voice' }]) assert.equal((await bridge.setMacVoice(bad)).ok, false);
+  assert.equal(await bridge.agentTalk('../x'), null);
+  assert.equal(navs.length, before, 'nothing was sent');
+  bridge.setMacVoice({ do: 'voice', value: 'mac&do=remove' }).catch(() => {});
+  assert.equal(parse(navs.at(-1)[0]).q.getAll('do').length, 1);
+  assert.equal(page({ mac: false }).bridge.macVoice, undefined, 'only on a Mac');
+  for (const other of [{ origin: 'https://evil.example' }, { framed: true }]) { const p = page({ mac: true, ...other }); assert.ok(!p.bridge && !p.win.__hydraDesktopTake); }
+}
 console.log('bridgequeue: ok');
 
 // A completion uses the Mac's sound settings. The bridge sends only a named event and

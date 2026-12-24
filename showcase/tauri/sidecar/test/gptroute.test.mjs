@@ -110,7 +110,7 @@ function sidekick(stubs) {
   real.prepareAgent = new Function('scope', `with (scope) { ${source('async function readyAgent(')}; return readyAgent; }`)(scope);
   real.localHydraTools = new Function('scope', `with (scope) { ${source('function localHydraTools(')}; return localHydraTools; }`)(scope);
   real.prefetchAgent = new Function('scope', `with (scope) { ${source('async function waitForModel(')}; ${source('function warmUp(')}; return warmUp; }`)(scope);
-  real.trayMenu = new Function('scope', `with (scope) { ${source('function menu(')}; return menu; }`)(scope);
+  real.trayMenu = new Function('scope', `with (scope) { const MAC = false; ${source('function menu(')}; ${source('function trayItems(')}; return menu; }`)(scope);
   stubs.menuModel = real.menuModel;
   const memory = ['async function memoryYes', 'function ask', 'function showAsk'].map((s) => source(`${s}(`)).join('\n');
   real.memoryYes = new Function('scope', `with (scope) { ${memory}; return memoryYes; }`)(scope);

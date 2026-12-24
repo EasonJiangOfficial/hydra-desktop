@@ -12,7 +12,7 @@ function bridgeFixture({ initial = false, finish = async () => true, refresh, fa
   const app = source.slice(source.indexOf('let bridgeChatGPTSignIn ='), source.indexOf('async function pairHere('));
   const oauthOn = new Map([['openai', initial]]);
   const bridge = vm.runInNewContext(app + '\nonBridge', {
-    oauthOn,
+    oauthOn, MAC: false,
     async refreshAuth() { events.push('refresh'); await refresh?.(); },
     async oauthLogin(provider) { events.push(provider); oauthOn.set(provider, await finish()); return failure; },
     pushWeb({ res }) { events.push(copy(res)); },

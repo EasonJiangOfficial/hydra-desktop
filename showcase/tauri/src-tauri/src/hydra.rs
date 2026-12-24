@@ -162,7 +162,7 @@ pub fn bridge_token() -> &'static str {
 /// What a bridge call does: tell the sidecar something, open a link in the default browser, or (version 3, answered
 /// through the push channel with the call's id) report setup or ask macOS for a permission.
 #[derive(Debug, PartialEq)]
-pub(crate) enum BridgeAct { Sidecar(Value), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64, test_id: Option<String> }, OpenDesktopSettings, AppCompletion { kind: String, entity: Option<String> }, SetAppearance(Appearance), NotificationTest { id: u32, preview_ids: Vec<String>, pull: bool }, Page { path: String, document_id: Option<String> } }
+pub(crate) enum BridgeAct { Sidecar(Value), OnSettings(Value), KeyFromSettings(u32), Open(String), Setup(u32), Permission(u32, String), TestNotificationSound { id: u32, deadline_ms: u64, test_id: Option<String> }, OpenDesktopSettings, AppCompletion { kind: String, entity: Option<String> }, SetAppearance(Appearance), NotificationTest { id: u32, preview_ids: Vec<String>, pull: bool }, Page { path: String, document_id: Option<String> } }
 
 pub(super) fn is_settings_page(url: &Url) -> bool {
     is_hydra(url) && matches!(url.path(), "/settings" | "/settings/")
@@ -182,6 +182,44 @@ pub(crate) fn notification_uuid(value: &str) -> bool {
 fn parse_call_id(v: &str) -> Option<u32> {
     if !(1..=9).contains(&v.len()) || !v.bytes().all(|b| b.is_ascii_digit()) { return None; }
     v.parse().ok()
+}
+
+/// A call with the token, a real id and exactly these parameters, each once, and nothing else in the address.
+fn exact_call(url: &Url, extra: &[&str]) -> bool {
+    url.path().is_empty() && url.fragment().is_none() && url.username().is_empty() && url.password().is_none() && url.port().is_none()
+        && url.query_pairs().count() == 2 + extra.len()
+        && ["t", "id"].iter().chain(extra).all(|key| url.query_pairs().filter(|(name, _)| name == *key).count() == 1)
+        && call_id(url).is_some_and(|id| id > 0)
+}
+
+fn is_agent_id(id: &str) -> bool {
+    (1..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn on_settings(act: BridgeAct) -> BridgeAct {
+    match act { BridgeAct::Sidecar(msg) => BridgeAct::OnSettings(msg), other => other }
+}
+
+/// What the page handed over for one call: a key as a person pastes it, or None.
+fn key_from_page(answer: &str) -> Option<String> {
+    serde_json::from_str::<Option<String>>(answer).ok().flatten().filter(|key| (1..=1000).contains(&key.len()) && !key.contains(char::is_control))
+}
+
+/// The key never travels in an address. The page holds it under the call's id, and only this asks for it, once, while Settings is still open.
+#[cfg(target_os = "macos")]
+fn take_key(app: &AppHandle, id: u32) {
+    let refuse = |app: &AppHandle| answer(app, id, json!({ "ok": false }));
+    let Some(main) = app.get_webview_window(MAIN_LABEL).filter(|w| w.url().is_ok_and(|u| is_settings_page(&u))) else { return refuse(app) };
+    let script = format!("location.origin === {HYDRA_ORIGIN:?} && window.top === window ? (window.__hydraDesktopTake?.({:?}, {id}) ?? null) : null", bridge_token());
+    let back = app.clone();
+    let asked = main.eval_with_callback(script, move |given| {
+        let here = back.get_webview_window(MAIN_LABEL).is_some_and(|w| w.url().is_ok_and(|u| is_settings_page(&u)));
+        match key_from_page(&given).filter(|_| here) {
+            Some(key) => crate::to_sidecar(&back, &json!({ "type": "bridge_req", "id": id, "cmd": "setMacVoice", "change": { "do": "key", "value": key } })),
+            None => answer(&back, id, json!({ "ok": false })),
+        }
+    });
+    if asked.is_err() { refuse(app); }
 }
 
 fn valid_chat_approval_scope(scope: &str) -> bool {
@@ -261,6 +299,19 @@ pub(crate) fn bridge_action(url: &Url, token: &str, on_hydra: bool) -> Option<Br
             Some("0") => req("useLocalModel", json!({ "on": false })),
             _ => None,
         },
+        "mac-voice" if cfg!(target_os = "macos") && exact_call(url, &[]) => req("macVoice", json!({})).map(on_settings),
+        "mac-voice-key" if cfg!(target_os = "macos") && exact_call(url, &[]) => id().map(BridgeAct::KeyFromSettings),
+        "mac-voice-set" if cfg!(target_os = "macos") => {
+            let change = match param("do").as_deref()? {
+                what @ ("test" | "remove" | "allow") if exact_call(url, &["do"]) => json!({ "do": what }),
+                "voice" if exact_call(url, &["do", "value"]) => json!({ "do": "voice", "value": param("value").filter(|v| matches!(v.as_str(), "google" | "mac"))? }),
+                "thinking" if exact_call(url, &["do", "value"]) =>
+                    json!({ "do": "thinking", "value": param("value").filter(|v| matches!(v.as_str(), "minimal" | "low" | "medium" | "high"))? }),
+                _ => return None,
+            };
+            req("setMacVoice", json!({ "change": change })).map(on_settings)
+        }
+        "agent-talk" if cfg!(target_os = "macos") && exact_call(url, &["agent"]) => req("agentTalk", json!({ "agent": param("agent").filter(|a| is_agent_id(a))? })),
         "app-completion" if url.path().is_empty() && url.fragment().is_none()
             && url.username().is_empty() && url.password().is_none() && url.port().is_none() => {
             let kind = param("kind").filter(|kind| matches!(kind.as_str(), "workout" | "task" | "goal"))?;
@@ -428,7 +479,7 @@ const BRIDGE_JS: &str = r#"(() => {
     settingsFocus = null;
     if (prior?.isConnected) prior.focus({ preventScroll: true });
   } });
-  const subs = new Set(), waiting = new Map();
+  const subs = new Set(), waiting = new Map(), handed = new Map();
   let requestedVoiceState = false;
   // Request ids start at a random point on each page load, so an answer meant for the page before a reload never
   // resolves a call on this one (they stay 9 digits, as the app checks).
@@ -458,10 +509,12 @@ const BRIDGE_JS: &str = r#"(() => {
   };
   const call = (cmd, extra = '', id = ++n, deadline = 0) => { queue.push(['hydra-desktop://' + cmd + '?t=' + T + '&id=' + id + extra, id, deadline]); pump(); };
   // A call with an answer: the app replies through __hydraDesktopPush({ res: { id, result } }).
-  const ask = (cmd, extra = '', ms = 180000, deadline = 0) => new Promise((resolve, reject) => {
+  const ask = (cmd, extra = '', ms = 180000, deadline = 0, hand = null) => new Promise((resolve, reject) => {
     const id = ++n;
+    if (hand !== null) { handed.clear(); handed.set(id, hand); }
     const t = setTimeout(() => {
       waiting.delete(id);
+      handed.delete(id);
       const queued = queue.findIndex(([, queuedId]) => queuedId === id);
       if (queued !== -1) queue.splice(queued, 1);
       reject(new Error('Hydra Desktop did not answer'));
@@ -469,6 +522,14 @@ const BRIDGE_JS: &str = r#"(() => {
     waiting.set(id, (r) => { clearTimeout(t); resolve(r); });
     call(cmd, extra, id, deadline);
   });
+  // A key is never part of an address. The app takes it from here, once, and only the app knows the token.
+  Object.defineProperty(window, '__hydraDesktopTake', { value: (token, id) => {
+    if (token !== T || !handed.has(id)) return null;
+    const given = handed.get(id);
+    handed.delete(id);
+    return given;
+  } });
+  const refusedChange = () => Promise.resolve({ ok: false });
   Object.defineProperty(window, 'hydraDesktop', { value: Object.freeze({
     version: 3,
     desktopSettings: hasDesktopSettings,
@@ -490,6 +551,14 @@ const BRIDGE_JS: &str = r#"(() => {
     beginChatTurn: () => { const id = ++n; call('chat-start', '', id); return id; },
     endChatTurn: (id) => { if (Number.isInteger(id) && id > 0 && id <= 999999999) call('chat-end', '&turn=' + id); },
     ...(hasDesktopSettings ? {
+      macVoice: () => ask('mac-voice', '', 5000),
+      setMacVoice: (change) => {
+        const what = change?.do, value = change?.value;
+        if (what === 'key') return typeof value === 'string' && value.trim() && value.length <= 1000 ? ask('mac-voice-key', '', 60000, 0, value.trim()) : refusedChange();
+        if (what === 'test' || what === 'remove' || what === 'allow') return ask('mac-voice-set', '&do=' + what, 60000);
+        return (what === 'voice' || what === 'thinking') && typeof value === 'string' ? ask('mac-voice-set', '&do=' + what + '&value=' + encodeURIComponent(value), 15000) : refusedChange();
+      },
+      agentTalk: (id) => typeof id === 'string' && /^[a-z0-9-]{1,40}$/.test(id) ? ask('agent-talk', '&agent=' + id, 5000) : Promise.resolve(null),
       localModel: () => ask('local-model', '', 15000),
       useLocalModel: (on) => typeof on === 'boolean' ? ask('use-local-model', '&on=' + (on ? 1 : 0), 15000)
         : Promise.resolve({ ok: false, message: 'Pick a model, then try again.' }),
@@ -692,6 +761,14 @@ pub fn open_main(app: &AppHandle) {
                         }
                     }
                     Some(BridgeAct::Sidecar(msg)) => crate::to_sidecar(&nav_app, &msg),
+                    Some(BridgeAct::OnSettings(msg)) => {
+                        if current.as_ref().is_some_and(is_settings_page) { crate::to_sidecar(&nav_app, &msg); }
+                        else if let Some(id) = call_id(url) { answer(&nav_app, id, json!({ "ok": false })); }
+                    }
+                    #[cfg(target_os = "macos")]
+                    Some(BridgeAct::KeyFromSettings(id)) => take_key(&nav_app, id),
+                    #[cfg(not(target_os = "macos"))]
+                    Some(BridgeAct::KeyFromSettings(_)) => {}
                     Some(BridgeAct::Open(link)) => open_in_browser(&link),
                     Some(BridgeAct::Setup(id)) => crate::bridge_setup(&nav_app, id),
                     Some(BridgeAct::Permission(id, kind)) => crate::bridge_permission(&nav_app, id, kind),
@@ -790,6 +867,17 @@ pub fn navigate(app: &AppHandle, link: &str) {
     if let Some(w) = app.get_webview_window(MAIN_LABEL) {
         let _ = w.navigate(url);
     }
+}
+
+/// Hydra's own Settings page. A window that already shows Hydra goes there itself, so nothing reloads.
+#[cfg(target_os = "macos")]
+pub fn open_settings(app: &AppHandle) {
+    let here = app.get_webview_window(MAIN_LABEL).and_then(|w| w.url().ok());
+    if here.as_ref().is_some_and(is_settings_page) { return; }
+    if here.as_ref().is_some_and(is_hydra) {
+        return push(app, &json!({ "ui": { "kind": "navigate", "href": "/settings", "at": crate::app_sounds::now_ms().unwrap_or(1) } }));
+    }
+    navigate(app, &format!("{HYDRA_ORIGIN}/settings"));
 }
 
 /// The relay's shared limits (Hydra's src/lib/agent/relay-schema.ts): the panels a UI action may open, and a path
@@ -975,7 +1063,14 @@ pub fn clean_push(msg: &Value) -> Option<Value> {
     for k in ["detached", "muted", "paused", "deafened"] {
         if let Some(d) = msg.get(k).and_then(Value::as_bool) { out.insert(k.into(), json!(d)); }
     }
-    for key in ["stopRevision", "contextRevision"] {
+    match msg.get("openAgent") {
+        Some(Value::Null) => { out.insert("openAgent".into(), Value::Null); }
+        Some(o) => if let (Some(id), Some(at)) = (o.get("id").and_then(Value::as_str).filter(|id| is_agent_id(id)), o.get("at").and_then(Value::as_u64)) {
+            out.insert("openAgent".into(), json!({ "id": id, "at": at }));
+        },
+        None => {}
+    }
+    for key in ["stopRevision", "contextRevision", "macRev", "agentsRev"] {
         if let Some(revision) = msg.get(key).and_then(Value::as_u64).filter(|n| (1..=9_007_199_254_740_991).contains(n)) {
             out.insert(key.into(), json!(revision));
         }
@@ -1345,6 +1440,56 @@ mod tests {
             assert_eq!(call(query, true), None, "{query}");
         }
         assert!(clean_push(&json!({ "desktopSettings": { "phoneView": true, "providerKey": "fixture" } })).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_voice_calls_need_hydras_own_settings_and_nothing_extra() {
+        let t = "0123456789abcdef";
+        let call = |rest: &str, on_hydra| bridge_action(&format!("hydra-desktop://{rest}").parse().unwrap(), t, on_hydra);
+        let req = |cmd: &str, extra: Value| { let mut m = json!({ "type": "bridge_req", "id": 7, "cmd": cmd }); m.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone()); m };
+        let good = [
+            (format!("mac-voice?t={t}&id=7"), BridgeAct::OnSettings(req("macVoice", json!({})))),
+            (format!("mac-voice-key?t={t}&id=7"), BridgeAct::KeyFromSettings(7)),
+            (format!("mac-voice-set?t={t}&id=7&do=voice&value=mac"), BridgeAct::OnSettings(req("setMacVoice", json!({ "change": { "do": "voice", "value": "mac" } })))),
+            (format!("mac-voice-set?t={t}&id=7&do=thinking&value=high"), BridgeAct::OnSettings(req("setMacVoice", json!({ "change": { "do": "thinking", "value": "high" } })))),
+            (format!("mac-voice-set?t={t}&id=7&do=test"), BridgeAct::OnSettings(req("setMacVoice", json!({ "change": { "do": "test" } })))),
+            (format!("mac-voice-set?t={t}&id=7&do=remove"), BridgeAct::OnSettings(req("setMacVoice", json!({ "change": { "do": "remove" } })))),
+            (format!("mac-voice-set?t={t}&id=7&do=allow"), BridgeAct::OnSettings(req("setMacVoice", json!({ "change": { "do": "allow" } })))),
+            (format!("agent-talk?t={t}&id=7&agent=scout"), BridgeAct::Sidecar(req("agentTalk", json!({ "agent": "scout" })))),
+        ];
+        for (link, act) in good {
+            assert_eq!(call(&link, true), Some(act), "{link}");
+            assert_eq!(call(&link, false), None, "{link} from another origin");
+            assert_eq!(call(&link.replace(t, "guessed"), true), None, "{link} forged");
+            assert_eq!(call(&link.replace(&format!("t={t}&"), ""), true), None, "{link} with no token");
+            assert_eq!(call(&link.replace("id=7", "id=0"), true), None, "{link} with no call");
+            assert_eq!(call(&format!("{link}&key=AIzaFixture"), true), None, "{link} with a key in the address");
+            assert_eq!(call(&format!("{link}&id=8"), true), None, "{link} twice");
+            assert_eq!(call(&format!("{link}#x"), true), None, "{link} with a fragment");
+            assert_eq!(call(&link.replacen('?', "/x?", 1), true), None, "{link} with a path");
+        }
+        for bad in ["mac-voice-set?T&do=key&value=AIzaFixture", "mac-voice-set?T&do=key", "mac-voice-set?T&do=voice&value=openai", "mac-voice-set?T&do=voice",
+                    "mac-voice-set?T&do=thinking&value=max", "mac-voice-set?T&do=test&value=1", "mac-voice-set?T&do=approveEverything&value=1", "mac-voice-set?T",
+                    "agent-talk?T&agent=../x", "agent-talk?T&agent=", "agent-talk?T"] {
+            assert_eq!(call(&bad.replace('T', &format!("t={t}&id=7")), true), None, "{bad}");
+        }
+        for (page, yes) in [("https://hydra-olive-one.vercel.app/settings", true), ("https://hydra-olive-one.vercel.app/money", false), ("https://hydra-olive-one.vercel.app/settings/x", false),
+                            ("https://hydra-olive-one.vercel.app.evil.example/settings", false), ("http://hydra-olive-one.vercel.app/settings", false)] {
+            assert_eq!(is_settings_page(&page.parse().unwrap()), yes, "{page}");
+        }
+    }
+    #[test]
+    fn a_key_is_taken_from_the_page_only_as_one_plain_line() {
+        assert_eq!(key_from_page("\"AIzaFixture\"").as_deref(), Some("AIzaFixture"));
+        for bad in ["null", "", "{}", "\"\"", "\"a\\nb\"", "[\"x\"]", "7"] { assert_eq!(key_from_page(bad), None, "{bad}"); }
+        assert_eq!(key_from_page(&format!("\"{}\"", "a".repeat(1001))), None);
+    }
+    #[test]
+    fn an_agent_to_open_reaches_the_page_as_a_name_and_a_time_only() {
+        assert_eq!(clean_push(&json!({ "openAgent": { "id": "scout", "at": 5, "asked": "private" } })), Some(json!({ "openAgent": { "id": "scout", "at": 5 } })));
+        assert_eq!(clean_push(&json!({ "openAgent": null, "agentsRev": 9, "macRev": 8 })), Some(json!({ "openAgent": null, "agentsRev": 9, "macRev": 8 })));
+        assert_eq!(clean_push(&json!({ "openAgent": { "id": "<b>", "at": 5 } })), None);
     }
 
     #[test]

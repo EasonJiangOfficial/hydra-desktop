@@ -4,6 +4,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(target_os = "macos")]
+mod agent_menu;
+#[cfg(target_os = "macos")]
 mod app_sounds;
 #[cfg(target_os = "macos")]
 mod fullscreen;
@@ -1902,6 +1904,25 @@ fn menu_items(app: &AppHandle, items: &[Value]) -> tauri::Result<Vec<Box<dyn IsM
 }
 
 fn set_menu(app: &AppHandle, items: &[Value]) {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::{msg_send, rc::Retained, runtime::AnyObject};
+        let (handle, items) = (app.clone(), items.to_vec());
+        let _ = app.run_on_main_thread(move || {
+            if agent_menu::redress(&items) { return; }
+            build_menu(&handle, &items);
+            let menu = handle.tray_by_id("roamies").and_then(|tray| tray.with_inner_tray_icon(|tray| {
+                let menu: Option<Retained<AnyObject>> = tray.ns_status_item().and_then(|item| unsafe { msg_send![&*item, menu] });
+                menu.map(|menu| Retained::into_raw(menu) as usize)
+            }).ok().flatten());
+            if let Some(menu) = menu.and_then(|raw| unsafe { Retained::from_raw(raw as *mut AnyObject) }) { agent_menu::follow(menu, &items); }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    build_menu(app, items);
+}
+
+fn build_menu(app: &AppHandle, items: &[Value]) {
     let Some(tray) = app.tray_by_id("roamies") else { return };
     let built = menu_items(app, items).and_then(|kids| {
         let refs: Vec<&dyn IsMenuItem<Wry>> = kids.iter().map(|b| b.as_ref()).collect();
@@ -2398,6 +2419,10 @@ fn main() {
             "quit" => app.exit(0),
             "restart" => spawn_sidecar(app),
             "open_main" => hydra::open_main(app),
+            #[cfg(target_os = "macos")]
+            "settings" => { hydra::open_main(app); hydra::open_settings(app); }
+            #[cfg(target_os = "macos")]
+            id if id.starts_with("agent:") => { hydra::open_main(app); to_sidecar(app, &json!({ "type": "menu", "id": id })); }
             id => to_sidecar(app, &json!({ "type": "menu", "id": id })),
         })
         .setup(|app| {
@@ -2412,13 +2437,14 @@ fn main() {
             let starting = MenuItem::with_id(app, "status", "Starting Hydra…", false, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Hydra", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&starting, &quit])?;
-            // Left click opens the panel; right click shows the short menu.
+            // On the Mac both clicks open the menu. Elsewhere a left click opens the panel.
             let mut tray = TrayIconBuilder::with_id("roamies")
                 .tooltip("Hydra")
                 .menu(&menu)
-                .show_menu_on_left_click(false)
+                .show_menu_on_left_click(cfg!(target_os = "macos"))
                 .on_tray_icon_event(|tray, e| {
                     if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } = e {
+                        if cfg!(target_os = "macos") { return; }
                         show_panel(tray.app_handle(), Some(rect), true);
                     }
                 });
