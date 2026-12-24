@@ -6281,7 +6281,21 @@ async function saveKeyFor(slot, value) {
   try { await apiKeyLogin(slot, value); } catch { return 'not_saved'; }
   return signedIn.get(provider) ? null : 'refused';
 }
+/** An app on, off or removed: answered once mcp.json holds it. Only the connection itself goes on after that. */
+async function changeApp(what, name) {
+  const failed = (e) => { logLine('mcp_panel', { what, error: String(e?.message ?? e).slice(0, 160) }); panelNote(`${name}: ${e?.message ?? e}`, true); };
+  let landed = false;
+  try {
+    if (what === 'remove') await mcp.remove(name);
+    else await new Promise((saved, reject) => {
+      mcp.setEnabled(name, what === 'on', () => { landed = true; if (what === 'on') saved(); }).then(saved, (e) => { if (landed) failed(e); reject(e); }).finally(menu);
+    });
+  } catch (e) { failed(e); return 'not_taken'; }
+  menu();
+  return null;
+}
 const macSettings = MAC ? createMacSettings({
+  app: changeApp,
   disk: settingsDisk,
   // Spoken replies with no voice to speak in would ask for a key on the Mac: not from here.
   held: () => !!viewGate.owner(), run: (id) => (id === 'replies:voice' && !speech.on ? undefined : onMenu(id, 'settings')), saveKey: saveKeyFor, server: { connect: connectServer, remove: removeServer },

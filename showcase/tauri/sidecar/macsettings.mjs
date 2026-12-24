@@ -60,7 +60,8 @@ const DOES = {
     const [what, name] = cut(v) ?? [];
     if (!has(s.apps, name) || !['on', 'off', 'login', 'remove'].includes(what)) return null;
     const of = (n) => n.apps.find((a) => a.id === name);
-    return { run: [`mcp:${what}:${name}`], elsewhere: true, waits: what === 'login' || what === 'on', took: (n) => (what === 'remove' ? !of(n) : of(n)?.state === 'off') };
+    return what === 'login' ? { run: [`mcp:login:${name}`], waits: true }
+      : { run: [], app: [what, name], elsewhere: true, took: (n) => (what === 'remove' ? !of(n) : (of(n)?.state === 'off') === (what === 'off')) };
   },
   connectApp: (s, v) => (v === '' ? { run: ['askconnect'], waits: true } : null),
   allow: (s, v) => (v === '' && s.keys !== 'open' ? { run: ['keys_allow'], waits: true } : null),
@@ -81,7 +82,7 @@ const NO_DISK = Object.freeze({ save: async () => true, saved: async () => true,
  * view(): what the page shows. change({ do, value }): one change at a time, answered with that view, or why it was not taken.
  * disk: save() keeps the settings now, saved() waits for the last save asked for (both: did it land), mark() returns what puts them back.
  */
-export function createMacSettings({ view, run, saveKey, server, disk = NO_DISK, held = () => false }) {
+export function createMacSettings({ view, run, saveKey, server, app = async () => 'not_changed', disk = NO_DISK, held = () => false }) {
   let turn = Promise.resolve();
   async function one({ do: what, value = '', for: slotName } = {}) {
     if (held()) return no('phone_view');
@@ -100,7 +101,10 @@ export function createMacSettings({ view, run, saveKey, server, disk = NO_DISK, 
     }
     const plan = Object.hasOwn(DOES, what) ? DOES[what](view(), value) : null;
     if (!plan) return NOT_CHANGED;
-    if (!plan.waits && !(await disk.save())) return no('not_taken');
+    if (plan.app) {
+      const why = await app(...plan.app);
+      if (why) return no(why);
+    } else if (!plan.waits && !(await disk.save())) return no('not_taken');
     const back = disk.mark();
     for (const id of plan.run) {
       const done = run(id);

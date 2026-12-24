@@ -685,6 +685,12 @@ export async function pruneBin(now = Date.now()) {
 /** What's in the bin, newest first: { id, kind, title, at } (no contents). */
 export const listBin = () => loadBin().items.map(({ id, kind, title, at }) => ({ id, kind, title, at }));
 export const getBin = (id) => { const x = loadBin().items.find((i) => i.id === String(id)); return x ? JSON.parse(JSON.stringify(x)) : null; };
+/** Takes an item out again when what it was a copy of was not removed after all. */
+export async function leaveBin(id) {
+  const b = loadBin();
+  b.items = b.items.filter((i) => i.id !== id);
+  await saveBin();
+}
 /** Puts one item back where it was and takes it out of the bin. → the restorer's line. Throws with a reason. */
 export async function restoreFromBin(id) {
   const b = loadBin(), x = b.items.find((i) => i.id === String(id));

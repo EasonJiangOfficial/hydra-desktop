@@ -52,7 +52,7 @@ const mac = process.platform === 'darwin' ? test : test.skip;
 const home = mkdtempSync(path.join(os.tmpdir(), 'hydra-mac-settings-'));
 const FISH = { good: 'SECRET-fish-good', wrong: 'SECRET-fish-wrong', away: 'SECRET-fish-away' };
 const SERVER = 'http://127.0.0.1:59871/v1', SERVER_KEY = 'SECRET-server', ACCOUNT_KEY = 'SECRET-account-fixture';
-const BREAK = path.join(home, 'saves-left');
+const BREAK = path.join(home, 'saves-left'), NO_APPS = path.join(home, 'no-app-saves');
 let sidecar;
 const read = () => sidecar.read(), change = (...given) => sidecar.change(...given);
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((f) => (f.isDirectory() ? files(path.join(dir, f.name)) : f.name.endsWith('.tmp') ? [] : [path.join(dir, f.name)]));
@@ -61,10 +61,11 @@ before(() => {
   if (process.platform !== 'darwin') return;
   // BREAK holds how many more saves of settings.json may land before the disk refuses them.
   const preload = `const F = ${JSON.stringify(FISH)};
-    import fsp from 'node:fs/promises'; import { readFileSync, writeFileSync } from 'node:fs';
+    import fsp from 'node:fs/promises'; import { existsSync, readFileSync, writeFileSync } from 'node:fs';
     const move = fsp.rename;
     fsp.rename = async (from, to) => {
       let left = NaN;
+      if (String(to).endsWith('mcp.json') && existsSync(${JSON.stringify(NO_APPS)})) left = 0;
       if (String(to).endsWith('settings.json')) try { left = Number(readFileSync(${JSON.stringify(BREAK)}, 'utf8') || NaN); } catch {}
       if (left === 0) { const full = Object.assign(new Error('fixture: no room'), { code: 'ENOSPC' }); full.stack = full.message; throw full; }
       if (left > 0) writeFileSync(${JSON.stringify(BREAK)}, String(left - 1));
@@ -189,6 +190,34 @@ mac('a save that fails half-way puts the old setting back, here and on disk', as
     rmSync(BREAK);
   }
   assert.equal(onDisk().volume, 60);
+});
+mac('an app is not turned on or off, or removed, when that could not be saved', async () => {
+  const folder = path.dirname(settingsFile()), file = path.join(folder, 'mcp.json');
+  const app = { url: 'https://fixture.invalid/mcp' };
+  writeFileSync(file, JSON.stringify({ mcpServers: { broken: { ...app, enabled: true }, quiet: { ...app, enabled: false } } }));
+  assert.equal((await change('app', 'on:broken')).apps.find((a) => a.id === 'broken').state !== 'off', true);
+  const settled = async () => { for (let i = 0; i < 100; i++) { const { apps } = await read(); if (apps.every((a) => !a.busy && a.state !== 'on')) return apps; await new Promise((r) => setTimeout(r, 50)); } return assert.fail('still connecting'); };
+  const before = await settled(), kept = readFileSync(file, 'utf8'), bin = () => { try { return JSON.parse(readFileSync(path.join(folder, 'bin.json'), 'utf8')).items.length; } catch { return 0; } };
+  assert.deepEqual(before.map(({ id, state }) => [id, state]), [['broken', 'error'], ['quiet', 'off']]);
+  const refused = async (value) => {
+    assert.deepEqual(await change('app', value), { ok: false, error: 'not_taken' }, value);
+    assert.deepEqual((await read()).apps, before, `${value} left as it was`);
+    assert.equal(readFileSync(file, 'utf8'), kept);
+  };
+  const tries = ['on:quiet', 'on:broken', 'off:broken', 'remove:broken', 'remove:quiet'];
+  chmodSync(folder, 0o500);
+  try { for (const value of tries) await refused(value); } finally { chmodSync(folder, 0o700); }
+  const binned = bin();
+  writeFileSync(NO_APPS, '');
+  for (const value of tries) await refused(value);
+  rmSync(NO_APPS);
+  assert.equal(bin(), binned, 'nothing kept is in Recently deleted');
+  assert.equal((await change('app', 'off:broken')).apps.find((a) => a.id === 'broken').state, 'off');
+  assert.deepEqual((await change('app', 'remove:broken')).apps.map((a) => a.id), ['quiet']);
+  assert.notEqual((await change('app', 'on:quiet')).apps[0].state, 'off');
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).mcpServers.quiet.enabled, true);
+  await settled();
+  await change('app', 'remove:quiet');
 });
 mac('a server is neither added nor removed when that could not be saved', async () => {
   const before = (await read()).servers;

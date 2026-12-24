@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import { BLOCK, MCP_NAME, NO_CREDENTIALS, checkMcpServer, credentialArgs, deletesCall, moneyCall } from './safety.mjs';
-import { DIR, onPurge, onRestore, readJson, toBin, writeJson } from './store.mjs';
+import { DIR, leaveBin, onPurge, onRestore, readJson, toBin, writeJson } from './store.mjs';
 
 export const SECRET_MARK = '@roamies-secret'; // an env or header value kept in the secret store
 const PREFIX = (server) => `mcp__${server}__`;
@@ -105,12 +105,12 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   async function remove(name) {
     const j = read(), e = j.mcpServers[name];
     if (!e) return false;
+    // Recently deleted: its entry is kept, and its saved keys stay in the secret store until the bin lets it go.
+    const kept = await toBin('connection', name, { name, entry: e });
+    delete j.mcpServers[name];
+    try { await write(j); } catch (error) { await leaveBin(kept); throw error; }
     if (mgr) await mgr.disconnect(name).catch(() => {});
     live.delete(name);
-    // Recently deleted: its entry is kept, and its saved keys stay in the secret store until the bin lets it go.
-    await toBin('connection', name, { name, entry: e });
-    delete j.mcpServers[name];
-    await write(j);
     return true;
   }
   const dropKeys = async (name, e) => { for (const field of ['env', 'headers']) for (const [k, v] of Object.entries(e?.[field] ?? {})) if (v === SECRET_MARK) await secrets.delete(secretName(name, `${field}:${k}`)).catch(() => {}); };
@@ -127,11 +127,13 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
     return `Put back the ${data.name} connection.`;
   });
 
-  async function setEnabled(name, on) {
+  /** saved(): called once it is written, before the connection itself, which can take long. */
+  async function setEnabled(name, on, saved = () => {}) {
     const j = read(), e = j.mcpServers[name];
     if (!e) return null;
     e.enabled = !!on;
     await write(j);
+    saved();
     if (!on) { if (mgr) await mgr.disconnect(name).catch(() => {}); live.delete(name); return null; }
     await ready();
     return connect(name, e);

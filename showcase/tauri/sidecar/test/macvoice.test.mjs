@@ -67,7 +67,7 @@ after(async () => { if (child) { const gone = new Promise((r) => child.once('clo
 
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((f) => (f.isDirectory() ? files(path.join(dir, f.name)) : f.name.endsWith('.tmp') ? [] : [path.join(dir, f.name)]));
 const stored = () => JSON.parse(readFileSync(files(home).find((f) => f.endsWith('test-secrets.json')), 'utf8'));
-const settings = () => JSON.parse(readFileSync(files(home).find((f) => f.endsWith('settings.json')), 'utf8'));
+const settings = () => { const file = files(home).find((f) => f.endsWith('settings.json')); return file ? JSON.parse(readFileSync(file, 'utf8')) : {}; };
 const until = async (what) => { for (let i = 0; i < 80; i++) { const got = what(); if (got) return got; await new Promise((r) => setTimeout(r, 50)); } return assert.fail(String(what)); };
 
 mac('a key Google could not check never takes the place of one that works; with none before it, it is kept and not tested yet', async () => {

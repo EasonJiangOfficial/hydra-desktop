@@ -164,6 +164,8 @@ Slice 2 review of 2401200, fixed:
 - A setting is answered as saved only after `settings.json` or `mcp.json` was really written. If the write fails, the old value is put back and the answer is `not_taken`. This covers every change in `macsettings.mjs`, adding and removing a server, and voice and thinking on the Voice card.
 - `docs/fixtures/mac-settings.json` is one recorded answer plus every change and refusal. The web app keeps the same bytes and builds its fake Mac from them. Both tests hold the file's sum. Record with `HYDRA_RECORD=1`.
 - Logged, not fixed: saving a Fish key turns "In writing" to "Out loud" without saying so; two keys submitted at the same instant drop the first (`handed.clear()` in `hydra.rs`); a Fish key whose settings write fails after the first check stays in the keychain.
+- An app turned on, off or removed is answered once `mcp.json` holds it; only the connection itself runs on. A failed removal leaves the app connected and out of Recently deleted.
+- Logged, not fixed: the undo can also put back a change made in the same moment; the Speech key's own settings save in `sidekick.mjs`; a double failure while removing a server.
 - For slice 3: an account key (Grok, Kimi and so on) replaces a working one without being tested.
 
 ## Decisions
