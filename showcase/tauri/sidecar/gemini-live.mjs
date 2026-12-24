@@ -55,7 +55,7 @@ function declared(tool) {
 
 /**
  * One Gemini Live conversation (Live Interactions API over WebSocket, docs/live-api/live-interactions). It goes on for as long as Google keeps it
- * (book: live-book.mjs), also after a lost line, a restart or a pause: a new one is one of twenty a day. `earlier` starts a new one where the last
+ * (book: live-book.mjs), also after a lost line or a pause: a new one is one of twenty a day. `earlier` starts a new one where the last
  * ended. Between calls the line stays open and still: nothing is sent on it, and what still comes is not heard and not done (still). While listening() it hears the microphone, decides itself when a sentence
  * may be over and answers with its own voice; its answer waits in `now` until turn() takes it, so nothing is done or said before Hydra's own rules
  * had their say. Without sound it gets the words this Mac heard. onAnswer(heard): it began to answer and nobody took it yet. onSpeech(text): they
@@ -77,7 +77,7 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
     old.ready.reject(Object.assign(failure('gemini_closed', 'socket hang up'), { away: true }));
     turn?.push({ gone: failure('gemini_closed', 'socket hang up') });
     log('live_closed', { why });
-    if (old.up) { old.out.leave(); book.apart(); }
+    if (old.up) { old.out.leave(); book.seen(); }
     old.out?.close();
     tend();
   }
@@ -150,7 +150,6 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
           if (resume) book.seen(); else book.began(event.interaction_id, mine.level);
           log('live_open', { ms: Math.round(performance.now() - started), resumed: !!resume });
           mine.up = true;
-          // Another Hydra, before a restart, may have given it other controls.
           if (resume && controls !== tools) out.tools(tools, declared);
           controls = tools;
           for (const pcm of waiting.splice(0)) mine.out.sound(pcm);
@@ -293,6 +292,8 @@ export function createGeminiLive({ key, thinking = () => 'minimal', voice = () =
 
   return {
     get open() { return !!link; },
+    /** Which conversation it is, while Google still has it. */
+    get conversation() { return (link ? book.id : book.current?.id) ?? null; },
     get hearing() { return hearing(); },
     /** This conversation was told a secret, and may say it again. */
     get secret() { return book.secret; },

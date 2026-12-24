@@ -10,16 +10,16 @@ import { createLimits } from '../limits.mjs';
 const HOUR = 3_600_000, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'live-book-')), file = path.join(dir, 'live-conversation.json');
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-test('a restart goes on in the same conversation; only a day, an hour apart or Google ends it, and each new one is counted with its reason', () => {
+test('a restart, a day, an hour apart or Google ends a conversation, and nothing else, and each new one is counted with its reason', () => {
   let at = Date.UTC(2026, 11, 23, 18);
   const lines = [], open = () => createLiveBook({ store: bookFile(file), log: (what, data) => lines.push([what, data]), now: () => at });
   let book = open();
   assert.equal(book.current, null);
   book.began('c1', 'minimal');
-  at += 20 * 60_000; book.apart();
-  book = open();
-  assert.deepEqual(book.current, { id: 'c1', level: 'minimal' }, 'after a restart');
-  at += 56 * 60_000;
+  at += 20 * 60_000; book.seen();
+  at += 54 * 60_000;
+  assert.deepEqual(book.current, { id: 'c1', level: 'minimal' });
+  at += 2 * 60_000;
   assert.equal(book.current, null, 'Google forgot it');
   book.began('c2', 'low');
   for (let i = 0; i < 24; i++) { at += HOUR; book.seen(); if (!book.current) break; }
@@ -27,10 +27,13 @@ test('a restart goes on in the same conversation; only a day, an hour apart or G
   book.began('c3', 'low');
   book.lost('another key');
   book.began('c4', 'low');
-  assert.deepEqual(lines.map(([what, d]) => [what, d.reason]), ['first', 'an hour apart', 'a day old', 'another key'].map((r) => ['live_new_conversation', r]));
-  assert.deepEqual(lines.map(([, d]) => d.today), [1, 2, 1, 2], 'counted from midnight in California');
+  book = open();
+  assert.equal(book.current, null, 'nobody can tell after a restart what it had read');
+  book.began('c5', 'low');
+  assert.deepEqual(lines.map(([what, d]) => [what, d.reason]), ['first', 'an hour apart', 'a day old', 'another key', 'a restart'].map((r) => ['live_new_conversation', r]));
+  assert.deepEqual(lines.map(([, d]) => d.today), [1, 2, 1, 2, 3], 'counted from midnight in California');
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8'))).filter((k) => !['id', 'level', 'born', 'at', 'secret', 'takenBack', 'day', 'count', 'fullUntil'].includes(k)), [], 'no words');
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8'))).filter((k) => !['day', 'count', 'fullUntil'].includes(k)), [], 'no words and no conversation');
 });
 test('a file that is broken is as if there were none', () => {
   for (const text of ['', '{', '[]', '"x"', 'null']) { fs.writeFileSync(file, text); assert.equal(createLiveBook({ store: bookFile(file) }).current, null, text); }

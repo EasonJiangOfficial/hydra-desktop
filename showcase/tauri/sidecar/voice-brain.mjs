@@ -105,9 +105,10 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
   let turns = [], lastAt = 0, active = null, guess = null, guesses = 0, timer = null, order = null;
   let lead = null, pageRead = false, anyRead = false;
   // All that was read in this conversation, for the check of an address: a live model still knows it when it is long gone from `turns`. Kept in memory only.
-  let allRead = [], lost = false;
+  let allRead = [], lost = false, voice = null; // voice: the live model spoken to last
   const wasRead = (items) => { allRead.push(...items.filter((x) => x.result && !allRead.includes(x))); if (allRead.length > KEEP_READ) { allRead = allRead.slice(-KEEP_READ); lost = true; } };
-  const nothingRead = () => { pageRead = anyRead = lost = false; allRead = []; };
+  /** After a long silence a text model starts empty. A live conversation still has all of it, so its record goes only with it. */
+  const nothingRead = () => { pageRead = false; if (voice?.conversation) return; anyRead = lost = false; allRead = []; };
   const told = new Map(); // provider -> why it was down when they were told. Said once, until it answers again.
   const sentences = new Map(); // id -> { seen }, in the order they were said, until each is answered or thrown away
   const sentenceOf = (id) => { if (!sentences.has(id)) sentences.set(id, { seen: null }); return sentences.get(id); };
@@ -366,6 +367,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
         const live = first?.live ?? null;
         if (lead && lead !== live) lead.close?.();
         lead = live;
+        voice = live ?? voice;
         if (first) warm(first, { system: first.live ? liveSystem(system) : system, tools: offered(), earlier: earlier() });
       }).catch(() => { order = null; });
     },
@@ -471,7 +473,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
     /** How much of the last reply was really heard. */
     heard(part) { const last = turns.at(-1); if (last && last.reply.startsWith(part)) last.reply = `${part} (cut off here)`; },
     forget(texts) { turns = turns.filter((t) => !texts.some((x) => x.includes(t.text) || t.text.includes(x))); },
-    clear() { clearTimeout(timer?.at); if (guess) drop(guess); guess = null; guesses = 0; turns = []; nothingRead(); },
+    clear() { clearTimeout(timer?.at); if (guess) drop(guess); guess = null; guesses = 0; turns = []; voice?.forget?.('another person'); nothingRead(); },
     get turns() { return recall(); },
     /** What a model that gets this conversation handed over knows from outside. */
     get read() { recall(); return { read: [...allRead], unseen: lost }; },
