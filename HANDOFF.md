@@ -160,6 +160,12 @@ Brief: `~/HydraDev/briefs/2026-12-24-menu-bar.md`. Table and pictures: `~/HydraD
 - Known: Cmd+, works from the menu only while it is open.
 - Logged, not fixed: an app that relaunches itself and a clock set back (undo of an opened app), and the one-time id that changes on every panel refresh.
 
+Slice 2 review of 2401200, fixed:
+- A setting is answered as saved only after `settings.json` or `mcp.json` was really written. If the write fails, the old value is put back and the answer is `not_taken`. This covers every change in `macsettings.mjs`, adding and removing a server, and voice and thinking on the Voice card.
+- `docs/fixtures/mac-settings.json` is one recorded answer plus every change and refusal. The web app keeps the same bytes and builds its fake Mac from them. Both tests hold the file's sum. Record with `HYDRA_RECORD=1`.
+- Logged, not fixed: saving a Fish key turns "In writing" to "Out loud" without saying so; two keys submitted at the same instant drop the first (`handed.clear()` in `hydra.rs`); a Fish key whose settings write fails after the first check stays in the keychain.
+- For slice 3: an account key (Grok, Kimi and so on) replaces a working one without being tested.
+
 ## Decisions
 
 - One yes, one target: doubt always asks again. Do not add a special case beside `covers`; change the target instead.

@@ -129,3 +129,12 @@ mac('no key is ever in an answer, a log, a file but the key store, or anything s
   assert.ok(!all.includes('AIza'), 'nothing that left the process');
   for (const file of files(home)) assert.ok(file.endsWith('test-secrets.json') || !readFileSync(file).includes('AIza'), file);
 });
+test('a choice that could not be saved is not answered as made, and goes back', async () => {
+  for (const [save, saved, picks] of [[false, true, []], [true, false, ['mac', 'google']]]) {
+    const picked = [], thought = [];
+    const v = voice({ state: () => ({ ...view, voice: 'google', thinking: 'minimal' }), pick: (x) => picked.push(x), think: (x) => thought.push(x), disk: { save: async () => save, saved: async () => saved } });
+    assert.deepEqual(await v.change({ do: 'voice', value: 'mac' }), { ok: false, error: 'not_changed' });
+    assert.deepEqual(await v.change({ do: 'thinking', value: 'minimal' }), { ok: false, error: 'not_changed' });
+    assert.deepEqual([picked, thought.length], [picks, picks.length]);
+  }
+});

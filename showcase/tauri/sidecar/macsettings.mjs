@@ -14,7 +14,7 @@ const pick = (key, allowed, id) => (s, v) => (allowed(s).includes(v) ? { run: St
 const KEEP = { off: [false, null], talk: [true, false], every: [true, true] };
 const PLACE = { cursor: 'notch_off', capsule: 'notch_drop', notch: 'notch_spread' };
 
-/** One change: (what the Mac says now, the value) => { run: the menu actions, took: did it land } or null for a value it never takes. */
+/** One change: (what the Mac says now, the value) => { run: the menu actions, took: did it land, elsewhere: kept outside the settings file } or null for a value it never takes. */
 const DOES = {
   replies: pick('replies', () => ['voice', 'text'], (v) => `replies:${v}`),
   volume: (s, v) => (/^\d{1,3}$/.test(v) && Number(v) <= 100 ? { run: [`volume:${Number(v)}`], took: (n) => n.volume === Number(v) } : null),
@@ -55,16 +55,16 @@ const DOES = {
     return offers.includes(level) ? { run: [`effort_${where}:${level}`], took: (n) => of(n)?.effort === level } : null;
   },
   signIn: (s, v) => (s.accounts.some((a) => a.id === v && a.signIn) ? { run: [`login:${v}`], waits: true } : null),
-  signOut: (s, v) => (s.accounts.some((a) => a.id === v && a.on) ? { run: [`signout:${v}`], took: (n) => !n.accounts.find((a) => a.id === v)?.on } : null),
+  signOut: (s, v) => (s.accounts.some((a) => a.id === v && a.on) ? { run: [`signout:${v}`], elsewhere: true, took: (n) => !n.accounts.find((a) => a.id === v)?.on } : null),
   app: (s, v) => {
     const [what, name] = cut(v) ?? [];
     if (!has(s.apps, name) || !['on', 'off', 'login', 'remove'].includes(what)) return null;
     const of = (n) => n.apps.find((a) => a.id === name);
-    return { run: [`mcp:${what}:${name}`], waits: what === 'login' || what === 'on', took: (n) => (what === 'remove' ? !of(n) : of(n)?.state === 'off') };
+    return { run: [`mcp:${what}:${name}`], elsewhere: true, waits: what === 'login' || what === 'on', took: (n) => (what === 'remove' ? !of(n) : of(n)?.state === 'off') };
   },
   connectApp: (s, v) => (v === '' ? { run: ['askconnect'], waits: true } : null),
   allow: (s, v) => (v === '' && s.keys !== 'open' ? { run: ['keys_allow'], waits: true } : null),
-  forgetSpeechKey: (s, v) => (v === '' && s.speech.key !== 'missing' ? { run: ['fishkey_remove'], took: (n) => n.speech.key === 'missing' } : null),
+  forgetSpeechKey: (s, v) => (v === '' && s.speech.key !== 'missing' ? { run: ['fishkey_remove'], elsewhere: true, took: (n) => n.speech.key === 'missing' } : null),
 };
 export const CHANGES = Object.freeze([...Object.keys(DOES), 'server']);
 
@@ -76,28 +76,37 @@ function slot(list, id, text = false) {
   };
 }
 
-/** view(): what the page shows. change({ do, value }): one change at a time, answered with that view, or why it was not taken. */
-export function createMacSettings({ view, run, saveKey, server, held = () => false }) {
+const NO_DISK = Object.freeze({ save: async () => true, saved: async () => true, mark: () => () => {} });
+/**
+ * view(): what the page shows. change({ do, value }): one change at a time, answered with that view, or why it was not taken.
+ * disk: save() keeps the settings now, saved() waits for the last save asked for (both: did it land), mark() returns what puts them back.
+ */
+export function createMacSettings({ view, run, saveKey, server, disk = NO_DISK, held = () => false }) {
   let turn = Promise.resolve();
   async function one({ do: what, value = '', for: slotName } = {}) {
     if (held()) return no('phone_view');
     if (typeof value !== 'string') return NOT_CHANGED;
     if (what === 'key') {
+      if (!(await disk.save())) return no('not_taken');
       const why = await saveKey(slotName, value);
       return why ? no(why) : view();
     }
     if (what === 'server') {
       const [act, id] = cut(value) ?? [];
       if (!['connect', 'remove'].includes(act) || !has(view().servers, id)) return NOT_CHANGED;
+      if (!(await disk.save())) return no('not_taken');
       const why = await server[act](id);
       return why ? no(why) : view();
     }
     const plan = Object.hasOwn(DOES, what) ? DOES[what](view(), value) : null;
     if (!plan) return NOT_CHANGED;
+    if (!plan.waits && !(await disk.save())) return no('not_taken');
+    const back = disk.mark();
     for (const id of plan.run) {
       const done = run(id);
       if (plan.waits) Promise.resolve(done).catch(() => {}); else await done;
     }
+    if (!plan.waits && !plan.elsewhere && !(await disk.saved())) { await back(); return no('not_taken'); }
     const now = view();
     return plan.waits || plan.took(now) ? now : no('not_taken');
   }

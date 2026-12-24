@@ -41,7 +41,7 @@ export function createMcp({ file = path.join(DIR, 'mcp.json'), secrets, manager 
   let mgr = manager, started = null;
   const getManager = async () => (mgr ??= await loadManager());
   const read = () => { const j = readJson(file, { backup: true }); return j && typeof j.mcpServers === 'object' && j.mcpServers ? j : { mcpServers: {} }; };
-  const write = (j) => writeJson(file, j, { backup: true });
+  const write = (j) => writeJson(file, j, { backup: true, verify: process.platform !== 'win32' });
   const secretName = (server, key) => `mcp-${createHash('sha256').update(`${server}\0${key}`).digest('hex').slice(0, 16)}`;
 
   // The entry with its kept secrets filled in; `missing` names the ones the store doesn't have.

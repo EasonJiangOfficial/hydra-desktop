@@ -439,7 +439,10 @@ let preferAccountModel = false;
 let turnWords = ''; // what they said this turn, verbatim: attached to every handoff (route, agents)
 let turnIntent = ''; // raw request for the connector guard, before display/system-line filtering
 const configToSave = () => routed && defaultPick ? { ...config, provider: defaultPick.provider, model: defaultPick.model } : config;
-const saveConfig = () => writeJson(CONFIG_PATH, configToSave(), { backup: true });
+/** Resolves to whether it landed; lastSave is the newest one, which holds everything before it. */
+let lastSave = Promise.resolve(true);
+const saveConfig = () => (lastSave = writeJson(CONFIG_PATH, configToSave(), { backup: true, verify: process.platform !== 'win32' })
+  .then(() => true, (e) => { console.error('[store] write settings.json failed', e); return false; }));
 const phoneConsent = createPhoneViewConsent({
   // This location is outside Data and already protected against writes by Hydra's tools.
   revocation: path.join(baseDir(), 'Library', 'Preferences', 'com.easonjiang.hydra.phone-view-off'),
@@ -1089,7 +1092,14 @@ async function addServer({ label, baseUrl, key, images }) {
   const s = serverList([made.server]).at(-1);
   const r = await connectLocal(auth, s, { save: true, apiKey: key || undefined, windows: local.windows, timeoutMs: 10_000 }).catch(() => ({ ok: false, models: [], all: 0 }));
   if (!r.ok) { panelNote(/rejected/.test(r.reason ?? '') ? `${s.label} rejected that key. Check it and try again.` : `I couldn't reach ${s.baseUrl}. Check the address and that the server is running, then try again.`, true); return /rejected/.test(r.reason ?? '') ? 'refused' : 'offline'; }
-  config.localServers = [...(Array.isArray(config.localServers) ? config.localServers : []), made.server]; saveConfig();
+  const others = Array.isArray(config.localServers) ? config.localServers : [];
+  config.localServers = [...others, made.server];
+  if (await saveConfig() === false) {
+    config.localServers = config.localServers.filter((x) => x?.id !== s.id); saveConfig();
+    await auth.removeLocalEndpoint(s.id).catch((e) => console.error('unsaved server', e));
+    forgetLocal(s.id); await refreshAuth(); menu();
+    panelNote(`I couldn't save ${s.label}. Try again in a moment.`, true); return 'not_taken';
+  }
   local.status.set(s.id, r);
   logLine('local_server', { kind: 'add', models: r.models.length, all: r.all });
   await refreshAuth(); ensureModel(); menu();
@@ -1099,12 +1109,15 @@ async function addServer({ label, baseUrl, key, images }) {
 async function removeServer(id) {
   const s = servers().find((x) => x.id === id);
   if (!s) return 'not_changed';
-  try { await auth.removeLocalEndpoint(id); } catch (e) {
+  const kept = config.localServers;
+  const stays = (e) => {
+    if (s.custom) { config.localServers = kept; saveConfig(); }
     console.error('remove server', e);
     panelNote(`I couldn't remove ${s.label}. Try again in a moment.`, true); return 'not_taken';
-  }
+  };
+  if (s.custom) { config.localServers = kept.filter((x) => x?.id !== id); if (await saveConfig() === false) return stays('settings not saved'); }
+  try { await auth.removeLocalEndpoint(id); } catch (e) { return stays(e); }
   forgetLocal(id); local.status.delete(id);
-  if (s.custom) { config.localServers = config.localServers.filter((x) => x?.id !== id); saveConfig(); }
   await refreshAuth();
   if (config.provider === 'local' && config.model !== MAC_QWEN_MODEL && serverFor([s], config.model)) { config.provider = null; config.model = null; ensureModel(); saveConfig(); }
   agent = null; menu();
@@ -6221,6 +6234,7 @@ function signInChatGPTFromSettings() {
 /** The Hydra window isn't left waiting while macOS's own question is open. */
 const SETUP_KEY_MS = 5_000;
 const macVoice = MAC ? createMacVoice({
+  disk: { save: saveConfig, saved: () => lastSave },
   voices: LIVE_VOICES.map((v) => v.id), thinking: THINKING, held: () => !!viewGate.owner(),
   state: () => ({ voice: liveVoiceNow(), key: liveState, saved: !!liveKey || liveState === 'unreadable', asking: keyDoor.asking, answers: voiceAnswers,
     thinking: THINKING.includes(config.liveThinking) ? config.liveThinking : 'minimal', mac: voicesNow().find((v) => v.id === 'mac')?.needs?.short ?? null }),
@@ -6242,7 +6256,32 @@ async function saveKeyFor(slot, value) {
   try { await apiKeyLogin(slot, value); } catch { return 'not_saved'; }
   return signedIn.get(provider) ? null : 'refused';
 }
+/** Everything a setting changes outside `config`, set again from it. */
+function settingsAgain() {
+  agent = null; agentStale = true; langInfo = null;
+  if (tts().id === 'fish') speech.setModel(config.fishModel);
+  sendKeys(); notchUi(); voiceConfig(); if (VOICE_OK) micPick();
+  ui({ kind: 'size', size: config.size }); ui({ kind: 'volume', v: volumeNow() / 100 }); ui({ kind: 'sound', on: config.sound });
+  menu(); gameModeTick().catch(() => {});
+}
+const settingsDisk = {
+  save: saveConfig, saved: () => lastSave,
+  mark() {
+    const before = structuredClone(configToSave());
+    return async () => {
+      const now = configToSave();
+      for (const k of new Set([...Object.keys(before), ...Object.keys(now)])) {
+        if (JSON.stringify(before[k]) === JSON.stringify(now[k])) continue;
+        if (k === 'orbDetached') setOrbMode(!!before[k], 'unsaved');
+        if (k in before) config[k] = before[k]; else delete config[k];
+      }
+      settingsAgain();
+      await saveConfig();
+    };
+  },
+};
 const macSettings = MAC ? createMacSettings({
+  disk: settingsDisk,
   // Spoken replies with no voice to speak in would ask for a key on the Mac: not from here.
   held: () => !!viewGate.owner(), run: (id) => (id === 'replies:voice' && !speech.on ? undefined : onMenu(id, 'settings')), saveKey: saveKeyFor, server: { connect: connectServer, remove: removeServer },
   view: () => macSettingsView({ ...panelState(true), langs: SPEECH_LANGS }, { face, limits: limits.list(), speechTested: fishTested, speechLocked: keyDoor.shut.includes(TTS.fish.secret), micName: config.micName ?? '', signingIn: loggingIn }),

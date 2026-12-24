@@ -1,14 +1,12 @@
 // The Mac's settings as Hydra's Settings page changes them: the rules on their own, then the real sidecar in an empty home.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createInterface } from 'node:readline';
 import test, { after, before } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { CHANGES, createMacSettings } from '../macsettings.mjs';
 import { createLimits } from '../limits.mjs';
+import { startSidecar } from './macsidecar.mjs';
 
 const NO = { ok: false, error: 'not_changed' };
 const fail = () => assert.fail('ran');
@@ -54,20 +52,24 @@ const mac = process.platform === 'darwin' ? test : test.skip;
 const home = mkdtempSync(path.join(os.tmpdir(), 'hydra-mac-settings-'));
 const FISH = { good: 'SECRET-fish-good', wrong: 'SECRET-fish-wrong', away: 'SECRET-fish-away' };
 const SERVER = 'http://127.0.0.1:59871/v1', SERVER_KEY = 'SECRET-server', ACCOUNT_KEY = 'SECRET-account-fixture';
-let child, all = '', next = 0;
-const waiting = new Map(), pushes = [];
-const ask = (cmd, extra = {}) => new Promise((resolve, reject) => {
-  const id = ++next, late = setTimeout(() => reject(new Error(`${cmd}: no answer`)), 20_000);
-  waiting.set(id, (result) => { clearTimeout(late); resolve(result); });
-  child.stdin.write(`${JSON.stringify({ type: 'bridge_req', id, cmd, ...extra })}\n`);
-});
-const change = (what, value, slot) => ask('setMacSettings', { change: { do: what, value, ...(slot ? { for: slot } : {}) } });
-const read = () => ask('macSettings');
+const BREAK = path.join(home, 'saves-left');
+let sidecar;
+const read = () => sidecar.read(), change = (...given) => sidecar.change(...given);
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((f) => (f.isDirectory() ? files(path.join(dir, f.name)) : f.name.endsWith('.tmp') ? [] : [path.join(dir, f.name)]));
 const stored = () => readFileSync(files(home).find((f) => f.endsWith('test-secrets.json')), 'utf8');
 before(() => {
   if (process.platform !== 'darwin') return;
+  // BREAK holds how many more saves of settings.json may land before the disk refuses them.
   const preload = `const F = ${JSON.stringify(FISH)};
+    import fsp from 'node:fs/promises'; import { readFileSync, writeFileSync } from 'node:fs';
+    const move = fsp.rename;
+    fsp.rename = async (from, to) => {
+      let left = NaN;
+      if (String(to).endsWith('settings.json')) try { left = Number(readFileSync(${JSON.stringify(BREAK)}, 'utf8') || NaN); } catch {}
+      if (left === 0) { const full = Object.assign(new Error('fixture: no room'), { code: 'ENOSPC' }); full.stack = full.message; throw full; }
+      if (left > 0) writeFileSync(${JSON.stringify(BREAK)}, String(left - 1));
+      return move(from, to);
+    };
     globalThis.fetch = async (url, init = {}) => {
       const to = String(url?.url ?? url), key = new Headers(init.headers ?? url?.headers).get('authorization') ?? '';
       if (to.includes('SECRET')) throw new Error('a key in an address');
@@ -78,21 +80,9 @@ before(() => {
       if (to.startsWith('http://127.0.0.1:59871/')) return key.includes('SECRET-server') ? Response.json({ data: [{ id: 'fixture-vision', object: 'model' }] }) : new Response('{}', { status: 401 });
       throw new TypeError('no network in this test');
     };`;
-  child = spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, fileURLToPath(new URL('../sidekick.mjs', import.meta.url))], {
-    cwd: fileURLToPath(new URL('..', import.meta.url)), stdio: ['pipe', 'pipe', 'pipe'],
-    env: { PATH: '/usr/bin:/bin', HOME: home, USERPROFILE: home, TMPDIR: home, ROAMIES_DATA_DIR: home, ROAMIES_HANDS: '', ROAMIES_REMOTE: '' },
-  });
-  child.stderr.on('data', (chunk) => { all += chunk; });
-  createInterface({ input: child.stdout }).on('line', (line) => {
-    all += `${line}\n`;
-    const m = JSON.parse(line);
-    if (m.type !== 'hydra_push') return;
-    pushes.push(m.msg);
-    const res = m.msg.res;
-    if (res) { waiting.get(res.id)?.(res.result); waiting.delete(res.id); }
-  });
+  sidecar = startSidecar(home, preload);
 });
-after(async () => { if (child) { const gone = new Promise((r) => child.once('close', r)); child.kill('SIGKILL'); await gone; } rmSync(home, { recursive: true, force: true }); });
+after(async () => { await sidecar?.stop(); rmSync(home, { recursive: true, force: true }); });
 
 mac('every switch and choice is changed once and read back from the Mac', async () => {
   const start = await read();
@@ -166,19 +156,68 @@ mac('a server is kept only once it answers, and says why when it is not', async 
   assert.equal((await add()).error, 'there');
   assert.ok((await change('server', `remove:${added.id}`)).servers.every((s) => !s.custom));
 });
+const settingsFile = () => files(home).find((f) => path.basename(f) === 'settings.json');
+const onDisk = () => JSON.parse(readFileSync(settingsFile(), 'utf8'));
+const visible = ({ limited: _, ...view }) => view;
+const addStudio = () => change('key', JSON.stringify({ name: 'Studio', address: SERVER, key: SERVER_KEY, pictures: true }), 'server');
+mac('a setting the disk would not keep is never answered as saved, and the old one stays', async () => {
+  await change('volume', '60');
+  const before = await read(), folder = path.dirname(settingsFile());
+  const tries = [['volume', '25'], ['effects', before.effects ? 'off' : 'on'], ['replies', 'text'], ['keep', 'every'], ['shortcut', 'summon:Control+Alt+KeyM'], ['place', 'capsule'], ['orb', 'desktop'], ['size', 'small'], ['jobs', before.jobsOn ? 'off' : 'on']]
+    .filter(([what, value]) => String(before[{ jobs: 'jobsOn' }[what] ?? what]) !== value);
+  chmodSync(folder, 0o500);
+  try {
+    for (const [what, value] of tries) {
+      assert.deepEqual(await change(what, value), { ok: false, error: 'not_taken' }, what);
+      assert.deepEqual(visible(await read()), visible(before), `${what} left as it was`);
+    }
+    assert.deepEqual(await addStudio(), { ok: false, error: 'not_taken' });
+    assert.deepEqual((await read()).servers, before.servers);
+  } finally { chmodSync(folder, 0o700); }
+  assert.equal(onDisk().volume, 60);
+  assert.equal((await change('volume', '25')).volume, 25);
+  assert.equal(onDisk().volume, 25, 'and it saves again once the disk does');
+});
+mac('a save that fails half-way puts the old setting back, here and on disk', async () => {
+  await change('volume', '60');
+  const before = await read();
+  for (const [what, value] of [['volume', '25'], ['replies', 'text'], ['lite', before.lite ? 'off' : 'on'], ['keep', before.keep === 'every' ? 'off' : 'every'], ['size', 'small'], ['orb', before.orb === 'desktop' ? 'window' : 'desktop']]) {
+    if (String(before[what]) === value) continue;
+    writeFileSync(BREAK, '1');
+    assert.deepEqual(await change(what, value), { ok: false, error: 'not_taken' }, what);
+    assert.deepEqual(visible(await read()), visible(before), `${what} put back`);
+    rmSync(BREAK);
+  }
+  assert.equal(onDisk().volume, 60);
+});
+mac('a server is neither added nor removed when that could not be saved', async () => {
+  const before = (await read()).servers;
+  writeFileSync(BREAK, '1');
+  assert.deepEqual(await addStudio(), { ok: false, error: 'not_taken' });
+  rmSync(BREAK);
+  assert.deepEqual((await read()).servers, before);
+  assert.deepEqual(files(home).filter((f) => !f.endsWith('.lock') && readFileSync(f, 'utf8').includes(SERVER_KEY)), [], 'its key is not left behind');
+  const added = (await addStudio()).servers.find((s) => s.custom);
+  writeFileSync(BREAK, '1');
+  assert.deepEqual(await change('server', `remove:${added.id}`), { ok: false, error: 'not_taken' });
+  rmSync(BREAK);
+  assert.deepEqual((await read()).servers.find((s) => s.custom), added);
+  assert.equal(onDisk().localServers.length, 1);
+  assert.ok((await change('server', `remove:${added.id}`)).servers.every((s) => !s.custom));
+});
 mac('the page is told once when something it was shown moved, and not again until it has read', async () => {
-  const revs = () => pushes.filter((p) => 'macRev' in p).length;
+  const revs = () => sidecar.pushes.filter((p) => 'macRev' in p).length;
   await read();
   await new Promise((r) => setTimeout(r, 400));
   await read();
   const from = revs();
-  child.stdin.write(`${JSON.stringify({ type: 'menu', id: 'sound' })}\n`);
+  sidecar.tell({ type: 'menu', id: 'sound' });
   await new Promise((r) => setTimeout(r, 500));
-  child.stdin.write(`${JSON.stringify({ type: 'menu', id: 'sound' })}\n`);
+  sidecar.tell({ type: 'menu', id: 'sound' });
   await new Promise((r) => setTimeout(r, 500));
   assert.equal(revs(), from + 1);
 });
 mac('no key or address is ever in an answer, a log or anything sent out', () => {
-  assert.ok(!all.includes('SECRET'), 'nothing that left the process');
-  assert.ok(!pushes.some((p) => JSON.stringify(p).includes('59871')), 'nor a server’s address in an answer');
+  assert.ok(!sidecar.log.text.includes('SECRET'), 'nothing that left the process');
+  assert.ok(!sidecar.pushes.some((p) => JSON.stringify(p).includes('59871')), 'nor a server’s address in an answer');
 });

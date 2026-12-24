@@ -1,0 +1,4118 @@
+{
+ "changes": [
+  "replies",
+  "volume",
+  "effects",
+  "mic",
+  "voice",
+  "wake",
+  "clap",
+  "interrupt",
+  "reminders",
+  "point",
+  "lang",
+  "keep",
+  "wait",
+  "quality",
+  "shortcut",
+  "place",
+  "orb",
+  "size",
+  "game",
+  "lite",
+  "jobs",
+  "agents",
+  "backup",
+  "handOff",
+  "allJobs",
+  "job",
+  "agent",
+  "backupModel",
+  "effort",
+  "signIn",
+  "signOut",
+  "app",
+  "connectApp",
+  "allow",
+  "forgetSpeechKey",
+  "server"
+ ],
+ "untried": [
+  "allow",
+  "connectApp",
+  "signIn"
+ ],
+ "answer": {
+  "keys": "open",
+  "replies": "voice",
+  "volume": 100,
+  "effects": true,
+  "mic": "",
+  "micName": "",
+  "micAuto": "MacBook Pro",
+  "mics": [
+   {
+    "id": "built",
+    "name": "MacBook Pro"
+   },
+   {
+    "id": "pods",
+    "name": "AirPods Pro"
+   }
+  ],
+  "voiceOn": true,
+  "wakeOn": true,
+  "clapOn": true,
+  "interrupt": true,
+  "canInterrupt": true,
+  "reminders": false,
+  "point": true,
+  "lang": "auto",
+  "langs": [
+   "auto",
+   "en-US",
+   "ar-SA",
+   "he-IL",
+   "es-ES",
+   "fr-FR",
+   "de-DE",
+   "it-IT",
+   "pt-BR",
+   "ja-JP",
+   "ko-KR",
+   "zh-CN",
+   "hi-IN"
+  ],
+  "langOnline": false,
+  "keep": "talk",
+  "listenEvery": false,
+  "wait": 8,
+  "waits": [
+   3,
+   5,
+   8,
+   10,
+   15
+  ],
+  "speech": {
+   "by": "mac",
+   "key": "missing",
+   "model": "drama-3",
+   "models": [
+    {
+     "id": "drama-3",
+     "name": "Drama 3",
+     "perM": 50
+    },
+    {
+     "id": "s2.1-pro",
+     "name": "S2.1 Pro",
+     "perM": 15
+    }
+   ]
+  },
+  "shortcuts": [
+   {
+    "id": "talk",
+    "keys": "control+option",
+    "pairs": [
+     "control+option",
+     "option+command",
+     "control+command",
+     "control+shift",
+     "option+shift"
+    ]
+   },
+   {
+    "id": "write",
+    "keys": "option+command",
+    "pairs": [
+     "option+command",
+     "control+command",
+     "control+shift",
+     "option+shift"
+    ]
+   },
+   {
+    "id": "summon",
+    "keys": "Control+Alt+KeyS"
+   },
+   {
+    "id": "snap",
+    "keys": "Control+Alt+KeyA"
+   },
+   {
+    "id": "list",
+    "keys": "Control+Alt+KeyL"
+   }
+  ],
+  "place": "cursor",
+  "notch": true,
+  "orb": "window",
+  "size": "default",
+  "game": true,
+  "models": [
+   {
+    "id": "anthropic:claude-fable-5-2",
+    "name": "Claude Fable 5.2",
+    "efforts": [
+     "off",
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ]
+   },
+   {
+    "id": "anthropic:claude-fable-5-2-fast",
+    "name": "Claude Fable 5.2 Fast",
+    "efforts": [
+     "off",
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ]
+   },
+   {
+    "id": "anthropic:claude-opus-5-5",
+    "name": "Claude Opus 5.5",
+    "efforts": [
+     "off",
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ]
+   },
+   {
+    "id": "anthropic:claude-opus-5-5-fast",
+    "name": "Claude Opus 5.5 Fast",
+    "efforts": [
+     "off",
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ]
+   },
+   {
+    "id": "anthropic:claude-sonnet-5-5",
+    "name": "Claude Sonnet 5.5",
+    "efforts": [
+     "off",
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ]
+   },
+   {
+    "id": "anthropic:claude-haiku-5-5",
+    "name": "Claude Haiku 5.5",
+    "efforts": [
+     "off",
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ]
+   },
+   {
+    "id": "anthropic:claude-opus-5-6",
+    "name": "Claude Opus 5.6",
+    "efforts": [
+     "off",
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ]
+   },
+   {
+    "id": "anthropic:claude-sonnet-5-6",
+    "name": "Claude Sonnet 5.6",
+    "efforts": [
+     "off",
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ]
+   },
+   {
+    "id": "openai:gpt-6.2-astra",
+    "name": "GPT-6.2 Astra",
+    "efforts": [
+     "off",
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max",
+     "ultra"
+    ]
+   },
+   {
+    "id": "openai:gpt-6.2-astra-fast",
+    "name": "GPT-6.2 Astra Fast",
+    "efforts": [
+     "off",
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max",
+     "ultra"
+    ]
+   },
+   {
+    "id": "openai:gpt-6.2-sol",
+    "name": "GPT-6.2 Sol",
+    "efforts": [
+     "off",
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max",
+     "ultra"
+    ]
+   },
+   {
+    "id": "openai:gpt-6.2-sol-fast",
+    "name": "GPT-6.2 Sol Fast",
+    "efforts": [
+     "off",
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max",
+     "ultra"
+    ]
+   },
+   {
+    "id": "openai:gpt-6.1-terra",
+    "name": "GPT-6.1 Terra",
+    "efforts": [
+     "off",
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max",
+     "ultra"
+    ]
+   },
+   {
+    "id": "openai:gpt-6.1-terra-fast",
+    "name": "GPT-6.1 Terra Fast",
+    "efforts": [
+     "off",
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max",
+     "ultra"
+    ]
+   },
+   {
+    "id": "openai:gpt-6-luna",
+    "name": "GPT-6 Luna",
+    "efforts": [
+     "off",
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ]
+   },
+   {
+    "id": "openai:gpt-6-luna-fast",
+    "name": "GPT-6 Luna Fast",
+    "efforts": [
+     "off",
+     "low",
+     "medium",
+     "high",
+     "xhigh",
+     "max"
+    ]
+   },
+   {
+    "id": "gemini:gemini-3.1-flash-lite",
+    "name": "Gemini 3.1 Flash Lite",
+    "efforts": [
+     "off",
+     "high"
+    ]
+   },
+   {
+    "id": "gemini:gemini-4-hydrogen",
+    "name": "Gemini 4 Hydrogen",
+    "efforts": [
+     "off",
+     "high"
+    ]
+   },
+   {
+    "id": "gemini:gemini-4-argon",
+    "name": "Gemini 4 Argon",
+    "efforts": [
+     "off",
+     "high"
+    ]
+   },
+   {
+    "id": "gemini:gemini-4-carbon",
+    "name": "Gemini 4 Carbon",
+    "efforts": [
+     "off",
+     "high"
+    ]
+   },
+   {
+    "id": "gemini:gemini-3.8-flash",
+    "name": "Gemini 3.8 Flash",
+    "efforts": [
+     "off",
+     "high"
+    ]
+   },
+   {
+    "id": "gemini:gemini-3.6-flash",
+    "name": "Gemini 3.6 Flash",
+    "efforts": [
+     "off",
+     "high"
+    ]
+   },
+   {
+    "id": "gemini:gemini-3.5-flash-lite",
+    "name": "Gemini 3.5 Flash Lite",
+    "efforts": [
+     "off",
+     "high"
+    ]
+   },
+   {
+    "id": "gemini:gemini-3-flash",
+    "name": "Gemini 3.5 Flash",
+    "efforts": [
+     "off",
+     "high"
+    ]
+   },
+   {
+    "id": "gemini:gemini-3.1-pro-preview",
+    "name": "Gemini 3.1 Pro (Preview)",
+    "efforts": [
+     "off",
+     "high"
+    ]
+   }
+  ],
+  "textModels": [],
+  "macModel": {
+   "id": "anthropic:claude-opus-5-5",
+   "name": "Claude Opus 5.5"
+  },
+  "lite": false,
+  "jobsOn": false,
+  "jobs": [
+   {
+    "id": "computer",
+    "model": "",
+    "effort": ""
+   },
+   {
+    "id": "code",
+    "model": "",
+    "effort": ""
+   },
+   {
+    "id": "agents",
+    "model": "",
+    "effort": ""
+   },
+   {
+    "id": "draw",
+    "model": "",
+    "effort": ""
+   },
+   {
+    "id": "web",
+    "model": "",
+    "effort": ""
+   }
+  ],
+  "agentsOn": false,
+  "handOff": "ask",
+  "agents": [
+   {
+    "id": "scout",
+    "name": "Scout",
+    "rings": [
+     [
+      6.8,
+      6.8,
+      5.7,
+      5.7,
+      0
+     ],
+     [
+      12.3,
+      12.3,
+      2.7,
+      2.7,
+      0
+     ],
+     [
+      15.3,
+      15.3,
+      1.7,
+      1.7,
+      0
+     ]
+    ],
+    "model": "",
+    "effort": ""
+   },
+   {
+    "id": "builder",
+    "name": "Builder",
+    "rings": [
+     [
+      7.6,
+      12.6,
+      4.4,
+      4.4,
+      0
+     ],
+     [
+      7.6,
+      6.8,
+      3.2,
+      3.2,
+      0
+     ],
+     [
+      7.6,
+      2.9,
+      1.9,
+      1.9,
+      0
+     ]
+    ],
+    "model": "",
+    "effort": ""
+   },
+   {
+    "id": "writer",
+    "name": "Writer",
+    "rings": [
+     [
+      4.6,
+      9,
+      6.4,
+      2.6,
+      -1.15
+     ],
+     [
+      9,
+      9,
+      6.4,
+      2.6,
+      -1.15
+     ],
+     [
+      13.4,
+      9,
+      6.4,
+      2.6,
+      -1.15
+     ]
+    ],
+    "model": "",
+    "effort": ""
+   },
+   {
+    "id": "reviewer",
+    "name": "Reviewer",
+    "rings": [
+     [
+      4.8,
+      10.2,
+      3.9,
+      3.9,
+      0
+     ],
+     [
+      13.2,
+      10.2,
+      3.9,
+      3.9,
+      0
+     ],
+     [
+      9,
+      7.6,
+      2,
+      2,
+      0
+     ]
+    ],
+    "model": "",
+    "effort": ""
+   },
+   {
+    "id": "tidier",
+    "name": "Tidier",
+    "rings": [
+     [
+      9,
+      9,
+      7.8,
+      7.8,
+      0
+     ],
+     [
+      9,
+      11.4,
+      5,
+      5,
+      0
+     ],
+     [
+      9,
+      13.9,
+      2.2,
+      2.2,
+      0
+     ]
+    ],
+    "model": "",
+    "effort": ""
+   }
+  ],
+  "backupOn": false,
+  "main": "anthropic:claude-opus-5-5",
+  "backups": [
+   "",
+   ""
+  ],
+  "using": null,
+  "limited": null,
+  "accounts": [
+   {
+    "id": "anthropic",
+    "name": "Anthropic",
+    "on": true,
+    "signIn": true,
+    "key": true,
+    "keySaved": true,
+    "busy": false,
+    "kinds": []
+   },
+   {
+    "id": "openai",
+    "name": "OpenAI",
+    "on": true,
+    "signIn": true,
+    "key": true,
+    "keySaved": true,
+    "busy": false,
+    "kinds": []
+   },
+   {
+    "id": "gemini",
+    "name": "Gemini",
+    "on": true,
+    "signIn": false,
+    "key": true,
+    "keySaved": true,
+    "busy": false,
+    "kinds": []
+   },
+   {
+    "id": "xai",
+    "name": "xAI (Grok)",
+    "on": false,
+    "signIn": false,
+    "key": true,
+    "keySaved": false,
+    "busy": false,
+    "kinds": []
+   },
+   {
+    "id": "moonshot",
+    "name": "Kimi (Moonshot)",
+    "on": false,
+    "signIn": false,
+    "key": true,
+    "keySaved": false,
+    "busy": false,
+    "kinds": [
+     {
+      "id": "kimi-code",
+      "label": "Kimi Code"
+     },
+     {
+      "id": "moonshot",
+      "label": "Moonshot"
+     }
+    ]
+   },
+   {
+    "id": "glm",
+    "name": "Z.AI (GLM)",
+    "on": false,
+    "signIn": false,
+    "key": true,
+    "keySaved": false,
+    "busy": false,
+    "kinds": []
+   },
+   {
+    "id": "minimax",
+    "name": "MiniMax",
+    "on": false,
+    "signIn": false,
+    "key": true,
+    "keySaved": false,
+    "busy": false,
+    "kinds": []
+   },
+   {
+    "id": "xiaomi",
+    "name": "Xiaomi (MiMo)",
+    "on": false,
+    "signIn": false,
+    "key": true,
+    "keySaved": false,
+    "busy": false,
+    "kinds": [
+     {
+      "id": "xiaomi",
+      "label": "MiMo Plan"
+     },
+     {
+      "id": "xiaomi-credits",
+      "label": "MiMo Credits"
+     }
+    ]
+   },
+   {
+    "id": "deepseek",
+    "name": "DeepSeek",
+    "on": false,
+    "signIn": false,
+    "key": true,
+    "keySaved": false,
+    "busy": false,
+    "kinds": []
+   },
+   {
+    "id": "sakana",
+    "name": "Sakana (Fugu)",
+    "on": false,
+    "signIn": false,
+    "key": true,
+    "keySaved": false,
+    "busy": false,
+    "kinds": []
+   },
+   {
+    "id": "opencode-go",
+    "name": "OpenCode Go",
+    "on": false,
+    "signIn": false,
+    "key": true,
+    "keySaved": false,
+    "busy": false,
+    "kinds": []
+   },
+   {
+    "id": "opencode",
+    "name": "OpenCode",
+    "on": false,
+    "signIn": false,
+    "key": true,
+    "keySaved": false,
+    "busy": false,
+    "kinds": []
+   },
+   {
+    "id": "openrouter",
+    "name": "OpenRouter",
+    "on": false,
+    "signIn": false,
+    "key": true,
+    "keySaved": false,
+    "busy": false,
+    "kinds": []
+   },
+   {
+    "id": "huggingface",
+    "name": "Hugging Face",
+    "on": false,
+    "signIn": false,
+    "key": true,
+    "keySaved": false,
+    "busy": false,
+    "kinds": []
+   }
+  ],
+  "servers": [
+   {
+    "id": "ollama",
+    "name": "Ollama",
+    "on": false,
+    "custom": false
+   },
+   {
+    "id": "lmstudio",
+    "name": "LM Studio",
+    "on": false,
+    "custom": false
+   }
+  ],
+  "apps": [
+   {
+    "id": "notion",
+    "name": "notion",
+    "state": "off",
+    "busy": false
+   },
+   {
+    "id": "slack",
+    "name": "slack",
+    "state": "off",
+    "busy": false
+   }
+  ]
+ },
+ "limited": {
+  "model": "openai:gpt-6.2-sol",
+  "until": 1800000000000,
+  "since": 1799990000000
+ },
+ "steps": [
+  {
+   "change": {
+    "do": "replies",
+    "value": "loud"
+   },
+   "error": "not_changed"
+  },
+  {
+   "change": {
+    "do": "volume",
+    "value": "35"
+   },
+   "moved": {
+    "volume": 35
+   }
+  },
+  {
+   "change": {
+    "do": "volume",
+    "value": "101"
+   },
+   "error": "not_changed"
+  },
+  {
+   "change": {
+    "do": "effects",
+    "value": "off"
+   },
+   "moved": {
+    "effects": false
+   }
+  },
+  {
+   "change": {
+    "do": "effects",
+    "value": "true"
+   },
+   "error": "not_changed"
+  },
+  {
+   "change": {
+    "do": "mic",
+    "value": "pods"
+   },
+   "moved": {
+    "mic": "pods",
+    "micName": "AirPods Pro"
+   }
+  },
+  {
+   "change": {
+    "do": "mic",
+    "value": "nobody"
+   },
+   "error": "not_changed"
+  },
+  {
+   "change": {
+    "do": "mic",
+    "value": ""
+   },
+   "moved": {
+    "mic": "",
+    "micName": ""
+   }
+  },
+  {
+   "change": {
+    "do": "voice",
+    "value": "off"
+   },
+   "moved": {
+    "voiceOn": false
+   }
+  },
+  {
+   "change": {
+    "do": "voice",
+    "value": "on"
+   },
+   "moved": {
+    "voiceOn": true
+   }
+  },
+  {
+   "change": {
+    "do": "wake",
+    "value": "off"
+   },
+   "moved": {
+    "wakeOn": false
+   }
+  },
+  {
+   "change": {
+    "do": "clap",
+    "value": "off"
+   },
+   "moved": {
+    "clapOn": false
+   }
+  },
+  {
+   "change": {
+    "do": "interrupt",
+    "value": "off"
+   },
+   "moved": {
+    "interrupt": false
+   }
+  },
+  {
+   "change": {
+    "do": "reminders",
+    "value": "on"
+   },
+   "moved": {
+    "reminders": true
+   }
+  },
+  {
+   "change": {
+    "do": "point",
+    "value": "off"
+   },
+   "moved": {
+    "point": false
+   }
+  },
+  {
+   "change": {
+    "do": "lang",
+    "value": "ar-SA"
+   },
+   "moved": {
+    "lang": "ar-SA",
+    "langOnline": true
+   }
+  },
+  {
+   "change": {
+    "do": "lang",
+    "value": "xx"
+   },
+   "error": "not_changed"
+  },
+  {
+   "change": {
+    "do": "lang",
+    "value": "auto"
+   },
+   "moved": {
+    "lang": "auto",
+    "langOnline": false
+   }
+  },
+  {
+   "change": {
+    "do": "keep",
+    "value": "every"
+   },
+   "moved": {
+    "keep": "every",
+    "listenEvery": true
+   }
+  },
+  {
+   "change": {
+    "do": "keep",
+    "value": "off"
+   },
+   "moved": {
+    "keep": "off"
+   }
+  },
+  {
+   "change": {
+    "do": "keep",
+    "value": "talk"
+   },
+   "moved": {
+    "keep": "talk",
+    "listenEvery": false
+   }
+  },
+  {
+   "change": {
+    "do": "wait",
+    "value": "15"
+   },
+   "moved": {
+    "wait": 15
+   }
+  },
+  {
+   "change": {
+    "do": "wait",
+    "value": "9"
+   },
+   "error": "not_changed"
+  },
+  {
+   "change": {
+    "do": "quality",
+    "value": "s2.1-pro"
+   },
+   "moved": {
+    "speech": {
+     "by": "mac",
+     "key": "missing",
+     "model": "s2.1-pro",
+     "models": [
+      {
+       "id": "drama-3",
+       "name": "Drama 3",
+       "perM": 50
+      },
+      {
+       "id": "s2.1-pro",
+       "name": "S2.1 Pro",
+       "perM": 15
+      }
+     ]
+    }
+   }
+  },
+  {
+   "change": {
+    "do": "quality",
+    "value": "none"
+   },
+   "error": "not_changed"
+  },
+  {
+   "change": {
+    "do": "shortcut",
+    "value": "talk:option+command"
+   },
+   "moved": {
+    "shortcuts": [
+     {
+      "id": "talk",
+      "keys": "option+command",
+      "pairs": [
+       "control+option",
+       "option+command",
+       "control+command",
+       "control+shift",
+       "option+shift"
+      ]
+     },
+     {
+      "id": "write",
+      "keys": "control+option",
+      "pairs": [
+       "control+command",
+       "control+option",
+       "control+shift",
+       "option+shift"
+      ]
+     },
+     {
+      "id": "summon",
+      "keys": "Control+Alt+KeyS"
+     },
+     {
+      "id": "snap",
+      "keys": "Control+Alt+KeyA"
+     },
+     {
+      "id": "list",
+      "keys": "Control+Alt+KeyL"
+     }
+    ]
+   }
+  },
+  {
+   "change": {
+    "do": "shortcut",
+    "value": "talk:control+shift"
+   },
+   "moved": {
+    "shortcuts": [
+     {
+      "id": "talk",
+      "keys": "control+shift",
+      "pairs": [
+       "control+option",
+       "option+command",
+       "control+command",
+       "control+shift",
+       "option+shift"
+      ]
+     },
+     {
+      "id": "write",
+      "keys": "control+option",
+      "pairs": [
+       "option+command",
+       "control+command",
+       "control+option",
+       "option+shift"
+      ]
+     },
+     {
+      "id": "summon",
+      "keys": "Control+Alt+KeyS"
+     },
+     {
+      "id": "snap",
+      "keys": "Control+Alt+KeyA"
+     },
+     {
+      "id": "list",
+      "keys": "Control+Alt+KeyL"
+     }
+    ]
+   }
+  },
+  {
+   "change": {
+    "do": "shortcut",
+    "value": "talk:off"
+   },
+   "error": "not_changed"
+  },
+  {
+   "change": {
+    "do": "shortcut",
+    "value": "write:off"
+   },
+   "moved": {
+    "shortcuts": [
+     {
+      "id": "talk",
+      "keys": "control+shift",
+      "pairs": [
+       "control+option",
+       "option+command",
+       "control+command",
+       "control+shift",
+       "option+shift"
+      ]
+     },
+     {
+      "id": "write",
+      "keys": null,
+      "pairs": [
+       "option+command",
+       "control+command",
+       "control+option",
+       "option+shift"
+      ]
+     },
+     {
+      "id": "summon",
+      "keys": "Control+Alt+KeyS"
+     },
+     {
+      "id": "snap",
+      "keys": "Control+Alt+KeyA"
+     },
+     {
+      "id": "list",
+      "keys": "Control+Alt+KeyL"
+     }
+    ]
+   }
+  },
+  {
+   "change": {
+    "do": "shortcut",
+    "value": "summon:Alt+Space"
+   },
+   "moved": {
+    "shortcuts": [
+     {
+      "id": "talk",
+      "keys": "control+shift",
+      "pairs": [
+       "control+option",
+       "option+command",
+       "control+command",
+       "control+shift",
+       "option+shift"
+      ]
+     },
+     {
+      "id": "write",
+      "keys": null,
+      "pairs": [
+       "option+command",
+       "control+command",
+       "control+option",
+       "option+shift"
+      ]
+     },
+     {
+      "id": "summon",
+      "keys": "Alt+Space"
+     },
+     {
+      "id": "snap",
+      "keys": "Control+Alt+KeyA"
+     },
+     {
+      "id": "list",
+      "keys": "Control+Alt+KeyL"
+     }
+    ]
+   }
+  },
+  {
+   "change": {
+    "do": "shortcut",
+    "value": "snap:Alt+Space"
+   },
+   "error": "not_taken"
+  },
+  {
+   "change": {
+    "do": "place",
+    "value": "notch"
+   },
+   "moved": {
+    "place": "notch"
+   }
+  },
+  {
+   "change": {
+    "do": "place",
+    "value": "capsule"
+   },
+   "moved": {
+    "place": "capsule"
+   }
+  },
+  {
+   "change": {
+    "do": "place",
+    "value": "menu"
+   },
+   "error": "not_changed"
+  },
+  {
+   "change": {
+    "do": "orb",
+    "value": "desktop"
+   },
+   "moved": {
+    "orb": "desktop"
+   }
+  },
+  {
+   "change": {
+    "do": "orb",
+    "value": "dock"
+   },
+   "error": "not_changed"
+  },
+  {
+   "change": {
+    "do": "size",
+    "value": "large"
+   },
+   "moved": {
+    "size": "large"
+   }
+  },
+  {
+   "change": {
+    "do": "game",
+    "value": "off"
+   },
+   "moved": {
+    "game": false
+   }
+  },
+  {
+   "change": {
+    "do": "lite",
+    "value": "on"
+   },
+   "moved": {
+    "lite": true
+   }
+  },
+  {
+   "change": {
+    "do": "jobs",
+    "value": "on"
+   },
+   "moved": {
+    "jobsOn": true
+   }
+  },
+  {
+   "change": {
+    "do": "allJobs",
+    "value": ""
+   },
+   "error": "not_changed"
+  },
+  {
+   "change": {
+    "do": "allJobs",
+    "value": "openai:gpt-6.2-sol"
+   },
+   "moved": {
+    "jobs": [
+     {
+      "id": "computer",
+      "model": "openai:gpt-6.2-sol",
+      "effort": "low"
+     },
+     {
+      "id": "code",
+      "model": "openai:gpt-6.2-sol",
+      "effort": "low"
+     },
+     {
+      "id": "agents",
+      "model": "openai:gpt-6.2-sol",
+      "effort": "low"
+     },
+     {
+      "id": "draw",
+      "model": "openai:gpt-6.2-sol",
+      "effort": "low"
+     },
+     {
+      "id": "web",
+      "model": "openai:gpt-6.2-sol",
+      "effort": "low"
+     }
+    ]
+   }
+  },
+  {
+   "change": {
+    "do": "effort",
+    "value": "code:xhigh"
+   },
+   "moved": {
+    "jobs": [
+     {
+      "id": "computer",
+      "model": "openai:gpt-6.2-sol",
+      "effort": "low"
+     },
+     {
+      "id": "code",
+      "model": "openai:gpt-6.2-sol",
+      "effort": "xhigh"
+     },
+     {
+      "id": "agents",
+      "model": "openai:gpt-6.2-sol",
+      "effort": "low"
+     },
+     {
+      "id": "draw",
+      "model": "openai:gpt-6.2-sol",
+      "effort": "low"
+     },
+     {
+      "id": "web",
+      "model": "openai:gpt-6.2-sol",
+      "effort": "low"
+     }
+    ]
+   }
+  },
+  {
+   "change": {
+    "do": "effort",
+    "value": "code:none"
+   },
+   "error": "not_changed"
+  },
+  {
+   "change": {
+    "do": "job",
+    "value": "web:gemini:gemini-3.8-flash"
+   },
+   "moved": {
+    "jobs": [
+     {
+      "id": "computer",
+      "model": "openai:gpt-6.2-sol",
+      "effort": "low"
+     },
+     {
+      "id": "code",
+      "model": "openai:gpt-6.2-sol",
+      "effort": "xhigh"
+     },
+     {
+      "id": "agents",
+      "model": "openai:gpt-6.2-sol",
+      "effort": "low"
+     },
+     {
+      "id": "draw",
+      "model": "openai:gpt-6.2-sol",
+      "effort": "low"
+     },
+     {
+      "id": "web",
+      "model": "gemini:gemini-3.8-flash",
+      "effort": "high"
+     }
+    ]
+   }
+  },
+  {
+   "change": {
+    "do": "effort",
+    "value": "web:medium"
+   },
+   "error": "not_changed"
+  },
+  {
+   "change": {
+    "do": "job",
+    "value": "web:"
+   },
+   "moved": {
+    "jobs": [
+     {
+      "id": "computer",
+      "model": "openai:gpt-6.2-sol",
+      "effort": "low"
+     },
+     {
+      "id": "code",
+      "model": "openai:gpt-6.2-sol",
+      "effort": "xhigh"
+     },
+     {
+      "id": "agents",
+      "model": "openai:gpt-6.2-sol",
+      "effort": "low"
+     },
+     {
+      "id": "draw",
+      "model": "openai:gpt-6.2-sol",
+      "effort": "low"
+     },
+     {
+      "id": "web",
+      "model": "",
+      "effort": ""
+     }
+    ]
+   }
+  },
+  {
+   "change": {
+    "do": "job",
+    "value": "web:google:x"
+   },
+   "error": "not_changed"
+  },
+  {
+   "change": {
+    "do": "job",
+    "value": "nap:openai:gpt-6.2-sol"
+   },
+   "error": "not_changed"
+  },
+  {
+   "change": {
+    "do": "agents",
+    "value": "on"
+   },
+   "moved": {
+    "agentsOn": true
+   }
+  },
+  {
+   "change": {
+    "do": "agent",
+    "value": "scout:gemini:gemini-3.8-flash"
+   },
+   "moved": {
+    "agents": [
+     {
+      "id": "scout",
+      "name": "Scout",
+      "rings": [
+       [
+        6.8,
+        6.8,
+        5.7,
+        5.7,
+        0
+       ],
+       [
+        12.3,
+        12.3,
+        2.7,
+        2.7,
+        0
+       ],
+       [
+        15.3,
+        15.3,
+        1.7,
+        1.7,
+        0
+       ]
+      ],
+      "model": "gemini:gemini-3.8-flash",
+      "effort": "high"
+     },
+     {
+      "id": "builder",
+      "name": "Builder",
+      "rings": [
+       [
+        7.6,
+        12.6,
+        4.4,
+        4.4,
+        0
+       ],
+       [
+        7.6,
+        6.8,
+        3.2,
+        3.2,
+        0
+       ],
+       [
+        7.6,
+        2.9,
+        1.9,
+        1.9,
+        0
+       ]
+      ],
+      "model": "",
+      "effort": ""
+     },
+     {
+      "id": "writer",
+      "name": "Writer",
+      "rings": [
+       [
+        4.6,
+        9,
+        6.4,
+        2.6,
+        -1.15
+       ],
+       [
+        9,
+        9,
+        6.4,
+        2.6,
+        -1.15
+       ],
+       [
+        13.4,
+        9,
+        6.4,
+        2.6,
+        -1.15
+       ]
+      ],
+      "model": "",
+      "effort": ""
+     },
+     {
+      "id": "reviewer",
+      "name": "Reviewer",
+      "rings": [
+       [
+        4.8,
+        10.2,
+        3.9,
+        3.9,
+        0
+       ],
+       [
+        13.2,
+        10.2,
+        3.9,
+        3.9,
+        0
+       ],
+       [
+        9,
+        7.6,
+        2,
+        2,
+        0
+       ]
+      ],
+      "model": "",
+      "effort": ""
+     },
+     {
+      "id": "tidier",
+      "name": "Tidier",
+      "rings": [
+       [
+        9,
+        9,
+        7.8,
+        7.8,
+        0
+       ],
+       [
+        9,
+        11.4,
+        5,
+        5,
+        0
+       ],
+       [
+        9,
+        13.9,
+        2.2,
+        2.2,
+        0
+       ]
+      ],
+      "model": "",
+      "effort": ""
+     }
+    ]
+   }
+  },
+  {
+   "change": {
+    "do": "effort",
+    "value": "sub_scout:high"
+   },
+   "moved": {}
+  },
+  {
+   "change": {
+    "do": "agent",
+    "value": "scout:"
+   },
+   "moved": {
+    "agents": [
+     {
+      "id": "scout",
+      "name": "Scout",
+      "rings": [
+       [
+        6.8,
+        6.8,
+        5.7,
+        5.7,
+        0
+       ],
+       [
+        12.3,
+        12.3,
+        2.7,
+        2.7,
+        0
+       ],
+       [
+        15.3,
+        15.3,
+        1.7,
+        1.7,
+        0
+       ]
+      ],
+      "model": "",
+      "effort": ""
+     },
+     {
+      "id": "builder",
+      "name": "Builder",
+      "rings": [
+       [
+        7.6,
+        12.6,
+        4.4,
+        4.4,
+        0
+       ],
+       [
+        7.6,
+        6.8,
+        3.2,
+        3.2,
+        0
+       ],
+       [
+        7.6,
+        2.9,
+        1.9,
+        1.9,
+        0
+       ]
+      ],
+      "model": "",
+      "effort": ""
+     },
+     {
+      "id": "writer",
+      "name": "Writer",
+      "rings": [
+       [
+        4.6,
+        9,
+        6.4,
+        2.6,
+        -1.15
+       ],
+       [
+        9,
+        9,
+        6.4,
+        2.6,
+        -1.15
+       ],
+       [
+        13.4,
+        9,
+        6.4,
+        2.6,
+        -1.15
+       ]
+      ],
+      "model": "",
+      "effort": ""
+     },
+     {
+      "id": "reviewer",
+      "name": "Reviewer",
+      "rings": [
+       [
+        4.8,
+        10.2,
+        3.9,
+        3.9,
+        0
+       ],
+       [
+        13.2,
+        10.2,
+        3.9,
+        3.9,
+        0
+       ],
+       [
+        9,
+        7.6,
+        2,
+        2,
+        0
+       ]
+      ],
+      "model": "",
+      "effort": ""
+     },
+     {
+      "id": "tidier",
+      "name": "Tidier",
+      "rings": [
+       [
+        9,
+        9,
+        7.8,
+        7.8,
+        0
+       ],
+       [
+        9,
+        11.4,
+        5,
+        5,
+        0
+       ],
+       [
+        9,
+        13.9,
+        2.2,
+        2.2,
+        0
+       ]
+      ],
+      "model": "",
+      "effort": ""
+     }
+    ]
+   }
+  },
+  {
+   "change": {
+    "do": "handOff",
+    "value": "auto"
+   },
+   "moved": {
+    "handOff": "auto"
+   }
+  },
+  {
+   "change": {
+    "do": "backup",
+    "value": "on"
+   },
+   "moved": {
+    "backupOn": true
+   }
+  },
+  {
+   "change": {
+    "do": "backupModel",
+    "value": "1:gemini:gemini-3.8-flash"
+   },
+   "moved": {
+    "backups": [
+     "gemini:gemini-3.8-flash",
+     ""
+    ]
+   }
+  },
+  {
+   "change": {
+    "do": "backupModel",
+    "value": "3:gemini:gemini-3.8-flash"
+   },
+   "error": "not_changed"
+  },
+  {
+   "change": {
+    "do": "backupModel",
+    "value": "1:"
+   },
+   "moved": {
+    "backups": [
+     "",
+     ""
+    ]
+   }
+  },
+  {
+   "change": {
+    "do": "key",
+    "value": "fixture-key",
+    "for": "xai"
+   },
+   "moved": {
+    "models": [
+     {
+      "id": "anthropic:claude-fable-5-2",
+      "name": "Claude Fable 5.2",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-fable-5-2-fast",
+      "name": "Claude Fable 5.2 Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-opus-5-5",
+      "name": "Claude Opus 5.5",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-opus-5-5-fast",
+      "name": "Claude Opus 5.5 Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-sonnet-5-5",
+      "name": "Claude Sonnet 5.5",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-haiku-5-5",
+      "name": "Claude Haiku 5.5",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-opus-5-6",
+      "name": "Claude Opus 5.6",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-sonnet-5-6",
+      "name": "Claude Sonnet 5.6",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.2-astra",
+      "name": "GPT-6.2 Astra",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.2-astra-fast",
+      "name": "GPT-6.2 Astra Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.2-sol",
+      "name": "GPT-6.2 Sol",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.2-sol-fast",
+      "name": "GPT-6.2 Sol Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.1-terra",
+      "name": "GPT-6.1 Terra",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.1-terra-fast",
+      "name": "GPT-6.1 Terra Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6-luna",
+      "name": "GPT-6 Luna",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "openai:gpt-6-luna-fast",
+      "name": "GPT-6 Luna Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.1-flash-lite",
+      "name": "Gemini 3.1 Flash Lite",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-4-hydrogen",
+      "name": "Gemini 4 Hydrogen",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-4-argon",
+      "name": "Gemini 4 Argon",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-4-carbon",
+      "name": "Gemini 4 Carbon",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.8-flash",
+      "name": "Gemini 3.8 Flash",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.6-flash",
+      "name": "Gemini 3.6 Flash",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.5-flash-lite",
+      "name": "Gemini 3.5 Flash Lite",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3-flash",
+      "name": "Gemini 3.5 Flash",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.1-pro-preview",
+      "name": "Gemini 3.1 Pro (Preview)",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "xai:grok-4.7",
+      "name": "Grok 4.7",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ],
+    "accounts": [
+     {
+      "id": "anthropic",
+      "name": "Anthropic",
+      "on": true,
+      "signIn": true,
+      "key": true,
+      "keySaved": true,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "openai",
+      "name": "OpenAI",
+      "on": true,
+      "signIn": true,
+      "key": true,
+      "keySaved": true,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "gemini",
+      "name": "Gemini",
+      "on": true,
+      "signIn": false,
+      "key": true,
+      "keySaved": true,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "xai",
+      "name": "xAI (Grok)",
+      "on": true,
+      "signIn": false,
+      "key": true,
+      "keySaved": true,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "moonshot",
+      "name": "Kimi (Moonshot)",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": [
+       {
+        "id": "kimi-code",
+        "label": "Kimi Code"
+       },
+       {
+        "id": "moonshot",
+        "label": "Moonshot"
+       }
+      ]
+     },
+     {
+      "id": "glm",
+      "name": "Z.AI (GLM)",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "minimax",
+      "name": "MiniMax",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "xiaomi",
+      "name": "Xiaomi (MiMo)",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": [
+       {
+        "id": "xiaomi",
+        "label": "MiMo Plan"
+       },
+       {
+        "id": "xiaomi-credits",
+        "label": "MiMo Credits"
+       }
+      ]
+     },
+     {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "sakana",
+      "name": "Sakana (Fugu)",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "opencode-go",
+      "name": "OpenCode Go",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "opencode",
+      "name": "OpenCode",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "openrouter",
+      "name": "OpenRouter",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "huggingface",
+      "name": "Hugging Face",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     }
+    ]
+   }
+  },
+  {
+   "change": {
+    "do": "key",
+    "value": "fixture-key",
+    "for": "kimi-code"
+   },
+   "moved": {
+    "models": [
+     {
+      "id": "anthropic:claude-fable-5-2",
+      "name": "Claude Fable 5.2",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-fable-5-2-fast",
+      "name": "Claude Fable 5.2 Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-opus-5-5",
+      "name": "Claude Opus 5.5",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-opus-5-5-fast",
+      "name": "Claude Opus 5.5 Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-sonnet-5-5",
+      "name": "Claude Sonnet 5.5",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-haiku-5-5",
+      "name": "Claude Haiku 5.5",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-opus-5-6",
+      "name": "Claude Opus 5.6",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-sonnet-5-6",
+      "name": "Claude Sonnet 5.6",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.2-astra",
+      "name": "GPT-6.2 Astra",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.2-astra-fast",
+      "name": "GPT-6.2 Astra Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.2-sol",
+      "name": "GPT-6.2 Sol",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.2-sol-fast",
+      "name": "GPT-6.2 Sol Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.1-terra",
+      "name": "GPT-6.1 Terra",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.1-terra-fast",
+      "name": "GPT-6.1 Terra Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6-luna",
+      "name": "GPT-6 Luna",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "openai:gpt-6-luna-fast",
+      "name": "GPT-6 Luna Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.1-flash-lite",
+      "name": "Gemini 3.1 Flash Lite",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-4-hydrogen",
+      "name": "Gemini 4 Hydrogen",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-4-argon",
+      "name": "Gemini 4 Argon",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-4-carbon",
+      "name": "Gemini 4 Carbon",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.8-flash",
+      "name": "Gemini 3.8 Flash",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.6-flash",
+      "name": "Gemini 3.6 Flash",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.5-flash-lite",
+      "name": "Gemini 3.5 Flash Lite",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3-flash",
+      "name": "Gemini 3.5 Flash",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.1-pro-preview",
+      "name": "Gemini 3.1 Pro (Preview)",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "xai:grok-4.7",
+      "name": "Grok 4.7",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     },
+     {
+      "id": "moonshot:kimi-k3",
+      "name": "Kimi K3",
+      "efforts": [
+       "off",
+       "low",
+       "high",
+       "max"
+      ]
+     },
+     {
+      "id": "moonshot:kimi-for-coding",
+      "name": "Kimi K2.8 Preview",
+      "efforts": [
+       "off",
+       "low",
+       "high",
+       "max"
+      ]
+     },
+     {
+      "id": "moonshot:kimi-k2.7-code",
+      "name": "Kimi K2.7 Code",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "moonshot:kimi-k2.7-code-highspeed",
+      "name": "Kimi K2.7 Code HighSpeed",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     }
+    ],
+    "accounts": [
+     {
+      "id": "anthropic",
+      "name": "Anthropic",
+      "on": true,
+      "signIn": true,
+      "key": true,
+      "keySaved": true,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "openai",
+      "name": "OpenAI",
+      "on": true,
+      "signIn": true,
+      "key": true,
+      "keySaved": true,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "gemini",
+      "name": "Gemini",
+      "on": true,
+      "signIn": false,
+      "key": true,
+      "keySaved": true,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "xai",
+      "name": "xAI (Grok)",
+      "on": true,
+      "signIn": false,
+      "key": true,
+      "keySaved": true,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "moonshot",
+      "name": "Kimi (Moonshot)",
+      "on": true,
+      "signIn": false,
+      "key": true,
+      "keySaved": true,
+      "busy": false,
+      "kinds": [
+       {
+        "id": "kimi-code",
+        "label": "Kimi Code"
+       },
+       {
+        "id": "moonshot",
+        "label": "Moonshot"
+       }
+      ]
+     },
+     {
+      "id": "glm",
+      "name": "Z.AI (GLM)",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "minimax",
+      "name": "MiniMax",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "xiaomi",
+      "name": "Xiaomi (MiMo)",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": [
+       {
+        "id": "xiaomi",
+        "label": "MiMo Plan"
+       },
+       {
+        "id": "xiaomi-credits",
+        "label": "MiMo Credits"
+       }
+      ]
+     },
+     {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "sakana",
+      "name": "Sakana (Fugu)",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "opencode-go",
+      "name": "OpenCode Go",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "opencode",
+      "name": "OpenCode",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "openrouter",
+      "name": "OpenRouter",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "huggingface",
+      "name": "Hugging Face",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     }
+    ]
+   }
+  },
+  {
+   "change": {
+    "do": "key",
+    "value": "fixture-key",
+    "for": "google"
+   },
+   "error": "not_changed"
+  },
+  {
+   "change": {
+    "do": "signOut",
+    "value": "xai"
+   },
+   "moved": {
+    "models": [
+     {
+      "id": "anthropic:claude-fable-5-2",
+      "name": "Claude Fable 5.2",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-fable-5-2-fast",
+      "name": "Claude Fable 5.2 Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-opus-5-5",
+      "name": "Claude Opus 5.5",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-opus-5-5-fast",
+      "name": "Claude Opus 5.5 Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-sonnet-5-5",
+      "name": "Claude Sonnet 5.5",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-haiku-5-5",
+      "name": "Claude Haiku 5.5",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-opus-5-6",
+      "name": "Claude Opus 5.6",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-sonnet-5-6",
+      "name": "Claude Sonnet 5.6",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.2-astra",
+      "name": "GPT-6.2 Astra",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.2-astra-fast",
+      "name": "GPT-6.2 Astra Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.2-sol",
+      "name": "GPT-6.2 Sol",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.2-sol-fast",
+      "name": "GPT-6.2 Sol Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.1-terra",
+      "name": "GPT-6.1 Terra",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.1-terra-fast",
+      "name": "GPT-6.1 Terra Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6-luna",
+      "name": "GPT-6 Luna",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "openai:gpt-6-luna-fast",
+      "name": "GPT-6 Luna Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.1-flash-lite",
+      "name": "Gemini 3.1 Flash Lite",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-4-hydrogen",
+      "name": "Gemini 4 Hydrogen",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-4-argon",
+      "name": "Gemini 4 Argon",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-4-carbon",
+      "name": "Gemini 4 Carbon",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.8-flash",
+      "name": "Gemini 3.8 Flash",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.6-flash",
+      "name": "Gemini 3.6 Flash",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.5-flash-lite",
+      "name": "Gemini 3.5 Flash Lite",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3-flash",
+      "name": "Gemini 3.5 Flash",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.1-pro-preview",
+      "name": "Gemini 3.1 Pro (Preview)",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "moonshot:kimi-k3",
+      "name": "Kimi K3",
+      "efforts": [
+       "off",
+       "low",
+       "high",
+       "max"
+      ]
+     },
+     {
+      "id": "moonshot:kimi-for-coding",
+      "name": "Kimi K2.8 Preview",
+      "efforts": [
+       "off",
+       "low",
+       "high",
+       "max"
+      ]
+     },
+     {
+      "id": "moonshot:kimi-k2.7-code",
+      "name": "Kimi K2.7 Code",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "moonshot:kimi-k2.7-code-highspeed",
+      "name": "Kimi K2.7 Code HighSpeed",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     }
+    ],
+    "accounts": [
+     {
+      "id": "anthropic",
+      "name": "Anthropic",
+      "on": true,
+      "signIn": true,
+      "key": true,
+      "keySaved": true,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "openai",
+      "name": "OpenAI",
+      "on": true,
+      "signIn": true,
+      "key": true,
+      "keySaved": true,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "gemini",
+      "name": "Gemini",
+      "on": true,
+      "signIn": false,
+      "key": true,
+      "keySaved": true,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "xai",
+      "name": "xAI (Grok)",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "moonshot",
+      "name": "Kimi (Moonshot)",
+      "on": true,
+      "signIn": false,
+      "key": true,
+      "keySaved": true,
+      "busy": false,
+      "kinds": [
+       {
+        "id": "kimi-code",
+        "label": "Kimi Code"
+       },
+       {
+        "id": "moonshot",
+        "label": "Moonshot"
+       }
+      ]
+     },
+     {
+      "id": "glm",
+      "name": "Z.AI (GLM)",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "minimax",
+      "name": "MiniMax",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "xiaomi",
+      "name": "Xiaomi (MiMo)",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": [
+       {
+        "id": "xiaomi",
+        "label": "MiMo Plan"
+       },
+       {
+        "id": "xiaomi-credits",
+        "label": "MiMo Credits"
+       }
+      ]
+     },
+     {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "sakana",
+      "name": "Sakana (Fugu)",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "opencode-go",
+      "name": "OpenCode Go",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "opencode",
+      "name": "OpenCode",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "openrouter",
+      "name": "OpenRouter",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     },
+     {
+      "id": "huggingface",
+      "name": "Hugging Face",
+      "on": false,
+      "signIn": false,
+      "key": true,
+      "keySaved": false,
+      "busy": false,
+      "kinds": []
+     }
+    ]
+   }
+  },
+  {
+   "change": {
+    "do": "signOut",
+    "value": "xai"
+   },
+   "error": "not_changed"
+  },
+  {
+   "change": {
+    "do": "key",
+    "value": "fixture-wrong",
+    "for": "fish"
+   },
+   "error": "refused"
+  },
+  {
+   "change": {
+    "do": "key",
+    "value": "fixture-key",
+    "for": "fish"
+   },
+   "moved": {
+    "speech": {
+     "by": "fish",
+     "key": "works",
+     "model": "s2.1-pro",
+     "models": [
+      {
+       "id": "drama-3",
+       "name": "Drama 3",
+       "perM": 50
+      },
+      {
+       "id": "s2.1-pro",
+       "name": "S2.1 Pro",
+       "perM": 15
+      }
+     ]
+    }
+   }
+  },
+  {
+   "change": {
+    "do": "forgetSpeechKey",
+    "value": ""
+   },
+   "moved": {
+    "speech": {
+     "by": "mac",
+     "key": "missing",
+     "model": "s2.1-pro",
+     "models": [
+      {
+       "id": "drama-3",
+       "name": "Drama 3",
+       "perM": 50
+      },
+      {
+       "id": "s2.1-pro",
+       "name": "S2.1 Pro",
+       "perM": 15
+      }
+     ]
+    }
+   }
+  },
+  {
+   "change": {
+    "do": "forgetSpeechKey",
+    "value": ""
+   },
+   "error": "not_changed"
+  },
+  {
+   "change": {
+    "do": "replies",
+    "value": "voice"
+   },
+   "moved": {}
+  },
+  {
+   "change": {
+    "do": "key",
+    "value": "{\"name\":\"\",\"address\":\"http://127.0.0.1:59871\",\"key\":\"\",\"pictures\":false}",
+    "for": "server"
+   },
+   "error": "name"
+  },
+  {
+   "change": {
+    "do": "key",
+    "value": "{\"name\":\"Studio\",\"address\":\"nowhere\",\"key\":\"\",\"pictures\":false}",
+    "for": "server"
+   },
+   "error": "address"
+  },
+  {
+   "change": {
+    "do": "key",
+    "value": "{\"name\":\"Studio\",\"address\":\"http://127.0.0.1:59872\",\"key\":\"\",\"pictures\":false}",
+    "for": "server"
+   },
+   "error": "offline"
+  },
+  {
+   "change": {
+    "do": "key",
+    "value": "{\"name\":\"Studio\",\"address\":\"http://127.0.0.1:59871\",\"key\":\"\",\"pictures\":true}",
+    "for": "server"
+   },
+   "moved": {
+    "models": [
+     {
+      "id": "anthropic:claude-fable-5-2",
+      "name": "Claude Fable 5.2",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-fable-5-2-fast",
+      "name": "Claude Fable 5.2 Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-opus-5-5",
+      "name": "Claude Opus 5.5",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-opus-5-5-fast",
+      "name": "Claude Opus 5.5 Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-sonnet-5-5",
+      "name": "Claude Sonnet 5.5",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-haiku-5-5",
+      "name": "Claude Haiku 5.5",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-opus-5-6",
+      "name": "Claude Opus 5.6",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-sonnet-5-6",
+      "name": "Claude Sonnet 5.6",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.2-astra",
+      "name": "GPT-6.2 Astra",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.2-astra-fast",
+      "name": "GPT-6.2 Astra Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.2-sol",
+      "name": "GPT-6.2 Sol",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.2-sol-fast",
+      "name": "GPT-6.2 Sol Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.1-terra",
+      "name": "GPT-6.1 Terra",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.1-terra-fast",
+      "name": "GPT-6.1 Terra Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6-luna",
+      "name": "GPT-6 Luna",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "openai:gpt-6-luna-fast",
+      "name": "GPT-6 Luna Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.1-flash-lite",
+      "name": "Gemini 3.1 Flash Lite",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-4-hydrogen",
+      "name": "Gemini 4 Hydrogen",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-4-argon",
+      "name": "Gemini 4 Argon",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-4-carbon",
+      "name": "Gemini 4 Carbon",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.8-flash",
+      "name": "Gemini 3.8 Flash",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.6-flash",
+      "name": "Gemini 3.6 Flash",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.5-flash-lite",
+      "name": "Gemini 3.5 Flash Lite",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3-flash",
+      "name": "Gemini 3.5 Flash",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.1-pro-preview",
+      "name": "Gemini 3.1 Pro (Preview)",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "moonshot:kimi-k3",
+      "name": "Kimi K3",
+      "efforts": [
+       "off",
+       "low",
+       "high",
+       "max"
+      ]
+     },
+     {
+      "id": "moonshot:kimi-for-coding",
+      "name": "Kimi K2.8 Preview",
+      "efforts": [
+       "off",
+       "low",
+       "high",
+       "max"
+      ]
+     },
+     {
+      "id": "moonshot:kimi-k2.7-code",
+      "name": "Kimi K2.7 Code",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "moonshot:kimi-k2.7-code-highspeed",
+      "name": "Kimi K2.7 Code HighSpeed",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "local:local/studio/fixture-vision",
+      "name": "fixture-vision (Studio)",
+      "efforts": []
+     }
+    ],
+    "servers": [
+     {
+      "id": "ollama",
+      "name": "Ollama",
+      "on": false,
+      "custom": false
+     },
+     {
+      "id": "lmstudio",
+      "name": "LM Studio",
+      "on": false,
+      "custom": false
+     },
+     {
+      "id": "studio",
+      "name": "Studio",
+      "on": true,
+      "custom": true
+     }
+    ]
+   }
+  },
+  {
+   "change": {
+    "do": "key",
+    "value": "{\"name\":\"Studio\",\"address\":\"http://127.0.0.1:59871\",\"key\":\"\",\"pictures\":true}",
+    "for": "server"
+   },
+   "error": "there"
+  },
+  {
+   "change": {
+    "do": "server",
+    "value": "connect:ollama"
+   },
+   "error": "offline"
+  },
+  {
+   "change": {
+    "do": "server",
+    "value": "remove:nobody"
+   },
+   "error": "not_changed"
+  },
+  {
+   "change": {
+    "do": "server",
+    "value": "remove:studio"
+   },
+   "moved": {
+    "models": [
+     {
+      "id": "anthropic:claude-fable-5-2",
+      "name": "Claude Fable 5.2",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-fable-5-2-fast",
+      "name": "Claude Fable 5.2 Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-opus-5-5",
+      "name": "Claude Opus 5.5",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-opus-5-5-fast",
+      "name": "Claude Opus 5.5 Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-sonnet-5-5",
+      "name": "Claude Sonnet 5.5",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-haiku-5-5",
+      "name": "Claude Haiku 5.5",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-opus-5-6",
+      "name": "Claude Opus 5.6",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "anthropic:claude-sonnet-5-6",
+      "name": "Claude Sonnet 5.6",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.2-astra",
+      "name": "GPT-6.2 Astra",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.2-astra-fast",
+      "name": "GPT-6.2 Astra Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.2-sol",
+      "name": "GPT-6.2 Sol",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.2-sol-fast",
+      "name": "GPT-6.2 Sol Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.1-terra",
+      "name": "GPT-6.1 Terra",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6.1-terra-fast",
+      "name": "GPT-6.1 Terra Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max",
+       "ultra"
+      ]
+     },
+     {
+      "id": "openai:gpt-6-luna",
+      "name": "GPT-6 Luna",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "openai:gpt-6-luna-fast",
+      "name": "GPT-6 Luna Fast",
+      "efforts": [
+       "off",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.1-flash-lite",
+      "name": "Gemini 3.1 Flash Lite",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-4-hydrogen",
+      "name": "Gemini 4 Hydrogen",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-4-argon",
+      "name": "Gemini 4 Argon",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-4-carbon",
+      "name": "Gemini 4 Carbon",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.8-flash",
+      "name": "Gemini 3.8 Flash",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.6-flash",
+      "name": "Gemini 3.6 Flash",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.5-flash-lite",
+      "name": "Gemini 3.5 Flash Lite",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3-flash",
+      "name": "Gemini 3.5 Flash",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "gemini:gemini-3.1-pro-preview",
+      "name": "Gemini 3.1 Pro (Preview)",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "moonshot:kimi-k3",
+      "name": "Kimi K3",
+      "efforts": [
+       "off",
+       "low",
+       "high",
+       "max"
+      ]
+     },
+     {
+      "id": "moonshot:kimi-for-coding",
+      "name": "Kimi K2.8 Preview",
+      "efforts": [
+       "off",
+       "low",
+       "high",
+       "max"
+      ]
+     },
+     {
+      "id": "moonshot:kimi-k2.7-code",
+      "name": "Kimi K2.7 Code",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     },
+     {
+      "id": "moonshot:kimi-k2.7-code-highspeed",
+      "name": "Kimi K2.7 Code HighSpeed",
+      "efforts": [
+       "off",
+       "high"
+      ]
+     }
+    ],
+    "servers": [
+     {
+      "id": "ollama",
+      "name": "Ollama",
+      "on": false,
+      "custom": false
+     },
+     {
+      "id": "lmstudio",
+      "name": "LM Studio",
+      "on": false,
+      "custom": false
+     }
+    ]
+   }
+  },
+  {
+   "change": {
+    "do": "app",
+    "value": "off:slack"
+   },
+   "moved": {}
+  },
+  {
+   "change": {
+    "do": "app",
+    "value": "remove:notion"
+   },
+   "moved": {
+    "apps": [
+     {
+      "id": "slack",
+      "name": "slack",
+      "state": "off",
+      "busy": false
+     }
+    ]
+   }
+  },
+  {
+   "change": {
+    "do": "app",
+    "value": "off:notion"
+   },
+   "error": "not_changed"
+  },
+  {
+   "change": {
+    "do": "approveEverything",
+    "value": "on"
+   },
+   "error": "not_changed"
+  }
+ ]
+}
