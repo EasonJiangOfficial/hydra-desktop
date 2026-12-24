@@ -6211,6 +6211,31 @@ async function relayTurn(turn, h) {
     vt.done();
   }
 }
+/** Everything a setting changes outside `config`, set again from it. */
+function settingsAgain() {
+  agent = null; agentStale = true; langInfo = null;
+  if (tts().id === 'fish') speech.setModel(config.fishModel);
+  sendKeys(); notchUi(); voiceConfig(); if (VOICE_OK) micPick();
+  ui({ kind: 'size', size: config.size }); ui({ kind: 'volume', v: volumeNow() / 100 }); ui({ kind: 'sound', on: config.sound });
+  menu(); gameModeTick().catch(() => {});
+}
+const settingsDisk = {
+  save: saveConfig, saved: () => lastSave,
+  mark() {
+    const before = structuredClone(configToSave());
+    return async () => {
+      const now = configToSave();
+      for (const k of new Set([...Object.keys(before), ...Object.keys(now)])) {
+        if (JSON.stringify(before[k]) === JSON.stringify(now[k])) continue;
+        if (k === 'orbDetached') setOrbMode(!!before[k], 'unsaved');
+        if (k in before) config[k] = before[k]; else delete config[k];
+      }
+      settingsAgain();
+      await saveConfig();
+    };
+  },
+};
+
 // The bridge's promise calls (hydra.rs): setup, pair, provider sign-in, unpair. The answer goes back through the push
 // channel with the call's id; it never carries the device key or the pairing code.
 let bridgeChatGPTSignIn = null;
@@ -6256,30 +6281,6 @@ async function saveKeyFor(slot, value) {
   try { await apiKeyLogin(slot, value); } catch { return 'not_saved'; }
   return signedIn.get(provider) ? null : 'refused';
 }
-/** Everything a setting changes outside `config`, set again from it. */
-function settingsAgain() {
-  agent = null; agentStale = true; langInfo = null;
-  if (tts().id === 'fish') speech.setModel(config.fishModel);
-  sendKeys(); notchUi(); voiceConfig(); if (VOICE_OK) micPick();
-  ui({ kind: 'size', size: config.size }); ui({ kind: 'volume', v: volumeNow() / 100 }); ui({ kind: 'sound', on: config.sound });
-  menu(); gameModeTick().catch(() => {});
-}
-const settingsDisk = {
-  save: saveConfig, saved: () => lastSave,
-  mark() {
-    const before = structuredClone(configToSave());
-    return async () => {
-      const now = configToSave();
-      for (const k of new Set([...Object.keys(before), ...Object.keys(now)])) {
-        if (JSON.stringify(before[k]) === JSON.stringify(now[k])) continue;
-        if (k === 'orbDetached') setOrbMode(!!before[k], 'unsaved');
-        if (k in before) config[k] = before[k]; else delete config[k];
-      }
-      settingsAgain();
-      await saveConfig();
-    };
-  },
-};
 const macSettings = MAC ? createMacSettings({
   disk: settingsDisk,
   // Spoken replies with no voice to speak in would ask for a key on the Mac: not from here.
