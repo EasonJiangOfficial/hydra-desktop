@@ -125,6 +125,21 @@ Review 5 (of `4881d0b`) found 6 medium and 6 low problems. All 12 are fixed, eac
 
 Proof, old and new: `~/HydraDev/proof/2026-12-22-voice-fix5/`.
 
+## A wrongly opened app goes again, however slowly it starts (2026-12-24)
+
+"Open Chess ... never mind" left Chess open when its first window came after the look that is taken once the windows stand still: that window was
+taken for the person's. A window can't tell whose it is, so windows no longer decide. `hands/placerules.swift` goes by the person's own input: how
+many keys and clicks there were since the look before the act, and which app they can have gone to. Only counts, never which key or where. A key goes
+to the app in front; a click too, unless the helper saw it land in another app, the Dock or Hydra. Any doubt (no count, another `watch` process, a
+key while the app came forward, one more key or click just before the quit) leaves the app open. It also no longer quits one they typed or clicked in.
+Known: pressing Escape twice as Stop, or going away from the new app by a shortcut, are keys in that app, so it stays open.
+Not tried on a real screen: that macOS names the app a click went to. If it doesn't, the app stays open. Test: `latewindow.test.mjs`.
+
+Logged on 52bd151, not fixed:
+- Naming Safari or a password app can send the rings to a bank page or a vault window. No title or text gets out.
+- German nouns can draw the rings when the speech language is automatic.
+- One short sentence with a fast model ended about 150 ms later than dc51dfa.
+
 ## Decisions
 
 - One yes, one target: doubt always asks again. Do not add a special case beside `covers`; change the target instead.

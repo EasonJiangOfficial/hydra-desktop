@@ -277,7 +277,8 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
     if (!before) throw new Error('The screen is not known.');
     const about = (after) => ({ window: of.window, pid: of.window == null ? pidOf(before, of.app) ?? (opens ? pidOf(after, of.app) : undefined) : windowIn(before, of.window)?.pid });
     if (!opens && !about(null).pid) throw new Error('It is not clear which one that is.');
-    const undo = async (after, more) => { if (after) await hands('place', JSON.stringify({ before, after, act: { ...about(after), ...more } })); };
+    // An app this act started: did the person use it since? Its first window can come long after, so only a new look tells.
+    const undo = async (after, more) => { if (after) await hands('place', JSON.stringify({ before, after, act: { ...about(after), ...more }, ...(more.opened && !more.opened.window ? { last: await look() } : {}) })); };
     let result, front;
     try { result = await act((screen) => { front = screen?.front; }); } catch (error) { await undo(await stillScreen(), { failed: true }).catch(() => {}); throw error; }
     const after = await stillScreen(), back = () => undo(after, { opened: opens ? madeBy(before, after, of.app, front) : null });

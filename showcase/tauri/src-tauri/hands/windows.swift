@@ -374,6 +374,12 @@ private func builtInDisplay() -> [Int]? {
     return ids.prefix(Int(n)).first { CGDisplayIsBuiltin($0) != 0 }.map { let b = CGDisplayBounds($0); return [Int(b.minX), Int(b.minY), Int(b.width), Int(b.height)] }
 }
 
+/// How often the person pressed a key or a mouse button since they signed in, never which. A key Hydra sends may count too, which only leaves an app open.
+func inputs() -> (keys: Int, clicks: Int) {
+    func count(_ of: [CGEventType]) -> Int { of.reduce(0) { $0 + Int(CGEventSource.counterForEventType(.hidSystemState, eventType: $1)) } }
+    return (count([.keyDown]), count([.leftMouseDown, .rightMouseDown, .otherMouseDown]))
+}
+
 /// What is on screen, for the voice's context: the app and window in front, every open or minimized window, the front browser's tabs.
 func screenNow() -> [String: Any] {
     let list = windows(), front = NSWorkspace.shared.frontmostApplication
@@ -394,6 +400,8 @@ func screenNow() -> [String: Any] {
     }
     o["apps"] = apps
     o["all"] = (CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []).filter { $0[kCGWindowLayer as String] as? Int == 0 }.compactMap { $0[kCGWindowNumber as String] as? Int }
+    let input = inputs()
+    o["input"] = ["all": input.keys + input.clicks]
     if own, let front, front.processIdentifier != me { o["own"] = Int(front.processIdentifier) }
     o["minimized"] = Array(minimized.prefix(12))
     guard let pid, let run = NSRunningApplication(processIdentifier: pid) else { return o }
@@ -419,14 +427,39 @@ func screenNow() -> [String: Any] {
 
 final class ScreenWatch {
     private var observer: AXObserver?, watched: pid_t = 0, due = false
+    private var touches = Touches(), tap: CFMachPort?
     private static let events = [kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification, kAXWindowCreatedNotification, kAXTitleChangedNotification,
                                  kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification, kAXUIElementDestroyedNotification, kAXSheetCreatedNotification]
 
     func say(_ asked: Int? = nil) {
         var o = screenNow()
+        let input = touch()
+        o["input"] = ["all": input, "watch": Int(me), "touched": touches.touched.sorted(), "came": touches.came.map { [$0.key, $0.value] }.sorted { $0[0] < $1[0] }] as [String: Any]
         if let asked { o["asked"] = asked }
         guard let d = try? JSONSerialization.data(withJSONObject: o), let line = String(data: d, encoding: .utf8) else { return }
         print(line)
+    }
+    /// Whose the keys and clicks since the last look were. Gives the count it went by.
+    @discardableResult private func touch() -> Int {
+        let input = inputs()
+        touches.look(front: Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0), keys: input.keys, clicks: input.clicks)
+        return input.keys + input.clicks
+    }
+    /// Which app each click lands in. Only listens, to the mouse alone, and keeps no place. Without it every click counts for the app in front.
+    private func watchClicks() {
+        guard AXIsProcessTrusted() else { return }
+        let downs: [CGEventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        tap = CGEvent.tapCreate(tap: .cgAnnotatedSessionEventTap, place: .tailAppendEventTap, options: .listenOnly, eventsOfInterest: downs.reduce(0) { $0 | 1 << $1.rawValue }, callback: { _, type, event, ref in
+            if let ref { Unmanaged<ScreenWatch>.fromOpaque(ref).takeUnretainedValue().clicked(type, event) }
+            return Unmanaged.passUnretained(event)
+        }, userInfo: Unmanaged.passUnretained(self).toOpaque())
+        if let tap { CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes) }
+    }
+    private func clicked(_ type: CGEventType, _ event: CGEvent) {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { if let tap { CGEvent.tapEnable(tap: tap, enable: true) }; return }
+        let target = pid_t(event.getIntegerValueField(.eventTargetUnixProcessID))
+        let dock = NSRunningApplication(processIdentifier: target)?.bundleIdentifier == "com.apple.dock"
+        touches.click(target: Int(target), top: topPid(event.location).map(Int.init), passes: dock || isRoamies(target))
     }
     /// Many events come at once when a window opens: one look for all of them.
     func soon() {
@@ -449,7 +482,7 @@ final class ScreenWatch {
         let center = NSWorkspace.shared.notificationCenter
         for n in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification,
                   NSWorkspace.didHideApplicationNotification, NSWorkspace.didUnhideApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification] {
-            center.addObserver(forName: n, object: nil, queue: .main) { _ in self.soon() }
+            center.addObserver(forName: n, object: nil, queue: .main) { _ in self.touch(); self.soon() }
         }
         // A display plugged in or taken away: macOS moves the windows a moment later, so it looks twice.
         CGDisplayRegisterReconfigurationCallback({ _, how, ref in
@@ -463,7 +496,7 @@ final class ScreenWatch {
             while let line = readLine() { if let n = Int(line) { DispatchQueue.main.async { self.follow(); self.say(n) } } }
             exit(0)
         }
-        follow(); say()
+        watchClicks(); follow(); say()
         RunLoop.main.run()
         exit(0)
     }

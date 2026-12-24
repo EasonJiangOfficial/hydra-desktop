@@ -6,96 +6,10 @@ import Foundation
 // Only the window or app the act was about is touched, and only while it still stands exactly as Hydra left it: anything a person changed,
 // opened or closed stays theirs. What can't be told apart is left as it is.
 
-struct PlaceStep: Equatable {
-    let what: String, pid: Int
-    var window = 0, frame: [Int] = []
-}
-
-struct PlaceLook {
-    struct App: Equatable { let pid: Int, hidden: Bool }
-    struct Window: Equatable { let id: Int, pid: Int, frame: [Int] }
-    var front = 0, frontWindow = 0
-    var apps: [App] = [], shown: [Window] = [], minimized: [Window] = [], all: Set<Int>? = nil
-
-    init(_ o: [String: Any]) {
-        let at = o["front"] as? [String: Any]
-        front = o["own"] as? Int ?? at?["pid"] as? Int ?? 0
-        frontWindow = o["own"] == nil ? at?["window"] as? Int ?? 0 : 0
-        apps = (o["apps"] as? [[String: Any]] ?? []).map { App(pid: $0["pid"] as? Int ?? 0, hidden: $0["hidden"] as? Bool ?? false) }
-        let list = { (key: String) in (o[key] as? [[String: Any]] ?? []).map { Window(id: $0["id"] as? Int ?? 0, pid: $0["pid"] as? Int ?? 0, frame: $0["bounds"] as? [Int] ?? []) }.filter { $0.id != 0 } }
-        shown = list("windows"); minimized = list("minimized"); all = (o["all"] as? [Int]).map(Set.init)
-    }
-    func app(_ pid: Int) -> App? { apps.first { $0.pid == pid } }
-    func shows(_ id: Int) -> Window? { shown.first { $0.id == id } }
-    func holds(_ id: Int) -> Bool { minimized.contains { $0.id == id } }
-}
-
-/// What the act was about, and what it made: known by number, or nothing. failed: it was refused or stopped, so what else changed was a person.
-struct PlaceAct {
-    var pid = 0, window = 0, openedApp = 0, openedWindow = 0, failed = false
-    init(pid: Int = 0, window: Int = 0, openedApp: Int = 0, openedWindow: Int = 0, failed: Bool = false) {
-        self.pid = pid; self.window = window; self.openedApp = openedApp; self.openedWindow = openedWindow; self.failed = failed
-    }
-    init(_ o: [String: Any]) {
-        let made = o["opened"] as? [String: Any], id = made?["window"] as? Int ?? 0
-        failed = o["failed"] as? Bool ?? false
-        pid = o["pid"] as? Int ?? 0; window = o["window"] as? Int ?? 0
-        openedWindow = failed ? 0 : id; openedApp = failed || id != 0 ? 0 : made?["pid"] as? Int ?? 0
-    }
-    func covers(_ w: PlaceLook.Window) -> Bool { window != 0 ? w.id == window : pid != 0 && w.pid == pid }
-}
-
-func samePlace(_ a: [Int], _ b: [Int]) -> Bool { a.count == 4 && b.count == 4 && zip(a, b).allSatisfy { abs($0 - $1) <= 2 } }
-
-/// The windows to raise, deepest first, that turn the order `now` back into `then`: the fewest that do.
-func raisesBack(from now: [Int], to then: [Int]) -> [Int] {
-    let both = Set(now).intersection(then), a = now.filter(both.contains), b = then.filter(both.contains)
-    let kept = (0...b.count).first { k in a.filter { !b[..<k].contains($0) } == Array(b[k...]) } ?? b.count
-    return b[..<kept].reversed()
-}
-
-/// What to do so that `before` is there again, as far as `now` still equals `after`.
-func placeSteps(before: PlaceLook, after: PlaceLook, now: PlaceLook, act: PlaceAct) -> [PlaceStep] {
-    var steps: [PlaceStep] = []
-    for w in before.minimized where act.covers(w) && after.shows(w.id) != nil && now.shows(w.id) != nil { steps.append(PlaceStep(what: "minimize", pid: w.pid, window: w.id)) }
-    for w in before.shown where act.covers(w) {
-        if after.holds(w.id), now.holds(w.id) { steps.append(PlaceStep(what: "restore", pid: w.pid, window: w.id)) }
-        if act.window != 0, let a = after.shows(w.id), let n = now.shows(w.id), !samePlace(a.frame, w.frame), samePlace(n.frame, a.frame) { steps.append(PlaceStep(what: "move", pid: w.pid, window: w.id, frame: w.frame)) }
-    }
-    for a in before.apps where a.pid == act.pid {
-        guard let then = after.app(a.pid), let here = now.app(a.pid), then.hidden != a.hidden, here.hidden == then.hidden else { continue }
-        steps.append(PlaceStep(what: a.hidden ? "hide" : "unhide", pid: a.pid))
-    }
-    // Closed only when this act made it and it did not exist anywhere before: a window on another Space was merely out of sight.
-    if act.openedWindow != 0, let all = before.all, !all.contains(act.openedWindow), let w = after.shows(act.openedWindow), before.app(w.pid) != nil, now.shows(w.id) != nil {
-        steps.append(PlaceStep(what: "close", pid: w.pid, window: w.id))
-    }
-    // Quit only when this act started it, and nobody has opened a window in it since.
-    if act.openedApp != 0, before.app(act.openedApp) == nil, after.app(act.openedApp) != nil, now.app(act.openedApp) != nil,
-       now.shown.allSatisfy({ $0.pid != act.openedApp || after.shows($0.id) != nil }), now.minimized.allSatisfy({ $0.pid != act.openedApp || after.holds($0.id) }) {
-        steps.append(PlaceStep(what: "quit", pid: act.openedApp))
-    }
-    guard !steps.isEmpty || !act.failed && act.pid != 0 && after.front == act.pid && (act.window == 0 || after.frontWindow == act.window) else { return steps }
-    // In front of something that did not exist before and that this act did not make: the person opened it.
-    let theirs = before.app(after.front) == nil && after.front != act.openedApp || before.all.map { after.frontWindow != 0 && !$0.contains(after.frontWindow) && after.front != act.openedApp && after.frontWindow != act.openedWindow } ?? false
-    let untouched = !theirs && now.front == after.front && (now.frontWindow == after.frontWindow || after.frontWindow == 0)
-    // What was in front has to be there still, or come back by these steps: put away by the person, it stays put away.
-    let there = before.frontWindow == 0 || now.shows(before.frontWindow) != nil || steps.contains { $0.what == "restore" && $0.window == before.frontWindow || $0.what == "unhide" && $0.pid == before.front }
-    guard untouched, there, before.front != 0 else { return steps }
-    let order = now.shown.map(\.id).filter { id in after.shows(id) != nil }
-    if order == after.shown.map(\.id).filter({ id in now.shows(id) != nil }) {
-        for id in raisesBack(from: order, to: before.shown.map(\.id)) where id != before.frontWindow {
-            if let w = before.shows(id) { steps.append(PlaceStep(what: "raise", pid: w.pid, window: id)) }
-        }
-    }
-    if before.front != after.front || before.frontWindow != after.frontWindow || !steps.isEmpty { steps.append(PlaceStep(what: "front", pid: before.front, window: before.frontWindow)) }
-    return steps
-}
-
-/// {"before":<look>,"after":<look>,"act":{"pid","window","opened":{"pid","window"},"failed"}}
+/// {"before":<look>,"after":<look>,"last":<look>,"act":{"pid","window","opened":{"pid","window"},"failed"}}
 func place(_ spec: [String: Any]) -> Never {
     guard let b = spec["before"] as? [String: Any], let a = spec["after"] as? [String: Any], let act = spec["act"] as? [String: Any] else { fail("place needs both looks and the act.") }
-    let before = PlaceLook(b), steps = placeSteps(before: before, after: PlaceLook(a), now: PlaceLook(screenNow()), act: PlaceAct(act))
+    let before = PlaceLook(b), steps = placeSteps(before: before, after: PlaceLook(a), now: PlaceLook(screenNow()), act: PlaceAct(act), last: (spec["last"] as? [String: Any]).map(PlaceLook.init))
     var left: [String] = []
     for step in steps {
         guard let run = NSRunningApplication(processIdentifier: pid_t(step.pid)), !run.isTerminated else { left.append(step.what); continue }
@@ -133,13 +47,13 @@ func place(_ spec: [String: Any]) -> Never {
 }
 
 func placeSelfTest(_ check: (String, Bool) -> Void) {
-    func look(front: (Int, Int), shown: [(Int, Int, [Int])], minimized: [(Int, Int)] = [], apps: [Int: Bool], all: [Int] = [10, 20]) -> PlaceLook {
+    func look(front: (Int, Int), shown: [(Int, Int, [Int])], minimized: [(Int, Int)] = [], apps: [Int: Bool], all: [Int] = [10, 20], input: [String: Any] = ["all": 5, "watch": 9]) -> PlaceLook {
         PlaceLook(["front": ["pid": front.0, "window": front.1], "windows": shown.map { ["id": $0.0, "pid": $0.1, "bounds": $0.2] as [String: Any] },
-                   "minimized": minimized.map { ["id": $0.0, "pid": $0.1] as [String: Any] }, "apps": apps.map { ["pid": $0.key, "hidden": $0.value] as [String: Any] }, "all": all])
+                   "minimized": minimized.map { ["id": $0.0, "pid": $0.1] as [String: Any] }, "apps": apps.map { ["pid": $0.key, "hidden": $0.value] as [String: Any] }, "all": all, "input": input])
     }
     let r = [0, 0, 400, 300], s = [500, 0, 400, 300], two = [1: false, 2: false]
     let base = look(front: (1, 10), shown: [(10, 1, r), (20, 2, r)], apps: two)
-    let steps = { (b: PlaceLook, a: PlaceLook, n: PlaceLook, act: PlaceAct) in placeSteps(before: b, after: a, now: n, act: act) }
+    let steps = { (b: PlaceLook, a: PlaceLook, n: PlaceLook, act: PlaceAct) in placeSteps(before: b, after: a, now: n, act: act, last: n) }
     let forward = look(front: (2, 20), shown: [(20, 2, r), (10, 1, r)], apps: two)
     check("place: an app that came forward goes back behind the one that was in front", steps(base, forward, forward, PlaceAct(pid: 2)) == [PlaceStep(what: "front", pid: 1, window: 10)])
     let elsewhere = look(front: (1, 11), shown: [(11, 1, r), (20, 2, r), (10, 1, r)], apps: two)
@@ -172,8 +86,14 @@ func placeSelfTest(_ check: (String, Bool) -> Void) {
         for pid in [1, 2, 3] { check("place: after a refused act \(name) that appeared stays, and so does the front (\(pid))", steps(base, look, look, PlaceAct(["pid": pid, "failed": true, "opened": ["pid": 3, "window": 21]])).isEmpty) }
     }
     check("place: a refused act that did put its window away gives it back", steps(base, down, down, PlaceAct(pid: 1, window: 10, failed: true)).map(\.what) == ["restore", "front"])
-    let moreInIt = look(front: (3, 31), shown: [(31, 3, r), (30, 3, r), (10, 1, r), (20, 2, r)], apps: [1: false, 2: false, 3: false])
+    let moreInIt = look(front: (3, 31), shown: [(31, 3, r), (30, 3, r), (10, 1, r), (20, 2, r)], apps: [1: false, 2: false, 3: false], input: ["all": 6, "watch": 9, "touched": [3]])
     check("place: an app Hydra started stays once the person opened a window in it", !steps(base, launched, moreInIt, PlaceAct(pid: 3, openedApp: 3)).contains { $0.what == "quit" })
+    let windowless = look(front: (3, 0), shown: [(10, 1, r), (20, 2, r)], apps: [1: false, 2: false, 3: false])
+    check("place: an app Hydra started is quit also when its window came later", steps(base, windowless, launched, PlaceAct(pid: 3, openedApp: 3)).map(\.what) == ["quit", "front"])
+    for (what, input) in [("another counter", ["all": 5, "watch": 8]), ("a key since the last look", ["all": 6, "watch": 9]), ("no count", [:])] as [(String, [String: Any])] {
+        var last = launched; last.input = PlaceInput(input)
+        check("place: \(what): it stays open", !placeSteps(before: base, after: windowless, now: launched, act: PlaceAct(pid: 3, openedApp: 3), last: last).contains { $0.what == "quit" })
+    }
     let others = look(front: (2, 20), shown: [(20, 2, s)], minimized: [(10, 1)], apps: two)
     check("place: a window the person moved or put away during the act stays so", steps(base, others, others, PlaceAct(pid: 2, window: 20)).map(\.window).contains(10) == false)
     check("place: an act about nothing known touches nothing", steps(base, launched, launched, PlaceAct()).isEmpty)
