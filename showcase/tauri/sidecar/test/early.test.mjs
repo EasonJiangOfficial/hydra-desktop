@@ -2,22 +2,36 @@
 import './ownhome.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createVoiceBrain } from '../voice-brain.mjs';
-import { createVoiceTools } from '../voice-tools.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+// The controls run on the app's own Mac tools (tools.mjs): their questions, their rules and the wait until nobody speaks are the real ones.
+// Only what would leave this process is a stand-in: the hands helper and `open`, both through exec. Should one be started anyway, it finds nothing.
+const none = fs.mkdtempSync(path.join(os.tmpdir(), 'early-bin-'));
+for (const name of ['open', 'osascript']) fs.writeFileSync(path.join(none, name), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+process.env.PATH = `${none}:${process.env.PATH}`;
+process.env.ROAMIES_HANDS = '/nowhere/hands';
+const { createVoiceBrain } = await import('../voice-brain.mjs'), { createVoiceTools } = await import('../voice-tools.mjs'), { createTools } = await import('../tools.mjs'), { createVoiceFloor } = await import('../voiceturn.mjs');
 
 const tick = (ms = 0) => new Promise((done) => setTimeout(done, ms));
 const NOTES = { id: 9, app: 'Notes', title: 'List', pid: 2, bounds: [0, 0, 800, 600] }, SAFARI = { id: 7, app: 'Safari', title: 'Inbox', pid: 1, bounds: [0, 0, 900, 700] };
+const PIDS = { Safari: 1, Notes: 2, Music: 3, Spotify: 4 };
 
 /** A Mac that remembers: windows front to back, what is put away, hidden and running, and its settings. */
 function mac({ slow = 0, media = 'it is quiet now' } = {}) {
-  const at = { shown: [SAFARI, NOTES], minimized: [], hidden: [], running: ['Safari', 'Notes', 'Music'], volume: 60, muted: false, brightness: 50, dark_mode: false, playing: true, tab: 0, tabs: ['Inbox', 'News', 'Weather'], closed: [] }, log = [];
+  const at = { shown: [SAFARI, NOTES], minimized: [], hidden: [], running: ['Safari', 'Notes', 'Music'], volume: 60, muted: false, brightness: 50, dark_mode: false, playing: true, tab: 0, tabs: ['Inbox', 'News', 'Weather'], closed: [], unsaved: [], fails: null }, log = [];
   const front = () => at.shown.find((w) => !at.hidden.includes(w.app));
-  const screen = () => { const f = front(); return { displays: 1, front: f && { app: f.app, window: f.id, title: f.title, ...(f.app === 'Safari' ? { tabs: at.tabs.map((title, i) => ({ title, selected: i === at.tab })) } : {}) },
-    windows: at.shown.filter((w) => !at.hidden.includes(w.app)).map((w) => ({ ...w })), minimized: at.minimized.map((w) => ({ ...w })), apps: at.running.map((app) => ({ app, hidden: at.hidden.includes(app) })) }; };
+  const screen = () => { const f = front(); return { displays: 1, front: f && { app: f.app, pid: f.pid, window: f.id, title: f.title, ...(f.app === 'Safari' ? { tabs: at.tabs.map((title, i) => ({ title, selected: i === at.tab })) } : {}) },
+    windows: at.shown.filter((w) => !at.hidden.includes(w.app)).map((w) => ({ ...w })), minimized: at.minimized.map((w) => ({ ...w })), apps: at.running.map((app) => ({ app, pid: PIDS[app], hidden: at.hidden.includes(app) })), all: [...at.shown, ...at.minimized].map((w) => w.id) }; };
   const copy = () => JSON.stringify([at.shown, at.minimized, at.hidden, at.running]);
   const raise = (w) => { at.shown = [w, ...at.shown.filter((x) => x.id !== w.id)]; at.minimized = at.minimized.filter((x) => x.id !== w.id); at.hidden = at.hidden.filter((x) => x !== w.app); };
   const find = (id) => [...at.shown, ...at.minimized].find((w) => w.id === id);
-  const manage = async ({ do: what, app, window, layout }) => {
+  const manage = async ({ do: verb, app, window, layout }) => {
+    const what = verb === 'activate' ? 'switch' : verb;
+    // A browser never tells whether something in it is unsaved (quitUnproved in the helper).
+    if (/^ready_to_/.test(what)) return { ok: true, clean: [...at.shown, ...at.minimized].filter((x) => (window != null ? x.id === window : x.app === app)).every((x) => x.app !== 'Safari' && !at.unsaved.includes(x.id)) };
+    if (at.fails?.[what]) return at.fails[what]({ window, app });
     log.push(`${what} ${layout ?? ''}${app ?? window}`.trim()); await tick(slow);
     const w = window != null ? find(window) : [...at.shown, ...at.minimized].find((x) => x.app === app);
     if (what === 'switch') raise(w);
@@ -27,20 +41,25 @@ function mac({ slow = 0, media = 'it is quiet now' } = {}) {
     else if (what === 'close') { at.shown = at.shown.filter((x) => x !== w); at.minimized = at.minimized.filter((x) => x !== w); at.closed.push(w.id); }
     else if (what === 'quit') { at.running = at.running.filter((x) => x !== app); at.shown = at.shown.filter((x) => x.app !== app); at.hidden = at.hidden.filter((x) => x !== app); }
     else if (what === 'arrange') { raise({ ...w, bounds: [0, 0, 450, 700] }); }
-    return `Done: ${what}.`;
+    return { ok: true, done: what };
   };
-  const opens = async ({ target }) => {
+  const opens = async (target) => {
     log.push(`open ${target}`); await tick(slow);
-    const w = at.shown.find((x) => x.app === target) ?? { id: 40, app: target, title: 'New', pid: 4, bounds: [0, 0, 500, 500] };
+    const w = at.shown.find((x) => x.app === target) ?? { id: 40, app: target, title: 'New', pid: PIDS[target], bounds: [0, 0, 500, 500] };
     if (!at.running.includes(target)) at.running.push(target);
-    raise(w); return `Opened ${target}.`;
+    raise(w);
   };
   const other = (name) => async () => { log.push(name); return 'Done.'; };
   // The real one is hands/place.swift, tested by the helper itself. Here: back when it still is as Hydra left it, and theirs otherwise.
-  const looks = new Map();
-  const hands = async (kind, json) => {
+  const looks = new Map(), placed = [];
+  const helper = async (kind, json) => {
+    if (kind === 'manage') return manage(JSON.parse(json));
+    if (kind === 'locate' || kind === 'resolve') {
+      const [how, which] = json.split(/:(.*)/), w = how === 'window' ? find(Number(which)) : at.shown.find((x) => x.app === which);
+      return { ok: true, ...(w ? { window: { id: w.id, app: w.app, title: w.title, bounds: w.bounds } } : {}), ...(how === 'app' && at.running.includes(which) ? { running: which, runningPid: PIDS[which] } : {}) };
+    }
     if (kind === 'place') {
-      const { before, after } = JSON.parse(json); log.push('place'); await tick(slow);
+      const { before, after, act } = JSON.parse(json); placed.push(act); log.push('place'); await tick(slow);
       if (JSON.stringify(looks.get(JSON.stringify(after))) !== JSON.stringify(copy())) { log.push('left as theirs'); return { ok: true }; }
       [at.shown, at.minimized, at.hidden, at.running] = JSON.parse(looks.get(JSON.stringify(before))); return { ok: true };
     }
@@ -49,11 +68,18 @@ function mac({ slow = 0, media = 'it is quiet now' } = {}) {
     if (kind === 'tab') { const o = JSON.parse(json); if (o.do === 'list') return { tabs: at.tabs.map((title, i) => ({ title, selected: i === at.tab })) }; log.push(`tab ${o.title}`); at.tab = o.index - 1; return { done: `tab “${o.title}” is in front` }; }
     return {};
   };
+  const exec = async (cmd, args) => {
+    if (cmd === 'open') { await opens(args.at(-1)); return { err: null, stdout: '', stderr: '' }; }
+    assert.equal(cmd, '/nowhere/hands');
+    return { err: null, stdout: JSON.stringify({ ok: true, ...await helper(...args) }), stderr: '' };
+  };
   const look = async () => { const s = screen(); looks.set(JSON.stringify(s), copy()); return s; };
   const asked = [];
-  const tools = createVoiceTools({ tool: (name) => ({ execute: { manage_app: manage, open: opens }[name] ?? other(name) }), hands, look, latest: screen, show: () => ({ execute: other('show') }), allowed: () => true,
+  const floor = createVoiceFloor(), now = { live: false };
+  const real = createTools({ exec, voiceFloor: floor, localOwner: () => now.live, allowActions: () => true, ui() {}, ask: async ({ placeholder }) => { asked.push(placeholder); return "Don't allow"; }, openUrl: async () => {}, onCommitments() {}, showList() {}, fmtWhen: String, commitmentsText: () => '', userName: 'Sam' });
+  const tools = createVoiceTools({ tool: (name) => (['manage_app', 'open'].includes(name) ? real.tools.find((t) => t.name === name) : { execute: other(name) }), hands: real.hands, look, latest: screen, show: () => ({ execute: other('show') }), allowed: () => true,
     confirm: async (question) => { asked.push(question); return false; }, hydra: { state: () => ({}), apply: other('hydra') }, apps: () => ['Safari', 'Notes', 'Music', 'Spotify', 'Google Chrome', '1Password'], lookup: async () => [{ address: '93.184.216.34' }], stillMs: 1 });
-  return { at, log, asked, tools, look, copy, raise };
+  return { at, log, asked, tools, look, copy, raise, placed, floor, now };
 }
 /** says: what the model asks for, by the words it was given. ms: how long it thinks. */
 function rig(says, { ms = 5, line = () => '.', route = { provider: 'openai', model: 'm' }, ...options } = {}) {
@@ -68,6 +94,10 @@ function rig(says, { ms = 5, line = () => '.', route = { provider: 'openai', mod
   const logged = [], rings = [];
   const point = (bounds) => { rings.push(bounds.join()); return () => rings.push('home'); };
   const brain = createVoiceBrain({ routes: async () => [route], tools: m.tools, context: async () => ({ text: 'screen', screen: await m.look() }), names: () => ['Spotify', 'Notes', 'Safari', 'Music', 'News', 'Weather'], system: '', run, warm() {}, point, settleMs: 5, log: (what, data) => logged.push([what, data]) });
+  // As in the app: while they speak nothing that waits its turn gets it, and no request is theirs yet.
+  const { feed, finish } = brain;
+  brain.feed = (...said) => { m.floor.speaking(true); feed(...said); };
+  brain.finish = async (...said) => { m.floor.speaking(false); m.now.live = true; try { return await finish(...said); } finally { m.now.live = false; } };
   // Without a given wait: until nothing more happens, however busy this Mac is.
   const quiet = async () => { for (let seen = -1, same = 0, i = 0; same < 3 && i < 200; i++) { await tick(15); const now = calls.length ? calls.length + m.log.length : -i; same = now === seen ? same + 1 : 0; seen = now; if (!calls.length && i > 20) return; } };
   const half = async (text, id = 1, wait = null) => { brain.feed(text, true, id, { paused: true, request: true }); await (wait == null ? quiet() : tick(wait)); };
@@ -113,7 +143,8 @@ test('a guess that is answered when the sentence is long over does nothing', asy
 });
 test('the sentence ends while the early step is still running: it is finished, then put back', async () => {
   const r = rig(naming, { slow: 30 });
-  await r.half('Open Spotify', 1, 20); assert.deepEqual(r.log, ['open Spotify']);
+  await r.half('Open Spotify', 1, 0); for (let i = 0; i < 400 && !r.log.length; i++) await tick(1);
+  assert.deepEqual([r.log, r.at.running.includes('Spotify')], [['open Spotify'], false], 'on its way');
   await r.whole('Open Spotify no Notes');
   assert.deepEqual(r.log, ['open Spotify', 'place', 'open Notes']);
 });
@@ -129,19 +160,75 @@ test('what the person moved since is theirs', async () => {
   await r.whole('Open Spotify never mind');
   assert.deepEqual([r.log.at(-1), r.at.shown[0].app], ['left as theirs', 'Notes']);
 });
+const closing = (words) => (/no|never/.test(words) ? [] : [['window', { do: 'close', window: 'this' }]]), quitting = (words) => (/no|never/.test(words) ? [] : [['app', { do: 'quit', name: 'Notes' }]]);
 test('"close it" is the window they saw, put away at once and closed at the end', async () => {
-  const r = rig(() => [['window', { do: 'close', window: 'this' }]]);
+  const r = rig(closing); r.raise(NOTES);
   await r.half('Close it');
-  assert.deepEqual([r.log, r.at.closed, r.at.shown.map((w) => w.id)], [['minimize 7'], [], [9]]);
+  assert.deepEqual([r.log, r.at.closed, r.at.shown.map((w) => w.id)], [['minimize 9'], [], [7]]);
   await r.whole('Close it');
-  assert.deepEqual([r.log, r.at.closed], [['minimize 7', 'close 7'], [7]]);
-  const no = rig((words) => (/no/.test(words) ? [] : [['window', { do: 'close', window: 'this' }]])), was = no.copy();
+  assert.deepEqual([r.log, r.at.closed], [['minimize 9', 'close 9'], [9]]);
+  const no = rig(closing); no.raise(NOTES); const was = no.copy();
   await no.half('Close it'); await no.whole('Close it no');
   assert.deepEqual([no.copy(), no.at.closed], [was, []]);
 });
+test('something unsaved in it, or an app that does not tell: closing and quitting wait for the whole sentence', async () => {
+  for (const [says, prepare] of [[closing, (r) => { r.raise(NOTES); r.at.unsaved = [9]; }], [quitting, (r) => { r.at.unsaved = [9]; }], [closing, () => {}], [() => [['app', { do: 'quit', name: 'Safari' }]], () => {}]]) {
+    const r = rig(says); prepare(r); const was = r.copy();
+    await r.half('Do it'); assert.deepEqual([r.copy(), r.log], [was, []]);
+    const done = await r.whole('Do it'); assert.deepEqual([r.log.length, done.steps[0].ok], [1, true], 'once, at the end');
+  }
+});
+for (const [how, says, what] of [['close', closing, 'close'], ['quit', quitting, 'quit']]) {
+  test(`the real ${how} fails, is stopped or is refused: it is as it was`, async () => {
+    for (const fail of [() => ({ ok: false, error: 'It is still open.' }), () => { throw new Error('gone'); }]) {
+      const r = rig(says); r.raise(NOTES); const was = r.copy(); r.at.fails = { [what]: fail };
+      await r.half('Do it'); assert.notEqual(r.copy(), was);
+      const done = await r.whole('Do it');
+      assert.deepEqual([done.steps[0].ok, r.copy()], [false, was]);
+    }
+    const r = rig(says), stop = new AbortController(); r.raise(NOTES); const was = r.copy();
+    r.at.fails = { [what]: async () => { stop.abort(); await tick(5); return { ok: false, error: 'stopped' }; } };
+    await r.half('Do it'); await r.whole('Do it', { signal: stop.signal }).catch(() => {}); await tick(30);
+    assert.equal(r.copy(), was);
+  });
+  test(`the real ${how} is asked something: that is shown again, and nothing is put back over it`, async () => {
+    const r = rig(says); r.raise(NOTES); r.at.fails = { [what]: () => ({ ok: true, asking: { text: 'Save?', buttons: ['Save', 'Cancel'] } }) };
+    await r.half('Do it'); const done = await r.whole('Do it');
+    assert.match(done.steps[0].result, /^WAITING/); assert.equal(r.at.shown[0].app, 'Notes'); assert.ok(!r.at.hidden.length && !r.at.minimized.length);
+  });
+}
+test('the sentence was stopped before it was whole: what was done early is put back', async () => {
+  const r = rig(naming), was = r.copy();
+  await r.half('Open Spotify'); assert.notEqual(r.copy(), was);
+  await assert.rejects(r.whole('Open Spotify', { signal: AbortSignal.abort() }));
+  assert.deepEqual([r.copy(), r.brain.busy], [was, false]);
+});
+test('the way back names the one it was about, and what this act opened by number', async () => {
+  const undone = async (says, prepare = () => {}) => { const r = rig((words) => (/no/.test(words) ? [] : says)); prepare(r); await r.half('Do it'); await r.whole('Do it no'); return r.placed; };
+  assert.deepEqual(await undone([open('Spotify')]), [{ pid: 4, opened: { pid: 4 } }]);
+  assert.deepEqual(await undone([open('Notes')]), [{ pid: 2, opened: null }], 'it ran and had its window: nothing was made');
+  assert.deepEqual(await undone([open('Music')]), [{ pid: 3, opened: { pid: 3, window: 40 } }], 'it ran without a window: this one is new');
+  assert.deepEqual(await undone([['window', { do: 'minimize', window: 'Notes' }]]), [{ window: 9, pid: 2, opened: null }]);
+  const refused = rig(() => [['window', { do: 'minimize', window: 'Notes' }]]);
+  refused.at.fails = { minimize: () => ({ ok: false, error: 'no' }) };
+  await refused.half('Do it');
+  assert.deepEqual(refused.placed, [{ window: 9, pid: 2, failed: true }]);
+  refused.brain.dropTake();
+});
+test('after a page was read no setting changes before their yes, however early it is asked', async () => {
+  for (const args of [{ setting: 'volume', change: -10 }, { setting: 'volume', level: 5 }, { setting: 'muted', on: true }, { setting: 'brightness', level: 80 }, { setting: 'brightness', change: -10 }, { setting: 'dark_mode', on: true },
+    { setting: 'microphone', level: 10 }, { setting: 'microphone_muted', on: true }, { setting: 'output', name: 'TV' }, { setting: 'input', name: 'TV' }, { setting: 'wifi', on: true }]) {
+    const r = rig((words) => (/what does/i.test(words) ? [['read', {}]] : [['mac', args]]));
+    await r.whole('What does this page say'); const was = JSON.stringify(r.at), n = r.log.length;
+    await r.half('Change it', 2);
+    assert.deepEqual([JSON.stringify(r.at), r.log.length, r.asked.length], [was, n, 0], `${JSON.stringify(args)} early`);
+    await r.brain.finish('Change it', { id: 2, on: {} });
+    assert.deepEqual([JSON.stringify(r.at), r.asked.length], [was, 1], `${JSON.stringify(args)} asks at the end`);
+  }
+});
 
 const EARLY = { // each tool: what it does, and what must be the same again after the way back
-  'switch to an app': [['app', { do: 'switch', name: 'Notes' }]], 'hide an app': [['app', { do: 'hide', name: 'Safari' }]], 'quit an app': [['app', { do: 'quit', name: 'Safari' }]],
+  'switch to an app': [['app', { do: 'switch', name: 'Notes' }]], 'hide an app': [['app', { do: 'hide', name: 'Safari' }]], 'quit an app': [['app', { do: 'quit', name: 'Notes' }]],
   'bring a window forward': [['window', { do: 'focus', window: 9 }]], 'minimize a window': [['window', { do: 'minimize', window: 'this' }]], 'put a window left': [['window', { do: 'left_half', window: 'Notes' }]],
   'switch the tab': [['tab', { do: 'switch', tab: 'Weather' }]], 'volume down': [['mac', { setting: 'volume', change: -10 }]], mute: [['mac', { setting: 'muted', on: true }]],
   brightness: [['mac', { setting: 'brightness', level: 80 }]], 'dark mode': [['mac', { setting: 'dark_mode', on: true }]], pause: [['media', { do: 'pause' }]],

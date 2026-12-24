@@ -1,7 +1,7 @@
 /**
  * What Hydra does while they are still speaking. One hand: one act at a time, and at most one stands before the sentence is whole.
- * An act may run early only when it brings its own way back: { is, run, final }. is names what it does, so that the whole sentence can keep it.
- * run() gives { result, undo }. final: only a stand-in was done (a window put away for one to be closed), and this is the act that is still to come.
+ * An act may run early only when it brings its own way back: { is, run }. is names what it does, so that the whole sentence can keep it.
+ * run() gives { result, undo, final }. final: only a stand-in was done (a window put away for one to be closed), and this is the act that is still to come.
  * What is decided, is decided when the hand is free, never when it was asked: the sentence can be over by then. Model: Early.tla, 2026-12-24.
  */
 const NONE = Symbol('no sentence');
@@ -34,7 +34,7 @@ export function createEarly({ log = () => {} } = {}) {
       base = { sentence, seen };
       let done;
       try { done = await early.run(); } catch (error) { base = null; throw error; } // run() has put back what it began
-      kept = { sentence, tool, is: early.is, final: early.final, ...done };
+      kept = { sentence, tool, is: early.is, ...done };
       log('early', { tool, ms: Math.round(performance.now() - started) });
       return true;
     }),

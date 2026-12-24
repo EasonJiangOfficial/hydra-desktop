@@ -135,38 +135,43 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], poi
   };
 
   const hand = createEarly({ log }), scouts = new Set(); // scouts: guesses at fewer words than there are by now. They may still act early, and never answer.
-  const planOf = (turn, tool, args, more) => Promise.resolve(tool.early?.(args, { early: true, shown: turn.shown, said: [turn.text, ...recall().map((t) => t.text)].join('\n'), signal: AbortSignal.timeout(EARLY_MS), ...more })).catch(() => null);
+  /** What every step is told about this request, early or not: what was said, read and seen. shown: the screen it was asked about. */
+  function facts(turn, shown = turn.shown) {
+    const read = turn.steps.filter((s) => s.outside && s.ended), strangers = pageRead || read.some((s) => s.outside !== 'hydra'), outside = strangers || read.length > 0;
+    return { outside, strangers, others: outside || anyRead, shown, sight: turn.sight, request: turn.text, said: [turn.text, ...recall().map((t) => t.text)].join('\n'),
+      calls: [...recall().flatMap((t) => t.steps), ...turn.steps.map((s) => ({ ...s, now: true }))].filter((s) => s.ok), read: [...allRead], unseen: lost };
+  }
+  const planOf = (turn, tool, args, known, more) => Promise.resolve(tool.early?.(args, { early: true, ...known, signal: AbortSignal.timeout(EARLY_MS), ...more })).catch(() => null);
   /** The rings go to the window it is about, before anything happens to it. */
   const aimed = (turn, tool, args) => { const to = tool.points?.(args, { shown: turn.next ?? turn.shown }); return to ? point(to) : null; };
   /** Everything it did can be seen, and it said itself that nothing is left to answer. */
   const plainToSee = (turn) => turn.steps.length > 0 && turn.steps.every((s) => s.ok && s.more === false && !/^WAITING/.test(s.result));
   /** Half a sentence names something that can be put back: it is done now, and stands until the whole sentence is known (early.mjs). */
-  async function ahead(turn, tool, args) {
+  async function ahead(turn, tool, args, known) {
     if (turn.live || turn.tried || !tool.early) return;
     turn.tried = true;
     let saw = null;
-    const plan = await planOf(turn, tool, args, { saw: (...seen) => { saw = seen; } });
+    const plan = await planOf(turn, tool, args, known, { saw: (...seen) => { saw = seen; } });
     if (plan) await hand.act(turn.sentence, tool.name, { ...plan, run: async () => ({ ...await plan.run(), saw }) }, turn.look).catch((error) => log('early_failed', { tool: tool.name, why: failKind(String(error?.message ?? '')) }));
   }
   /** The first step of the whole sentence: is it what stands there already? Anything else is put back before it. */
-  async function settled(turn, tool, args) {
+  async function settled(turn, tool, args, known) {
     if (turn.settled) return null;
     turn.settled = true;
     if (hand.idle) return null;
-    return hand.settle((await planOf(turn, tool, args, { early: 'same' }))?.is ?? null);
+    return hand.settle((await planOf(turn, tool, args, known, { early: 'same' }))?.is ?? null);
   }
 
   function step(tool, args, ctx, turn = active) {
     ctx.signal.throwIfAborted(); // a dropped guess can still send its call: it must never land in the turn after it
-    const read = turn.steps.filter((s) => s.outside && s.ended), shown = turn.shown; // what it had read and seen when it asked for this
-    const strangers = pageRead || read.some((s) => s.outside !== 'hydra'), outside = strangers || read.length > 0, others = outside || anyRead;
+    const { outside, strangers, others, shown } = facts(turn); // what it had read and seen when it asked for this
     // A live model says how many of these the sentence asked for. The first number counts: it can't find itself more to do later.
     const what = `${tool.name} ${args?.do ?? ''}`, asked = ctx.times && (turn.asked[what] ??= Math.min(Math.max(ctx.times, manySaid(turn.text)), MAX_STEPS)), alikeDone = () => turn.steps.filter((s) => s.ok && s.name === tool.name && s.args?.do === args?.do).length, seen = alikeDone(), round = turn.round;
     turn.open++;
     let home = null;
     const mine = turn.queue.then(async () => {
       if (!ctx.signal.aborted) home = aimed(turn, tool, args);
-      await ahead(turn, tool, args);
+      await ahead(turn, tool, args, facts(turn, shown));
       await turn.confirmed.promise;
       ctx.signal.throwIfAborted();
       turn.signal.throwIfAborted();
@@ -220,9 +225,9 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], poi
       turn.on.step?.(entry);
       const started = performance.now();
       try {
-        const was = await settled(turn, tool, args);
+        const known = { ...facts(turn), outside, strangers, others, shown }, was = await settled(turn, tool, args, known);
         if (was?.saw?.[0]) { turn.next = was.saw[0]; turn.made = was.saw[1] ? null : was.saw[0]; }
-        const raw = was && !was.final ? was.result : await turn.within(() => (was?.final ?? tool.execute).call(tool, args, { ...ctx, signal, outside, strangers, shown, sight: turn.sight, request: turn.text, aim: turn.aim, aimed: (to) => { turn.aim = to; }, said: [turn.text, ...recall().map((t) => t.text)].join('\n'), others, calls: [...recall().flatMap((t) => t.steps), ...turn.steps.map((s) => ({ ...s, now: true }))].filter((s) => s.ok), read: [...allRead], unseen: lost, made: () => turn.made, saw: (screen, left = false) => { if (screen) { turn.next = screen; turn.made = left ? null : screen; } } })), result = cleaned(raw, tool.name);
+        const raw = was && !was.final ? was.result : await turn.within(() => (was?.final ?? tool.execute).call(tool, args, { ...ctx, ...known, signal, aim: turn.aim, aimed: (to) => { turn.aim = to; }, made: () => turn.made, saw: (screen, left = false) => { if (screen) { turn.next = screen; turn.made = left ? null : screen; } } })), result = cleaned(raw, tool.name);
         entry.result = textOf(result);
         entry.ok = true;
         entry.acts = tool.acts?.(args) ?? [];
@@ -478,7 +483,12 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], poi
       if (turn && plain(turn.text) !== plain(text)) { drop(turn); turn = null; }
       if (turn) turn.text = text;
       log('heard', { guessed: !!turn });
-      signal?.throwIfAborted();
+      if (signal?.aborted) {
+        if (turn) drop(turn);
+        await hand.undo('stopped');
+        sentences.delete(id);
+        throw signal.reason;
+      }
       if (lead?.hearing) sentenceOf(id).seen ??= shown;
       if (from) sentenceOf(id).from = from;
       turn ??= start(text, id, soundOnly);
