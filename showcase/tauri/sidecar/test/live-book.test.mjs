@@ -43,7 +43,7 @@ const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8'
 const part = (from, to) => { const i = side.indexOf(from), j = side.indexOf(to, i); assert.ok(i >= 0 && j > i, from); return side.slice(i, j); };
 /** The app's own handling of the limit and the key (sidekick.mjs), with a stand-in for Google, the Keychain and the menu. */
 function app(book, { key = 'one', timers = [] } = {}) {
-  const env = { liveBook: book, voiceLimits: createLimits(), LIVE_SECRET: 's', secrets: {}, keyDoor: { opened() {} }, saveOver: async () => {}, deleteAll: async () => {}, testGeminiKey: async () => 'works', liveSound() {}, menu() {}, voiceBrain: { ready() { env.readied = true; } },
+  const env = { liveBook: book, voiceLimits: createLimits(), LIVE_SECRET: 's', secrets: {}, keyDoor: { opened() {} }, saveOver: async () => {}, deleteAll: async () => {}, testGeminiKey: async () => 'works', liveSound() {}, menu() {}, lookWhoAnswers: async () => {}, voiceBrain: { ready() { env.readied = true; } },
     forgot: [], geminiLive: { forget: (why) => { env.forgot.push(why); book.lost(why); } }, setTimeout: (run, ms) => { timers.push([run, ms]); return { unref() {} }; }, clearTimeout() {} };
   const made = new Function('env', `with (env) { let liveKey = ${JSON.stringify(key)}, liveState = 'works'; ${part('function liveNow(', 'async function removeLiveKey')} ${part('async function removeLiveKey', 'if (MAC) keyDoor.load(LIVE_SECRET')} return { liveFailed, liveRests, saveLiveKey, removeLiveKey, get state() { return liveState; } }; }`)(env);
   return { ...env, env, timers, made };

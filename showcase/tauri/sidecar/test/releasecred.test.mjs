@@ -8,8 +8,8 @@ import { checkInput } from '../remotepolicy.mjs';
 const CRED = ['Enter your PIN', 'Please enter your PIN', 'Transaction PIN', 'Account PIN', 'Carrier PIN', 'Port-out PIN', 'Transfer PIN', 'App PIN', 'Phone PIN',
   'API token', 'API Token', 'Refresh token', 'Session token', 'Bot token', 'Slack bot token', 'Personal token', 'Deploy token', 'Integration token', 'Your token', 'Paste your token', 'Enter token',
   'App secret', 'Consumer secret', 'Signing secret', 'Webhook signing secret', 'Webhook secret', 'Shared secret', 'API secret', 'Secret value', 'Value (secret)',
-  'Security question', 'Security question answer', 'Digit code'];
-const PLAIN = ['Pin title', 'Pin to top', 'Drop pin', 'Token name', 'Token description', 'Search token', 'Select token', 'Secret Santa', 'Top secret', 'Search', 'Name', 'Spinner', 'Promo code', 'Country code', 'Subject', 'Title'];
+  'Security question', 'Security question answer'];
+const PLAIN = ['Digit code', 'Pin title', 'Pin to top', 'Drop pin', 'Token name', 'Token description', 'Search token', 'Select token', 'Secret Santa', 'Top secret', 'Search', 'Name', 'Spinner', 'Promo code', 'Country code', 'Subject', 'Title'];
 for (const l of CRED) assert.ok(credentialLabel(l), `a credential field: ${l}`);
 for (const l of PLAIN) assert.ok(!credentialLabel(l), `an ordinary field: ${l}`);
 // The phone refuses typing into them (it reads A3's credentialField).

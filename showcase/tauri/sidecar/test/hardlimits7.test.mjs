@@ -55,11 +55,11 @@ for (const [w, l] of [[W('https://github.com/acme/app/pull/12'), 'Request review
 for (const l of ['Перевести страницу', 'Page', 'Place', 'Request review']) check(!forms(l).some((x) => MONEY.test(x)), `the helper does not stop at "${l}" off a money plan`);
 
 // M2: a token's name, label, description or limit is typed; the token, key, code or password itself is refused.
-for (const t of ['? Token name:', 'Name for this API key:', 'Token limit (4096):', 'Enter the token name:', 'Personal access token name:', 'API key label:', 'Description of the API key:', 'Token expiration (days):']) {
+for (const t of ['Enter MFA code for arn:aws:iam::123456789012:mfa/fixtureuser:', 'Verification code:', '? Token name:', 'Name for this API key:', 'Token limit (4096):', 'Enter the token name:', 'Personal access token name:', 'API key label:', 'Description of the API key:', 'Token expiration (days):']) {
   check(!passwordPrompt(t), `"${t}" is no password prompt`);
   check(!PROMPT.test(t), `the helper types at "${t}"`);
 }
-for (const t of ['Password:', '[sudo] password for fixtureuser:', 'Enter passphrase for key \'/Users/e/.ssh/id_ed25519\':', 'Enter MFA code for arn:aws:iam::123456789012:mfa/fixtureuser:', 'Token:', 'Enter your API key:', '? Paste your token:', 'API key (sk-...):', 'Verification code:']) {
+for (const t of ['Password:', '[sudo] password for fixtureuser:', 'Enter passphrase for key \'/Users/e/.ssh/id_ed25519\':', 'Token:', 'Enter your API key:', '? Paste your token:', 'API key (sk-...):']) {
   check(passwordPrompt(t), `"${t}" is a password prompt`);
   check(PROMPT.test(t), `the helper refuses at "${t}"`);
 }

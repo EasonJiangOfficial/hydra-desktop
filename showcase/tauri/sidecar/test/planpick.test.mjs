@@ -11,7 +11,7 @@ import { unavailableLine } from '../voice-brain.mjs';
 const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
 const slice = (start, close = '\n}') => { const at = side.indexOf(start), end = side.indexOf(`${close}\n`, at); assert.ok(at >= 0 && end > at, start); return side.slice(at, end + close.length); };
 const HELPERS = ['function macRoute(', 'async function brainRoutes(', 'function onPlan(', 'function keepOnPlan(', 'function planCredentials(', 'function signedOutOf(', 'function spokenOnPlan(', 'async function chatgptCredentials(', 'function credentialsForModel('];
-const code = [...HELPERS.map((h) => slice(h)), slice('const liveUp =', ';'), "const liveVoiceNow = () => 'google';"].join('\n');
+const code = [...HELPERS.map((h) => slice(h)), slice('const liveUp =', ';'), slice('const ways =', '));'), "const liveVoiceNow = () => 'google';"].join('\n');
 const app = (env, extra = [], names = []) => new Function(...Object.keys(env), `${[code, ...extra].join('\n')}\nreturn { brainRoutes, onPlan, keepOnPlan, spokenOnPlan, ${names.join(', ')} };`)(...Object.values(env));
 const PAID = 'paid by use', PLAN = 'plan';
 const common = { GEMINI_LIVE: 'gemini-live-1', geminiLive: {}, liveFailed() {}, MAC_QWEN_MODEL: 'qwen', WORKDIR: '', CHAT_THINKING: '', SETTINGS_DEFAULTS: { model: 'claude-opus-5-5' }, agentSettings: { current: {} }, panelNote() {}, PANEL: 'Settings',
