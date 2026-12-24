@@ -78,6 +78,34 @@ test('words that may hold a secret are not sent before the sentence is whole', a
   assert.equal(calls.length, 0);
 });
 
+test('any request is thought about as soon as the voice pauses, and held until the sentence is whole', async () => {
+  const { brain, calls, did } = rig({ script: [[{ tool: 'open', args: {} }, 'You have two things tomorrow.']] }), said = [], text = "What's on my calendar tomorrow and who invited me";
+  brain.feed(text);
+  await tick(30);
+  assert.equal(calls.length, 0, 'words still coming wait on the Mac');
+  brain.feed(text, true, undefined, { paused: true });
+  await tick(30);
+  assert.equal(calls.length, 1);
+  assert.deepEqual([did, said], [[], []]);
+  const result = await brain.finish(`${text}?`, { on: { text: (piece) => said.push(piece) } });
+  assert.equal(calls.length, 1, 'the same thinking, not a second one');
+  assert.equal(result.reply, 'You have two things tomorrow.');
+});
+
+test('a pause never lets words out that may hold a secret, and words after a pause drop the guess', async () => {
+  const { brain, calls } = rig({ script: [['Okay.'], ['Sure.']] });
+  brain.feed('my password is purple monkey', false, 1, { paused: true });
+  await tick(20);
+  assert.equal(calls.length, 0);
+  brain.dropTake(1);
+  brain.feed('Tell me about whales', true, 2, { paused: true });
+  await tick(20);
+  brain.feed('Tell me about whales and dolphins', true, 2);
+  const result = await brain.finish('Tell me about whales and dolphins', { id: 2 });
+  assert.equal(calls.length, 2);
+  assert.equal(result.reply, 'Sure.');
+});
+
 test('one dropped connection is tried again at once and shuts nothing out', async () => {
   const { brain, calls, limits } = rig({ script: [[down()], ['Paris.']] });
   assert.equal((await brain.finish('What is the capital of France')).reply, 'Paris.');

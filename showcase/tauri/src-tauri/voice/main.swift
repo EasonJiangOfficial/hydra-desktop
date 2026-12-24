@@ -770,6 +770,7 @@ final class Voice {
     private let autoGain = AutoGain()
     private var rec: Recognizer?
     private var best = ""
+    private var restedOn = "" // the words of this take the app was told they paused after
     private var finishTimer: Timer?
     private let feed = Feed()
     // The one mic: wake listening, takes, the clap detector and barge-in all hear the same tap (mic.swift).
@@ -1513,6 +1514,10 @@ final class Voice {
             // Steady sound in the room (a fan, music) keeps the level up, so words that stopped coming end it too.
             let turn = TurnEnd.ended(text: best, now: now, heardAt: heardAt, voiceAt: voiceAt, approving: approvalOpen)
             if turn.ended { end(turn.quiet ? "pause" : "no new words"); finish(alreadyQuiet: turn.quiet) }
+            else if best != restedOn, TurnEnd.rests(text: best, now: now, voiceAt: voiceAt) {
+                restedOn = best
+                emit(["type": "partial", "text": best, "take": currentTake ?? "", "paused": true])
+            }
             else if best.isEmpty && now - listenAt > nothingWait {
                 if inConversation { refreshConversation(now) }
                 else { end("nothing heard"); cancel() }
@@ -1718,6 +1723,7 @@ final class Voice {
                 self.startAudio()
             }
         }
+        restedOn = ""
         quietEmpty = via == "wake" || via == "barge_name" || via == "barge_clap" || via == "chat_speech" || via == "conversation"
         takeVia = via
         // The listen chime (cue.swift) only for the owner's own triggers.

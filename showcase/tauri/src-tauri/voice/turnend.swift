@@ -63,6 +63,12 @@ enum TurnEnd {
         return normal
     }
 
+    /// The voice went quiet after words that can stand alone. The turn is not over yet, but thinking about it can begin.
+    static let restQuiet = 0.3
+    static func rests(text: String, now: Double, voiceAt: Double) -> Bool {
+        !text.isEmpty && now - voiceAt > restQuiet && pause(after: text) < hanging
+    }
+
     static func ended(text: String, now: Double, heardAt: Double, voiceAt: Double, approving: Bool = false) -> (ended: Bool, quiet: Bool) {
         guard !text.isEmpty else { return (false, false) }
         let need = approving ? max(Self.approving, pause(after: text)) : pause(after: text)
@@ -107,6 +113,10 @@ enum TurnEndTest {
         for t in ["Remind me", "Can you", "I want", "Please show me", "What", "Open", "Remind me to", "Can you find the", "I want to go to the store and", "Send a message to", "Open Safari and", "So, um", "What is the", "Tell me about,", "Play", "", "I think I'm", "Turn on", "Turn on the lightsand", "Close the windowand", "Turn on the lights and."] {
             check("waits after: \(t)", TurnEnd.pause(after: t) >= TurnEnd.hanging)
         }
+        check("a short quiet after whole words lets thinking begin", TurnEnd.rests(text: "What's on my calendar tomorrow", now: 10.35, voiceAt: 10))
+        check("not after a word that needs more", !TurnEnd.rests(text: "What's on my", now: 11, voiceAt: 10))
+        check("not while they are still talking", !TurnEnd.rests(text: "What's on my calendar", now: 10.2, voiceAt: 10))
+        check("not without words", !TurnEnd.rests(text: "", now: 11, voiceAt: 10))
         check("quiet and settled words end it", TurnEnd.ended(text: "Open Safari.", now: 10, heardAt: 9.7, voiceAt: 9.5) == (true, true))
         check("a word that just arrived does not", TurnEnd.ended(text: "Open Safari.", now: 10, heardAt: 9.9, voiceAt: 9.5) == (false, false))
         check("someone still making sound is not cut off", TurnEnd.ended(text: "Open Safari.", now: 10, heardAt: 9, voiceAt: 9.9) == (false, false))

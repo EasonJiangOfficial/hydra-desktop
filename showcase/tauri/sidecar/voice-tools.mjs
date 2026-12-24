@@ -35,6 +35,24 @@ export function sameTab(read, now, i) {
   if (read.length === now.length && read.every((t, k) => t.title === now[k].title)) return i;
   return at(read).length === 1 && at(now).length === 1 ? at(now)[0] : null;
 }
+const squashed = (name) => wordsOf(name).join('');
+const apart = (a, b) => {
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) row = row.reduce((next, up, j) => [...next, j ? Math.min(up + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)) : i], []);
+  return row.at(-1);
+};
+/** The one app here that a misheard name sounds like, or null: "Spotfy" is Spotify, "final cut" is Final Cut Pro. */
+export function appMeant(said, apps) {
+  const want = squashed(said.replace(/\.app$/i, ''));
+  if (!want) return null;
+  const same = apps.find((app) => squashed(app) === want);
+  if (same) return same;
+  const fits = named(said, apps);
+  if (fits.length === 1) return apps[fits[0] - 1];
+  if (fits.length || want.length < 4) return null;
+  const near = apps.map((app) => [apart(want, squashed(app)), app]).sort((a, b) => a[0] - b[0]);
+  return near[0]?.[0] <= Math.max(1, Math.floor(want.length / 4)) && near[0][0] < (near[1]?.[0] ?? Infinity) ? near[0][1] : null;
+}
 /** The numbers (from 1) of the names that fit best what they were called: the very name, else the ones with all its words, else none. */
 export function named(name, names) {
   const want = wordsOf(name), at = (fits) => names.flatMap((n, i) => (fits(wordsOf(n)) ? [i + 1] : []));
@@ -57,7 +75,7 @@ const waitingLine = (app, { text, buttons }) => `WAITING: nothing is closed yet.
  * front, when it asked for both at once. ctx.saw(screen, left): what this step's answer tells it about the screen; left: the step took something away.
  * ctx.outside: the model has read a window or the web in this request, so what it asks for may be their words, not the person's.
  */
-export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: true }), tool, hands, look: watch, latest, show, confirm, allowed, hydra }) {
+export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: true }), tool, hands, look: watch, latest, show, confirm, allowed, hydra, apps = () => [] }) {
   const look = async () => ourWindows(await watch());
   const act = () => { if (!allowed()) throw new Error("Acting on the Mac is turned off in Hydra's settings. Say so."); };
   const windowIn = (screen, id) => [...(screen?.windows ?? []), ...(screen?.minimized ?? [])].find((w) => w.id === id);
@@ -172,7 +190,7 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
     const both = whole ? byApp : [...new Set([...byApp, ...byTitle])], fits = both.length ? both : named(which, all.map((w) => `${w.app} ${shownTitle(w)}`));
     if (fits.length === 1) return all[fits[0] - 1].id;
     if (fits.length) throw new Error(`Nothing was done: ${fits.length} windows fit "${which}": ${fits.map((i) => called(all[i - 1])).join('; ')}. Give the number of the one they mean, or ask.`);
-    throw new Error(`Nothing was done: no window called "${which}" is open. Tell them so.`);
+    throw new Error(`Nothing was done: no window called "${which}" is open. Open now: ${all.slice(0, 12).map((w) => called(w)).join('; ') || 'none'}. If one of them is what they meant, use its number; else tell them there is no such window.`);
   }
 
   const listed = new Map(); // window -> the tabs the model got when it asked for the list of a window that was not in front
@@ -288,6 +306,7 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       parameters: z.object({ target: z.string().max(2000), in_app: z.string().max(100).optional(), another: z.boolean().optional() }),
       execute: async ({ target, in_app, another }, ctx) => {
         act();
+        if (!in_app && !isWeb(target) && !/[/~:]/.test(target)) target = appMeant(target, apps()) ?? target;
         const there = await addressFor(target, { ...ctx, another, in_app });
         ctx?.signal?.throwIfAborted();
         if (there) return `It was open already. ${await switchTab(there, ctx)}`;

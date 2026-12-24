@@ -9,6 +9,7 @@
 // - every turn that ends without an answer says why.
 // C6 (the clap level while Hydra speaks with no echo reference) is in the voice helper's --test-clap.
 // Run: npm test
+import { AsyncLocalStorage } from 'node:async_hooks';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -75,7 +76,7 @@ function fakeClock() {
     console, ownTurn, AbortController, AbortSignal, randomUUID, createWindowSequence, localTurnLife: new AbortController(), localStopSequence: 0, pendingLocalStop: null, pendingNativeModel: null,
     localChatTurn: null, pending: new Map(),
     ui: ({ id }) => stopIds.push(id), menu: () => {}, power: { busy: () => idleRestarts++ },
-    pairOf: (pair) => pair, keyDoor: { shut: [], asking: false, retry: async () => {}, opened() {} }, notePairing: () => pairing, localRequestPair: { run: (_binding, fn) => fn() },
+    pairOf: (pair) => pair, keyDoor: { shut: [], asking: false, retry: async () => {}, opened() {} }, notePairing: () => pairing, localRequestPair: new AsyncLocalStorage(),
     prompt: (text, _image, _note, _voice, _news, _listen, pair, signal) => {
       queuedPrompts.push([text, pair, signal.aborted]);
       return text === 'new pairing' ? newPairingPrompt.promise : retiredPairingPrompt.promise;

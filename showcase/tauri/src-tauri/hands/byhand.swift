@@ -67,7 +67,7 @@ func byHandWhy<T>(_ e: T?, _ eyes: HandEyes<T>, page: () -> Bool) -> String? {
 func handStop(_ why: String?) { if let why { out(["ok": false, "error": why, "refused": "by hand", "done": [String]()]) } }
 
 /// Every press through accessibility.
-func axPress(_ e: AXUIElement) -> AXError {
+@discardableResult func axPress(_ e: AXUIElement) -> AXError {
     if byHand(e, HAND) { handStop(BY_HAND) }
     return AXUIElementPerformAction(e, kAXPressAction as CFString)
 }

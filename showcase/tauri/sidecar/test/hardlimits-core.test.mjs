@@ -66,10 +66,11 @@ for (const t of [credentialFixture('sk_live_', 8), credentialFixture('ghp_', 8),
 for (const t of ['correct horse battery staple', 'my password reset steps', 'Open .env later', 'hello', '$50 for lunch', 'sk_note']) assert.equal(typedCredential(t), null, `typed text: ${t}`);
 // B1 / L12: credential field labels in several languages; near misses pass.
 for (const f of ['Password', 'Passcode', 'Contraseña', 'Mot de passe', 'Passwort', 'Kennwort', 'Senha', '密码', 'パスワード', '비밀번호', 'PIN', 'Enter PIN', 'Card PIN',
-  'PW', 'Pwd', 'SSN', 'Social Security number', 'Recovery phrase', 'Seed phrase', 'Private key', 'Access key', 'Authentication code', 'Verification code',
-  '6-digit code', 'Security code', 'Card number', 'Card information', 'CVV', 'CVC', 'MM / YY', 'Numéro de carte', 'Kartennummer', 'Número de tarjeta',
-  'API key', 'Client secret', 'One-time code', 'Enter your password', 'Confirm password']) assert.equal(credentialLabel(f), true, `credential field: ${f}`);
-for (const f of ['Pin title', 'Pin to top', 'PIN code (postal)', 'Secret Santa name', 'Search secrets', 'Token name', 'Email', 'Username', 'Name', 'Spinner',
+  'PW', 'Pwd', 'SSN', 'Social Security number', 'Recovery phrase', 'Seed phrase', 'Private key', 'Access key', 'Card number', 'Card information', 'CVV', 'CVC', 'MM / YY', 'Numéro de carte', 'Kartennummer', 'Número de tarjeta',
+  'API key', 'Client secret', 'Enter your password', 'Confirm password']) assert.equal(credentialLabel(f), true, `credential field: ${f}`);
+// A texted code is no credential here (owner, 2026-12-23).
+for (const f of ['Authentication code', 'Verification code', '6-digit code', 'One-time code', 'Security code', 'Pin title', 'Pin to top', 'PIN code (postal)', 'Secret Santa name', 'Search secrets', 'Token name', 'Email', 'Username', 'Name', 'Spinner',
   'Search', 'Code', 'Promo code', 'Passport number', 'Gift card number', 'Cardholder name', 'Expiry', 'Licence key', 'Account number', 'Enter it']) assert.equal(credentialLabel(f), false, `not a credential field: ${f}`);
 assert.equal(credentialLabel('Expiry', { cardForm: true }), true, 'an expiry field next to a card field');
+assert.equal(credentialLabel('Security code', { cardShown: true }), true, "the digits on a card's back");
 console.log('hardlimits-core (the web classifier, ported, plus the Mac labels): ok');

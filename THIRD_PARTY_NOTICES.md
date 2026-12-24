@@ -12,6 +12,7 @@ Hydra Desktop is a modified version of Roamies by Ken Kai (AGPL-3.0). It is lice
 | [@kenkaiiii/gg-agent](https://github.com/KenKaiii/gg-framework), gg-ai, gg-core 5.95.0 | agent framework in the sidecar | AGPL-3.0-only |
 | [zod](https://zod.dev) 4.6.7 | schema validation in the sidecar | MIT |
 | [@anthropic-ai/claude-agent-sdk](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk) 0.3.318 | Claude sign-in support in the sidecar | Proprietary: "© Anthropic PBC. All rights reserved. Use is subject to the Legal Agreements outlined here: https://code.claude.com/docs/en/legal-and-compliance." (not open source) |
+| [mpg123-decoder](https://github.com/eshaz/wasm-audio-decoders) 1.0.3, with [libmpg123](https://www.mpg123.de) built in | plays Hydra's spoken replies while they are still arriving | MIT, libmpg123 LGPL-2.1 |
 | Claude Code | downloaded at sign-in with Claude, not bundled | Anthropic's terms |
 | [Natural Earth](https://www.naturalearthdata.com) 1:110m countries | country outlines for map cards (`showcase/roamies/world.js`) and their names (`showcase/tauri/sidecar/countries.mjs`) | Public domain |
 | [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), [ONNX export by istupakov](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx) | Windows speech model, downloaded at setup, not bundled | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |

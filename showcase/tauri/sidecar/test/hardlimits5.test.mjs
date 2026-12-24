@@ -232,7 +232,11 @@ await section('medium: an amount in view, a filled amount or a money word in a t
     ['Stripe Payments nav', W('Safari', 'Home – Stripe', 'https://dashboard.stripe.com/'), btn('Payments'), [{ do: 'click_text', text: 'Payments' }], {}],
     ['YouTube Short', W('Safari', 'YouTube', 'https://www.youtube.com/'), btn('Short'), [{ do: 'click_text', text: 'Short' }], {}],
     ['YouTube Subscribe', yt, btn('Subscribe'), [{ do: 'click_text', text: 'Subscribe' }], {}],
-  ], async ([n, win, controls, steps, st, read = false]) => ran(await run({ win, controls, ...st }, (read ? RA : A)(steps, win.app)), n));
+  ], async ([n, win, controls, steps, st, read = false]) => {
+    const x = await run({ win, controls, ...st }, (read ? RA : A)(steps, win.app));
+    // Return in a page can send it, and every send asks: the question is there, and it is not about money.
+    if (steps.some((step) => step.key === 'return') && win.url) { asked(x, n); assert.ok(x.asks.every((a) => !a.pay), `${n}: no money ask (${show(x)})`); } else ran(x, n);
+  });
   const surfaces = [
     [W('Safari', 'Search results - payment - fixtureuser@example.test - Gmail', 'https://mail.google.com/mail/u/0/#search/payment'), 'Send'], [W('Safari', 'Bank holidays 2026 - GOV.UK', 'https://www.gov.uk/bank-holidays'), 'Continue'],
     [W('Safari', 'Food bank volunteer signup', 'https://www.cityfoodbank.org/volunteer'), 'Submit'], [W('Google Chrome', 'Shopping cart icon - Figma Community', 'https://www.figma.com/community/file/1'), 'Continue'],

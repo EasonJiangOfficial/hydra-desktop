@@ -3850,6 +3850,52 @@ test('a request for the full agent carries its words, what was done, and the cal
   assert.deepEqual(calls.at(-1).messages.slice(-2).map((m) => m.content), ['Close it and tell me what I spent.', 'Ready.']);
 });
 
+test('a pause after whole words starts the thinking through the app, unless a secret may be in them', async () => {
+  const { f, calls, open } = call({ 'What is on my calendar and who invited me': ['Two things.'], 'My password is purple monkey': ['Okay.'] });
+  const one = open(), words = 'What is on my calendar and who invited me';
+  f.onVoice({ type: 'voice_partial', take: one, text: words });
+  await wait(20);
+  assert.equal(calls.length, 0);
+  f.onVoice({ type: 'voice_partial', take: one, text: words, paused: true });
+  await wait(20);
+  assert.equal(calls.length, 1);
+  assert.equal(textOf(f.ui), '', 'nothing is said before the sentence is over');
+  const two = call({ 'My password is purple monkey': ['Okay.'] }), take = two.open();
+  two.f.onVoice({ type: 'voice_partial', take, text: 'My password is purple monkey', paused: true });
+  await wait(20);
+  assert.equal(two.calls.length, 0);
+});
+
+test('a hand-over says so at once, and the full agent goes on in the same voice', async () => {
+  const ready = Promise.withResolvers(), waiting = Promise.withResolvers(), said = [];
+  const { f, say } = call({ 'What did I spend': [['hand_off']] }, {});
+  let n = 0;
+  const make = f.st.readyAgent;
+  f.st.readyAgent = async (...args) => { waiting.resolve(); await ready.promise; return make(...args); };
+  f.st.speech.start = () => {
+    const id = `v${++n}`; f.st.speech.playbackId = id;
+    return { id, say: (line) => said.push([id, line]), progress: () => false, beat: () => said.push([id, 'filler']), end: () => said.push([id, 'end']), abort: () => said.push([id, 'abort']) };
+  };
+  const turn = say('What did I spend');
+  await waiting.promise;
+  assert.deepEqual(said, [['v1', 'filler']], 'said while the agent is still getting ready');
+  ready.resolve();
+  await turn;
+  assert.ok(said.some(([id, line]) => id === 'v1' && /Ready/.test(line)), 'its answer');
+  assert.equal(n, 1, 'one voice for the whole answer');
+  assert.ok(!said.some(([, line]) => line === 'abort'));
+  assert.deepEqual(said.at(-1), ['v1', 'end']);
+  assert.equal(said.filter(([, line]) => line === 'end').length, 1);
+});
+
+test('a hand-over whose agent cannot start still closes its voice', async () => {
+  const said = [];
+  const { f, say } = call({ 'What did I spend': [['hand_off']] }, { readyAgent: async () => { throw new Error('no'); } });
+  f.st.speech.start = () => { f.st.speech.playbackId = 'v1'; return { id: 'v1', say: noop, progress: () => false, beat: noop, end: () => said.push('end'), abort: noop }; };
+  await say('What did I spend');
+  assert.ok(said.includes('end'));
+});
+
 test('new words stop the full agent and are answered at once', async () => {
   const ready = Promise.withResolvers(), waiting = Promise.withResolvers();
   const { f, say, did } = call({ 'Open Finder': [['open', { target: 'Finder' }], quiet] }, { readyAgent: () => { waiting.resolve(); return ready.promise; } });

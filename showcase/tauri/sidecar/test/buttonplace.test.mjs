@@ -83,7 +83,7 @@ test('one place in the Mac helper asks about a press, with the mark of a control
     'if !typeInto(app, e, text).ok',
     'AXUIElementSetAttributeValue(e, kAXFocusedAt',
     'AXUIElementSetAttributeValue(e, kAXFocusedAt',
-    'if AXUIElementPerformAction(e, kAXPressActio',
+    'if axPress(e) == .success',
     'if pressText(e)',
     'typeText(text)',
     'insertDraft(draft, app, w, e, text)',

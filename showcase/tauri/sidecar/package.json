@@ -24,6 +24,7 @@
     "@kenkaiiii/gg-ai": "5.105.0",
     "@kenkaiiii/gg-core": "5.105.0",
     "@kenkaiiii/ggcoder": "5.105.0",
+    "mpg123-decoder": "1.0.3",
     "patch-package": "8.0.1",
     "werift": "0.27.0",
     "zod": "4.6.7"

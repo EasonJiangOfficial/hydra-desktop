@@ -11,14 +11,14 @@ const inbox = { app: 'Safari', window: 7, title: 'Inbox', url: 'https://example.
 const desk = { displays: 1, front: inbox, windows: [{ id: 7, app: 'Safari', title: 'Inbox' }, { id: 9, app: 'Notes', title: 'List' }], minimized: [{ id: 12, app: 'TextEdit', title: 'Draft' }], apps: [] };
 const ctx = () => ({ signal: new AbortController().signal });
 
-function rig({ screen = desk, answers = {}, yes = false, allowed = true } = {}) {
+function rig({ screen = desk, answers = {}, yes = false, allowed = true, apps = [] } = {}) {
   const did = [], asked = [];
   const tools = createVoiceTools({
     lookup: async (host) => (/nip\.io$|localtest\.me$/.test(host) ? [{ address: '127.0.0.1' }] : [{ address: '93.184.216.34' }]),
     tool: (name) => ({ execute: async (args, context) => { did.push([name, args, !!context.saidIt]); return answers[name] ?? 'Done: it is done.'; } }),
     hands: async (kind, json) => { did.push([kind, JSON.parse(json)]); const a = answers[kind]; return typeof a === 'function' ? a(JSON.parse(json)) : a ?? { ok: true, done: 'it is done', front: 'List' }; },
     look: async () => screen, latest: () => screen, show: () => ({ execute: async (args) => { did.push(['show', args]); return 'Shown.'; } }),
-    confirm: async (question, _ctx, kind) => { asked.push([question, kind]); return yes; }, allowed: () => allowed,
+    confirm: async (question, _ctx, kind) => { asked.push([question, kind]); return yes; }, allowed: () => allowed, apps: () => apps,
   });
   return { did, asked, tools, call: (name, args, more) => { const t = tools.find((x) => x.name === name); return t.execute(t.parameters.parse(args), { ...ctx(), ...more }); } };
 }
@@ -219,4 +219,21 @@ test('undo, redo, zoom and a word back are actions of their own, as often as ask
     assert.deepEqual(did.at(-1)[1].steps, Array.from({ length: n }, () => ({ do: 'key', key: 'return' })), JSON.stringify(text));
     assert.deepEqual(acts('press', { steps: [{ do: 'type', text }] }), acts('edit', { do: 'enter' }));
   }
+});
+
+test('an app whose name was misheard is still the one that opens, and an unclear one is left as it was said', async () => {
+  const apps = ['Spotify', 'Notes', 'Notion', 'Visual Studio Code', 'Final Cut Pro', 'Discord', 'Safari'], { did, call } = rig({ apps, screen: { ...desk, front: { app: 'Spotify', window: 3 } } });
+  const opened = async (target) => { did.length = 0; await call('open', { target }); return did.find(([name]) => name === 'open')[1].target; };
+  assert.equal(await opened('Spotfy'), 'Spotify');
+  assert.equal(await opened('Final Cut'), 'Final Cut Pro');
+  assert.equal(await opened('Dis cord'), 'Discord');
+  assert.equal(await opened('Notes'), 'Notes');
+  assert.equal(await opened('Noted'), 'Notes');
+  assert.equal(await opened('Photoshop'), 'Photoshop');
+});
+
+test('a window that is not there names the ones that are, so the right one is taken in the same breath', async () => {
+  const { did, call } = rig();
+  await assert.rejects(call('window', { do: 'close', window: 'Calculator' }), /no window called "Calculator" is open\. Open now: Safari, window 7[^]*Notes, window 9[^]*use its number/);
+  assert.deepEqual(did, []);
 });

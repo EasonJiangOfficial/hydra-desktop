@@ -752,9 +752,18 @@ function stepAsks(open, yes = false) {
 }
 // Hydra's voice without a Fish Audio key of its own: Hydra's server voice (its Fish key), else the Mac's.
 HydraVoice.server = { api: hydraHttp, paired: () => !!hydraKey };
+HydraVoice.onTiming = (t) => logLine('speech_sentence', t);
+/** The short lines this voice says while it works are made ahead, once per voice, a while after the app or the voice came up. */
+let linesSoon = null;
+function warmLines() {
+  clearTimeout(linesSoon);
+  linesSoon = setTimeout(() => { if (VOICE_ON() && speech.provider === 'voicestudio' && !speech.localVoice) void HydraVoice.warm(); }, 20_000);
+  linesSoon.unref?.();
+}
 // Beats made on this computer (a Gemini voice's, or a Fish voice the app doesn't ship) are kept, so each voice
 // and model's are only made once.
 const BEAT_DIR = path.join(DATA_DIR, 'beats');
+HydraVoice.store = { read: (name) => readJson(path.join(BEAT_DIR, `${name}.json`)), write: (name, data) => writeJson(path.join(BEAT_DIR, `${name}.json`), data) };
 const speech = createSpeaker({
   LocalVoiceImpl: HydraVoice, localStatus: systemStatus, keepWarmMs: 24 * 3600_000, fillers: FILLERS,
   beatStore: { read: (name) => readJson(path.join(BEAT_DIR, `${name}.json`)), write: (name, data) => writeJson(path.join(BEAT_DIR, `${name}.json`), data) },
@@ -1925,7 +1934,9 @@ function enqueue(text, { interrupt = false, frontSoon = null, image = null, note
     if (retry && !pairingSignal.aborted && pairBinding === notePairing()) retryInfo = retry;
     voiceTurnStarts();
     if (submitted && !guide && !news) openTurn.begin(text);
-    return prompt(text, image, note, byVoice, news, listenAfter, pairBinding, pairingSignal, turnSignal);
+    const request = localRequestPair.getStore();
+    return prompt(text, image, note, byVoice, news, listenAfter, pairBinding, pairingSignal, turnSignal)
+      .finally(() => { request.voice?.end(); request.voice = null; }); // the full agent never began
   })).catch((e) => console.error('prompt', e))
     .finally(() => {
       if (frontSoon?.sentence != null) voiceBrain?.dropTake(frontSoon.sentence); // a request that ended before its turn: its sound goes too
@@ -2859,7 +2870,9 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   let hatching = agentish;
   const hatchOff = () => { if (hatching) { hatching = false; ui({ kind: 'agents', e: { type: 'hatch_off' } }); } };
   // Voice: the socket opens now, while the model thinks; sentences are spoken as soon as each is ready.
-  let voice = VOICE_ON() && !voiceMuted && !news && !retrying?.quietVoice ? startSpeech(!!intro) : (speech.stop(), null);
+  const begun = request?.voice && request.voice.id === speech.playbackId ? request.voice : null;
+  if (request) request.voice = null;
+  let voice = VOICE_ON() && !voiceMuted && !news && !retrying?.quietVoice ? begun ?? startSpeech(!!intro) : (speech.stop(), null);
   const voiceInterrupted = () => retrying?.quietVoice === true || !!voice && namedInterruptedVoices.has(voice);
   turnVoice = voice;
   if (voice) heardTrack.start(voice.id);
@@ -4489,7 +4502,7 @@ const voiceMac = MAC ? createVoiceTools({
     tool: (name) => macTools.find((t) => t.name === name), hands, look: () => screenWatch?.refresh(), latest: () => screenWatch?.latest,
     show: () => showTool({ onUi: pushWindowUi }), allowed: () => config.allowActions && HANDS_OK,
     hydra: { state: () => ({ ...panelState(true), voiceMuted, deafened: config.voiceDeafened === true }), apply: (id) => onMenu(id) },
-    confirm: voiceConfirm,
+    confirm: voiceConfirm, apps: () => appsHere(),
 }) : [];
 let voiceControls = [voiceMac, null];
 let macApps = null;
@@ -4574,7 +4587,8 @@ async function brainTurn(text, { signal, drawPair, listenEpoch, request, pairing
     } });
     turnTrace.mark('route', { how: result.handedOff ? 'agent' : 'answer' });
     if (result.closed && !life.aborted && !hasWords(lastReply)) { const done = result.steps.filter((x) => x.ok).map((x) => { const [what] = x.result.split('. '); return /^\w[^{}\n]{0,80}$/.test(what) ? what : 'one step'; }); lastReply = done.length ? `Mic off. Finished before that: ${done.join(', ')}.` : 'Mic off. I dropped that request.'; ui({ kind: 'agent', e: { type: 'text', text: lastReply } }); if (voice) namedInterruptedVoices.add(voice); }
-    if (result.handedOff && !life.aborted) { voice?.abort(); return { steps: result.steps }; }
+    // "Let me check." at once, and the full agent goes on in the same voice: getting it ready takes a second or two.
+    if (result.handedOff && !life.aborted) { if (!voiceMuted && !voiceBusy) voice?.beat(); request.voice = voice; return { steps: result.steps }; }
     lastFailed = result.failed;
     if (result.fellBack && !life.aborted) { const told = fellBackLine(result.fellBack); lastReply = `${lastReply} ${told}`.trim(); ui({ kind: 'agent', e: { type: 'text', text: ` ${told}` } }); lines?.push(` ${told}`); }
     if (liveState === 'unreadable' && liveVoiceNow() === 'google' && !toldUnreadable && !life.aborted && !result.closed) { toldUnreadable = true; lastReply = `${lastReply} ${KEY_SHUT}`.trim(); ui({ kind: 'agent', e: { type: 'text', text: ` ${KEY_SHUT}` } }); lines?.push(` ${KEY_SHUT}`); }
@@ -4612,7 +4626,7 @@ async function brainTurn(text, { signal, drawPair, listenEpoch, request, pairing
   logLine('request_done', { turn, live: true, steps: result?.steps.map((x) => x.name) ?? [], failed: lastFailed, silent: !hasWords(lastReply) });
   return null;
 }
-const BRAIN_BEAT_MS = 2500;
+const BRAIN_BEAT_MS = 1500;
 
 function onVoice(m) {
   if (m.type === 'voice_sound') { if (typeof m.pcm === 'string') geminiLive.hear(m.pcm); return; }
@@ -4740,7 +4754,7 @@ function onVoice(m) {
       if (MAC && takeID !== null && take.voiceEpoch === voiceTakeEpoch) {
         take.earlyFront?.feed(m.text);
         if ((take.continuous || take.one) && !take.chatSpeech && !take.hadApproval && !take.nativeApproval && !take.onboarding && !take.captureDeclined) take.brain ??= startBrain(take);
-        if (take.brain) voiceBrain.feed(m.text, mayThinkEarly(m.text), takeID);
+        if (take.brain) voiceBrain.feed(m.text, mayThinkEarly(m.text), takeID, { paused: m.paused === true });
       }
       return;
     }
@@ -5777,6 +5791,7 @@ function hydraOnline() {
   }
   agentSettings.start();
   useTts(tts().id).catch(() => {}); // Hydra's own voice from now on
+  warmLines();
   noteSync.flush(); // drawings queued for this pairing while offline
 }
 // Hydra's settings changed (agentsettings.mjs): the sleep word and wake phrase go to the voice helper; a new model or
@@ -5785,7 +5800,7 @@ function applyHydraSettings(next, before) {
   const style = avatarStyle(agentSettings.avatar);
   if (style !== agentStyle) { agentStyle = style; agentStale = true; }
   const voiceId = agentSettings.avatar?.voiceId || '';
-  if (voiceId !== HydraVoice.voiceId) { HydraVoice.voiceId = voiceId; HydraVoice.forget(); }
+  if (voiceId !== HydraVoice.voiceId) { HydraVoice.voiceId = voiceId; HydraVoice.forget(); warmLines(); }
   if (next.model !== before.model || next.effortLive !== before.effortLive) { agentStale = true; logLine('agent_model', { model: next.model, effort: next.effortLive }); }
   voiceConfig();
   menu();

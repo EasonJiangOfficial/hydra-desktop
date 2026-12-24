@@ -235,7 +235,7 @@ export function createSpeaker({ nameEchoRisk = null, emit, onProblem = () => {},
     const id = `s${++seq}`, said = [], kinds = [], t0 = Date.now();
     playbackId = id;
     const publish = replyEmitter(id, guideEpoch);
-    let heard = false, done = false, v = null, filled = false, asks = 0;
+    let heard = false, done = false, v = null, filled = false, asks = 0, playing = null, passed = false; // the sentence whose audio is coming, and whether it is left out
     const finish = (whole = false) => {
       if (done) return;
       done = true;
@@ -250,7 +250,8 @@ export function createSpeaker({ nameEchoRisk = null, emit, onProblem = () => {},
       beat() {
         if (done || filled || said.length || heard || !fillers?.length) return false;
         filled = true;
-        lastFiller = pickFiller(lastFiller, fillers);
+        const made = fillers.filter((line) => LocalVoiceImpl.ready?.(line));
+        lastFiller = pickFiller(lastFiller, made.length > 1 ? made : fillers);
         kinds.push(true);
         log('speech_beat', { id, ms: Date.now() - t0, filler: true });
         v.say(lastFiller);
@@ -281,10 +282,11 @@ export function createSpeaker({ nameEchoRisk = null, emit, onProblem = () => {},
     };
     v = new LocalVoiceImpl({
       voice: localVoice,
-      onAudio: (pcm, rate, text) => {
+      onAudio: (pcm, rate, text, { more = false } = {}) => {
         if (done) return;
-        const kind = kinds.shift();
-        if (kind === 'action' && (kinds.includes(false) || kinds.includes('ask'))) return;
+        if (!more) { playing = kinds.shift(); passed = playing === 'action' && (kinds.includes(false) || kinds.includes('ask')); }
+        if (passed) return;
+        const kind = playing;
         if (!heard) { heard = true; log('speech_first_audio', { id, provider: 'voicestudio', ms: Date.now() - t0 }); if (local && !local.ok) checkLocal(); } // working again: refresh the panel's status
         const filler = !!kind;
         publish({ rate, pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64'), ...echoField(echoFor(text)), ...(filler ? { filler: true } : {}) });
