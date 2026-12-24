@@ -18,6 +18,11 @@ test('a click at a spot, and Return, Space or an arrow, look before anything goe
   assert.ok(type.indexOf('handAtFocus(') > 0, 'a space or a line break in typed text presses too');
 });
 test('no other code sends a left click', () => {
-  const clicks = Object.values(code).join('\n').match(/mouseType: \.leftMouseDown|\.leftMouseDown, /g) ?? [];
+  const all = Object.values(code).join('\n'), heard = 'let HEARD_CLICKS: [CGEventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown]\n';
+  // That list is used twice: to count the person's clicks and to listen for them.
+  assert.equal(all.split(heard).length, 2);
+  assert.equal(all.match(/HEARD_CLICKS/g).length, 3);
+  assert.match(all, /count\(HEARD_CLICKS\)\)/); assert.match(all, /options: \.listenOnly, eventsOfInterest: HEARD_CLICKS\.reduce/);
+  const clicks = all.replace(heard, '').match(/mouseType: \.leftMouseDown|\.leftMouseDown, /g) ?? [];
   assert.equal(clicks.length, 1);
 });

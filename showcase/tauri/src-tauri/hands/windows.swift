@@ -374,10 +374,12 @@ private func builtInDisplay() -> [Int]? {
     return ids.prefix(Int(n)).first { CGDisplayIsBuiltin($0) != 0 }.map { let b = CGDisplayBounds($0); return [Int(b.minX), Int(b.minY), Int(b.width), Int(b.height)] }
 }
 
+/// Only counted and listened to, never sent (byhand.test.mjs holds this).
+let HEARD_CLICKS: [CGEventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
 /// How often the person pressed a key or a mouse button since they signed in, never which. A key Hydra sends may count too, which only leaves an app open.
 func inputs() -> (keys: Int, clicks: Int) {
     func count(_ of: [CGEventType]) -> Int { of.reduce(0) { $0 + Int(CGEventSource.counterForEventType(.hidSystemState, eventType: $1)) } }
-    return (count([.keyDown]), count([.leftMouseDown, .rightMouseDown, .otherMouseDown]))
+    return (count([.keyDown]), count(HEARD_CLICKS))
 }
 
 /// What is on screen, for the voice's context: the app and window in front, every open or minimized window, the front browser's tabs.
@@ -448,8 +450,7 @@ final class ScreenWatch {
     /// Which app each click lands in. Only listens, to the mouse alone, and keeps no place. Without it every click counts for the app in front.
     private func watchClicks() {
         guard AXIsProcessTrusted() else { return }
-        let downs: [CGEventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        tap = CGEvent.tapCreate(tap: .cgAnnotatedSessionEventTap, place: .tailAppendEventTap, options: .listenOnly, eventsOfInterest: downs.reduce(0) { $0 | 1 << $1.rawValue }, callback: { _, type, event, ref in
+        tap = CGEvent.tapCreate(tap: .cgAnnotatedSessionEventTap, place: .tailAppendEventTap, options: .listenOnly, eventsOfInterest: HEARD_CLICKS.reduce(0) { $0 | 1 << $1.rawValue }, callback: { _, type, event, ref in
             if let ref { Unmanaged<ScreenWatch>.fromOpaque(ref).takeUnretainedValue().clicked(type, event) }
             return Unmanaged.passUnretained(event)
         }, userInfo: Unmanaged.passUnretained(self).toOpaque())
