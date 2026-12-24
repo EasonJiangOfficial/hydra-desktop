@@ -569,7 +569,7 @@ export function createTools({ exec = run, localOwner = () => false, visualReadba
     try { res = JSON.parse(r.stdout.trim().split('\n').pop() || '{}'); } catch { throw new Error(told(`hands helper failed: ${r.stderr.trim().slice(0, 200) || 'no output'}`)); }
     if (acting && res.ok === false && res.draftNeedsApproval === true && Array.isArray(res.done) &&
         res.done.length === 0 && JSON.parse(args[1]).emptyDraft === true) return res;
-    if (res.ok === false && !res.cancelled && !res.needsConfirm && !res.asking) {
+    if (res.ok === false && !res.cancelled && !res.needsConfirm && !res.asking && !(args[0] === 'menu' && res.paste)) {
       // Only the helper's own words for it (main.swift), never a step's error that quotes the word from a window (R11g-4).
       if (!(readback && args[0] === 'capture') && process.platform === 'darwin' && /^Hydra needs Accessibility permission/.test(res.error ?? '')) {
         // A relay turn: the owner isn't at this Mac, so nothing opens there unasked.
