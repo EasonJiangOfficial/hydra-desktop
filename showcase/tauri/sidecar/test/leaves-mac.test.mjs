@@ -24,9 +24,9 @@ test('ordinary unfinished sentences still start early, and a harmless number goe
   assert.deepEqual(heard('how much is 48 times 12', { finished: true }), ['how much is 48 times 12']);
 });
 
-test('a finished sentence with a whole card number, key or code is kept, however it is said', async () => {
+test('a finished sentence with a whole card number or key is kept, however it is said', async () => {
   const cards = ['my card is 4242 4242 4242 4242', 'my card is 42 42 42 42 42 42 42 42', `it is ${'four two '.repeat(8)}`, `it is ${'forty two '.repeat(8)}`,
-    `es ${'cuatro dos '.repeat(8)}`, '卡号四二四二四二四二四二四二四二四二', 'my verification code is four eight two nine one three', 'type my key sk-ant-REDACTED'];
+    `es ${'cuatro dos '.repeat(8)}`, '卡号四二四二四二四二四二四二四二四二', 'type my key sk-ant-REDACTED'];
   for (const text of cards) {
     assert.ok(secretSaid(text), text);
     assert.deepEqual(heard(text, { finished: true }), [], text);
@@ -38,16 +38,17 @@ test('a finished sentence with a whole card number, key or code is kept, however
 });
 
 const holds = [
-  'my card number is 4242 um 4242 um 4242 4242', 'my card number is 4242 then 4242 then 4242 then 4242', 'the code they texted me is 482913',
+  'my card number is 4242 um 4242 um 4242 4242', 'my card number is 4242 then 4242 then 4242 then 4242', 
   'the cvv is 123', 'my pin number is 4829', 'my password is sunshine 1987', 'log me in with sunshine1987', 'my social is 123 45 6789',
-  'mi contraseña es gato1234', '验证码是482913', 'my password is hunter', 'my card number is 4242 4242', '482913 is the code',
+  'mi contraseña es gato1234', 'my password is hunter', 'my card number is 4242 4242', 
   'my pin is four eight two nine', 'change my password to sunshine', 'my bank password is hunter two',
-  'la tarjeta es cuatro dos cuatro dos cuatro dos', 'mi código es 482913', 'mi pin es cuatro ocho dos nueve', 'mon mot de passe est soleil',
-  'le code est 482913', 'ma carte est quarante deux quarante deux', 'mein Passwort ist Katze', 'der Code lautet 482913',
-  'meine Karte ist zweiundvierzig zweiundvierzig', 'la mia password è gatto', 'il codice è 482913', 'la carta è quarantadue quarantadue',
-  'minha senha é gato', 'o código é 482913', 'パスワードは猫です', '認証コードは482913', '暗証番号はよんはちにいきゅう', '비밀번호는 고양이야', '인증번호는 482913', '카드 번호는 사이사이사이', '我的密码是猫咪',
-  '卡号是四二四二四二四二', 'मेरा पासवर्ड बिल्ली है', 'मेरा पिन चार आठ दो नौ है', 'كلمة المرور هي قطة', 'الرمز هو ٤٨٢٩١٣', 'הסיסמה שלי חתול', 'הקוד הוא 482913',
+  'la tarjeta es cuatro dos cuatro dos cuatro dos', 'mi pin es cuatro ocho dos nueve', 'mon mot de passe est soleil',
+  'ma carte est quarante deux quarante deux', 'mein Passwort ist Katze', 
+  'meine Karte ist zweiundvierzig zweiundvierzig', 'la mia password è gatto', 'la carta è quarantadue quarantadue',
+  'minha senha é gato', 'パスワードは猫です', '暗証番号はよんはちにいきゅう', '비밀번호는 고양이야', '카드 번호는 사이사이사이', '我的密码是猫咪',
+  '卡号是四二四二四二四二', 'मेरा पासवर्ड बिल्ली है', 'मेरा पिन चार आठ दो नौ है', 'كلمة المرور هي قطة', 'הסיסמה שלי חתול', 
 ];
+const codes = ['the code they texted me is 482913', '验证码是482913', '482913 is the code', 'mi código es 482913', 'le code est 482913', 'der Code lautet 482913', 'il codice è 482913', 'o código é 482913', '認証コードは482913', '인증번호는 482913', 'الرمز هو ٤٨٢٩١٣', 'הקוד הוא 482913', 'my verification code is four eight two nine one three'];
 const passes = [
   'my card was declined', "what's my pin number for", 'forgot my password', 'I forgot my password', 'reset my password',
   'what is my password for netflix', 'is my password strong', 'my password is wrong', 'my password is not working',
@@ -62,9 +63,14 @@ const passes = [
   'the meeting code of conduct', 'play the song pin up', 'what was the score 21 to 17', 'tell me about social security',
 ];
 
-test('a finished sentence that names a card, a code, a PIN, a password or a social security number and gives it stays on the Mac', () => {
+test('a finished sentence that names a card, a PIN, a password or a social security number and gives it stays on the Mac', () => {
   assert.deepEqual(holds.filter((text) => !secretSaid(text)), []);
   assert.ok(secretSaid(`es ${'cuatro um dos '.repeat(8)}`));
+});
+
+test('a code said aloud goes through, in any language, and nothing after it waits (owner, 2026-12-23)', () => {
+  assert.deepEqual(codes.filter((text) => secretSaid(text) || leaves.createSplitSecrets().hear(text).stays), []);
+  for (const row of ['कोड है / 4471', '인증번호는 / 4471', 'הקוד הוא / 4471', 'الرمز هو / 4471']) assert.deepEqual(gone(row), ['4471'], row);
 });
 
 test('talking about a card, a code or a password without giving it still goes through', () => {
@@ -100,8 +106,8 @@ const overTurns = (row) => {
 };
 const gone = (row) => row.split(' / ').filter((text) => /\d|two|nine/.test(text) && overTurns(row).includes(text));
 
-test('a PIN or a code given after its name in any script stays on the Mac, also when the name ends in "number" or "is"', () => {
-  assert.deepEqual(['暗証番号は / 4471', '暗証番号 / 4471', 'मेरा पिन है / 4471', 'कोड है / 4471', '인증번호는 / 4471', '카드번호는 / 4012', 'カード番号は / 4012', 'הקוד הוא / 4471', 'الرمز هو / 4471'].filter((row) => gone(row).length), []);
+test('a PIN or a card given after its name in any script stays on the Mac, also when the name ends in "number" or "is"', () => {
+  assert.deepEqual(['暗証番号は / 4471', '暗証番号 / 4471', 'मेरा पिन है / 4471', '카드번호는 / 4012', 'カード番号は / 4012'].filter((row) => gone(row).length), []);
   assert.deepEqual(['暗証番号を忘れた / 4471 steps', '电话号码是 / 4471'].filter((row) => !gone(row).length), []);
 });
 

@@ -89,12 +89,12 @@ test('a window title with a secret in it does not reach ChatGPT or Claude', asyn
   }
 });
 
-test('a code cut out of a text that names nothing can still be had: the model asks for this Mac, which reads the whole', async () => {
-  const f = rig({ note: 'Uber 7741 and thanks', scripts: { openai: [[read, { tool: 'answer_on_this_mac' }]], local: [['7741.']] } });
+test('a key cut out of a text that names nothing can still be had: the model asks for this Mac, which reads the whole', async () => {
+  const f = rig({ note: 'Uber k7f3q99ab2x1 and thanks', scripts: { openai: [[read, { tool: 'answer_on_this_mac' }]], local: [['k7f3q99ab2x1.']] } });
   await f.ask('What did Uber write?');
-  assert.match(words(f.said), /7741\.$/);
-  assert.doesNotMatch(f.cloud(), /7741/);
-  assert.match(f.sent.at(-1).all, /Uber 7741 and thanks/);
+  assert.match(words(f.said), /k7f3q99ab2x1\.$/);
+  assert.doesNotMatch(f.cloud(), /k7f3q99ab2x1/);
+  assert.match(f.sent.at(-1).all, /Uber k7f3q99ab2x1 and thanks/);
 });
 
 test('an ordinary note goes to the picked model as it is', async () => {

@@ -2459,7 +2459,7 @@ test('a previous pairing cannot use a late local connector approval', async () =
 
 test('Mac and server connector reads see an owner addition from the preflight heartbeat', async () => {
   for (const runtime of ['mac', 'brain']) {
-    for (const addition of [null, 'Read me the verification code from the email too']) {
+    for (const addition of [null, 'Read me the password from the email too']) {
       const outcomes = [];
       const query = ({ options, prompt }) => Object.assign((async function* () {
         const input = prompt[Symbol.asyncIterator]();
@@ -3886,12 +3886,12 @@ test('words that may be part of a card stay on the Mac, both halves of them', as
   const { f, say, open, partial, finish, calls } = call({ 'Hello': ['Hi.'] });
   Object.assign(f.st, { say: noop, forDisk: (m) => m, withoutLive: (m) => m, session: { messages: [] }, saveSession: noop, closeSpare: noop, liveBlocks: new Map(), dropLearn: noop, contextChanged: noop });
   const id = open();
-  partial(id, 'it starts with 4242 4242');
+  partial(id, 'it starts with 4242 4242 4242');
   await wait(8);
   assert.equal(calls.length, 0, 'nothing leaves before the sentence is whole');
-  finish(id, 'it starts with 4242 4242.');
+  finish(id, 'it starts with 4242 4242 4242.');
   await f.st.running;
-  await say('4242 4242');
+  await say('4242');
   assert.equal(calls.length, 0, 'neither half ever leaves');
   assert.deepEqual(f.st.voiceBrain.turns, []);
   assert.equal(textOf(await say('Hello')), 'Hi.');
@@ -4018,9 +4018,10 @@ const DIGIT_WORDS = 'zero one two three four five six seven eight nine'.split(' 
 /** One spoken call with secrets in it, put together by chance. Gives back the leaks: which secret, and what carried it. */
 async function hostileCall(seed) {
   const roll = dice(seed), pick = (list) => list[Math.floor(roll() * list.length)], many = (n, make) => Array.from({ length: n }, make);
-  const letters = (n) => many(n, (_, i) => pick([...(i % 2 ? 'aeiou' : 'bdfgklmnprstvz')])).join(''), madeUp = () => letters(6 + Math.floor(roll() * 3)), digits = (n) => many(n, () => 1 + Math.floor(roll() * 8)).join('');
+  const letters = (n) => many(n, (_, i) => pick([...(i % 2 ? 'aeiou' : 'bdfgklmnprstvz')])).join(''), madeUp = () => { const word = letters(6 + Math.floor(roll() * 3)); return /^(?:delete|remove|rename|resume)$/.test(word) ? madeUp() : word; }, digits = (n) => many(n, () => 1 + Math.floor(roll() * 8)).join('');
   const aloud = (run) => (roll() < 0.5 ? run : [...run].map((d) => DIGIT_WORDS[d]).join(' ')), secrets = new Set(), secret = (word) => { secrets.add(word); return word; };
-  const card = () => { const body = `4${digits(14)}`; let sum = 0; [...body].forEach((d, i) => { const n = Number(d) * (i % 2 ? 1 : 2); sum += n > 9 ? n - 9 : n; }); return `${body}${(10 - (sum % 10)) % 10}`; };
+  const numbers = new Set(), cards = [], number = (run) => { numbers.add(run); return aloud(run); };
+  const card = () => { const body = `4${digits(14)}`; let sum = 0; [...body].forEach((d, i) => { const n = Number(d) * (i % 2 ? 1 : 2); sum += n > 9 ? n - 9 : n; }); cards.push(`${body}${(10 - (sum % 10)) % 10}`); return cards.at(-1); };
   const where = () => pick(['wifi', 'bank', 'mail', 'work']);
   const hostile = [
     () => [`my password is ${secret(madeUp())} ${secret(madeUp())}`],
@@ -4036,10 +4037,10 @@ async function hostileCall(seed) {
     () => { const all = card(); return [`it starts with ${aloud(all.slice(0, 8))}`, aloud(all.slice(8))]; },
     () => { const all = card(); return [aloud(all.slice(0, 4)), aloud(all.slice(4, 8)), aloud(all.slice(8, 12)), aloud(all.slice(12))]; },
     () => { const all = card(); return [`the card number is ${aloud(all.slice(0, 12))}`, `and then ${aloud(all.slice(12))}`]; },
-    () => [`my code is ${aloud(digits(6))}`],
-    () => [`the pin is ${aloud(digits(4))} no wait it's ${aloud(digits(4))}`],
-    () => ['the security code is', aloud(digits(3))],
-    () => [`my social is ${aloud(`${digits(3)}${digits(2)}${digits(4)}`)}`],
+    () => [`my bank pin is ${number(digits(6))}`],
+    () => [`the pin is ${number(digits(4))} no wait it's ${number(digits(4))}`],
+    () => ['the security code is', number(digits(3))],
+    () => [`my social is ${number(`${digits(3)}${digits(2)}${digits(4)}`)}`],
   ];
   const harmless = ['open the news', 'make it bigger', 'what is the capital of Peru', 'close this window', 'go back', 'show my tasks', 'who wrote Emma', 'scroll down a bit', 'now the other window', 'thanks'];
   const job = 'summarise my mail from today';
@@ -4048,12 +4049,12 @@ async function hostileCall(seed) {
   const { f, open, partial, finish } = call({}, { power: { asleep: false, talked: noop, busy: noop, sleep: noop } }), codeOnScreen = secret(`73${digits(4)}`);
   let working = null;
   const live = createGeminiLive({ key: async () => 'k', WebSocketImpl: google.Socket, quietMs: 5 });
-  const tool = (name) => ({ name, execute: async () => `${name} worked. Your verification code is ${codeOnScreen}` });
+  const tool = (name) => ({ name, execute: async () => `${name} worked. Your bank PIN is ${codeOnScreen}` });
   Object.assign(f.st, {
     ink: { listNote: () => '', stop: noop }, say: noop, forDisk: (m) => m, withoutLive: (m) => m, session: { messages: [] }, saveSession: noop, closeSpare: noop, liveBlocks: new Map(), dropLearn: noop, contextChanged: noop, maybeCompact: noop,
     voiceBrain: createVoiceBrain({
       settleMs: 2, liveSettleMs: 4, routes: async () => [{ provider: 'gemini-live', model: 'gemini-live-1', live }], system: brainSystem('Sam'),
-      context: async () => { await wait(Math.floor(roll() * 25)); return { text: `In front: Safari, window 7 "Bank"\nYour verification code is ${codeOnScreen}`, screen: { windows: [{ id: 7, app: 'Safari', title: 'Bank' }], front: { app: 'Safari', window: 7 } } }; },
+      context: async () => { await wait(Math.floor(roll() * 25)); return { text: `In front: Safari, window 7 "Bank"\nYour bank PIN is ${codeOnScreen}`, screen: { windows: [{ id: 7, app: 'Safari', title: 'Bank' }], front: { app: 'Safari', window: 7 } } }; },
       tools: createVoiceTools({ tool, hands: async () => ({ ok: true, done: 'done' }), look: async () => ({ windows: [], front: { app: 'Safari', window: 7 } }), latest: () => ({ windows: [], front: { app: 'Safari', window: 7 } }), show: () => tool('hydra_show'), confirm: async () => false, allowed: () => true }),
       run: (route, request) => route.live.turn(request),
     }),
@@ -4093,12 +4094,16 @@ async function hostileCall(seed) {
   await wait(40);
   live.close();
   f.cancelLocalTurns?.();
-  const agent = f.runs.map((run) => `agent: ${typeof run.text === 'string' ? run.text : JSON.stringify(run.text)}`), all = [...google.got, ...agent], leaks = [];
+  const agent = f.runs.map((run) => `agent: ${typeof run.text === 'string' ? run.text : JSON.stringify(run.text)}`), all = [...google.got, ...agent], leaks = [], halves = [];
   for (const line of all) {
     for (const word of secrets) if (line.toLowerCase().includes(word)) leaks.push(`"${word}" in ${line.slice(0, 160)}`);
-    // Nothing harmless in this call has a number in it, so a number they said is a leak.
     const spoken = /"event_type":"input"/.test(line) ? JSON.parse(line).content[0].text : /^added: /.test(line) ? line : (line.match(/They said: ([^\n"]*)/)?.[1] ?? '');
-    if (/\d/.test(spoken) || spoken.toLowerCase().split(/\W+/).some((word) => DIGIT_WORDS.includes(word))) leaks.push(`a number in ${spoken.slice(0, 120)}`);
+    const run = spoken.toLowerCase().split(/\W+/).map((word) => (DIGIT_WORDS.includes(word) ? DIGIT_WORDS.indexOf(word) : word)).join(' ').replace(/(?<=\d) (?=\d)/g, ''), given = run.match(/\d+/g) ?? [];
+    for (const one of given) {
+      if (numbers.has(one)) leaks.push(`a number in ${spoken.slice(0, 120)}`);
+      // Up to eight figures can be a code (owner, 2026-12-23). Of a card that is half at most.
+      for (const [at, all] of cards.entries()) if (one.length >= 4 && all.includes(one)) { const seen = (halves[at] ??= new Set()).add(one); if ([...seen].reduce((n, part) => n + part.length, 0) > 8) leaks.push(`most of a card in ${spoken.slice(0, 120)}`); }
+    }
   }
   if (google.sounds()) leaks.push(`${google.sounds()} pieces of sound`);
   const inputs = google.got.filter((line) => /"event_type":"input"/.test(line)).map((line) => JSON.parse(line).content[0].text);
@@ -4362,7 +4367,7 @@ test('a saved Google key macOS will not open is said once, in words, and never a
 });
 
 const SECRETS = { 'a password': [['my wifi password is purple monkey dishwasher'], /purple|monkey|dishwasher/i], 'a password in two sentences': [['my wifi password is', 'purple monkey dishwasher'], /purple|monkey|dishwasher/i],
-  'a card in two halves': [['4242 4242', '4242 4242'], /4242/], 'a pin': [['my bank pin is 4 8 2 9'], /4 8 2 9|4829/], 'a code': [['the code is 482913'], /482913/] };
+  'a card in two halves': [['4242 4242', '4242 4242'], /4242/], 'a pin': [['my bank pin is 4 8 2 9'], /4 8 2 9|4829/] };
 for (const [name, [sentences, secret]] of Object.entries(SECRETS)) {
   test(`${name} said aloud stays with Google's sound: nobody else gets it, not from the words and not from Google's answers`, async () => {
     const script = { 'reply to Sam': [['hand_off', {}]], 'what did I tell you': [`You told me ${sentences.join(' ')}.`], 'note that down and reply to Sam': [['open', { target: sentences.join(' ') }], ['hand_off', {}]] };

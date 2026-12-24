@@ -11,7 +11,7 @@ import path from 'node:path';
 import { createWebFetchTool, createWebSearchTool, runSideWebSearch, runSideWebSearchViaClaudeCode } from '@kenkaiiii/ggcoder/web';
 import { z } from 'zod';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
-import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead, movesCaret, checkFetch, checkMcpServer, checkOpen, checkRead, checkTyped, checkWrite, isPasteKey, isPasteLabel, isRiskyClick, keyChar, riskyKey, isPasswordApp, isYes, emptyDraftPlan, planDeletion, NO_CREDENTIALS, credentialField, codeField, hasCardNumber, isPayClick, parseKey, asksLess, asksReturn, maySend, OWN_HAND } from './safety.mjs';
+import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead, movesCaret, checkFetch, checkMcpServer, checkOpen, checkRead, checkTyped, checkWrite, isPasteKey, isPasteLabel, isRiskyClick, keyChar, riskyKey, isPasswordApp, isYes, emptyDraftPlan, planDeletion, NO_CREDENTIALS, credentialField, hasCardNumber, isPayClick, parseKey, asksLess, asksReturn, maySend, OWN_HAND } from './safety.mjs';
 import { pressCheck, pressNote } from './button-names.mjs';
 import { KEY_NAME, SEARCH_FIELD, SECRET_NAME_END, piecesCredential, TERMINALS, checkoutText, confirmWord, inBrowser, membershipPage, payStepPage, moneySurface, ordinaryPage, storePage, passwordLike, passwordPrompt, revealLabel, signinPage, strongSecret, toCheckout, typedCredential } from './hardlimits-core.mjs';
 import { CARDS, DrawArgs, drawModelSchema, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, pickTextMatch, quizNote, readSecs, resolveTargets } from './draw.mjs';
@@ -1276,12 +1276,12 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
           const named = (f) => page.find((c) => c.label && norm(c.label) === norm(f));
           const isField = (c) => /field|text|combo|search|area/i.test(String(c?.role ?? ''));
           const cardForm = page.some((c) => credentialField(c) && /card|cvv|cvc|kart|tarjeta|carte|卡|カード|카드/i.test(String(c.label ?? '')));
-          const credOnPage = page.some((c) => credentialField(c, { cardForm }));
-          // A sign-in or verify page (round 4): a credential field on it, or a sign-in title or text. Only there is a bare
-          // "Code" box a sign-in code, and a password-like word typed blind a password.
+          const credOnPage = page.some((c) => credentialField(c, { cardForm, cardShown: cardForm }));
+          // A sign-in or verify page (round 4): a credential field on it, or a sign-in title or text. Only there is a
+          // password-like word typed blind a password.
           const winNow = ui?.window ?? (lastRead?.turn === turn ? lastRead : null);
           const signin = credOnPage || signinPage([winNow?.title, ...pageTexts, ...page.map((c) => c.label)]);
-          const isCred = (c) => !!c && c !== UNKNOWN && credentialField(c, { cardForm });
+          const isCred = (c) => !!c && c !== UNKNOWN && credentialField(c, { cardForm, cardShown: cardForm });
           const refuse = (i, c) => { throw new Error(`Blocked for safety: step ${i + 1} types into ${c?.label ? `"${c.label}", ` : ''}a password, code, key or card field. ${NO_CREDENTIALS} Nothing ran.`); };
           // UNKNOWN: focus went somewhere the sidecar can't name (a spot clicked, a button pressed, Return, a tab with no
           // field read). Typing there on a page that shows a credential field, or typing what looks like a password, is
@@ -1315,7 +1315,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
             const typesHere = typesText(s);
             const target = ['fill', 'set', 'choose'].includes(s.do) ? c : s.do === 'type' ? c ?? into : s.do === 'key' ? into : null;
             const text = s.do === 'choose' ? s.option : s.do === 'key' ? ch : s.text;
-            if (typesHere && (isCred(target) || codeField(target, text, { signin }))) refuse(i, target);
+            if (typesHere && isCred(target)) refuse(i, target);
             if (typesHere && atPrompt) throw new Error(`Blocked for safety: step ${i + 1} types at a password prompt in ${appName}. ${NO_CREDENTIALS} Nothing ran.`);
             // A control that copies or shows a secret ("Copy password", "Show password"): clicking it reads a credential.
             const clicks = ['click', 'click_text', 'focus', 'choose'].includes(s.do) ? (s.do === 'click_text' ? s.text : s.do === 'choose' ? s.option : c?.label ?? mapped.at(-1)?.label) : null;

@@ -2202,8 +2202,7 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
         Some("chat_listen_cancel") => to_voice(app, &json!({ "cmd": "cancel_chat", "take": msg.get("take"), "capture": msg.get("capture") })),
         #[cfg(target_os = "macos")]
         Some("app_sound") => app_sounds::handle(app, &msg),
-        // Hydra's cues, played by the voice helper (voice/cue.swift): the wake chime, and the
-        // soft loop while a spoken turn works.
+        // Hydra's cues, played by the voice helper (voice/cue.swift): the wake chime.
         // The startup sound goes through the once-per-launch latch, with its level (v, 0..1) in the message. The app
         // plays the bundled file itself, so the tone never waits for the voice helper (voice on or off) and starts with
         // the launch logo. The helper is told while it
@@ -2221,7 +2220,6 @@ fn handle_sidecar(app: &AppHandle, msg: Value) {
             }
         }
         Some("cue") => to_voice(app, &json!({ "cmd": "cue", "name": msg.get("name").and_then(Value::as_str).unwrap_or("") })),
-        Some("pending") => to_voice(app, &json!({ "cmd": "pending", "on": msg.get("on").and_then(Value::as_bool) == Some(true) })),
         // The orb dragged out of the Hydra window: it rides the cursor (on the cursor's screen) until the button is up.
         Some("orb_drag") => {
             let mut drag = ORB_DRAG.lock().unwrap();

@@ -219,7 +219,8 @@
   // shows no thought cloud of its own. research: this turn's answer broke down into points, so it goes on the card.
   let hearing = false; // a voice take is open (the mic is on), so Esc can cancel it
   // toolsRan: this request did something (a tool ran), so its end is a finished task: one 'done' chime, not one per tool.
-  let toolsRan = false;
+  // Never after a spoken request: Hydra's own voice is the end of that one.
+  let toolsRan = false, talked = false;
   let waveTurn = false, research = false, heardText = false, spoken = '', fromWeb = false, listenTake = 0;
   // agentish: they asked for an agent, so the agents' corner hatches one instead of the thought cloud.
   let agentish = false;
@@ -339,6 +340,7 @@
         a.hand?.end();
         responding = true;
         toolsRan = false;
+        talked = !!e.said;
         a.working?.(true);
         Roamie.voiceOut?.warm?.();
         heard = null;
@@ -470,7 +472,7 @@
         break;
       case 'done':
         responding = false;
-        if (toolsRan && !e.stopped) Roamie.sfx?.play('done');
+        if (toolsRan && !talked && !e.stopped) Roamie.sfx?.play('done');
         toolsRan = false;
         a.working?.(false);
         if (agentish) { agentish = false; Roamie.agentHome?.hatchOff(); }
@@ -596,7 +598,6 @@
       if (notchOn()) { N().heard(m.text); N().think(); }
       // Keep what was heard on screen until the agent starts thinking.
       if (listen) { listen.set(m.text).processing(); heard = listen; listen = null; }
-      Roamie.sfx?.play('heard');
     } else if (m.type === 'state' && m.state === 'idle') {
       // Nothing was heard (or it was cancelled): no answer is coming for that talk.
       if (m.cancelled || !heardText) { waveTurn = false; if (notchOn() && !responding && !ask) N().close(); }

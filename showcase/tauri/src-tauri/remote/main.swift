@@ -1442,10 +1442,10 @@ enum SelfTest {
         Windows.markFront(&wl, pid: 9)
         check(wl[1]["front"] as? Bool == true && wl[0]["front"] == nil, "a floating panel of the front app is the front window")
         // The secure-field backstop: credential labels and Paste in other languages.
-        check(Hit.credential("CVC") && Hit.credential("One-time code") && Hit.credential("Contraseña") && !Hit.credential("Name on card"), "credential labels")
-        check(["Recovery code", "Backup code", "Seed phrase", "Recovery phrase", "Security answer", "Enter the 6-digit code", "Social Security number", "MM / YY", "Passkey"].allSatisfy(Hit.credential), "A3's credential labels")
+        check(Hit.credential("CVC") && !Hit.credential("One-time code") && Hit.credential("Contraseña") && !Hit.credential("Name on card"), "credential labels")
+        check(["Recovery code", "Backup code", "Seed phrase", "Recovery phrase", "Security answer", "Social Security number", "MM / YY", "Passkey"].allSatisfy(Hit.credential), "A3's credential labels")
         check(Hit.credential("Expiry date") && Hit.credential("Kartennummer") && !Hit.credential("Search"), "A3's card expiry (cardForm) and other languages")
-        check(["Enter your PIN", "Transaction PIN", "API token", "Bot token", "Personal token", "Webhook secret", "Shared secret", "API secret", "Security question", "Digit code"].allSatisfy(Hit.credential) && !Hit.credential("Pin title") && !Hit.credential("Token name"), "release review: PINs, tokens and secrets")
+        check(["Enter your PIN", "Transaction PIN", "API token", "Bot token", "Personal token", "Webhook secret", "Shared secret", "API secret", "Security question"].allSatisfy(Hit.credential) && !Hit.credential("Pin title") && !Hit.credential("Token name"), "release review: PINs, tokens and secrets")
         check(Input.autofill("cmd+\\") && Input.autofill("cmd+shift+l") && Input.autofill("ctrl+y") && Input.autofill("down") && !Input.autofill("cmd+l") && !Input.autofill("return"), "password manager fill chords")
         check(Input.fillChord("cmd+\\") && Input.fillChord("ctrl+shift+l") && Input.fillChord("cmd+shift+space") && Input.fillChord("cmd+shift+x") && !Input.fillChord("down") && !Input.fillChord("cmd+l"), "fill chords on every key")
         check(Hit.focusExcluded(90, exclude: [9, 4], pids: [9: 90, 2: 20]) && !Hit.focusExcluded(20, exclude: [9, 4], pids: [9: 90, 2: 20]) && !Hit.focusExcluded(nil, exclude: [9], pids: [9: 90]), "key focus in a password app's window")

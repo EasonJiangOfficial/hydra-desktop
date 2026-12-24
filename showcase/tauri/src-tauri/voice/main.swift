@@ -1720,8 +1720,7 @@ final class Voice {
         }
         quietEmpty = via == "wake" || via == "barge_name" || via == "barge_clap" || via == "chat_speech" || via == "conversation"
         takeVia = via
-        // The listen chime (cue.swift) only for the owner's own triggers; never the pending loop while he talks.
-        Cue.pending(false)
+        // The listen chime (cue.swift) only for the owner's own triggers.
         if !dryRun && Cue.audible(via: via) { Cue.play("listen") }
         // The pill beside the cursor only for the talk keys; otherwise the orb shows the listening.
         let cursor = Self.cursorShows(via: via) && !wave.off
@@ -2733,7 +2732,6 @@ if LiveTest.url == nil, let why = Launch.refusal() { log("not started: \(why)");
 
 var signalSources: [DispatchSourceSignal] = []
 let voice = Voice()
-Cue.speaking = { voice.out.busy && voice.out.volume > 0 }
 if let i = args.firstIndex(of: "--sounds"), i + 1 < args.count { Cue.dir = URL(fileURLWithPath: args[i + 1], isDirectory: true) }
 voice.out.onBands = { emit(["type": "bands", "b": $0.map { ($0 * 1000).rounded() / 1000 }]) }
 voice.out.onFail = { emit(["type": "play_failed", "why": $0]) }
@@ -2804,7 +2802,6 @@ Thread.detachNewThread {
                 }
             }
         case "own_sound": if let on = msg["on"] as? Bool { DispatchQueue.main.async { Cue.shellSound(on, now: uptime()) } }
-        case "pending": if let on = msg["on"] as? Bool { DispatchQueue.main.async { Cue.pending(on) } }
         // The sidekick is answering (it appears where the cursor is): the listening pill can go.
         case "handoff": DispatchQueue.main.async { voice.wave.handoff() }
         // The sidekick following the cursor in its cursor form, drawn here (buddy.swift) until the page takes it back.
@@ -2813,7 +2810,7 @@ Thread.detachNewThread {
         case "buddy_alpha": if let a = msg["a"] as? Double { DispatchQueue.main.async { voice.buddy.setHidden(a < 0.5) } }
         case "chord": if let mods = msg["mods"] as? [String] { DispatchQueue.main.async { voice.setChord(mods) } }
         case "watch_clicks": let on = msg["on"] as? Bool == true; DispatchQueue.main.async { voice.watchClicks = on }
-        case "sound": if let on = msg["on"] as? Bool { DispatchQueue.main.async { SnapCue.soundOn = on; Cue.soundOn = on; if !on { Cue.pending(false) } } }
+        case "sound": if let on = msg["on"] as? Bool { DispatchQueue.main.async { SnapCue.soundOn = on; Cue.soundOn = on } }
         // The listening pill beside the cursor: off while the notch capsule shows it instead.
         case "pill": if let on = msg["on"] as? Bool { DispatchQueue.main.async { voice.wave.off = !on; if !on { voice.wave.hide() } } }
         case "wake": if let on = msg["on"] as? Bool { DispatchQueue.main.async { voice.setWake(on) } }

@@ -63,6 +63,7 @@ import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
 import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain, stripNote, tourBeats, goalFrom, showcaseBeats } from './intro.mjs';
 import { createNoteSync } from './notesync.mjs';
+import { standIn, voiceChoices, voiceLabel } from './voicepick.mjs';
 import { ASK_DEADLINE_MS, actionLine, addOnTo, afterHeld, askForTake, bindAskForTake, isEcho, justListening, repeatedAsk, createEarlyFront, createSpokenTrack, createVoicedLines, createVoiceApprovalScope, createVoiceFloor, voiceInstruction, endNote, isStandaloneApprovalAnswer, noteToolFailure, overReply, ownTurn, pcmSecs, pendingWanted, phaseOf, retryGate, retryText, runStart, spokenAnswer, startProgress, startupCue, tagRun, trackAsk, unansweredNote, wakeActions, whileBusy } from './voiceturn.mjs';
 import { SpeechText, CueFilter, VOICE_CUES, LISTEN_SECS, keepListening, listenWait } from './speech.mjs';
 import { FILLERS, createSpeaker, voiceProblemText, voiceWhy } from './speaker.mjs';
@@ -147,7 +148,7 @@ let chatVoice = null;
 let queuedSpeechUntil = 0;
 let pendingVoice = null, answerSaid = false, pendingSent = false, phaseSent = '', approvalOpen = 0, emptyTake = false; // pendingNow() below
 // A request waiting for the fold under way (prompt, before busy): Stop and the sleep word end the wait and the request.
-// foldWaitOwn: it's the owner's own (ownTurn), the only kind that gets the pending sound meanwhile.
+// foldWaitOwn: it's the owner's own (ownTurn), the only kind that gets the pending look meanwhile.
 let foldWait = null, foldWaitOwn = false, modelWait = null;
 let localTurnLife = new AbortController();
 const openTurn = createOpenTurn(path.join(DATA_DIR, 'open-turn.json'));
@@ -284,7 +285,7 @@ let takeOutLater = [], restartWithout = false;
 const changing = createChanging();
 // The turn's opener and progress lines (voiceturn.mjs startProgress), touched by its audio as it comes (ui above).
 let turnProgress = null;
-// The soft pending sound (the voice helper's loop, cue.swift) and the orb's pending look while a spoken turn works (E4):
+// The orb's pending look while a spoken turn works (E4), with no sound:
 // from its start until its answer is said; off while the owner talks or a yes/no waits. Sent on change only (the
 // flags are declared above ui(), which reads them).
 function pendingNow() {
@@ -295,7 +296,6 @@ function pendingNow() {
   if (typeof voiceState !== 'undefined' && asking !== voiceState.state.asking) voiceState.send(asking ? 'ask' : 'ask_end');
   if (on !== pendingSent) {
     pendingSent = on;
-    send({ type: 'pending', on });
     ui({ kind: 'pending', on });
   }
   if (typeof phaseOf === 'function') {
@@ -1001,7 +1001,7 @@ const macModel = createMacModel({
     if (storedKeys.has(OLLAMA_KEY)) local.status.set(OLLAMA.id, result);
     return result;
   },
-  onChange: (state) => { logLine('mac_model', { state }); menu(); },
+  onChange: (state) => { logLine('mac_model', { state }); menu(); void lookWhoAnswers(); },
 });
 const MAC_WAIT_MS = 15_000;
 /** This Mac's own model is what Ask and voice use now, or will once the request that's running is over. */
@@ -1223,6 +1223,15 @@ const liveUp = () => !!liveKey && liveVoiceNow() === 'google' && !['refused', 'b
 const LIVE_VOICES = [{ id: 'google', name: 'Google Gemini' }, { id: 'mac', name: 'This Mac', note: 'free' }];
 const liveVoiceNow = () => (LIVE_VOICES.some((v) => v.id === config.liveVoice) ? config.liveVoice : 'google');
 /** The other voice from now on, also in the middle of a call: what the old one was saying stops. */
+const voicesNow = () => voiceChoices(LIVE_VOICES, { google: liveState, mac: macModel });
+/** Who answers while the picked voice can't, for Settings. */
+let voiceAnswers = null;
+async function lookWhoAnswers() {
+  const name = standIn(await brainRoutes().catch(() => []), PROVIDER_LABELS);
+  if (name === voiceAnswers) return;
+  voiceAnswers = name;
+  menu();
+}
 function pickLiveVoice(id) {
   if (id === liveVoiceNow()) return;
   config.liveVoice = id;
@@ -1230,6 +1239,7 @@ function pickLiveVoice(id) {
   if (voiceBrain?.busy) { voiceBrain.cut(); if (turnVoice) namedInterruptedVoices.add(turnVoice); noteInterrupted(); speech.stop(); }
   if (id !== 'google') { geminiLive.close(); void macModel.look(); void localWarm.warm(MAC_QWEN_MODEL); }
   logLine('live_voice', { id });
+  void lookWhoAnswers();
   liveSound();
   voiceBrain?.ready();
   menu();
@@ -2493,7 +2503,7 @@ async function runVpsNativeTurn(text, { byVoice, listenAfter, pairBinding, signa
   lastReply = ''; lastFailed = false; lastRequest = rateTarget(lastRequest, { req: null, rated: false, theirs: true });
   contextChanged(); saidPending = true; clearTimeout(saidCap); stir(); holdWake(true);
   activity.asked(text); menu();
-  ui({ kind: 'agent', e: { type: 'start' } });
+  ui({ kind: 'agent', e: { type: 'start', ...(byVoice && { said: true }) } });
   const voice = VOICE_ON() && !voiceMuted ? startSpeech() : (speech.stop(), null);
   turnVoice = voice;
   if (voice) heardTrack.start(voice.id);
@@ -2789,7 +2799,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     return true;
   }
   // Before busy: the fold under way lands now, and the agent is built from the folded history. The wait is part of the
-  // request: Stop or the sleep word end it (foldWait), and the pending sound plays meanwhile.
+  // request: Stop or the sleep word end it (foldWait), and the pending look shows meanwhile.
   const fold = prepSignal.aborted || settingsUnavailable ? null : foldFirst();
   if (fold) {
     const wait = foldWait = new AbortController();
@@ -2845,7 +2855,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   // "Send an agent to…": the agents' corner hatches one instead of the thought cloud while the brief is written.
   const agentish = !intro && !news && !byVoice && wantsAgent(text);
   turnImage = image;
-  ui({ kind: 'agent', e: { type: 'start', ...(agentish ? { agentish: true } : {}) } });
+  ui({ kind: 'agent', e: { type: 'start', ...(agentish ? { agentish: true } : {}), ...(byVoice && { said: true }) } });
   let hatching = agentish;
   const hatchOff = () => { if (hatching) { hatching = false; ui({ kind: 'agents', e: { type: 'hatch_off' } }); } };
   // Voice: the socket opens now, while the model thinks; sentences are spoken as soon as each is ready.
@@ -2857,12 +2867,12 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
   let spoken = makeSpoken();
   // A filler ("Let me check.") when no answer has started within 1.1 s (W5 contract 3), then a progress line ("Checking
   // it now.") each 5.5 s with nothing new (C2, E4); never while muted, while the owner talks or while a yes/no waits.
-  // Only the owner's own turns (ownTurn): a reminder, the agents' news or a focus nudge plays no pending sound and says
+  // Only the owner's own turns (ownTurn): a reminder, the agents' news or a focus nudge gets no pending look and says
   // no progress line.
   const progress = turnProgress = startProgress({ voice: own && voice, live: () => busy && turnVoice === voice, muted: () => voiceMuted || voiceBusy,
     waiting: () => yesNoOpen.size > 0 || approvalOpen > 0, onLine: (line) => {
       ui({ kind: 'agent', e: { type: 'thinking', text: `${line} ` } });
-      // A progress line after the answer (an addition being worked on): that answer is said, so the pending sound is back.
+      // A progress line after the answer (an addition being worked on): that answer is said, so the pending look is back.
       if (answerSaid) { answerSaid = false; pendingNow(); }
     } });
   pendingVoice = own ? voice : null; answerSaid = false; pendingNow();
@@ -3279,7 +3289,7 @@ async function prompt(text, image = null, note = '', byVoice = false, news = nul
     for (const [id, w] of yesNoOpen) if (w.voice && w.voice === voice) { w.took = true; askTakeEnd(id); } // and its take closes
     rvTurn?.done(); rvTurn = null; // RV
     busy = false; turnVoice = null; turnImage = null; addOnTake = false;
-    pendingVoice = null; pendingNow(); // the pending sound fades out with the turn
+    pendingVoice = null; pendingNow(); // the pending look ends with the turn
     stir(); if (!voiceInterrupted()) saidCap = setTimeout(() => { saidPending = false; stir(); }, 90_000);
     // A tool cut off by Stop never reports back: end its tag too, or the Sidekick kept showing it ("looking at
     // CapCut") on every later request, with their own tags queued behind it.
@@ -3992,7 +4002,7 @@ function menu() {
     ...(power.asleep && voiceInputEnabled() ? [{ id: 'power:wake', label: 'Wake Hydra' }] : []),
     { id: 'voice:mute', label: 'Mute Hydra', checked: voiceMuted },
     { id: 'voice:deafen', label: 'Mic off', checked: config.voiceDeafened === true },
-    ...(MAC ? [{ id: 'livevoice', label: `Voice: ${LIVE_VOICES.find((v) => v.id === liveVoiceNow()).name}${liveVoiceNow() !== 'google' ? '' : !liveUp() ? ', needs its key' : liveState === 'limit' ? ', at its free limit' : ''}`, items: LIVE_VOICES.map((v) => ({ id: `livevoice:${v.id}`, label: v.note ? `${v.name} (${v.note})` : v.name, checked: v.id === liveVoiceNow() })) }] : []),
+    ...(MAC ? [{ id: 'livevoice', label: `Voice: ${voiceLabel(voicesNow().find((v) => v.id === liveVoiceNow()))}`, items: voicesNow().map((v) => ({ id: `livevoice:${v.id}`, label: voiceLabel(v), checked: v.id === liveVoiceNow() })) }] : []),
     ...(MAC ? [sessionMenuItem()] : []),
     { id: orbDetached() ? 'orb:attach' : 'orb:detach', label: orbDetached() ? 'Attach Orb' : 'Detach Orb' },
     { id: 'show', label: `Show ${lookName()}`, ...(HOTKEYS_OK ? { accel: keys().summon } : {}) },
@@ -4134,7 +4144,7 @@ function panelState(settingsOnly = false) {
     skills: listSkills().map((k) => ({ slug: k.slug, name: k.name, description: k.description })), learnSkills: config.learnSkills !== false,
     look: config.look ?? 'hydra', looks: LOOKS.map(([id, label]) => [id, label]), name: lookName(),
     size: sizeNow(), sizes: SIZES,
-    replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), keysShut: keyDoor.shut.length > 0, keysAsking: keyDoor.asking, live: MAC ? { state: liveState, voice: liveVoiceNow(), voices: LIVE_VOICES, thinking: config.liveThinking } : null, geminiKey: hasVoiceKey('gemini'),
+    replies: VOICE_ON() ? 'voice' : 'text', tts: tts().id, fishKey: hasVoiceKey('fish'), keysShut: keyDoor.shut.length > 0, keysAsking: keyDoor.asking, live: MAC ? { state: liveState, voice: liveVoiceNow(), voices: voicesNow().map((v) => ({ ...v, label: voiceLabel(v) })), answers: voiceAnswers, thinking: config.liveThinking } : null, geminiKey: hasVoiceKey('gemini'),
     fishModel: config.fishModel, fishModels: FISH_CHOICES, fishFree: tts().id === 'fish' && speech.on && speech.model.endsWith('-free'),
     geminiVoice: geminiVoice(), geminiVoices: GEMINI_VOICES, geminiShared: ttsKeys.gemini === 'shared',
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
@@ -4414,7 +4424,7 @@ async function googleAnswers(heard) {
 /** The saved Google key can't be opened (another build saved it): said once with the next answer, never a silent change of voice. */
 const KEY_SHUT = 'Hydra can’t read its saved key. Allow it once in Settings, under Speaking.';
 let toldUnreadable = false;
-function liveNow(state) { liveState = state; liveSound(); menu(); }
+function liveNow(state) { liveState = state; liveSound(); menu(); void lookWhoAnswers(); }
 function liveFailed({ code, until } = {}) { if (code === 'gemini_key') liveNow('refused'); else if (code === 'gemini_billing') liveNow('billing'); else if (code === 'gemini_quota') liveRests(until ?? liveBook.fullUntil ?? Date.now() + LIVE_REST_MS); else if (['gemini_down', 'slow'].includes(code)) voiceLimits.mark('gemini-live', Date.now() + 60_000, 'down'); }
 // A used-up free allowance: Google is left alone until the time it named (an hour when it named none), and the key is never moved to paid use.
 const LIVE_REST_MS = 60 * 60_000;
@@ -4528,7 +4538,7 @@ async function brainTurn(text, { signal, drawPair, listenEpoch, request, pairing
   clearTimeout(saidCap);
   stir();
   localMcpTurn = { receipt: { turnId: request.turnId, pairBinding: drawPair, localArtifact: true }, windowSequence: request.windowSequence };
-  ui({ kind: 'agent', e: { type: 'start' } });
+  ui({ kind: 'agent', e: { type: 'start', said: true } });
   const voice = turnVoice = VOICE_ON() && !voiceMuted ? startSpeech() : null;
   if (voice) heardTrack.start(voice.id);
   const lines = voice && new SpeechText((line) => { heardTrack.line(line); voice.say(line); }, speech.localOpts?.());
@@ -6195,7 +6205,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   }
   else if (m.type === 'diagnostics') { shellInfo?.(m); shellInfo = null; }
   else if (m.type === 'panel_closed') { panelOpen = false; setPanelClapMeter(false, false); logLine('panel_closed', { why: String(m.why ?? ''), ms: Date.now() - panelAt }); }
-  else if (m.type === 'desktop_settings_open') { void keyDoor.retry(); desktopSettingsOpen = true; panel(); refreshPanelSettings(); }
+  else if (m.type === 'desktop_settings_open') { void keyDoor.retry(); void lookWhoAnswers(); desktopSettingsOpen = true; panel(); refreshPanelSettings(); }
   else if (m.type === 'desktop_settings_closed') {
     desktopSettingsOpen = false;
     desktopPrompt?.finish(null);

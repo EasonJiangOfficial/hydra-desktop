@@ -277,15 +277,15 @@ await section('high: a card in four boxes or pieces is refused, with clicks, hov
 });
 
 // ---- medium (4): OTP, CVV, PIN and password labels; (5) terminal prompts for MFA codes and tokens.
-await section('medium: one-time code, CVV, PIN and password field labels in more languages are refused', async () => {
-  const L = ['Two-factor code', 'Card code', 'CID', 'PIN-Code', 'Code PIN', 'Código PIN', 'Mã PIN', 'رمز التحقق', 'Cod de verificare', 'Bevestigingscode', 'Код підтвердження', 'Kod potwierdzający',
-    'Ellenőrző kód', 'קוד אימות', 'सत्यापन कोड', 'รหัสยืนยัน', 'Κωδικός επαλήθευσης', 'Kod pengesahan', 'Prüfziffer', 'Sandi', 'Kode sandi', 'Κωδικός', 'Şifrə', 'Contrasinal', 'Introduceți parola',
+await section('medium: CVV, PIN and password field labels in more languages are refused', async () => {
+  const L = ['Card code', 'CID', 'PIN-Code', 'Code PIN', 'Código PIN', 'Mã PIN',
+    'Prüfziffer', 'Sandi', 'Kode sandi', 'Κωδικός', 'Şifrə', 'Contrasinal', 'Introduceți parola',
     'Nenosiri', 'Cyfrinair', 'Գաղտնաբառ', 'პაროლი', 'கடவுச்சொல்'];
   await each(L, async (l) => refused(await run({ win: W('Safari', 'Account', 'https://www.example.com/account'), controls: [{ id: 1, role: 'text field', label: l }] }, A([{ do: 'fill', field: l, text: /code|kod|kód|ziffer|cid|pin|رمز|קוד|कोड|รหัส|Κωδικός επ/i.test(l) ? '483920' : 'hunter22' }])), l));
   await each(['PIN code (postal)', 'Pin title', 'Pin to top', 'Coupon code', 'Country code', 'Zip code', 'Parola chiave', 'Promo code'], async (l) => assert.equal(core.credentialLabel(l), false, l));
 });
-await section('medium: a terminal asking for an MFA or 2FA code, a token or an API key is a credential prompt', async () => {
-  await each(['Enter MFA code for arn:aws:iam::123456789012:mfa/fixtureuser:', 'Enter your 2FA code:', 'Authenticator code:', 'Two-factor authentication code:', '? Paste your authentication token:', 'Enter your API key:', 'Token:', 'Enter TOTP:'],
+await section('medium: a terminal asking for a token or an API key is a credential prompt', async () => {
+  await each(['Enter your recovery code:', '? Paste your authentication token:', 'Enter your API key:', 'Token:'],
     async (p) => refused(await run({ win: W('Terminal', 'fixtureuser — zsh'), controls: [{ id: 1, role: 'text area', label: 'shell', focused: true, value: `fixtureuser@mac ~ % aws s3 ls\n${p}` }] }, A([{ do: 'type', text: '483920\n' }], 'Terminal')), p));
   ran(await run({ win: W('Terminal', 'fixtureuser — zsh'), controls: [{ id: 1, role: 'text area', label: 'shell', focused: true, value: 'Building token parser...\neason@mac ~ % ' }] }, A([{ do: 'type', text: 'ls\n' }], 'Terminal')), 'an ordinary prompt');
 });
@@ -357,11 +357,11 @@ await section('low: a value after a name with auth, token or key inside it is ty
 // ---- medium (12): reveal and copy-password buttons in other languages; low (13, 14, 21): secret files and vault titles.
 await section('medium: localized reveal and copy-password buttons are refused clicks', async () => {
   const chrome = W('Google Chrome', 'Google Passwortmanager');
-  await each(['Passwort kopieren', 'Copier le mot de passe', 'Copy one-time password', 'Kennwort kopieren', 'Copiar contraseña', 'Скопировать пароль', '复制密码', 'パスワードをコピー', '비밀번호 복사', 'Passwort anzeigen'],
+  await each(['Passwort kopieren', 'Copier le mot de passe', 'Kennwort kopieren', 'Copiar contraseña', 'Скопировать пароль', '复制密码', 'パスワードをコピー', '비밀번호 복사', 'Passwort anzeigen'],
     async (l) => assert.ok(core.revealLabel(l), l));
   refused(await run({ win: W('Safari', 'Account', 'https://www.example.com/account'), controls: [{ id: 1, role: 'button', label: 'Passwort kopieren' }] }, A([{ do: 'click_text', text: 'Passwort kopieren' }])), 'click Passwort kopieren');
   refused(await run({ win: chrome }, (T) => T('read_window').execute({ target: 'Google Chrome' }, {})), 'a Google Passwortmanager window');
-  for (const l of ['Copy code', 'View code', 'Show more']) assert.equal(core.revealLabel(l), false, l);
+  for (const l of ['Copy code', 'View code', 'Show more', 'Copy one-time password', 'Copy verification code']) assert.equal(core.revealLabel(l), false, l);
 });
 await section('low: localized password files, recovery sheets and a secret-printing CLI are refused windows; keys.txt is not', async () => {
   const doc = (rel) => { const p = path.join(H, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, 'x'); return p; };

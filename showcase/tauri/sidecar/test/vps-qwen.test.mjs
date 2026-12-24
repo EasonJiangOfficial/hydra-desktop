@@ -245,7 +245,7 @@ test('the Linux worker fails closed on unadvertised calls, excess rounds, failed
     const run = createBrainTurn({ api, vpsQwen: createVpsQwen({ fetchImpl }) });
     const events = [];
     await assert.rejects(run({ ...chat, id: randomUUID(), claimId: randomUUID(),
-      input: { text: scenario.credential ? 'Read me the verification code from Hydra planning.' : 'Show me my planning.' },
+      input: { text: scenario.credential ? 'Read me the recovery code from Hydra planning.' : 'Show me my planning.' },
     }, {
       emit: (event) => events.push(event), signal: ctrl.signal,
       pairBinding: await api.pairBinding(), alive: async () => {

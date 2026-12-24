@@ -162,21 +162,21 @@ function piece(from, to, names, st) {
   assert.doesNotMatch(side, /askAudio|CHARS_PER_SEC|voiceEndsAt/, 'no estimate from chunk lengths anywhere');
 }
 
-// ---- 7, 17, 21. The pending sound during a fold wait: only for the owner's own request, never over a yes/no or asleep.
+// ---- 7, 17, 21. The pending look during a fold wait: only for the owner's own request, never over a yes/no or asleep.
 {
   const sent = [];
   const st = { foldWait: null, foldWaitOwn: false, voiceBusy: false, VOICE_ON: () => true, pendingVoice: null, turnVoice: null, busy: false, answerSaid: false,
-    yesNoOpen: new Map(), pendingSent: false, power: { asleep: false }, pendingWanted, send: (m) => sent.push(m), ui: () => {} };
+    yesNoOpen: new Map(), pendingSent: false, power: { asleep: false }, pendingWanted, send: () => assert.fail('the wait makes no sound'), ui: (m) => { if (m.kind === 'pending') sent.push(m); } };
   const { pendingNow } = piece('function pendingNow() {', 'let interruptedAfter', ['pendingNow'], st);
   st.foldWait = new AbortController(); st.foldWaitOwn = ownTurn({ submitted: false });
   pendingNow();
-  assert.deepEqual(sent, [], 'a reminder waiting for the fold: no sound');
+  assert.deepEqual(sent, [], 'a reminder waiting for the fold: no look');
   st.foldWaitOwn = ownTurn({ text: 'open Safari' }); pendingNow();
-  assert.deepEqual(sent, [{ type: 'pending', on: true }], 'his own request: the sound');
+  assert.deepEqual(sent, [{ kind: 'pending', on: true }], 'his own request: the look');
   st.yesNoOpen.set('a', {}); pendingNow();
-  assert.deepEqual(sent.at(-1), { type: 'pending', on: false }, 'not over a yes/no');
+  assert.deepEqual(sent.at(-1), { kind: 'pending', on: false }, 'not over a yes/no');
   st.yesNoOpen.clear(); pendingNow(); st.power.asleep = true; pendingNow();
-  assert.deepEqual(sent.at(-1), { type: 'pending', on: false }, 'not asleep');
+  assert.deepEqual(sent.at(-1), { kind: 'pending', on: false }, 'not asleep');
   assert.match(side, /const wait = foldWait = new AbortController\(\);\n    foldWaitOwn = own;/);
 }
 
@@ -197,10 +197,10 @@ function piece(from, to, names, st) {
   const ac = new AbortController(); ac.abort(); assert.notEqual(ac.signal.reason, 'sleep', 'a plain Stop is a stop');
 }
 
-// ---- 8. Progress lines come back while an addition is worked on after the first answer; the pending sound with them.
+// ---- 8. Progress lines come back while an addition is worked on after the first answer; the pending look with them.
 {
   assert.match(side, /if \(into === 'turn'\) turnProgress\?\.resume\(\);/, 'an addition taken into the run resumes them');
-  assert.match(side, /onLine: \(line\) => \{\n      ui\([^\n]*\n[^\n]*\n      if \(answerSaid\) \{ answerSaid = false; pendingNow\(\); \}/, 'a progress line after the answer brings the sound back');
+  assert.match(side, /onLine: \(line\) => \{\n      ui\([^\n]*\n[^\n]*\n      if \(answerSaid\) \{ answerSaid = false; pendingNow\(\); \}/, 'a progress line after the answer brings the look back');
   const c = fakeClock(), said = [];
   const p = startProgress({ voice: { beat() {}, progress: (l) => { said.push(l); return true; } }, live: () => true, ...c, setTimer: c.setTimer, clearTimer: c.clearTimer, random: () => 0 });
   c.advance(1200); p.pause(); c.advance(20_000);

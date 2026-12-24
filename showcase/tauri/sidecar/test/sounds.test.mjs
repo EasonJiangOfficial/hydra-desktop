@@ -44,7 +44,7 @@ assert.match(host, /m\.kind === 'woke'\) \{ Roamie\.wokeAt = performance\.now\(\
 // Every other host play sits after the overlay's agent check (agentEvent and onVoice return without one).
 const before = host.slice(0, host.indexOf('if (!getAgent()) return;\n    if (m.kind === \'agents\')'));
 const loose = [...before.matchAll(/Roamie\.sfx\?\.play\('(\w+)'\)/g)].map((m) => m[1]);
-assert.deepEqual(loose.sort(), ['done', 'heard', 'sleep'], 'no other host sound outside a check');
+assert.deepEqual(loose.sort(), ['done', 'sleep'], 'no other host sound outside a check');
 assert.match(host, /function agentEvent\(e\) \{\n    const a = getAgent\(\);\n    if \(!a\) return;/, "done: Hydra's overlay only");
 assert.match(host, /function onVoice\(m\) \{[\s\S]{0,300}const a = getAgent\(\);\n    if \(!a\) return;/, 'listen and heard: Hydra\'s overlay only');
 
@@ -52,6 +52,18 @@ assert.match(host, /function onVoice\(m\) \{[\s\S]{0,300}const a = getAgent\(\);
 // unless that end wasn't a finished task (a retry follows, or it was stopped: that ends as an error line).
 assert.doesNotMatch(agent, /k\.S\(final \? 'done' : 'error'\)/, 'no chime per tool');
 assert.match(host, /case 'start':[\s\S]{0,600}toolsRan = false;/);
+// A talk goes from the owner's last word to Hydra's voice with no sound between: not heard, not working, not done.
+for (const n of ['heard', 'toolstart', 'working', 'pending']) assert.equal(play(n), null, `${n} is silent`);
+{
+  const startCase = host.match(/\n      case 'start':\n([\s\S]*?)\n        a\.working\?\.\(true\);/)[1].replace(/[\s\S]*responding = true;/, '');
+  const chime = host.match(/if \(toolsRan[^\n]+play\('done'\);/)[0];
+  const ends = (e) => { const c = { e, played: [], Roamie: { sfx: { play: (n) => c.played.push(n) } } }; vm.runInNewContext(`let toolsRan, talked; ${startCase}\n toolsRan = true; e = { type: 'done' }; ${chime}`, c); return c.played; };
+  assert.deepEqual(ends({ type: 'start', said: true }), [], 'a spoken request ends in words alone');
+  assert.deepEqual(ends({ type: 'start' }), ['done'], 'a typed one still chimes');
+  const starts = side.match(/e: \{ type: 'start'[^\n]*/g);
+  assert.equal(starts.length, 3); assert.ok(starts.every((x) => /said: true/.test(x)), 'every road says when it was spoken');
+  assert.doesNotMatch(side, /send\(\{ type: 'pending'/, 'no loop in the voice helper');
+}
 // toolsRan only where a tool visual shows: a tool with no animation (listing commitments) or one run while the mic
 // is open shows nothing, so it earns no 'done'. The real case 'tool' block, run against stubs.
 const toolCase = host.match(/\n      case 'tool':\n([\s\S]*?)\n      case 'tool_end':/)[1];
@@ -70,7 +82,7 @@ assert.doesNotMatch(agent, /k\.S\('toolstart'\)|k\.S\('listen'\)/);
 const over = agent.match(/\n      over: \(ctx, env\) => \{([\s\S]*?)\n      \},/)[1];
 assert.match(over, /\n        if \(tool\) drawTag\(ctx, tool\);/);
 assert.doesNotMatch(over, /orbAttached/);
-assert.match(host, /case 'done':\n        responding = false;\n        if \(toolsRan && !e\.stopped\) Roamie\.sfx\?\.play\('done'\);\n        toolsRan = false;/);
+assert.match(host, /case 'done':\n        responding = false;\n        if \(toolsRan && !talked && !e\.stopped\) Roamie\.sfx\?\.play\('done'\);\n        toolsRan = false;/);
 assert.match(side, /if \(retryNext \|\| goesOnAfter\(\)\) \{ if \(!controller\.signal\.aborted\) voice\?\.end\(\); ui\(\{ kind: 'agent', e: \{ type: 'done', stopped: true \} \}\); \}/);
 // Build 4 E1: a quiet stop (sleep) now says why, as an error line, which never chimes 'done' either.
 const failure = side.match(/const exhausted = retryEnd[^\n]*\n\s*const how = stalled[^\n]*;/)?.[0];
@@ -89,7 +101,7 @@ assert.doesNotMatch(host.match(/\n      case 'error':\n([\s\S]*?)\n        break
 const doneCase = host.match(/\n      case 'done':\n([\s\S]*?)\n        break;/)[1].split('\n').slice(0, 3).join('\n');
 for (const [ran, e, want] of [[true, {}, ['done']], [false, {}, []], [true, { stopped: true }, []]]) {
   const got = [];
-  vm.runInNewContext(doneCase, { e, toolsRan: ran, responding: true, Roamie: { sfx: { play: (n) => got.push(n) } } });
+  vm.runInNewContext(doneCase, { e, toolsRan: ran, talked: false, responding: true, Roamie: { sfx: { play: (n) => got.push(n) } } });
   assert.deepEqual(got, want, JSON.stringify({ ran, e }));
 }
 

@@ -33,7 +33,7 @@ const check = (ok, what) => { if (!ok) bad.push(what); };
   for (const w of ['find the 1Password invoice in my Gmail', 'search my email for the keychain I ordered from Etsy', 'show the emails from Bitwarden', 'did LastPass send me a receipt',
     'what did Google Authenticator email me about', 'show me my Coinbase token balance', 'read the email from my bank about my new debit card', 'read my latest email', 'how many tokens did I use this month'])
     check(!turn(w), `an ordinary turn: ${w}`);
-  for (const w of ['read me the verification code Chase emailed me', 'copy my password from that email', 'type the code 482913 into the box', 'search my email for 4111 1111 1111 1111', 'show me the seed phrase in my notes'])
+  for (const w of ['read me the recovery code Chase emailed me', 'copy my password from that email', 'search my email for 4111 1111 1111 1111', 'show me the seed phrase in my notes'])
     check(!!turn(w), `a credential turn: ${w}`);
   const sk = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
   const cg = sk.slice(sk.indexOf('async function connectorGate('), sk.indexOf('// Mac tools that only look'));

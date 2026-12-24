@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
 import { isHydraPlayerUrl } from './movieplayback.mjs';
-import { KEY_NAME, SECRET_FILE, WEB_SECRET_FILE, cardNumber, clearlyNotMoney, codeBox, credentialLabel, foldHard, hardMatch, inBrowser, moneyLabel, moneyStop, moneySurface, preciseTyped, showsAmount, typedCredential } from './hardlimits-core.mjs';
+import { KEY_NAME, SECRET_FILE, WEB_SECRET_FILE, cardNumber, clearlyNotMoney, credentialLabel, foldHard, hardMatch, inBrowser, moneyLabel, moneyStop, moneySurface, preciseTyped, showsAmount, typedCredential } from './hardlimits-core.mjs';
 // Rules work on forward-slash paths everywhere, so a Windows path (C:\Users\ken\.ssh) meets the same checks.
 const path = nodePath.posix;
 const slash = (p) => String(p ?? '').replace(/\\/g, '/');
@@ -243,7 +243,7 @@ export function moneyCall({ server = '', name, args, annotations } = {}) {
 // Round 4: by its name's end, in any case (db_password, X-Api-Key, auth.pass, pin, verification_code); a plain "token" only
 // when its value is no ticker (token: 'USDC' is a currency).
 const SECRET_ARG = /(^|_)(password|passwd|passphrase|passcode|pass|pwd|secret|client_secret|secret_key|api_key|apikey|access_key|access_token|refresh_token|auth_token|bearer_token|id_token|session_token|private_key|privatekey|seed_phrase|mnemonic|otp|totp|cvv|cvc|card_number|pin)$/;
-const CODE_ARG = /(^|_)(verification|security|auth|otp|sms|mfa|2fa|one_time|confirmation|login|signin|sign_in|recovery|backup)_code$/;
+const CODE_ARG = /(^|_)(recovery|backup)_code$/;
 const TICKER = /^[A-Z0-9]{2,10}([-/.][A-Z0-9]{2,10})?$|^0x[0-9a-fA-F]{40}$|^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 // A key's or variable's name that holds a secret: it ends in the secret's word (API_KEY, STRIPE_SECRET_KEY, DB_PASSWORD,
 // GITHUB_TOKEN), not a limit or a count (TOKEN_LIMIT, MAX_TOKENS).
@@ -296,8 +296,6 @@ export const NO_CREDENTIALS = "I never type passwords, credentials or card numbe
  *  number, in several languages (credentialLabel). ctx.cardForm: its form has a card field (an expiry field counts). */
 export const credentialField = (c, ctx) => (typeof c === 'string' ? credentialLabel(c, ctx)
   : c?.role === 'password field' || c?.secure === true || /secure/i.test(String(c?.subrole ?? '')) || credentialLabel(String(c?.label ?? ''), ctx) || (c?.placeholder != null && credentialLabel(String(c.placeholder), ctx)));
-/** A box called just "Code" that a code is typed into (codeBox): a sign-in code. */
-export const codeField = (c, text, ctx) => codeBox(typeof c === 'string' ? c : String(c?.label ?? c?.placeholder ?? ''), text, ctx);
 /** A card number in any common shape (cardNumber: every 13-19 digit window of a run, brand prefix and length, Luhn). */
 export const hasCardNumber = (text) => cardNumber(text) != null;
 // Which kind of risky click a label is ("Delete post" → "delete"), so one yes can cover the same kind and no other.

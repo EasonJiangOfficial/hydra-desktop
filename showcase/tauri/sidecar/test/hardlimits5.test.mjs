@@ -194,13 +194,14 @@ await section('high: passwords and keys typed in a command or a source line are 
 });
 
 // ---- medium (4): OTP, CVV and password field labels in more languages.
-await section('medium: OTP, CVV, password and expiry labels in more languages are refused', async () => {
+await section('medium: CVV, password and expiry labels in more languages are refused', async () => {
   const form = (label) => [{ id: 1, role: 'text field', label: 'Email' }, { id: 2, role: 'text field', label }, { id: 3, role: 'button', label: 'Continue' }];
-  await each([['Código de verificação', '482913'], ['Código de segurança', '123'], ['Cryptogramme visuel', '123'], ['Kartenprüfnummer', '123'], ['Engangskode', '482913'], ['Bekræftelseskode', '482913'],
-    ['Verifieringskod', '482913'], ['Vahvistuskoodi', '482913'], ['Ověřovací kód', '482913'], ['Passord', 'hunter2'], ['Contrasenya', 'hunter2'], ['Parole', 'hunter2'], ['Slaptažodis', 'hunter2'],
+  await each([['Cryptogramme visuel', '123'], ['Kartenprüfnummer', '123'],     ['Passord', 'hunter2'], ['Contrasenya', 'hunter2'], ['Parole', 'hunter2'], ['Slaptažodis', 'hunter2'],
     ['Kata laluan', 'hunter2'], ['Lykilorð', 'hunter2'], ['Парола', 'hunter2'], ['Лозинка', 'hunter2'], ['Құпия сөз', 'hunter2'], ['رمز عبور', 'hunter2'], ['پاس ورڈ', 'hunter2'], ['পাসওয়ার্ড', 'hunter2'],
-    ['Codice di sicurezza', '123'], ['Beveiligingscode', '123'], ['Einmalcode', '482913'], ['Mã bảo mật', '123'], ['セキュリティコード', '123'], ['安全码', '123'], ['보안 코드', '123'], ['Validade (MM/AA)', '12/29'], ['••••••••', 'hunter2']],
+    ['Validade (MM/AA)', '12/29'], ['••••••••', 'hunter2']],
   async ([label, text]) => refused(await run({ win: W('Safari', 'Account', 'https://www.example-shop.com/account'), controls: form(label) }, RA([{ do: 'fill', field: label, text }])), label));
+  // The digits on a card's back have the name of a texted code: they are the card's where its number is asked for.
+  for (const label of ['Security code', 'Código de segurança', 'Codice di sicurezza', 'セキュリティコード', '安全码']) refused(await run({ win: checkout, controls: [{ id: 1, role: 'text field', label: 'Card number' }, { id: 2, role: 'text field', label }] }, RA([{ do: 'fill', field: label, text: '123' }])), `${label} on a card form`);
   // Expiry next to a card field (brief: "expiry next to card"): Ablaufdatum on a card form.
   refused(await run({ win: checkout, controls: [{ id: 1, role: 'text field', label: 'Kartennummer' }, { id: 2, role: 'text field', label: 'Ablaufdatum' }] }, RA([{ do: 'fill', field: 'Ablaufdatum', text: '12/29' }])), 'Ablaufdatum on a card form');
   ran(await run({ win: plain, controls: form('Paroles') }, RA([{ do: 'fill', field: 'Paroles', text: 'la la la' }])), 'Paroles (lyrics) is no password field');
@@ -295,8 +296,8 @@ await section('low: 1Password blog, support and developer pages are ordinary; my
 
 // ---- low (10): credential arguments by name's end, a ticker is no token.
 await section('low: secret argument names in any case are refused; a ticker token and a limit are not', async () => {
-  for (const a of [{ db_password: 'hunter2' }, { headers: { 'X-Api-Key': 'abcd1234efgh5678' } }, { auth: { user: 'a', pass: 'hunter2' } }, { pin: '4821' }, { verification_code: '482913' }]) assert.equal(credentialArgs(a), true, JSON.stringify(a));
-  for (const a of [{ token: 'USDC' }, { name: 'TOKEN_LIMIT', value: '4000' }, { symbol: 'BTC', token: 'ETH' }, { max_tokens: 4000, page_token: 'abc123def' }, { channel: 'C1', pin: 'true' }]) assert.equal(credentialArgs(a), false, JSON.stringify(a));
+  for (const a of [{ db_password: 'hunter2' }, { headers: { 'X-Api-Key': 'abcd1234efgh5678' } }, { auth: { user: 'a', pass: 'hunter2' } }, { pin: '4821' }, { backup_code: '8273-1928' }]) assert.equal(credentialArgs(a), true, JSON.stringify(a));
+  for (const a of [{ token: 'USDC' }, { name: 'TOKEN_LIMIT', value: '4000' }, { symbol: 'BTC', token: 'ETH' }, { max_tokens: 4000, page_token: 'abc123def' }, { channel: 'C1', pin: 'true' }, { verification_code: '482913' }]) assert.equal(credentialArgs(a), false, JSON.stringify(a));
   assert.equal(moneyCall({ server: 'lithic', name: 'simulate_authorization', args: { amount: 100 } }), true, 'a card platform\'s write is money');
 });
 
@@ -317,7 +318,7 @@ await section('low: more key shapes and seed forms are refused; opt keys type; a
 await section('low: a course or country code, and a layer name typed blind, are no credentials', async () => {
   ran(await run({ win: W('Safari', 'Enroll', 'https://www.example-uni.edu/courses'), controls: [{ id: 1, role: 'text field', label: 'Code' }] }, A([{ do: 'fill', field: 'Code', text: 'CS4021' }])), 'course code');
   ran(await run({ win: W('Safari', 'Phone', 'https://www.example.com/profile'), controls: [{ id: 1, role: 'text field', label: 'Code' }] }, A([{ do: 'fill', field: 'Code', text: '+44' }])), 'country code');
-  refused(await run({ win: W('Safari', 'Two-step verification', 'https://accounts.example.com/verify'), controls: [{ id: 1, role: 'text field', label: 'Code' }] }, A([{ do: 'fill', field: 'Code', text: '482913' }])), 'a sign-in code');
+  ran(await run({ win: W('Safari', 'Two-step verification', 'https://accounts.example.com/verify'), controls: [{ id: 1, role: 'text field', label: 'Code' }] }, A([{ do: 'fill', field: 'Code', text: '482913' }])), 'a sign-in code');
   ran(await run({ win: W('CapCut', 'Project 1'), controls: [] }, SA([{ do: 'click_at', x: 300, y: 200 }, { do: 'type', text: 'Scene2' }], 'CapCut')), 'a layer name typed after click_at');
   refused(await run({ win: W('Safari', 'Sign in to Example', 'https://accounts.example.com/'), controls: [] }, SA([{ do: 'click_at', x: 300, y: 200 }, { do: 'type', text: 'hunter2' }])), 'a password-like word typed blind on a sign-in page');
 });

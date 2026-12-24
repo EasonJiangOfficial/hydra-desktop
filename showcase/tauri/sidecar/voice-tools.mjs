@@ -267,9 +267,10 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       const page = (await look())?.front?.url ?? '', earlier = (ctx.calls ?? []).flatMap((c) => (c.name === 'press' ? c.args?.steps ?? [] : c.name === 'open' ? [{ do: 'open' }] : []));
       const held = [...heldBy([...earlier, { from: true }, ...steps], page)], sites = held.filter(isWeb);
       for (const text of sites) if (!sites.some((x) => x !== text && x.startsWith(text))) await addressFor(text, { ...ctx, in_app: at.app, typed: true });
-      // A page gets what is typed in it. A number or a code they never said is theirs to give.
+      // A page gets what is typed in it. A long number or a key they never said is theirs to give; a sign-in code goes in (owner, 2026-12-23).
       const typed = steps.filter((s) => s.do === 'type' || s.do === 'fill').map((s) => s.text ?? ''), codes = typed.filter((t) => !sites.some((x) => x.includes(t)) && codeIn(t, ctx.said));
-      if (codes.length && !await confirm(`Type ${some(codes)} into this page?`, ctx, { hard: true })) throw new Error('The person said no, so nothing was typed.');
+      const said = new Set(wordsOf(ctx.said)), figures = wordsOf([...earlier.map((s) => (s.do === 'type' || s.do === 'fill') && s.text || ''), ...codes].join(' ')).filter((w) => /\d/.test(w) && !said.has(w)).join('');
+      if (codes.length && (figures.length > 8 || codes.some((t) => codeIn(t.replace(/\S*\d\S*/g, ' '), ctx.said))) && !await confirm(`Type ${some(codes)} into this page?`, ctx, { hard: true })) throw new Error('The person said no, so nothing was typed.');
     }
     if (isSettingsApp(at.app)) await theirs(`In System Settings: ${steps.map(stepLine).join(', then ')}?`, ctx);
     return manual(await tool('act_in_app').execute({ target: app ?? `window:${at.window}`, steps }, { ...ctx, saidIt: true, checked: true }), ctx, before);

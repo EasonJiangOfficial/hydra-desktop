@@ -7,14 +7,14 @@
   const R = window.Roamie;
   const KEY = 'roamie-sound';
   const BASE = new URL('sounds/', document.currentScript?.src ?? location.href);
-  // Caller name -> [file, gain]. working sits well under the rest: it marks a tool starting, often.
+  // Caller name -> [file, gain]. Nothing here marks the wait for an answer: a talk goes from words to words.
   const MAP = {
-    hydra_wake: ['wake', 1], listen: ['listen', 1], heard: ['heard', 0.9], toolstart: ['working', 0.35],
+    hydra_wake: ['wake', 1], listen: ['listen', 1],
     done: ['done', 1], error: ['error', 0.85], remind: ['attention', 1], shutter: ['shutter', 0.8],
     sleep: ['sleep', 1], toggle: ['toggle', 0.8],
   };
   // The shortest time between two plays of one file, so bursts never pile up.
-  const GAP = { working: 0.3, done: 0.45, error: 0.45, attention: 0.6, wake: 1, sleep: 1 };
+  const GAP = { done: 0.45, error: 0.45, attention: 0.6, wake: 1, sleep: 1 };
   const FILES = [...new Set(Object.values(MAP).map(([f]) => f))];
   let live = null, enabled = true, unlocked = false, volume = 1, synced = false;
   try { enabled = localStorage.getItem(KEY) !== 'off'; } catch {}

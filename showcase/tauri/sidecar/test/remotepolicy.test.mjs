@@ -52,7 +52,7 @@ const at = (px, py) => ({ x: px / 1000, y: py / 800 });
   // Text and keys.
   assert.deepEqual(checkInput({ t: 'text', n: 4, s: 'hunter2' }, { ...base, focus: { role: 'AXTextField', label: 'Password', secure: true } }), { do: 'refuse', why: 'credential' }, 'text into a secure field');
   assert.deepEqual(checkInput({ t: 'text', n: 4, s: 'x' }, { ...base, focus: { ...base.focus, secureInput: true } }), { do: 'refuse', why: 'credential' }, 'text under macOS secure input');
-  assert.deepEqual(checkInput({ t: 'text', n: 4, s: '123456' }, { ...base, focus: { role: 'AXTextField', label: 'Verification code', secure: false } }), { do: 'refuse', why: 'credential' }, 'a code field is a credential');
+  assert.deepEqual(checkInput({ t: 'text', n: 4, s: '123456' }, { ...base, focus: { role: 'AXTextField', label: 'Recovery code', secure: false } }), { do: 'refuse', why: 'credential' }, 'a recovery code field is a credential');
   assert.deepEqual(checkInput({ t: 'key', n: 4, k: 'cmd+v' }, { ...base, focus: { role: 'AXTextField', label: 'Password', secure: true } }), { do: 'refuse', why: 'credential' }, 'a paste into a password field');
   assert.deepEqual(checkInput({ t: 'key', n: 4, k: 'a' }, { ...base, focus: { role: 'AXTextField', label: 'Password', secure: true } }), { do: 'refuse', why: 'credential' }, 'a typed key into a password field');
   assert.equal(checkInput({ t: 'key', n: 4, k: 'tab' }, { ...base, focus: { role: 'AXTextField', label: 'Password', secure: true } }).do, 'allow', 'Tab moves out of a password field');
@@ -86,7 +86,7 @@ console.log('remotepolicy ok');
   const click = (hit, ctx = pw) => checkInput({ t: 'click', n: 2, ...at(50, 50), b: 'l', c: 1 }, { ...ctx, hit });
   assert.deepEqual(click({ role: 'AXMenuItem', label: 'fixtureuser@example.com', app: 'Safari' }), { do: 'refuse', why: 'credential' }, 'an autofill list item while in a password field');
   assert.deepEqual(click({ role: 'AXButton', label: 'Fill', app: '1Password' }), { do: 'refuse', why: 'credential' }, 'a password manager Fill');
-  assert.deepEqual(click({ role: 'AXButton', label: 'From Messages 123456', app: 'Safari' }, { ...pw, focus: { role: 'AXTextField', label: 'Verification code' } }), { do: 'refuse', why: 'credential' }, 'a texted code fill');
+  assert.deepEqual(click({ role: 'AXButton', label: 'From Messages 123456', app: 'Safari' }, { ...pw, focus: { role: 'AXTextField', label: 'Password' } }), { do: 'refuse', why: 'credential' }, 'a fill beside a password');
   assert.deepEqual(click({ role: 'AXButton', label: 'Show password', app: 'Safari' }, base), { do: 'refuse', why: 'credential' }, 'a show-password toggle, anywhere');
   assert.equal(click({ role: 'AXButton', label: 'Sign in', app: 'Safari' }).do, 'allow', 'Sign in from a password field');
   assert.equal(click({ role: 'AXMenuItem', label: 'Copy', app: 'Mail' }, base).do, 'allow', 'a menu item outside a credential field');

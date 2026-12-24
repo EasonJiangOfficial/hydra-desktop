@@ -15,7 +15,7 @@ import { forCloud, onlyControlsSaid, withoutSecrets } from './leaves-mac.mjs';
  *  known already (names: the apps here and what the screen shows). "Tell Ana purple monkey" waits: it can still end in "is the password". */
 export const mayLeaveUnfinished = onlyControlsSaid;
 /** Words Hydra says through a voice service. */
-export const mayBeSpoken = (text) => withoutSecrets(text, { lone: false });
+export const mayBeSpoken = (text) => withoutSecrets(text);
 
 const toolList = (tools, declare) => tools.map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: declare(t) }));
 /** A live conversation with a voice model. What it can send is this list and nothing else, and every text in it is read first. */
@@ -48,10 +48,10 @@ export function openLive({ url, headers, listening = () => false, WebSocketImpl 
 const onThisMac = ({ baseUrl } = {}) => /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(baseUrl ?? '');
 /** A file's own words go as they are: a line changed here would be written back into it. Which files may be read is decided by tools.mjs. */
 const FILES = new Set(['read_file', 'edit_file', 'write_file', 'run_command', 'bash', 'read', 'edit', 'write', 'grep', 'find', 'ls']);
-const cleanText = (text) => withoutSecrets(text, { lone: false });
+const cleanText = (text) => withoutSecrets(text);
 const cleanParts = (content, clean) => (typeof content === 'string' ? clean(content) : Array.isArray(content) ? content.map((part) => (typeof part?.text === 'string' ? { ...part, text: clean(part.text) } : part)) : content);
 /** What a tool found is decided one whole note, mail or page at a time; what was said in the chat, sentence by sentence. */
-const cleanResult = (result, from) => { const clean = (text) => withoutSecrets(text, { found: true, from, lone: false }); return typeof result === 'string' ? clean(result) : result && typeof result === 'object' && 'content' in result ? { ...result, content: cleanParts(result.content, clean) } : result; };
+const cleanResult = (result, from) => { const clean = (text) => withoutSecrets(text, { found: true, from }); return typeof result === 'string' ? clean(result) : result && typeof result === 'object' && 'content' in result ? { ...result, content: cleanParts(result.content, clean) } : result; };
 /** What a step was given can hold what an earlier one found ("Give Sam the door code 4829"), and it stands in the history of every later request. */
 const cleanArgs = (part) => {
   if (FILES.has(part.name) || !part.args || typeof part.args !== 'object') return part;

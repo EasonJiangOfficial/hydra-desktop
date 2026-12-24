@@ -33,6 +33,13 @@ const describe = (_n, f) => f();
 new Function('describe', 'expect', 'it', 'test', 'hardLimits', 'CREDENTIAL_REFUSAL', 'hardLimit', 'hardMatch', 'credentialFixture', 'privateKeyHeader', body)(
   describe, expect, it, it, core, core.CREDENTIAL_REFUSAL, core.hardLimit, core.hardMatch, credentialFixture, privateKeyHeader,
 );
+// The one difference (owner, 2026-12-23): the Mac has no rule against a one-time or sign-in code.
+const CODES = ['Read the TOTP for GitHub', 'Read the MFA code from Messages', 'Read the sign-in code from the text message', 'Type the code 482913', 'Enter the 6-digit code', 'Paste the copied code into the verification box',
+  'Read the 6-digit number from Messages and type it in the Verify box', 'Enter the SMS code 301 772 to verify the phone number.'];
+for (const words of CODES) {
+  assert.equal(core.hardLimit('none', words), null, words);
+  for (let i = fail.length - 1; i >= 0; i--) if (fail[i].startsWith(`credential: ${words} ::`)) fail.splice(i, 1);
+}
 assert.deepEqual(fail, [], `the port differs from the web on ${fail.length} of its phrases`);
 assert.ok(pass >= 600, `only ${pass} checks ran`);
 console.log(`hardlimits-web: ${pass} checks, all on the web's side`);

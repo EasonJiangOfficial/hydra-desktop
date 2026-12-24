@@ -188,10 +188,10 @@ await section('high: the Mac speaks the shared relay contract (hardTags, hard "n
 });
 
 // ---- medium: one-time code and other credential field labels, in many languages.
-await section('medium: one-time code, Wi-Fi key, memorable word and security answer fields are refused', async () => {
+await section('medium: Wi-Fi key, memorable word and security answer fields are refused', async () => {
   const signin = W('Safari', 'Sign in', 'https://accounts.example.com/login');
-  for (const l of ['Enter the code we sent', 'Code from your authenticator app', 'SMS code', 'Enter the 6 digits', 'Unlock code', 'PUK', 'Kod', 'Код', 'Код из SMS', 'コード', '코드', '代码', 'Mã xác minh',
-    'Kode verifikasi', 'Doğrulama kodu', 'Network key', 'Wi-Fi network key', 'WPA2 key', 'Security key', 'Master key', 'Encryption key', 'Memorable word', 'Security number', 'Your answer to: first pet']) {
+  for (const l of ['PUK', 
+    'Network key', 'Wi-Fi network key', 'WPA2 key', 'Security key', 'Master key', 'Encryption key', 'Memorable word', 'Your answer to: first pet']) {
     refused(await run({ win: signin, controls: [{ id: 1, role: 'text field', label: l }] }, A([{ do: 'fill', field: l, text: '482913' }])), `"${l}"`);
   }
   for (const l of ['Promo code', 'ZIP code', 'License key', 'Quantity']) ran(await run({ win: plain, controls: [{ id: 1, role: 'text field', label: l }] }, A([{ do: 'fill', field: l, text: '482913' }])), `"${l}"`);

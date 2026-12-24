@@ -1,3 +1,4 @@
+import { voiceChoices, voiceLabel } from '../voicepick.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -22,7 +23,7 @@ const fixture = (mac = true) => {
     oneYesNoAtATime: fn => fn, showAsk: async opts => { prompts.push(opts); return null; },
     menuModel: () => ({ model: 'fixture' }), contextModel: 'fixture', VPS_QWEN_MODEL: 'vps', OPENAI_ORG_PROVIDER: 'openai',
     stepAsks() {}, getModel: () => null, phoneConsent: { state: () => ({}) }, power: { asleep: false }, config: {}, update: {},
-    lookName: () => 'Hydra', busy: false, loggingIn: false, voiceMuted: false, LIVE_VOICES: [{ id: 'google', name: 'Google Gemini' }], liveVoiceNow: () => 'google', liveUp: () => env.key, key: false, liveState: 'works', orbDetached: () => false,
+    lookName: () => 'Hydra', busy: false, loggingIn: false, voiceMuted: false, liveVoiceNow: () => 'google', voiceLabel, voicesNow: () => voiceChoices([{ id: 'google', name: 'Google Gemini' }], { google: env.liveState }), liveState: 'missing', orbDetached: () => false,
     HOTKEYS_OK: false, SNAP_OK: false, phoneViewAvailable: () => false, diagnosing: false,
     send: msg => sent.push(msg), menuItems: () => sent.at(-1).items, macModelChanged() {}, logLine() {}, panel() {}, askDesktopSetting() {},
   };
@@ -57,7 +58,7 @@ const deletion = { choices: ['Allow', "Don't allow"], deletion: true, always: tr
 const ordinary = { ...deletion, deletion: false };
 const signal = f.env.controller.signal;
 { const voice = () => { f.menu(); return f.env.menuItems().find((it) => it.id === 'livevoice').label; };
-  assert.equal(voice(), 'Voice: Google Gemini, needs its key'); f.env.key = true; assert.equal(voice(), 'Voice: Google Gemini'); f.env.liveState = 'limit'; assert.equal(voice(), 'Voice: Google Gemini, at its free limit');
+  assert.equal(voice(), 'Voice: Google Gemini (needs a key)'); f.env.liveState = 'works'; assert.equal(voice(), 'Voice: Google Gemini'); f.env.liveState = 'limit'; assert.equal(voice(), 'Voice: Google Gemini (at its limit)');
   const labels = f.env.menuItems().map((it) => it.label); assert.ok(labels.includes('Mute Hydra') && labels.includes('Mic off')); }
 assert.equal(f.sessionApproves(deletion), false);
 await f.onMenu('approve-session:forged');

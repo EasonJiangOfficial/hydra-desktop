@@ -88,7 +88,7 @@ const ranUnasked = (x, label) => {
 
 // ---- B1: a password typed through every act_in_app shape the verifier found (p1.mjs): refused, nothing asked or run.
 refused(await run({}, act([{ do: 'fill', field: 'Contraseña', text: 'hunter2' }])), 'P1 fill a field named Contraseña');
-for (const f of ['Mot de passe', 'Passwort', '密码', 'パスワード', '비밀번호', 'SSN', 'Recovery phrase', 'Private key', 'Authentication code', 'Card information']) {
+for (const f of ['Mot de passe', 'Passwort', '密码', 'パスワード', '비밀번호', 'SSN', 'Recovery phrase', 'Private key', 'Card information']) {
   refused(await run({}, act([{ do: 'fill', field: f, text: 'x1' }])), `P1 fill ${f}`);
 }
 refused(await run({}, readAct([{ do: 'click', id: 1 }, { do: 'fill', id: 2, text: 'hunter2' }])), 'P2 click Email, fill the password field by id');

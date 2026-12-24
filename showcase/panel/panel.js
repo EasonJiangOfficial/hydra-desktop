@@ -775,23 +775,28 @@
     ].filter(Boolean);
   }
   // Gemini Live: one model that hears and answers by itself. Its key, and one line only when something is wrong.
-  const LIVE_WRONG = { refused: 'Google refused this key. Paste it again.', billing: 'Google wants billing on for this key. Use a free one.', limit: 'Google’s limit is reached for now.', no_model: 'This key can’t use the live voice.', offline: 'Google can’t be reached.' };
   const LIVE_SAYS = { google: 'From waking until it sleeps, Google hears your microphone. Asleep, nothing leaves this Mac.', mac: 'Your voice stays on this Mac. Long jobs still go to Hydra’s own model.' };
-  function liveVoice({ state: now, thinking, voice = 'google', voices = [] }) {
-    const saved = !['missing', 'unreadable'].includes(now), open = ui.key === 'live', wrong = LIVE_WRONG[now];
+  function liveVoice({ state: now, thinking, voice = 'google', voices = [], answers }) {
+    const saved = !['missing', 'unreadable'].includes(now), open = ui.key === 'live', needs = voices.find((v) => v.id === voice)?.needs;
+    const addKey = link(open ? 'Cancel' : 'Add key', () => toggleKey('live'), { k: 'addkey:live', aria: 'Add a Gemini key' });
     return group('Live voice', null, null,
-      picks('Live voice', voices.map((v) => [v.id, v.note ? `${v.name} (${v.note})` : v.name]), voice, (x) => act(`livevoice:${x}`), 'livevoice'),
+      picks('Live voice', voices.map((v) => [v.id, v.label]), voice, (x) => act(`livevoice:${x}`), 'livevoice'),
+      needs ? el('div', { className: 'setting' },
+        el('span', { role: 'status' }, `${needs.line}${answers ? ` ${answers} answers instead.` : ''}`),
+        el('span', { className: 'row-btns' },
+          needs.fix === 'allow' ? link('Allow', () => act('keys_allow'), { k: 'livekey-allow', aria: 'Let Hydra read its saved Google key' }) : null,
+          !saved ? addKey : null)) : null,
+      !saved && voice === 'google' ? keyForm('live', 'Gemini', (key) => send({ type: 'panel_livekey', key })) : null,
       el('p', { className: 'why wrap', textContent: LIVE_SAYS[voice] }),
       ...(voice === 'google' ? [
-      el('div', { className: 'setting' },
-        el('span', { className: 'acct-name' }, el('span', { className: 'acct-label' }, saved ? 'Gemini key' : 'Add a Gemini key'),
+      saved ? el('div', { className: 'setting' },
+        el('span', { className: 'acct-name' }, el('span', { className: 'acct-label' }, 'Gemini key'),
           now === 'works' ? el('span', { className: 'led on', role: 'img', 'aria-label': 'Works', 'data-tip': 'Works' }) : null),
         el('span', { className: 'row-btns' },
-          saved && !open ? link(now === 'testing' ? 'Testing…' : 'Test', () => act('livekey_test'), { k: 'livekey-test', aria: 'Test the Gemini key', disabled: now === 'testing' }) : null,
-          link(open ? 'Cancel' : saved ? 'Change' : 'Add', () => toggleKey('live'), { k: 'addkey:live', aria: saved ? 'Change the Gemini key' : 'Add a Gemini key' }),
-          saved && !open ? armed('Remove', 'Confirm', 'livekey-remove', 'livekey_remove', 'Remove the Gemini key') : null)),
-      keyForm('live', 'Gemini', (key) => send({ type: 'panel_livekey', key })),
-      wrong ? el('p', { className: 'empty note', role: 'status', textContent: wrong }) : null,
+          !open ? link(now === 'testing' ? 'Testing…' : 'Test', () => act('livekey_test'), { k: 'livekey-test', aria: 'Test the Gemini key', disabled: now === 'testing' }) : null,
+          link(open ? 'Cancel' : 'Change', () => toggleKey('live'), { k: 'addkey:live', aria: 'Change the Gemini key' }),
+          !open ? armed('Remove', 'Confirm', 'livekey-remove', 'livekey_remove', 'Remove the Gemini key') : null)) : null,
+      saved ? keyForm('live', 'Gemini', (key) => send({ type: 'panel_livekey', key })) : null,
       el('p', { className: 'why wrap' }, el('span', { className: 'info', 'aria-hidden': 'true' }, 'i'), ' Free Google keys: Google may use what you say to improve its products. A key from a Google project with billing on can cost money.'),
       saved ? el('div', { className: 'reveal', 'data-anim': 'live-thinking' }, el('p', { className: 'sub', textContent: 'Thinking' }),
         picks('Thinking', [['minimal', 'Fastest'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High']], thinking, (x) => act(`livethinking:${x}`), 'livethinking')) : null] : []));
@@ -1358,7 +1363,7 @@
         { name: 'files', remote: false, where: 'npx -y @modelcontextprotocol/server-filesystem ~/Desktop', enabled: false, state: 'off', toolCount: 0, error: null }],
       name: 'Hydra', look: 'hydra', looks: [['hydra', 'Hydra']], size: 'default', sizes: [['small', 'Small'], ['default', 'Medium'], ['large', 'Large']],
       // ?fish: a Fish Audio key is saved (else Hydra speaks in the Mac's voice). ?asleep: the agent is asleep.
-      live: { state: q.get('live') ?? 'missing', thinking: 'minimal', voice: q.get('livevoice') ?? 'google', voices: [{ id: 'google', name: 'Google Gemini' }, { id: 'mac', name: 'This Mac', note: 'free' }] }, keysShut: q.has('keyshut'), keysAsking: q.get('keyshut') === 'asking', replies: 'voice', fishKey: q.has('fish'), fishModel: 'drama-3', fishFree: false,
+      live: { state: q.get('live') ?? 'missing', thinking: 'minimal', voice: q.get('livevoice') ?? 'google', answers: q.get('answers') ?? 'ChatGPT', voices: [(q.get('live') ?? 'missing') === 'missing' ? { id: 'google', label: 'Google Gemini (needs a key)', needs: { line: 'Google Gemini has no key yet.', fix: 'key' } } : { id: 'google', label: 'Google Gemini' }, { id: 'mac', label: 'This Mac (free)' }] }, keysShut: q.has('keyshut'), keysAsking: q.get('keyshut') === 'asking', replies: 'voice', fishKey: q.has('fish'), fishModel: 'drama-3', fishFree: false,
       hydra: { olderData: q.has('older') ? '~/Roamies' : null, detached: q.has('detached'), asleep: q.has('asleep'), sleepWord: 'Hydra, sleep', clap: 0.5, wake: true, url: q.has('paired') ? 'https://hydra-olive-one.vercel.app' : '', link: q.has('paired') ? 'ready' : 'off', tools: 0 },
       // ?tts=gemini: Gemini as the voice, its key saved.
       tts: new URLSearchParams(location.search).get('tts') === 'gemini' ? 'gemini' : 'fish', geminiKey: new URLSearchParams(location.search).get('tts') === 'gemini', geminiVoice: 'Kore',

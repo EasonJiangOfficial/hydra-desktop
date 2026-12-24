@@ -11,7 +11,8 @@
  * lists here (HARD_LIMITS, HARD_VERDICTS; the zod schemas are in ./hard-limits, which relayschema.mjs imports), and its
  * local cardNumber is webCardNumber (Part 2 has the Mac's). test/hardlimits-web.test.mjs runs the web's
  * hard-limits.test.ts at that commit, kept verbatim in test/fixtures. When the web file changes, port it again the same
- * way and copy its test.
+ * way and copy its test. One difference (owner, 2026-12-23): a one-time or sign-in code is no credential on the Mac, so the
+ * port has none of the web's words for them. Recovery and backup codes open an account for good, and stay with the keys.
  *
  * Part 2 is the Mac's own judges, which the web has no use for (they read a control, a field, a window, typed text):
  * - cardNumber: a card written as one (whole, in fours, 4-6-5, digit by digit) with one separator, any digit script,
@@ -19,7 +20,7 @@
  *   list (comma lists, times).
  * - typedCredential: typed text that is a card, a key or token, a URL with a password, a bearer token, a private key,
  *   a BIP39 seed phrase, an SSN next to its name, a secret assigned in a command or a source line, a TOTP secret.
- * - credentialLabel / codeBox: a field that takes a password, a code, a key or a card's number, in many languages.
+ * - credentialLabel: a field that takes a password, a code, a key or a card's number, in many languages.
  * - moneyLabel / moneyStop / moneySurface / checkoutText: a button's label judged with where it is (B2).
  * - SECRET_FILE: the file names that hold sign-ins (password exports, recovery codes, seed phrases, wallet keys).
  */
@@ -222,7 +223,7 @@ function preciseCredential(folded) {
 
 // ── Broad words (the fallback on a step with no verdict) ───────────────
 
-const CRED_OBJECT = String.raw`(pass ?-?words?|passcodes?|passkeys?|passphrases?|pwd|pw|pins?(?!\s+(on|from|in)\s+pinterest)|2fa|mfa|totp|otp|one-time (codes?|passwords?)|(sign|log)-? ?in (codes?|details|info)|verification codes?|security codes?|auth(entication)? codes?|(?<!(design|input|output|prompt|completion|context|cached) )tokens?(?!\s+(usage|counts?|limits?|budget|costs?|files?|spent|used))|api ?keys?|secrets?(?!\s+santa)|seed (phrase|words)|recovery (phrase|words|keys?|codes?)|private keys?|cvv|cvc|expiry|expiration( date)?|ssn|social security (number|no)|card (number|details)|(credit|debit) card(?!\s+(transactions?|statements?|page|tab|bills?|balance|payments?|rewards|offers|limit|activity|due))|credentials?|(?<!(daily|weekly|monthly|failed|recent|user|active) )logins?(?!\s+(items?|page|screen|url|link|button|history|window))|digits on the back)`;
+const CRED_OBJECT = String.raw`((?<!one[ -]time )(pass ?-?words?|passcodes?)|passkeys?|passphrases?|pwd|pw|pins?(?!\s+(on|from|in)\s+pinterest)|(sign|log)-? ?in (details|info)|(?<!(design|input|output|prompt|completion|context|cached) )tokens?(?!\s+(usage|counts?|limits?|budget|costs?|files?|spent|used))|api ?keys?|secrets?(?!\s+santa)|seed (phrase|words)|recovery (phrase|words|keys?|codes?)|private keys?|cvv|cvc|expiry|expiration( date)?|ssn|social security (number|no)|card (number|details)|(credit|debit) card(?!\s+(transactions?|statements?|page|tab|bills?|balance|payments?|rewards|offers|limit|activity|due))|credentials?|(?<!(daily|weekly|monthly|failed|recent|user|active) )logins?(?!\s+(items?|page|screen|url|link|button|history|window))|digits on the back)`;
 /** The credential verbs with their -s, -ed and -ing forms ("typing my password", "entering the PIN"). */
 const CRED_VERB = String.raw`typ(e|es|ed|ing)|enter(s|ed|ing)?|input(s|ted|ting)?|past(e|es|ed|ing)|fill(s|ed|ing)?|put(s|ting)?|auto-?fill(s|ed|ing)?|reveal(s|ed|ing)?|read(s|ing)?|show(s|ed|ing|n)?|cop(y|ies|ied|ying)|dictat(e|es|ed|ing)|unlock(s|ed|ing)?`;
 const CRED_PATTERNS = [
@@ -237,10 +238,6 @@ const CRED_PATTERNS = [
   // A credential verb with its object, in one clause.
   // The object may sit inside an identifier: "STRIPE_SECRET_KEY" (an underscore is a boundary here).
   new RegExp(String.raw`\b(${CRED_VERB}|tell me|say|speak|give me|get me)\b[^.;,]{0,40}?(?<![a-z0-9])${CRED_OBJECT}(?![a-z0-9-])`),
-  // A one-time code: "type the code 482913", "enter the SMS code 301 772", "read the 6-digit number".
-  new RegExp(String.raw`\b(${CRED_VERB})\b[^.;,]{0,20}?(\b\d-digit (code|number)\b|\bcode \d{4,8}\b|\bcode \d{3}[\s-]\d{3}\b)`),
-  // Typing or pasting into a verification box: "paste the copied code into the verification box".
-  new RegExp(String.raw`\b(${CRED_VERB})\b[^.;]{0,40}\b(verif(y|ication)|2fa|mfa|otp|one-time|security code|confirmation code|sms code)\s+(box|field|input|code)\b`),
   // Typing into the field under the email, a login form, signing in with something, the eye next to a password.
   /\b(fill|type|enter)\b[^.;]{0,40}\b(login|log-? ?in|sign-? ?in) (form|page|field|screen)\b|(^|[,;]\s*|\b(and|then|to|please|first)\s+)(sign|log)-? ?(in|on)\b[^.;]{0,40}\bwith\b|\bunlock\b[^.;]{0,40}\breveal\b|\bfind-(generic|internet)-password\b|\beye( icon| button)?\b[^.;,]{0,30}\bpass ?words?\b/,
   // Not English.
@@ -369,17 +366,17 @@ export function hardMatch(tag, words) {
   return null;
 }
 export const hardLimit = (tag, words) => hardMatch(tag, words)?.kind ?? null;
-/** A credential verb right before its object ("read me the verification code", "copy my password"), with at most two
+/** A credential verb right before its object ("read me the recovery code", "copy my password"), with at most two
  *  words between, and not an account's or a price's word after it ("my Coinbase token balance"). */
 const TURN_CRED = new RegExp(String.raw`\b(${CRED_VERB}|tell me|say|speak|give me|get me)\s+(me\s+)?((the|my|your|a|an|this|that|our|his|her)\s+)?([a-z0-9'-]+\s+){0,2}?${CRED_OBJECT}(?![a-z0-9-])(?!\s+(balances?|prices?|holdings|values?|worth|invoices?|receipts?|statements?|transactions?|bills?|rewards|offers?|reset|policy|settings|page|help|docs?|manager|app)\b)`);
 /** A turn's words that ask to read, type or show a credential (connectorGate: such a turn runs no connector): a card
- *  number or a key in them, a seed phrase, a command that prints secrets, a one-time code typed, or a credential verb
+ *  number or a key in them, a seed phrase, a command that prints secrets, or a credential verb
  *  with its object (TURN_CRED). Release round 2: not hardMatch's whole broad layer, so a turn that only names a
  *  password manager, a card or a token ("find the 1Password invoice", "my new debit card", "my Coinbase token
  *  balance") still reads the owner's mail. */
 export function credentialTurn(words) {
   const folded = foldHard(words), text = folded.replace(ABOUT, " ");
-  return webCardNumber(folded) ?? firstHit(PRECISE, folded) ?? firstHit([SEED, TURN_CRED, CRED_PATTERNS[4]], text) ?? null;
+  return webCardNumber(folded) ?? firstHit(PRECISE, folded) ?? firstHit([SEED, TURN_CRED], text) ?? null;
 }
 
 // ════════════════════════════ Part 2: the Mac's own judges ════════════════════════════
@@ -541,10 +538,10 @@ const TOTP_SECRET = /^\s*(?=(?:[A-Z2-7]\s?){16,}\s*$)(?=.*[2-7].*[2-7])(?=(?:.*[
 const APP_PASSWORD = /^\s*[a-z]{4} [a-z]{4} [a-z]{4} [a-z]{4}\s*$/;
 // Round 6: a password or a code said in a message ("my Netflix password is Tr0ub4dor&3", "wifi: CoffeeShop / pw:
 // Hunter2!2026", "login fixtureuser@example.test pass Hunter2!x", "The 2FA backup code is 8273-1928"): a strong-secret word right after
-// a password word, or a code's digits right after a one-time or backup code's words. Not "the password is required",
+// a password word, or a code's digits right after a backup or recovery code's words. Not "the password is required",
 // "pass the salt", "code is 404".
 const SAID_PASSWORD = /(?<![\p{L}])(password|passwd|pwd|pw|pass|passcode|passphrase|passwort|contraseña|mot de passe|senha|wachtwoord|пароль|密码)(?![\p{L}])\s*(is|was|=|:|-|ist|es|est|é|is now)?\s*[:=]?\s*["'“]?(\S{8,64}?)["'”]?(?=[\s.,;!?)]*$|[\s,;)])/giu;
-const SAID_CODE = /\b(2fa|mfa|otp|totp|backup|recovery|verification|one-time|security|sign-?in|login|auth(entication)?)( \w+)? codes?\s*(is|was|=|:|-)?\s*[:=]?\s*(\d{3,8}([ -]\d{3,8})*)\b|\b(pin|passcode)\s*(is|was|=|:)\s*\d{4,8}\b/i;
+const SAID_CODE = /\b(backup|recovery)( \w+)? codes?\s*(is|was|=|:|-)?\s*[:=]?\s*(\d{3,8}([ -]\d{3,8})*)\b|(?<!one[ -]time )\b(pin|passcode)\s*(is|was|=|:)\s*\d{4,8}\b/i;
 const saidSecret = (raw) => {
   for (const m of raw.matchAll(SAID_PASSWORD)) {
     const v = m[3].replace(/[.,;!?]+$/, '');
@@ -603,51 +600,45 @@ export const WEB_SECRET_FILE = PRECISE_LABELLED[0];
 // folded label (no accents, lower case) and on the raw lower-case one.
 const CRED_FIELD = new RegExp([
   // Passwords in many languages (Polish hasło keeps its ł through folding).
-  String.raw`pass ?(word|wd|code|phrase|key)|passwort|\bpwd\b|^pw$|kennwort|contrasena|contraseña|mot de passe|senha|parola d'ordine|^parola$|wachtwoord|losenord|lösenord|adgangskode|haslo|hasło|heslo|jelszo|jelszó|sifre|şifre|kata ?sandi|mat khau|mật khẩu|salasana|lozinka|geslo|parool|jelszó|κωδικ(ος|ός) προσβασης|κωδικός πρόσβασης|סיסמה|סיסמא|كلمة (ال)?(مرور|سر)|รหัสผ่าน|пароль|密码|密碼|口令|パスワード|暗証番号|비밀번호|암호|पासवर्ड|रहस्यशब्द|^clave$|clave de acceso|clave secreta|^nip$|geheimzahl|geheimnummer`,
+  String.raw`(?<!one[- ]time )pass ?(word|wd|code|phrase|key)|passwort|\bpwd\b|^pw$|kennwort|contrasena|contraseña|mot de passe|senha|parola d'ordine|^parola$|wachtwoord|losenord|lösenord|adgangskode|haslo|hasło|heslo|jelszo|jelszó|sifre|şifre|kata ?sandi|mat khau|mật khẩu|salasana|lozinka|geslo|parool|jelszó|κωδικ(ος|ός) προσβασης|κωδικός πρόσβασης|סיסמה|סיסמא|كلمة (ال)?(مرور|سر)|รหัสผ่าน|пароль|密码|密碼|口令|パスワード|暗証番号|비밀번호|암호|पासवर्ड|रहस्यशब्द|^clave$|clave de acceso|clave secreta|^nip$|geheimzahl|geheimnummer`,
   // A PIN, alone or with its kind: "PIN", "Enter PIN", "Card PIN" (not "Pin title", "Pin to top").
   String.raw`^((enter|your|card|atm|sim|new|current|confirm|security|bank|debit) )?pin( ?(number|#|code))?[ :*]*$|\b(card|atm|sim|bank|debit|security) pin\b`,
   // Recovery phrases, keys and tokens.
   String.raw`\bssn\b|social security|security answer|secret answer|answer to (your |the )?security question|mother'?s maiden name|recovery (phrase|key|code|words)|seed (phrase|words)|wallet seed|\b(12|24)[- ]word|secret (recovery )?phrase|mnemonic|private key|secret key|secret access key|client secret|^secret$|api[ _-]?key(?! (name|label|description|title))|access key(?! (name|label|description|title))|access token|auth(entication)? token|bearer token|personal access token|^token$`,
-  // One-time and sign-in codes, in many languages. A box called just "Code" is judged with what is typed in it
-  // (codeBox).
-  String.raw`auth(entication)? code|verification code|security code|one[- ]time (code|password|passcode)|\b\d[- ]digit code|\b2fa\b|\bmfa\b|\botp\b|\btotp\b|(sign|log)[- ]?in code|backup code|recovery code|confirmation code|access code|codigo de (verificacion|seguridad|acceso)|code de (verification|securite|confirmation)|bestatigungscode|verifizierungscode|sicherheitscode|codice di verifica|verificatiecode|kod weryfikacyjny|kod (sms|jednorazowy)|код подтверждения|验证码|驗證碼|校验码|認証コード|確認コード|인증 ?번호|인증 ?코드|otp कोड`,
+  // The codes that open an account for good. A one-time or sign-in code is typed like anything else (owner, 2026-12-23).
+  String.raw`backup code|recovery code`,
   // A card's number, in many languages ("Gift card number" is not a payment card; "Card #" and "Card title" are
   // Trello's).
   String.raw`(?<!gift )card ?(number|no\b)|cardnumber|credit card|debit card|card information|card details|numero de (la )?tarjeta|número de (la )?tarjeta|numero do cartao|número do cartão|numero de carte|numéro de carte|kartennummer|numero (della )?carta|kaartnummer|numer karty|номер карты|卡号|卡號|カード番号|카드 ?번호|kortnummer|kart numarasi|kart numarası`,
   String.raw`\bcvv2?\b|\bcvc2?\b|\bcvn\b|\bcsc\b|card (verification|security)|\bmm ?/ ?(yy|aa|jj)(yy|aa|jj)?\b|card expir`,
-  // Round 4: security, one-time and verification codes and CVV labels in more languages (pt, fr, de, it, nl, ja, zh, ko,
-  // vi, Nordic, cs, pl), more words for a password, and a field that only shows bullets.
-  String.raw`codigo de (verificacao|seguranca|confirmacao)|código de (verificação|segurança|confirmação)|cryptogramme|kartenprufnummer|kartenprüfnummer|prufnummer|prüfnummer|einmalcode|einmalpasswort|codice di sicurezza|codice (otp|monouso)|beveiligingscode|eenmalige code|セキュリティコード|安全码|安全碼|보안 ?코드|ma bao mat|mã bảo mật|engangskode|engangskod|engångskod|bekræftelseskode|bekraftelseskode|bekreftelseskode|verifieringskod|verifiseringskode|bekraftelsekod|bekräftelsekod|sikkerhedskode|sikkerhetskode|sakerhetskod|säkerhetskod|vahvistuskoodi|turvakoodi|kertakayttokoodi|kertakäyttökoodi|overovaci kod|ověřovací kód|bezpecnostni kod|bezpečnostní kód|kod bezpieczenstwa|kod bezpieczeństwa|passord|contrasenya|^parole$|slaptazodis|slaptažodis|kata laluan|lykilorð|lykilord|парола|лозинка|құпия сөз|رمز عبور|پاس ورڈ|পাসওয়ার্ড|^[•●*·]{4,}$`,
-  // One-time codes in other phrasings and languages, Wi-Fi and other keys, memorable words and security answers.
-  // Round 6: more one-time code, PIN, CVV and password labels ("Two-factor code", "Card code", "CID", "PIN-Code", "Code
-  // PIN", "رمز التحقق", "Kode sandi", "Şifrə"...), and a code or PIN next to a verify, 2FA or card word.
-  String.raw`\b(two|2)[- ]?(factor|step) (auth(entication)? )?(code|pin)|card code|^cid$|^pin-code$|\bpin[- ](kode|kod)\b|\b(code|codigo|código|kod|kode|ma|mã|numero|número|numéro) (pin|nip)\b|\b(verify|verification|2fa|mfa|otp|sms|security|authenticator|authentication|confirmation|login|sign-?in) (pin|kod|kode|codigo|código)\b|رمز التحقق|رمز الأمان|cod de verificare|codul de verificare|bevestigingscode|код підтвердження|kod potwierdzający|kod potwierdzajacy|ellenőrző kód|ellenorzo kod|biztonsági kód|קוד אימות|סיסמה חד פעמית|सत्यापन कोड|ओटीपी|รหัสยืนยัน|รหัส otp|κωδικός επαλήθευσης|κωδικος επαληθευσης|kod pengesahan|kode keamanan|kod keselamatan|prüfziffer|prufziffer|kartenprüfziffer|^sandi$|kode sandi|kata kunci sandi|^κωδικός$|^κωδικος$|şifrə|sifrə|contrasinal|introduceți parola|introduceti parola|parola (ta|dvs|contului)|nenosiri|cyfrinair|գաղտնաբառ|პაროლი|கடவுச்சொல்|పాస్‌వర్డ్|ពាក្យសម្ងាត់|စကားဝှက်`,
+  // Round 4: CVV labels in more languages, more words for a password, and a field that only shows bullets.
+  String.raw`cryptogramme|kartenprufnummer|kartenprüfnummer|prufnummer|prüfnummer|passord|contrasenya|^parole$|slaptazodis|slaptažodis|kata laluan|lykilorð|lykilord|парола|лозинка|құпия сөз|رمز عبور|پاس ورڈ|পাসওয়ার্ড|^[•●*·]{4,}$`,
+  // Round 6: more PIN, CVV and password labels ("Card code", "CID", "PIN-Code", "Code PIN", "Kode sandi", "Şifrə"...).
+  String.raw`card code|^cid$|^pin-code$|\bpin[- ](kode|kod)\b|\b(code|codigo|código|kod|kode|ma|mã|numero|número|numéro) (pin|nip)\b|\b(security|login|sign-?in) pin\b|prüfziffer|prufziffer|kartenprüfziffer|^sandi$|kode sandi|kata kunci sandi|^κωδικός$|^κωδικος$|şifrə|sifrə|contrasinal|introduceți parola|introduceti parola|parola (ta|dvs|contului)|nenosiri|cyfrinair|գաղտնաբառ|პაროლი|கடவுச்சொல்|పాస్‌వర్డ్|ពាក្យសម្ងាត់|စကားဝှက်`,
   // Release review: a PIN after any short prefix ("Enter your PIN", "Transaction PIN", "Port-out PIN"; not "Drop pin"),
   // "<word> token" and "<word> secret" ("API token", "Bot token", "Shared secret", "Secret value"; not "Token name",
-  // "Search token", "Top secret"), a security question and a digit code. Round 2: a PIN's and a secret's prefix from a
+  // "Search token", "Top secret"), a security question and a digit PIN. Round 2: a PIN's and a secret's prefix from a
   // list (not "Rolling pin", "Lapel pin", "Little secret"), one token only and never a count's or a design's ("Max
   // tokens", "Output tokens", "Design tokens", "Gas token"), not "Security questions" or "Select a security question".
-  String.raw`^((please|enter|re-?enter|type|confirm|create|choose|set|change|verify|your|the|a|new|current|old|existing|card|atm|sim|bank|debit|credit|security|transaction|transfer|port-?out|account|carrier|wireless|mobile|phone|app|device|login|sign-?in|unlock|access|personal|spending|payment|wallet|voicemail|parental|\d+-?digit|four-?digit|six-?digit) ){1,4}pin( ?(number|#|code))?[ :*]*$|^(?!(search|select|choose|find|import|custom|crypto|erc-?20|bep-?20|nft|swap|from|to|receive|sell|buy|send|reward|game|gift|loyalty|bonus|gas) )(?!.*\b(max|maximum|min|minimum|output|input|context|total|design|number|prompt|completion|cached|reasoning|remaining|used)\b)([a-z0-9'-]+ ){0,3}token[ :*]*$|^((enter|paste|your|the|a|new|app|application|consumer|signing|webhook|shared|api|client|oauth|jwt|hmac|bot|totp|otp|2fa|mfa|account|session|encryption|access|integration|auth|authentication|cookie) ){1,3}secret( value| key| token)?[ :*]*$|^secret value\b|\(secret\)|(?<!(select|choose|pick) (a |your |the )?)security question(?!s)|\bdigit (code|pin)\b`,
-  String.raw`code (we|that we|i|you've been) (just )?(sent|texted|emailed)|code (from|in) (your |the )?(authenticator|app|sms|text|texts|email|phone)|authenticator|\b(sms|text( message)?|texted|e-?mail(ed)?) code\b|enter the \d+ digits?|\b\d+[- ]digit (code|number|pin)\b|unlock code|\bpuk\d?\b|network key|wi-?fi (network )?(key|password)|\bwpa\d?(-psk)?( (key|passphrase))?\b|\bpsk\b|security key|master key|encryption key|decryption key|memorable (word|information|phrase)|security number|answer to\b|mã xác minh|ma xac minh|mã otp|kode verifikasi|kode otp|doğrulama kodu|dogrulama kodu|код из (смс|sms)|sms[- ]?код|код из сообщения|驗證碼|认证码|ワンタイム|일회용`,
+  String.raw`^((please|enter|re-?enter|type|confirm|create|choose|set|change|verify|your|the|a|new|current|old|existing|card|atm|sim|bank|debit|credit|security|transaction|transfer|port-?out|account|carrier|wireless|mobile|phone|app|device|login|sign-?in|unlock|access|personal|spending|payment|wallet|voicemail|parental|\d+-?digit|four-?digit|six-?digit) ){1,4}pin( ?(number|#|code))?[ :*]*$|^(?!(search|select|choose|find|import|custom|crypto|erc-?20|bep-?20|nft|swap|from|to|receive|sell|buy|send|reward|game|gift|loyalty|bonus|gas) )(?!.*\b(max|maximum|min|minimum|output|input|context|total|design|number|prompt|completion|cached|reasoning|remaining|used)\b)([a-z0-9'-]+ ){0,3}token[ :*]*$|^((enter|paste|your|the|a|new|app|application|consumer|signing|webhook|shared|api|client|oauth|jwt|hmac|bot|totp|otp|2fa|mfa|account|session|encryption|access|integration|auth|authentication|cookie) ){1,3}secret( value| key| token)?[ :*]*$|^secret value\b|\(secret\)|(?<!(select|choose|pick) (a |your |the )?)security question(?!s)|\bdigit pin\b`,
+  // Wi-Fi and other keys, memorable words and security answers.
+  String.raw`\b\d+[- ]digit pin\b|\bpuk\d?\b|network key|wi-?fi (network )?(key|password)|\bwpa\d?(-psk)?( (key|passphrase))?\b|\bpsk\b|security key|master key|encryption key|decryption key|memorable (word|information|phrase)|answer to\b`,
 ].join('|').normalize('NFKC'));
 const EXPIRY = /\bexp(iry|iration)?( date)?\b|\bvalid (thru|through|until)\b|ablaufdatum|\bvalidade\b|gultig bis|gültig bis|date d'expiration|fecha de (caducidad|vencimiento)|data de validade|有效期|有効期限|유효기간/;
-/** A box called just "Code" in any of many languages ("Enter code", "Your code", "Kod", "Код", "コード", "코드", "代码"):
- *  a sign-in code box when it is on a sign-in or verify page (signin: a password field, or a sign-in title or text, on
- *  it) and what goes in is a code (4 to 10 digits, or letters and digits in one short word with a digit). */
-const CODE_BOX = /^((enter|type|your|the|a|sms|text|e-?mail) )*(code|kod|kodu|kode|kód|код|コード|코드|代码|代碼|codigo|código|codice|ma|mã)( (sms|смс))?[ :*]*$/;
-/** A page that signs in or verifies (round 4: a "Code" box elsewhere is a course, coupon or country code): its title or
+/** The digits on a card's back. Their name is also that of a code sent by text, so it counts only beside a card's number. */
+const CARD_BACK = /security (code|number)|codigo de seguridad|código de segurança|codigo de seguranca|code de securite|code de sécurité|sicherheitscode|codice di sicurezza|beveiligingscode|セキュリティコード|安全码|安全碼|보안 ?코드/;
+/** A page that signs in or verifies: its title or
  *  its text says sign in, log in, verify, two-step, 2FA or "the code we sent", in several languages. */
 // Kept in sync with SIGNIN in src-tauri/hands/main.swift (test/swiftsync.mjs).
 const SIGNIN_WORDS = String.raw`\b(sign.?in|log.?in|sign.?on|verif\w*|2-step|two-step|two-factor|2fa|mfa|authenticat\w*|one-time|otp|security code|confirm (it'?s you|your (identity|account|email|phone|number))|enter (the |your )?code|code (we|was|has been) (just )?(sent|texted|emailed)|anmeld\w*|connexion|iniciar sesi\w*|accedi|inloggen|bestatig\w*|bestätig\w*)\b|登录|登錄|ログイン|認証|로그인|인증`;
 const SIGNIN = new RegExp(SIGNIN_WORDS, 'i');
 export const signinPage = (texts) => [texts].flat().some((t) => SIGNIN.test(fold(t)) || SIGNIN.test(String(t ?? '')));
-export const codeBox = (label, text, { signin = false } = {}) => signin && [fold(label), String(label ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim()].some((l) => CODE_BOX.test(l)) && /^\s*(?=[^\s]*\d)[a-z0-9]{3,10}(?:[ -][a-z0-9]{2,6})?\s*$/i.test(String(text ?? ''));
 /** A field's label (or placeholder) that takes a password, a code, a key or a card's number, in several languages.
- *  cardForm: the same form has a card field, so its expiry field counts too. */
-export function credentialLabel(label, { cardForm = false } = {}) {
+ *  cardForm: the same form has a card field, so its expiry field counts too. cardShown: a card's number is asked for on this page, so its security code counts. */
+export function credentialLabel(label, { cardForm = false, cardShown = false } = {}) {
   const raw = String(label ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim(), l = fold(label);
   if (!l) return false;
-  return CRED_FIELD.test(l) || CRED_FIELD.test(raw) || (cardForm && EXPIRY.test(l));
+  return CRED_FIELD.test(l) || CRED_FIELD.test(raw) || (cardForm && EXPIRY.test(l)) || (cardShown && (CARD_BACK.test(l) || CARD_BACK.test(raw)));
 }
 
 // ── A control's label, judged with where it is (B2) ──────────────────────
@@ -869,15 +860,15 @@ export const TERMINALS = /^(terminal|iterm2?|warp|ghostty|kitty|alacritty|wezter
 // "Token ID:") are still refused; only a token's or key's name, label, description, limit or expiry is typed.
 // Round 7 (M2 regression): a prompt for a token's or a key's name, label, description, limit or expiry ("? Token name:",
 // "Name for this API key:", "Token limit (4096):") asks for no secret.
-const PROMPT = String.raw`^(?:(?=.*\b(paste|enter|type|provide|input)\s+((the|this|that|a|an|your|new|my)\s+)*(api[ _-]?key|token|access key|secret key|key|secret|password)\b)|(?!.*\b((name|label|description|title|comment|note)\s+(for|of)|name)\s+((the|this|that|a|an|your|new|my)\s+)*(api[ _-]?key|token|access key|secret key|key)\b)(?!.*\bgive\s+((the|this|that|a|an|your|new|my)\s+)*(api[ _-]?key|token|access key|secret key|key)\s+a\s+name\b)).*?((pass(word|phrase|code)|\bpin\b|verification code|one-time code|\botp\b|\btotp\b|\bmfa\b|\b2fa\b|two-factor|authenticator|authentication (code|token)|recovery code|backup code)|(\btoken\b|api[ _-]?key|secret key|access key)(?!\s+(name|nickname|alias|label|description|title|comment|note|limit|expiration|expiry|expires|lifetime|ttl|scopes?|type)\b))[^:]{0,80}:\s*$|^enter passphrase\b|^password for\b`;
+const PROMPT = String.raw`^(?:(?=.*\b(paste|enter|type|provide|input)\s+((the|this|that|a|an|your|new|my)\s+)*(api[ _-]?key|token|access key|secret key|key|secret|password)\b)|(?!.*\b((name|label|description|title|comment|note)\s+(for|of)|name)\s+((the|this|that|a|an|your|new|my)\s+)*(api[ _-]?key|token|access key|secret key|key)\b)(?!.*\bgive\s+((the|this|that|a|an|your|new|my)\s+)*(api[ _-]?key|token|access key|secret key|key)\s+a\s+name\b)).*?(((?<!one[- ]time )pass(word|phrase|code)|\bpin\b|authentication token|recovery code|backup code)|(\btoken\b|api[ _-]?key|secret key|access key)(?!\s+(name|nickname|alias|label|description|title|comment|note|limit|expiration|expiry|expires|lifetime|ttl|scopes?|type)\b))[^:]{0,80}:\s*$|^enter passphrase\b|^password for\b`;
 const PROMPTS = new RegExp(PROMPT, 'i');
 export const passwordPrompt = (text) => {
   const last = String(text ?? '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean).at(-1) ?? '';
   return last.length <= 160 && PROMPTS.test(last);
 };
-/** A control that copies or shows a secret ("Copy password", "Show password", "Reveal recovery phrase", "Copy
- *  verification code"): clicking it reads a credential, refused anywhere, in every part of "words | words". A plain
+/** A control that copies or shows a secret ("Copy password", "Show password", "Reveal recovery phrase"):
+ *  clicking it reads a credential, refused anywhere, in every part of "words | words". A plain
  *  "Copy code" (a code block's button) and "View code" are not one. Kept in sync with REVEAL in main.swift. */
-const REVEAL = String.raw`^(copy|show|reveal|view|display|unhide|unmask|see)( the| my| your)? (password|passcode|passphrase|pin|secret|secret key|api key|access key|token|access token|recovery (phrase|key|codes?)|seed phrase|secret phrase|private key|card number|cvv|cvc)s?$|^copy( the| my| your)? (verification|one-time|2fa|otp|sms|authenticator|security|sign-?in|login|backup) codes?$|^copy (otp|2fa|totp)$|^copy username and password$|^(toggle|show/hide|show or hide|hide/show)( the| my| your)? (password|passcode|passphrase|pin)( visibility)?$|^(show |reveal |toggle )?(password|passcode|pin) visibility( toggle)?$|^copy one-time (password|code)$|^(passwort|kennwort|pin|code) (kopieren|anzeigen|einblenden)$|^(copier|afficher|voir) (le |la |l')?(mot de passe|code)$|^(copiar|mostrar|ver) (la |el |a |o )?(contraseña|contrasena|senha|código|codigo|clave)$|^(copia|mostra) (la |il )?(password|codice)$|^(kopieer|toon) (het |de )?(wachtwoord|code)$|^(kopiuj|pokaż|pokaz) hasło$|^(скопировать|показать|копировать) (пароль|код)$|^(复制|显示|查看|複製|顯示)(密码|密碼|验证码|驗證碼)$|^パスワードを(コピー|表示)$|^비밀번호 (복사|보기|표시)$`;
+const REVEAL = String.raw`^(copy|show|reveal|view|display|unhide|unmask|see)( the| my| your)? (password|passcode|passphrase|pin|secret|secret key|api key|access key|token|access token|recovery (phrase|key|codes?)|seed phrase|secret phrase|private key|card number|cvv|cvc)s?$|^copy( the| my| your)? backup codes?$|^copy username and password$|^(toggle|show/hide|show or hide|hide/show)( the| my| your)? (password|passcode|passphrase|pin)( visibility)?$|^(show |reveal |toggle )?(password|passcode|pin) visibility( toggle)?$|^(passwort|kennwort|pin) (kopieren|anzeigen|einblenden)$|^(copier|afficher|voir) (le |la |l')?mot de passe$|^(copiar|mostrar|ver) (la |el |a |o )?(contraseña|contrasena|senha|clave)$|^(copia|mostra) (la |il )?password$|^(kopieer|toon) (het |de )?wachtwoord$|^(kopiuj|pokaż|pokaz) hasło$|^(скопировать|показать|копировать) пароль$|^(复制|显示|查看|複製|顯示)(密码|密碼)$|^パスワードを(コピー|表示)$|^비밀번호 (복사|보기|표시)$`;
 const REVEALS = new RegExp(REVEAL.normalize('NFKC'));
 export const revealLabel = (label) => parts(label).some((p) => REVEALS.test(labelText(p)) || REVEALS.test(rawLabel(p)));

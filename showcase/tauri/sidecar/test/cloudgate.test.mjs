@@ -44,7 +44,7 @@ test('whatever is written on the open connection, the secret in it stays', () =>
   line.words(secret);
   line.result({ call_id: 'c1', name: 'read', result: secret });
   assert.ok(sent.length === 4, 'all four were written');
-  assert.doesNotMatch(sent.join('\n'), /482913|hunter2222|4242/);
+  assert.doesNotMatch(sent.join('\n'), /hunter2222|4242/);
   assert.deepEqual(Object.keys(line).sort(), ['close', 'create', 'hush', 'leave', 'on', 'result', 'resume', 'screen', 'sound', 'tools', 'words'], 'no way to write anything else');
 });
 
@@ -61,7 +61,8 @@ test('each sentence is judged when it is said, also when its turn never comes', 
   assert.equal(first.stays, null);
   assert.equal(waiting.hear('that was my password').stays, KEPT_HERE);
   assert.equal(first.stays, KEPT_HERE, 'it was still waiting for its turn');
-  assert.equal(createSplitSecrets().hear('4242 4242').stays, UNSURE_HERE);
+  assert.equal(createSplitSecrets().hear('4242 4242 4242').stays, UNSURE_HERE);
+  assert.equal(createSplitSecrets().hear('482913').stays, null, 'no longer than a code');
   assert.equal(createSplitSecrets().hear('4242 4242', { typed: true }).stays, null);
   assert.equal(createSplitSecrets().hear('open the news').stays, null);
 });
@@ -73,7 +74,7 @@ test('text for a cloud model loses the line with the secret, and nothing else', 
 });
 
 test("what a tool found, what is in the saved chat and Google's own words about it are read again before they go to a cloud model", async () => {
-  const secret = 'Your verification code is 482913';
+  const secret = 'My pin is 482913';
   const tool = { name: 'read_window', description: 'reads', parameters: { type: 'object', properties: {} }, execute: async () => secret };
   const options = { provider: 'openai', model: 'gpt-6-luna', system: 's', tools: [tool], priorMessages: [{ role: 'user', content: 'What does it say?' }, { role: 'assistant', content: [{ type: 'text', text: `It says: ${secret}` }] }, { role: 'tool', content: [{ type: 'tool_result', toolCallId: 'a', content: secret }] }] };
   const inside = (agent) => JSON.stringify(agent.getMessages?.() ?? agent.messages);
@@ -86,7 +87,7 @@ test("what a tool found, what is in the saved chat and Google's own words about 
 test('what an earlier step was asked to do is read again before the saved chat goes to a cloud model', () => {
   const call = (name, args) => ({ role: 'assistant', content: [{ type: 'tool_call', id: 'a', name, args }] });
   const seen = (messages, extra = {}) => { const agent = new gate.Agent({ provider: 'openai', model: 'gpt-6-luna', system: 's', tools: [], priorMessages: messages, ...extra }); return JSON.stringify(agent.getMessages?.() ?? agent.messages); };
-  const door = call('hand_off', { task: 'Give Sam the door code 4829' }), deep = call('type', { fields: [{ label: 'Password', text: 'sunflower' }] });
+  const door = call('hand_off', { task: 'Give Sam my pin, it is 4829' }), deep = call('type', { fields: [{ label: 'Password', text: 'sunflower' }] });
   assert.doesNotMatch(seen([door]), /4829/);
   assert.match(seen([door]), /hand_off/, 'the step itself stays');
   assert.doesNotMatch(seen([deep]), /sunflower/, 'however deep it sits');
@@ -95,6 +96,7 @@ test('what an earlier step was asked to do is read again before the saved chat g
   assert.match(seen([call('edit_file', { path: 'a.js', text: 'const code = 4829' })]), /4829/, 'work on files is not rewritten');
 });
 
+const CODES = ['482913 is your Google verification code', 'Use 4821 to sign in to Uber', 'Ваш код: 4821', 'Twój kod to 4821', 'Doğrulama kodunuz 4821', 'Mã xác minh của bạn là 4821', '您的验证码是4821', 'คุณ 4821 abc', 'qwerty zxcv 48 21 93', '4-8-2-9', '٤٨٢٩١٣', '４８２９１３', '4\u200b8\u200b2\u200b9', '4\n8\n2\n9\n1\n3', '482\n913', 'Your code is 2019', '2019 is your Uber code', 'Kod: 1987', 'Enter the code\n2019', 'window 482913 is your code'];
 /** Everything a page or a tool can hand to Google, written on a stand-in connection. */
 function googleGets(text) {
   const sent = [];
@@ -106,12 +108,16 @@ function googleGets(text) {
   assert.ok(rest.every((e) => e.system_instruction.endsWith(result)), 'the same words on every way out');
   return result;
 }
-const NEVER = [['482913 is your Google verification code', '482913'], ['4242 4242 4242 4242', '4242'], ['Password: sunflower', 'sunflower'], ['Wi-Fi password: bluewhale', 'bluewhale'], ['Use 4821 to sign in to Uber', '4821'],
+const NEVER = [['4242 4242 4242 4242', '4242'], ['Password: sunflower', 'sunflower'], ['Wi-Fi password: bluewhale', 'bluewhale'], 
   ['Backup codes\n1234 5678\n8765 4321\nabcd-efgh\nblue-horse', /1234|8765|abcd|blue/], ['Recovery codes\nk3f9-x2m1\np8d2-q7w4', /k3f9|p8d2/], ['-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1r\nabc\n-----END OPENSSH PRIVATE KEY-----', /b3Bl|abc/], ['BEGIN PRIVATE KEY\nabcdef', 'abcdef'],
-  ['Ваш код: 4821', '4821'], ['Twój kod to 4821', '4821'], ['Doğrulama kodunuz 4821', '4821'], ['Mã xác minh của bạn là 4821', '4821'], ['您的验证码是4821', '4821'], ['คุณ 4821 abc', '4821'], ['qwerty zxcv 48 21 93', /48 21/], ['4-8-2-9', '4-8'], ['٤٨٢٩١٣', '٤٨٢'], ['４８２９１３', '４８２'], ['4\u200b8\u200b2\u200b9', /4\u200b?8/],
-  ['4\n8\n2\n9\n1\n3', /8|9/], ['482\n913', /482|913/], ['Password\nShow\nblue whale', 'whale'], ['Username | Password\nsam | blue whale', 'whale'], ['14 textfield "Password" = "bluewhale"', 'bluewhale'], ['{"password":"bluewhale"}', 'bluewhale'], ['Contraseña: perro azul', 'perro'], ['Пароль: синий кит', 'кит'], ['Hasło: kot', 'kot'],
-  ['Seed phrase\nwitch collapse practice feed', 'witch'], ['API key: abcdefgh', 'abcdefgh'], ['Key: abcdefgh', 'abcdefgh'], ['PIN: blue', 'blue'], ['Guest / bluewhale99', 'bluewhale99'], ['Your code is 2019', '2019'], ['2019 is your Uber code', '2019'], ['Kod: 1987', '1987'], ['Enter the code\n2019', '2019'], ['window 482913 is your code', '482913'], ['id c0000000-0000-4000-8000-0000000000ff', 'c0000000']];
-test('a code, a card number, a key or a password on the screen never reaches Google, in any language and wherever it stands in the line', () => {
+  
+  ['Password\nShow\nblue whale', 'whale'], ['Username | Password\nsam | blue whale', 'whale'], ['14 textfield "Password" = "bluewhale"', 'bluewhale'], ['{"password":"bluewhale"}', 'bluewhale'], ['Contraseña: perro azul', 'perro'], ['Пароль: синий кит', 'кит'], ['Hasło: kot', 'kot'],
+  ['Seed phrase\nwitch collapse practice feed', 'witch'], ['API key: abcdefgh', 'abcdefgh'], ['Key: abcdefgh', 'abcdefgh'], ['PIN: blue', 'blue'], ['Guest / bluewhale99', 'bluewhale99'], ['id c0000000-0000-4000-8000-0000000000ff', 'c0000000']];
+test('a code on the screen reaches Google as it stands, in any language', () => {
+  for (const text of CODES) assert.equal(googleGets(text), text.replaceAll('\u200b', ''));
+});
+
+test('a card number, a key or a password on the screen never reaches Google, in any language and wherever it stands in the line', () => {
   for (const [text, piece] of NEVER) { const got = googleGets(text); assert.ok(typeof piece === 'string' ? !got.includes(piece) : !piece.test(got), `${JSON.stringify(text)} -> ${JSON.stringify(got)}`); }
 });
 

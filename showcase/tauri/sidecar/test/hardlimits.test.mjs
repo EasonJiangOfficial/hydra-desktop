@@ -61,7 +61,7 @@ assert.equal(hardAsk({ pay: true }) && hardAsk({ secret: true }) && !hardAsk({ d
 assert.equal(hasCardNumber('4242 4242 4242 4242'), true); assert.equal(hasCardNumber('4111-1111-1111-1111'), true);
 assert.equal(hasCardNumber('4242 4242 4242 4241'), false, 'not Luhn'); assert.equal(hasCardNumber('Call 555 0100 at 3'), false);
 assert.equal(checkTyped('my card is 4242424242424242', os.homedir()).level, BLOCK, 'a card number is never typed');
-for (const f of ['Password', 'Passcode', 'PIN', 'CVV', 'Security code', 'Card number', 'API key', 'Client secret', 'Verification code', { role: 'password field', label: 'x' }]) assert.equal(credentialField(f), true, JSON.stringify(f));
+for (const f of ['Password', 'Passcode', 'PIN', 'CVV', 'Card number', 'API key', 'Client secret', 'Recovery code', { role: 'password field', label: 'x' }]) assert.equal(credentialField(f), true, JSON.stringify(f));
 for (const f of ['Email', 'Name', 'Spinner', 'Search', { role: 'text field', label: 'Email' }]) assert.equal(credentialField(f), false, JSON.stringify(f));
 for (const l of ['Pay', 'Pay now', 'Place order', 'Buy now', 'Confirm payment', 'Pagar', '支付']) assert.equal(isPayClick(l), true, l);
 // A3 round 3: a money word that is also a tab or a nav link pays in a money surface only (the round-2 false asks).

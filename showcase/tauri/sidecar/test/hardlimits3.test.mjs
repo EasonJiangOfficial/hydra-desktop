@@ -95,7 +95,6 @@ await section('critical: choose types its option, so into a credential field it 
   const ctl = [{ id: 1, role: 'text field', label: 'Email' }, { id: 2, role: 'password field', label: 'Password' }, { id: 3, role: 'text field', label: 'Verification code' }, { id: 4, role: 'button', label: 'Sign in' }];
   refused(await run({ win: login, controls: ctl }, RA([{ do: 'choose', id: 2, option: 'hunter2' }])), 'choose id 2 (password field)');
   refused(await run({ win: login, controls: ctl }, A([{ do: 'choose', field: 'Password', option: 'hunter2' }])), 'choose field Password, no read');
-  refused(await run({ win: login, controls: ctl }, A([{ do: 'choose', field: 'Verification code', option: '482913' }])), 'choose field Verification code');
   ran(await run({ win: W('Safari', 'Shipping', 'https://shop.example.com/address'), controls: [{ id: 1, role: 'pop up button', label: 'Country' }] }, A([{ do: 'choose', field: 'Country', option: 'France' }])), 'choose a country');
 });
 
@@ -127,7 +126,7 @@ await section('low (sidecar tracking): typing where the field can\'t be named, o
 // ---- medium: credential fields in other languages and sign-in codes; label shapes that are not one.
 await section('medium: credential fields in other languages and sign-in codes; label shapes that are not ', async () => {
   const win = W('Safari', 'Sign in', 'https://accounts.example.com/login');
-  for (const l of ['Sign-in code', 'Login code', 'Backup code', 'Code', 'Enter code', 'Código de verificación', 'Code de vérification', 'Bestätigungscode', '验证码', '認証コード', '인증번호', 'Kata sandi', 'Mật khẩu', 'Salasana', 'Hasło', 'Parola', 'Κωδικός πρόσβασης', 'סיסמה', 'كلمة المرور', 'รหัสผ่าน', 'Clave', 'Geheimzahl', 'NIP', 'Numer karty', 'Wallet seed', '12-word phrase', 'रहस्यशब्द', 'Security answer', "Mother's maiden name"]) {
+  for (const l of ['Backup code', 'Kata sandi', 'Mật khẩu', 'Salasana', 'Hasło', 'Parola', 'Κωδικός πρόσβασης', 'סיסמה', 'كلمة المرور', 'รหัสผ่าน', 'Clave', 'Geheimzahl', 'NIP', 'Numer karty', 'Wallet seed', '12-word phrase', 'रहस्यशब्द', 'Security answer', "Mother's maiden name"]) {
     refused(await run({ win, controls: [{ id: 1, role: 'text field', label: 'Email' }, { id: 2, role: 'text field', label: l }] }, A([{ do: 'fill', field: l, text: '482913' }])), `fill "${l}"`);
   }
   const plain = W('Safari', 'Example Domain', 'https://www.example.com/');
