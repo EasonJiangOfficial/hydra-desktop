@@ -2,7 +2,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { asciiDigits, cardNumber, credentialLabel, credentialTurn, preciseTyped, signinPage, typedCredential } from './hardlimits-core.mjs';
 import { onlyAbout, onlyControls } from './plain-words.mjs';
-import { TAKEN_OUT, judge, oneTimeIsCode } from './secret-blocks.mjs';
+import { TAKEN_OUT, judge, oneTimeIsCode, withoutWallet } from './secret-blocks.mjs';
 
 export const KEPT_HERE = 'I kept that on this Mac.', UNSURE_HERE = 'That could be part of a card, so I kept it on this Mac. Say what the number is for, or type it in yourself.',
   SIGN_IN_HERE = "Don't say it out loud. Use your password manager, or type it in yourself.", STOPPED_HERE = 'I stopped that and kept the number on this Mac. Ask me again without it.';
@@ -372,7 +372,7 @@ function eachPiece(text, options) {
  * found: files, web pages, mail and notes the full agent reads. There a block that names a secret and may hold it stays as a whole.
  */
 export function withoutSecrets(text, { found = false, from, ...options } = {}) {
-  return found && !OPEN_WEB.has(from) ? judge(tidied(text), { ...HOW, shape: (block) => eachPiece(block) }).text : eachPiece(text, options);
+  return found && !OPEN_WEB.has(from) ? judge(tidied(text), { ...HOW, shape: (block) => eachPiece(block) }).text : eachPiece(withoutWallet(String(text)), options);
 }
 
 const ours = new Set(), MOST_OURS = 5000;
@@ -388,7 +388,7 @@ const UUIDS = /(?<![\p{L}\p{N}-])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![
 const WINDOWS = /(?<=\bwindow(?:"?:)? ?)\d+(?![\p{N}\p{L}-])|(?<=^|[;:] )\d+(?= [^\n;"]{1,60} ")/gmu;
 /** Hydra's own numbers and ids in a text, put out of the way of the rules for everyone else's. */
 const oursIn = (text, put) => text.replace(UUIDS, (id) => (ours.has(id) || ours.has(id.toLowerCase()) ? put(id) : id)).replace(WINDOWS, (id) => (ours.has(id) ? put(id) : id));
-const LONG_TOKEN = /[^\s|]{14}/u, SEED_WORDS = /(?:(?<![a-z])[a-z]{3,8}[ ,]+){11}/, DIGIT_SIGNS = /[零〇一二两兩三四五六七八九]{3}|[영공일이삼사오육륙칠팔구]{4}|[ぁ-ゖァ-ヶ]{6}/u;
+const LONG_TOKEN = /[^\s|]{14}/u, SEED_WORDS = /(?:(?<![a-z])[a-z]{3,8}[ ,]+){11}/i, DIGIT_SIGNS = /[零〇一二两兩三四五六七八九]{3}|[영공일이삼사오육륙칠팔구]{4}|[ぁ-ゖァ-ヶ]{6}/u;
 /** Quick, for a whole screen: a card number or a key has one of these. */
 const mayBeLoud = (piece) => (piece.match(/\p{N}/gu)?.length ?? 0) >= 4 || LONG_TOKEN.test(piece) || DIGIT_SIGNS.test(piece) || SEED_WORDS.test(piece)
   || piece.toLowerCase().split(/[^\p{L}\p{M}]+/u).filter((word) => NUMBER.has(word) || TENS.has(word) || TIMES.has(word)).length >= 3;

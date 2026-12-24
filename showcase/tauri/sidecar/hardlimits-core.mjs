@@ -496,7 +496,7 @@ const SSN = /\b(ssn|social security( (number|no\.?))?|ss#)\W{0,3}(is\W{0,2})?\d{
 // NATO alphabet have words off it). The checksum is not checked, so a seed with a wrong word order or one typo in a
 // word's ending still counts. ponytail: 12 plain words that are all on the list are refused like a seed.
 const SEED_LENGTHS = new Set([12, 15, 18, 21, 24]);
-const BIP39 = new Set(BIP39_WORDS);
+export const BIP39 = new Set(BIP39_WORDS);
 // Written any way (round 4): split on spaces, commas, semicolons and line breaks, with "1." or "12)" numbering left out,
 // and with one more word after it (a passphrase, the "25th word").
 const seedPhrase = (raw) => {
@@ -627,22 +627,25 @@ const CRED_FIELD = new RegExp([
   String.raw`\b\d+[- ]digit pin\b|\bpuk\d?\b|network key|wi-?fi (network )?(key|password)|\bwpa\d?(-psk)?( (key|passphrase))?\b|\bpsk\b|security key|master key|encryption key|decryption key|memorable (word|information|phrase)|answer to\b`,
 ].join('|').normalize('NFKC'));
 const EXPIRY = /\bexp(iry|iration)?( date)?\b|\bvalid (thru|through|until)\b|ablaufdatum|\bvalidade\b|gultig bis|gültig bis|date d'expiration|fecha de (caducidad|vencimiento)|data de validade|有效期|有効期限|유효기간/;
-/** The digits on a card's back. Their name is also that of a code sent by text, so it counts only beside a card's number. */
-const CARD_BACK = /security (code|number)|codigo de seguridad|código de segurança|codigo de seguranca|code de securite|code de sécurité|sicherheitscode|codice di sicurezza|beveiligingscode|セキュリティコード|安全码|安全碼|보안 ?코드|код безопасности|kod bezpieczenstwa|guvenlik kodu|sakerhetskod|رمز الا?أ?مان|सुरक्षा कोड/;
-const DIGITS_FIELD = /\b(3|4|three|four)[- ]digits?\b|^(enter |your |the )*code$/;
+/** The digits on a card's back. Their name is also that of a code sent by text, so it counts only beside a card's number. The phone's hands can't see
+ *  what else is on the page and refuse them always: remotepolicy.mjs, and CRED_FIELD_CARD in src-tauri/remote/hit.swift, written from here (test/swiftsync.mjs). */
+const CARD_BACK = /security (code|number)|codigo de seguridad|código de segurança|codigo de seguranca|code de securite|code de sécurité|sicherheitscode|codice di sicurezza|beveiligingscode|セキュリティコード|安全码|安全碼|보안 ?코드|код безопасности|kod bezpieczenstwa|guvenlik kodu|sakerhetskod|رمز الا?أ?مان|सुरक्षा कोड|sikkerh?edskode|sikkerhetskode|turvakoodi|bezpecnostni kod|bezpečnostní kód|biztonsagi kod|biztonsági kód|ma bao mat|mã bảo mật|kode keamanan|kod keselamatan|cod de securitate|κωδικ(ος|ός) ασφαλειας|κωδικός ασφαλείας|код безпеки|קוד אבטחה|รหัสความปลอดภัย|\bsec\.? code/;
+const CARD_DIGITS = /\b(3|4|three|four)[- ]digits?\b/;
+const DIGITS_FIELD = new RegExp(`${CARD_DIGITS.source}|^(enter |your |the )*code$`);
 // What a page with a card or a payment says, and what one says that sent a code. Words of the pages, in the languages the labels above are read in.
 const CARD_CODE_PAGE = /\b(cvv2?|cvc2?|csc|cvn)\b|(back|front) of (your|the|my) (credit |debit |bank )?card|(ruckseite|rückseite)|dos de (votre|la) carte|(reverso|dorso|parte (posterior|trasera)) de|verso do|retro della|卡片?背面|カード(の)?裏|카드 ?뒷면/;
 const CARD_PAGE = new RegExp([String.raw`\b(cards?|cardholder|visa|mastercard|amex|american express|maestro|unionpay|jcb|diners club|rupay|payments?|checkout|billing|pay (now|with|securely)|apple pay|google pay|paypal)\b`,
   String.raw`[•●*·xX]{2,}[ -]?\d{4}\b|\b(ending|ends) (in|with) \d{4}\b|\b(tarjetas?|pagos?|pagar|carte (bancaire|de credit|bleue|visa)|votre carte|paiement|payer|(kredit|debit|bank)?karten?|zahlung|bezahlen|cartao|cartoes|pagamentos?|(tua|sua|la) carta|carta di (credito|debito)|kaart|betaling|betalen|kart[ay]?|platnosc|kortet?|betalning|odeme|kartiniz)\b`,
+  String.raw`\b(kort|betalingskort|betalingen|kortti|korttisi|kortin|maksu|maksa|platba|zaplatit|platebni|kartya|kartyaja|bankkartya|fizetes|kartu|pembayaran|bayar|kad (kredit|debit|bank|anda))\b|\bthẻ|thanh toán`,
   String.raw`карт[аыуео]|оплат|(银行|信用|借记|您的|你的)卡|卡号|支付|付款|信用卡|カード|支払|카드|결제|بطاق|دفع|कार्ड|भुगतान`].join('|'));
 const SENT_CODE = new RegExp([String.raw`\b(sent|texted|e-?mailed|sms|text message|authenticator|resend|check your (e-?mail|phone|messages|inbox)|(verification|log-?in|sign-?in|one-time|2fa) code|two-(step|factor)|2-step)\b`,
-  String.raw`\b(enviado|enviamos|envoye|gesendet|geschickt|inviato|enviamos|verzonden|gestuurd|wyslalismy|wyslano|skickat|gonderdik|gonderildi)\b|отправ|смс|发送|已发|短信|验证码|發送|簡訊|驗證碼|送信|認証|전송|문자|인증|أرسل|رسالة|भेजा|एसएमएस`].join('|'));
+  String.raw`\b(enviado|enviamos|envoye|gesendet|geschickt|inviato|enviamos|verzonden|gestuurd|wyslalismy|wyslano|skickat|gonderdik|gonderildi|sendt|lahetetty|lahetimme|odeslali|elkuldtuk|dikirim|dihantar)\b|đã gửi|отправ|смс|发送|已发|短信|验证码|發送|簡訊|驗證碼|送信|認証|전송|문자|인증|أرسل|رسالة|भेजा|एसएमएस`].join('|'));
 /**
  * Up to four digits for a box called "Security code": a card's, or a code sent to them? Only the page can tell, since both have that name.
  * texts: its title, address, words and labels. 'card', 'sent' or 'unsure'; null when it is no such box or the digits are no card's.
  */
 export function cardBackTyped(labels, typed, texts) {
-  const digits = String(typed ?? '').normalize('NFKC').replace(/[\s-]/g, '');
+  const digits = asciiDigits(String(typed ?? '').normalize('NFKC')).replace(/\D/g, ''); // "737.", or with words around it
   if (!/^\d{1,4}$/.test(digits)) return null;
   const both = (t) => [fold(t), String(t ?? '').normalize('NFKC').toLowerCase()]; // folding takes the marks off kana too
   const page = [texts, labels].flat().flatMap(both).join('\n'), names = labels.flatMap(both).filter(Boolean), back = CARD_CODE_PAGE.test(page);
@@ -661,7 +664,7 @@ export const signinPage = (texts) => [texts].flat().some((t) => SIGNIN.test(fold
 export function credentialLabel(label, { cardForm = false, cardShown = false } = {}) {
   const raw = String(label ?? '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim(), l = fold(label);
   if (!l) return false;
-  return CRED_FIELD.test(l) || CRED_FIELD.test(raw) || (cardForm && EXPIRY.test(l)) || (cardShown && (CARD_BACK.test(l) || CARD_BACK.test(raw)));
+  return CRED_FIELD.test(l) || CRED_FIELD.test(raw) || (cardForm && EXPIRY.test(l)) || (cardShown && [l, raw].some((name) => CARD_BACK.test(name) || CARD_DIGITS.test(name)));
 }
 
 // ── A control's label, judged with where it is (B2) ──────────────────────

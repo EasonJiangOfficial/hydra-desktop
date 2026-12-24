@@ -25,6 +25,7 @@ export function swiftPatterns() {
   const amount = raw('AMOUNT');
   const expiry = src.match(/^const EXPIRY = \/(.*)\/;$/m)?.[1];
   if (!expiry) throw new Error('no EXPIRY');
+  const [back, digits] = ['CARD_BACK', 'CARD_DIGITS'].map((name) => { const found = src.match(new RegExp(`^const ${name} = /(.*)/;$`, 'm'))?.[1]; if (!found) throw new Error(`no ${name}`); return found; });
   const brandsAt = src.indexOf('const BRANDS = [');
   const brands = [...src.slice(brandsAt, src.indexOf('];', brandsAt)).matchAll(/\[\/([^/]+)\/, \[([\d, ]+)\]\]/g)].map((m) => `("${m[1]}", [${m[2]}])`);
   if (!brands.length) throw new Error('no BRANDS');
@@ -34,7 +35,7 @@ export function swiftPatterns() {
     MONEY: `^(${raw('PAY_WORDS')}|${raw('PAY_FOREIGN')}|${raw('MONEY_WORD')}|${list('PAY_CJK')})(\\s*(→|>|›|»))?$|${raw('FAMILY_MATCH').replace('${FAMILY}', raw('FAMILY')).replace('${FAMILY_NOT_WORDS}', raw('FAMILY_NOT_WORDS')).replace('${FAMILY_CJK}', raw('FAMILY_CJK')).replace('${CJK_NOT}', raw('CJK_NOT'))}|${raw('COMMIT_MONEY')}|(^|[^\\p{L}\\p{M}])(${raw('PAY_STEMS')})(?![\\p{L}\\p{M}])|${raw('PAY_NOSPACE')}|^(${raw('PAY_WORDS')}|${raw('PAY_FOREIGN')}|${raw('PAY_INFLECT')})${raw('PAY_TAIL')}$|^(${raw('PAY_VERB').replace('${NOT_MONEY}', raw('NOT_MONEY'))})$|^(pay|send|transfer|donate|tip|buy|purchase|deposit|withdraw|give|top up|add|join|subscribe|bet|wager|order|renew|upgrade|book|place|start|try)\\b.{0,20}${amount}|^(withdraw|deposit|transfer|send|move)\\b.{0,30}\\b(funds|money|cash|to (checking|savings|bank|account|wallet|card)|from (checking|savings|bank|account|wallet))\\b|^([\\p{L}'-]+ ){0,4}(from |for |only |just |under )?${amount}[\\d.,]*( ?/ ?(mo|month|yr|year|wk|week))?( [\\p{L}'-]+){0,2}$`,
     AMBIG: `^[^\\p{L}\\p{N}]*(${raw('CONFIRM_WORD')}|${raw('WEAK_CONFIRM')}|${list('CONFIRM_CJK')}|${list('WEAK_CJK')}|${raw('RIDE_WORD')})(?![\\p{L}])|^[^\\p{L}\\p{N}]*${raw('UNREAD_SCRIPT')}`,
     CRED_FIELD: cred.join('|'),
-    CRED_FIELD_CARD: `${cred.join('|')}|${expiry}`,
+    CRED_FIELD_CARD: `${cred.join('|')}|${expiry}|${back}|${digits}`,
     REVEAL: raw('REVEAL'),
     PROMPT: raw('PROMPT'),
     SIGNIN: raw('SIGNIN_WORDS'),
