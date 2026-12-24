@@ -1444,6 +1444,7 @@ enum SelfTest {
         // The secure-field backstop: credential labels and Paste in other languages.
         check(Hit.credential("CVC") && !Hit.credential("One-time code") && Hit.credential("Contraseña") && !Hit.credential("Name on card"), "credential labels")
         check(["Recovery code", "Backup code", "Seed phrase", "Recovery phrase", "Security answer", "Social Security number", "MM / YY", "Passkey"].allSatisfy(Hit.credential), "A3's credential labels")
+        check(["Security code", "3-digit security code", "3-digit code", "Código de seguridad", "Código de segurança", "Bezpečnostní kód", "Säkerhetskod", "Mã bảo mật", "Kode keamanan", "安全码"].allSatisfy(Hit.credential) && !["Verification code", "6-digit code", "Discount code"].contains(where: Hit.credential), "the digits on a card's back")
         check(Hit.credential("Expiry date") && Hit.credential("Kartennummer") && !Hit.credential("Search"), "A3's card expiry (cardForm) and other languages")
         check(["Enter your PIN", "Transaction PIN", "API token", "Bot token", "Personal token", "Webhook secret", "Shared secret", "API secret", "Security question"].allSatisfy(Hit.credential) && !Hit.credential("Pin title") && !Hit.credential("Token name"), "release review: PINs, tokens and secrets")
         check(Input.autofill("cmd+\\") && Input.autofill("cmd+shift+l") && Input.autofill("ctrl+y") && Input.autofill("down") && !Input.autofill("cmd+l") && !Input.autofill("return"), "password manager fill chords")

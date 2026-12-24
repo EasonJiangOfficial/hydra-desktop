@@ -1,4 +1,4 @@
-import { asciiDigits, cardNumber } from './hardlimits-core.mjs';
+import { BIP39, asciiDigits, cardNumber } from './hardlimits-core.mjs';
 
 /**
  * What a screen, a note or a tool found, decided one whole block at a time: a note, a message, a mail, a table, the text of a window. A block that
@@ -262,6 +262,19 @@ function shapes(text, { ours, says, loud }) {
   }).join(''));
 }
 
+/** Twelve words of a wallet in a row, in small letters or capitals, over as many lines and numbers as they are written: without them. */
+export function withoutWallet(text) {
+  let run = [], out = '', from = 0;
+  const end = () => { if (run.length >= 12) { out += text.slice(from, run[0].index) + TAKEN_OUT; from = run.at(-1).index + run.at(-1)[0].length; } run = []; };
+  for (const word of text.matchAll(/\p{L}+/gu)) {
+    const last = run.at(-1);
+    if (last && !/^[\s\p{N},;|.):•-]*$/u.test(text.slice(last.index + last[0].length, word.index))) end();
+    if (BIP39.has(word[0].toLowerCase()) && (word[0] === word[0].toLowerCase() || word[0] === word[0].toUpperCase())) run.push(word); else end();
+  }
+  end();
+  return out + text.slice(from);
+}
+
 const LISTED = /^\s*(?:(?:Text on screen|Elsewhere on the page[^\n:]*): )?(?:(?:[-–•*·☐☑✓✔□◦]|\[[ x]\]|\p{N}{1,2}[.):])\s*(?=\S))?/u, ONE_CONTROL = /^\s*\[?\d{1,4}\]? \p{L}[\p{L} ]*?(?: "([^"]*)")?(?: = "([^"]*)")?(?: \(focused\))?\s*$/u;
 const CELLS = /\s*[,;\t，、；]\s*|\s{2,}|\s+[/·•]\s+/u, GROUPED = /^[\p{L}\p{N}]+(?:[ \p{Pd}·][\p{L}\p{N}]+){0,5}$/u;
 /** How a code is built, 4-4 or 8 say, or null when it can't be one of a list of codes: a day, a price, a phone number, a word. */
@@ -273,13 +286,24 @@ function formOf(cell) {
   if (!/\p{L}/u.test(bare)) return form === '3-4' ? null : form;
   return /\p{N}/u.test(bare) || !cell.split(/[^\p{L}]/u).every(sayable) ? form : null;
 }
+/** "My codes are 8273 1928 and 1123 5813 and": what calls them codes, and then each of them. */
+function inSentence(line) {
+  const [, lead, rest] = /^([^\p{N}]*?\p{L}[^\p{N}]*?)[\s:：]+(?=\S*\p{N}|\p{L}+-\p{L}+[\s,])(.+)$/u.exec(line) ?? [];
+  if (!rest || !CODE_NEAR.test(lead)) return null;
+  const codes = rest.split(/[\s,;]+\p{L}{1,4}(?=\s|…|\.|$)[\s….]*|\s*[,;，、；]\s*/u).map((code) => code.replace(/[.…]+$/, '').trim()).filter(Boolean);
+  return codes.length > 1 && codes.slice(0, 2).every(formOf) ? [lead, ...codes] : null;
+}
 const masks = (cells) => new Set(cells.map((cell) => cell.replace(/\p{N}/gu, '0').replace(/\p{L}/gu, 'a'))).size;
 /** The codes that stand together in these lines, whatever the heading or its language: three of one form and nothing in common, or two that are called codes. */
 function codesIn(lines) {
   const cells = lines.flatMap((line) => {
-    const [, label, given] = ONE_CONTROL.exec(line) ?? [], own = (given ?? label ?? line).replace(LISTED, '').trim(), list = own.split(CELLS);
+    const [, label, given] = ONE_CONTROL.exec(line) ?? [], own = (given ?? label ?? line).replace(LISTED, '').trim(), told = inSentence(own); if (told) return told;
+    const list = own.split(CELLS);
     return list.length > 1 ? [...(/^([^\p{N}]*[:：])\s*(.+)$/u.exec(list[0])?.slice(1) ?? [list[0]]), ...list.slice(1)] : list;
   }).filter(Boolean);
+  // "8273 1928 used": the same word behind some of them, while others stand alone.
+  const marks = cells.map((cell) => /^(.*\p{N}.*)\s+[([]?(\p{L}{2,12})[)\]]?$/u.exec(cell)).map((m) => (m && formOf(m[1]) ? m : null)), marked = marks.filter(Boolean);
+  if (marked.length && new Set(marked.map((m) => m[2])).size === 1 && marked.every((m) => cells.some((cell) => formOf(cell) === formOf(m[1])))) marks.forEach((m, i) => { if (m) cells[i] = m[1]; });
   const words = cells.filter((cell) => !/\p{N}/u.test(cell)), found = new Set();
   // "Copy" or "Used" beside each of them.
   const button = words.find((word, i) => word.length <= 12 && words.indexOf(word) !== i && !/\s|@/.test(word));
@@ -310,7 +334,7 @@ const PRESSED = /button|link|tab|menu|row|check|radio|switch|toggle|slider|pop|d
  */
 export function judge(text, { says, loud, ours, shape = (value) => shapes(value, { says, loud, ours }) }) {
   let kept = null;
-  const codeless = (words) => { if ((words.match(/\p{N}/gu)?.length ?? 0) < 6) return words; const codes = codesIn(ours(words, () => ' ').split(PIECES)); if (codes.size) kept ??= 'key'; return withoutCodes(words, codes); };
+  const codeless = (words) => { if ((words.match(/\p{N}/gu)?.length ?? 0) < 6 && (words.match(/\p{L}{3,8}-\p{L}{3,8}/gu)?.length ?? 0) < 2) return words; const codes = codesIn(ours(words, () => ' ').split(PIECES)); if (codes.size) kept ??= 'key'; return withoutCodes(words, codes); };
   const block = (value, context = []) => {
     if (!/\p{L}/u.test(value) && (EVERYDAY.reduce((left, plain) => left.replace(plain, ''), value).match(/\p{N}/gu)?.length ?? 0) > 8) return TAKEN_OUT;
     const what = keeps(piecesOf(value), { says, context }); if (what) { kept ??= what; return TAKEN_OUT; } return shape(value); };
@@ -342,7 +366,7 @@ export function judge(text, { says, loud, ours, shape = (value) => shapes(value,
     if (what) { kept ??= what; return { ...(value.id !== undefined && { id: value.id }), kept: TAKEN_OUT }; }
     const titles = [...context, ...pieces.filter((piece) => piece.length <= 80)];
     const walk = (part, key) => (Array.isArray(part) ? (part.some((row) => row && typeof row === 'object') ? rows(part, titles) : rows(part, titles).map((row) => walk(row, key))) : part && typeof part === 'object' ? Object.fromEntries(Object.entries(part).map(([k, v]) => [k, walk(v, k)]))
-      : typeof part === 'string' ? shape(codeless(part)) : typeof part === 'number' && !COUNTS.test(key) && shape(`${key}: ${part}`).includes(TAKEN_OUT) ? TAKEN_OUT : part);
+      : typeof part === 'string' ? shape(codeless(withoutWallet(part))) : typeof part === 'number' && !COUNTS.test(key) && shape(`${key}: ${part}`).includes(TAKEN_OUT) ? TAKEN_OUT : part);
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v, k)]));
   }
 
@@ -384,6 +408,8 @@ export function judge(text, { says, loud, ours, shape = (value) => shapes(value,
     const value = JSON.parse(text), out = data(value, []);
     return { text: JSON.stringify(out) === JSON.stringify(value) ? text : JSON.stringify(out), kept };
   } catch { /* cut short: read as words */ }
+  const bare = withoutWallet(text);
+  if (bare !== text) { kept ??= 'key'; text = bare; }
   text = codeless(text);
   if (/^(?:Tasks (?:open|done)|Events [\d-]+ to [\d-]+): \d+$/m.test(start.split('\n')[0]) || /^(?:Now: |In front: |Earlier in this call:|Behind it, nearest first: |Minimized: |Screen: )/.test(start)) return { text: eachLine(text), kept };
   if (/\n(?:Text on screen|Elsewhere on the page[^\n:]*): /.test(text) || /^\s*\[?\d{1,4}\]? \p{L}[\p{L} ]*?(?: "| = ")/mu.test(text)) return { text: page(text), kept };
