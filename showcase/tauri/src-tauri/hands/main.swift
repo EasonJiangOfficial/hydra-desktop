@@ -2462,6 +2462,7 @@ func runGuide(_ rest: [String]) -> Never {
     let app = pos.count > 1 && pos[1].hasSuffix(".app") ? URL(fileURLWithPath: pos[1]) : nil
     let nsApp = NSApplication.shared
     nsApp.setActivationPolicy(.accessory)
+    PassQuitOn.install()
     let guide = Guide(kind: kind, app: app, preview: preview)
     // Roamies holds our stdin open; when it closes (stopped, or Roamies quit), go.
     Thread { while FileHandle.standardInput.availableData.count > 0 {}; exit(0) }.start()

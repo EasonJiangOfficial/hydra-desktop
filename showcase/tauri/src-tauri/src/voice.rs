@@ -55,6 +55,9 @@ pub(crate) fn voice_binary() -> Option<PathBuf> {
 }
 
 pub(crate) fn start_voice(app: &AppHandle) {
+    if sidecar::QUITTING.load(Ordering::SeqCst) {
+        return;
+    }
     let state = app.state::<Voice>();
     state.3.store(true, Ordering::Relaxed);
     if state.0.lock().unwrap().is_some() {
@@ -196,6 +199,18 @@ fn retire_voice(app: &AppHandle) {
         c.permissions.lock().unwrap().pending.clear();
         let _ = c.child.kill();
         let _ = c.child.wait();
+    }
+}
+
+/// Quitting: the helper goes now, and start_voice starts no other. A helper that holds the lock ends when its input does.
+pub(crate) fn finish(app: &AppHandle) {
+    let state = app.state::<Voice>();
+    state.3.store(false, Ordering::Relaxed);
+    state.2.advance();
+    let worker = state.0.try_lock().ok().and_then(|mut slot| slot.take());
+    if let Some(mut worker) = worker {
+        let _ = worker.child.kill();
+        let _ = worker.child.wait();
     }
 }
 

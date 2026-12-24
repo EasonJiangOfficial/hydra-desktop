@@ -1522,6 +1522,7 @@ func serve() {
     let remote = Remote()
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
+    PassQuitOn.install()
     Thread.detachNewThread {
         while let line = readLine() { DispatchQueue.main.async { remote.handle(line) } }
         DispatchQueue.main.async { remote.finish(by: "sidecar") } // stdin closed: the sidecar is gone (T-D1-8)

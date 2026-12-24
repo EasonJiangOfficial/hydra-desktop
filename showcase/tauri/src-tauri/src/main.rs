@@ -2458,8 +2458,12 @@ fn main() {
         .run(|app, e| {
             if matches!(e, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
                 let restarting = matches!(e, tauri::RunEvent::ExitRequested { code: Some(tauri::RESTART_EXIT_CODE), .. });
-                if !sidecar::QUITTING.swap(true, Ordering::SeqCst) && !restarting {
-                    to_sidecar(app, &json!({ "type": "app_quit" }));
+                if !sidecar::QUITTING.swap(true, Ordering::SeqCst) {
+                    for window in app.webview_windows().values() {
+                        let _ = window.hide();
+                    }
+                    voice::finish(app);
+                    sidecar::finish(app, !restarting);
                 }
             }
             // A click on the Dock icon brings the main window back.

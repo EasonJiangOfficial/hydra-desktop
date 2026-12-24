@@ -2,6 +2,7 @@
 
 use super::*;
 use std::io::{BufRead, BufReader};
+use std::sync::atomic::AtomicU32;
 
 fn find_node() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("ROAMIES_NODE") {
@@ -37,6 +38,10 @@ pub(crate) static QUITTING: AtomicBool = AtomicBool::new(false);
 // Bumped per spawn, so a process replaced by a manual restart doesn't trigger an automatic one.
 static GENERATION: AtomicUsize = AtomicUsize::new(0);
 static CRASHES: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
+/// The process id of the sidecar that runs now, 0 when none does.
+static RUNNING: AtomicU32 = AtomicU32::new(0);
+/// How long quitting waits for the sidecar's last saves. All of Hydra is gone 3 seconds after Quit.
+const LAST_SAVES: Duration = Duration::from_millis(2200);
 const BACKOFF_SECS: [u64; 3] = [1, 3, 10];
 
 pub(crate) fn spawn_sidecar(app: &AppHandle) {
@@ -87,6 +92,7 @@ pub(crate) fn spawn_sidecar(app: &AppHandle) {
     hydra::desktop_settings::resync(app);
     let stdout = child.stdout.take().expect("piped stdout");
     let pid = child.id();
+    RUNNING.store(pid, Ordering::SeqCst);
     let app = app.clone();
     thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -99,6 +105,7 @@ pub(crate) fn spawn_sidecar(app: &AppHandle) {
             });
         }
         end_orphans(pid, child.wait().ok());
+        let _ = RUNNING.compare_exchange(pid, 0, Ordering::SeqCst, Ordering::SeqCst);
         {
             let sidecar = app.state::<Sidecar>();
             let mut stdin = sidecar.0.lock().unwrap();
@@ -137,6 +144,34 @@ pub(crate) fn spawn_sidecar(app: &AppHandle) {
         }
         let _ = app.run_on_main_thread(move || spawn_sidecar(&app2));
     });
+}
+
+/// Quitting: the sidecar hears it (tell), its input ends, and it has LAST_SAVES to go by itself. Then it is ended.
+pub(crate) fn finish(app: &AppHandle, tell: bool) {
+    let app = app.clone();
+    // A sidecar that hangs doesn't read either: writing to it must not hold up the quit.
+    finish_with(&RUNNING, LAST_SAVES, move || {
+        if tell {
+            to_sidecar(&app, &json!({ "type": "app_quit" }));
+        }
+        app.state::<Sidecar>().0.lock().unwrap().take();
+    });
+}
+
+fn finish_with(running: &AtomicU32, limit: Duration, farewell: impl FnOnce() + Send + 'static) {
+    let end = Instant::now() + limit;
+    thread::spawn(farewell);
+    while running.load(Ordering::SeqCst) != 0 && Instant::now() < end {
+        thread::sleep(Duration::from_millis(10));
+    }
+    #[cfg(unix)]
+    match running.load(Ordering::SeqCst) {
+        0 => {}
+        pid => {
+            let whole = if cfg!(target_os = "macos") { format!("-{pid}") } else { pid.to_string() };
+            let _ = Command::new("/bin/kill").args(["-KILL", "--", &whole]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        }
+    }
 }
 
 // macOS: the sidecar leads its own process group, so if it's killed outright (force quit, out of memory) the Claude
@@ -194,5 +229,27 @@ mod tests {
         let alive = Command::new("/bin/kill").args(["-0", &kid]).status().unwrap().success();
         let _ = Command::new("/bin/kill").args(["-KILL", &kid]).status();
         assert!(alive, "only a sidecar killed by a signal has its group ended");
+    }
+
+    #[test]
+    fn a_sidecar_that_hangs_is_ended_and_one_that_goes_by_itself_is_not_waited_for() {
+        for (script, hangs) in [("trap '' TERM; sleep 60 & wait; sleep 60", true), ("cat >/dev/null", false)] {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]).stdin(Stdio::piped());
+            own_group(&mut cmd);
+            let mut child = cmd.spawn().unwrap();
+            let (stdin, pid) = (child.stdin.take(), child.id());
+            let running = std::sync::Arc::new(AtomicU32::new(pid));
+            let seen = running.clone();
+            let gone = thread::spawn(move || {
+                let _ = child.wait();
+                seen.store(0, Ordering::SeqCst);
+            });
+            let start = Instant::now();
+            finish_with(&running, Duration::from_millis(600), move || drop(stdin));
+            gone.join().unwrap();
+            assert_eq!(start.elapsed() >= Duration::from_millis(600), hangs, "{script}");
+            assert!(start.elapsed() < Duration::from_secs(3), "{script}");
+        }
     }
 }

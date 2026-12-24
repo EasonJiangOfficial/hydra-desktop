@@ -2897,4 +2897,5 @@ for sig in [SIGTERM, SIGINT, SIGHUP] {
 emit(["type": "ready", "engine": voice.engineName, "dryRun": dryRun, "permissionStatus": true])
 // An app run loop (no Dock icon) so the drawing panels get mouse events.
 NSApplication.shared.setActivationPolicy(.accessory)
+PassQuitOn.install()
 NSApplication.shared.run()

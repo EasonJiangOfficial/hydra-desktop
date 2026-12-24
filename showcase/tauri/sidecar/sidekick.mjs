@@ -6388,7 +6388,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   agents.stopAll();
   mcp.dispose();
   closeSpares();
-  Promise.race([flushWrites(), new Promise((r) => setTimeout(r, 3000))]).finally(() => process.exit(0));
+  Promise.race([flushWrites(), new Promise((r) => setTimeout(r, 1500))]).finally(() => process.exit(0));
 });
 if (MAC && process.env.ROAMIES_REMOTE) phoneConsent.restore(phoneViewOnDisk).catch((e) => console.error('phone view restore', e));
 
