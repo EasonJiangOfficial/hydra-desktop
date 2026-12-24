@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { createSplitSecrets, forCloud, mayLeave, withoutSecrets } from '../leaves-mac.mjs';
+import { createSplitSecrets, forCloud, mayLeave, secretSaid, withoutSecrets } from '../leaves-mac.mjs';
 import { TAKEN_OUT } from '../secret-blocks.mjs';
 import { CODES, CODES_SAID, ALONE, BIG_PAGES, KINDS, LEAKING_PAGES, LEAKS, NAMED, NORMAL, NORMAL_PAGES, SAID_IN_TWO, SAID_NORMAL, SAID_SECRET, UNNAMED_NORMAL, UNNAMED_SECRETS, UNSEEN_NORMAL, UNSEEN_SECRETS, madeUp, LOGIN_LISTS, PLAIN_LISTS } from './secrets.fixture.mjs';
 
@@ -113,4 +113,22 @@ test('a list of logins stays by its shape, for the voice and for the full agent,
   const ways = [(text) => forCloud(text), (text) => withoutSecrets(text, { found: true })];
   assert.deepEqual(LOGIN_LISTS.filter(([text, word]) => ways.some((way) => way(text).includes(word))).map(([text]) => text), []);
   assert.deepEqual(PLAIN_LISTS.filter((text) => ways.some((way) => way(text) !== text)), []);
+});
+
+test('saved codes stay in one sentence too, and when only some of them are marked used', () => {
+  const digits = ['8273 1928', '1123 5813', '3344 1029'], shapes = [digits, digits.map((code) => code.replace(' ', '')), ['482913', '771204', '905518'], ['ab12-cd34', 'ef56-gh78', 'kq91-zz27'], ['jbtkq-wmzrx', 'plvdh-qqtsn', 'xkcfg-ywbrt']];
+  const pages = shapes.flatMap((codes) => [`My codes are ${codes.join(' and ')}`, `my codes are ${codes.join(' and ')} and\u2026`, `Codes\n${codes[0]}   ${codes[1]}\n${codes[2]}`].map((text) => [text, codes]));
+  pages.push(...shapes.slice(0, 4).map((codes) => [`Backup\n${codes[0]} used\n${codes[1]}\n${codes[2]}`, codes]), ...shapes.slice(0, 4).map((codes) => [`Backup\n${codes[0]}\n${codes[1]} (used)\n${codes[2]} (used)`, codes]));
+  assert.deepEqual(pages.filter(([text, codes]) => codes.some((code) => forCloud(text).includes(code))).map(([text]) => text), []);
+  const plain = ['Your code is 482913 and it runs out in 10 minutes', 'my code is 482913 and my room is 1204', 'the QR code and the follow-up and the check-in', 'Orders\n100234 shipped\n100235 packed\n100236 shipped', 'Zip code 60614 and 60657'];
+  assert.deepEqual(plain.filter((text) => forCloud(text) !== text), []);
+});
+
+test("a wallet's words stay in capitals and over several lines, on a page and out loud", () => {
+  const words = 'legal winner thank year wave sausage worth useful legal winner thank yellow'.split(' '), all = words.join(' ');
+  const ways = [all.toUpperCase(), `${words.slice(0, 6).join(' ')}\n${words.slice(6).join(' ')}`, words.join('\n'), words.map((word, i) => `${i + 1}. ${word}`).join('\n'), `Text on screen: Wallet | ${words.map((word, i) => `${i + 1}. ${word}`).join(' | ')}`, `okay it is ${all.toUpperCase()} thanks`];
+  assert.deepEqual(ways.filter((text) => /sausage/i.test(forCloud(text))), []);
+  assert.ok(secretSaid(`my words are ${all} okay`));
+  const plain = ['Milk\neggs\nbread\nrice\nbeans\ncoffee', 'We walk home and then we cook dinner because the kids want to eat early before they go play outside.'];
+  assert.deepEqual(plain.filter((text) => forCloud(text) !== text), []);
 });

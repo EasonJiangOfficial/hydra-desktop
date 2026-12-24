@@ -202,8 +202,9 @@ const autofillKey = ({ key, mods }) => {
   return ((cmd || ctrl) && key === '\\') || ((cmd || ctrl) && shift && ['l', 'space', 'x'].includes(key)) || (ctrl && key === 'y');
 };
 const money = (label, app) => ({ do: 'ask', why: 'money', label: String(label).slice(0, 120), app: String(app ?? '').slice(0, 80) });
-// A3's credentialField with cardForm: the phone cannot see a field's form, so an expiry field counts as a card's.
-const credOf = (c) => c?.secure === true || /secure/i.test(String(c?.role ?? '')) || credentialField({ role: c?.role, subrole: c?.subrole, label: c?.label ?? '', secure: c?.secure === true }, { cardForm: true });
+// A3's credentialField with cardForm and cardShown: the phone cannot see the rest of the page, so an expiry field counts as a card's, and so do
+// the digits on its back ("Security code", "3-digit code").
+const credOf = (c) => c?.secure === true || /secure/i.test(String(c?.role ?? '')) || credentialField({ role: c?.role, subrole: c?.subrole, label: c?.label ?? '', secure: c?.secure === true }, { cardForm: true, cardShown: true });
 
 /** An identified, readable ordinary control has the same redaction decision at every position. */
 export function ordinaryFocusGeometry(focus) {

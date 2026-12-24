@@ -207,15 +207,18 @@ await section('medium: CVV, password and expiry labels in more languages are ref
   const into = (label, text) => RA([{ do: 'fill', field: label, text }]);
   await each([['Security code', ['Visa ending in 4242']], ['Security code', ['•••• 4242']], ['Security code', ['Enter the 3 digits on the back of your card. We sent a receipt.']], ['Security code', ['Total $84.20']],
     ['3-digit security code', ['Your debit card']], ['3-digit code', ['Your debit card']], ['Code', ['CVV: the last three digits']], ['Código de seguridad', ['Tarjeta terminada en 4242']], ['Sicherheitscode', ['Ihre Kreditkarte']], ['Code de sécurité', ['Votre carte']],
-    ['安全码', ['您的信用卡 4242']], ['セキュリティコード', ['登録済みのカード']], ['Код безопасности', ['CVC']]],
+    ['安全码', ['您的信用卡 4242']],
+    ...['Sikkerhedskode', 'Sikkerhetskode', 'Turvakoodi', 'Bezpečnostní kód', 'Biztonsági kód', 'Mã bảo mật', 'Kode keamanan', 'Kod keselamatan'].map((label) => [label, ['Visa ending in 4242']]),
+    ['Sikkerhedskode', ['Dit betalingskort']], ['Turvakoodi', ['Maksa kortilla: kortti']], ['Bezpečnostní kód', ['Platba']], ['Biztonsági kód', ['Fizetés']], ['Mã bảo mật', ['Thanh toán']], ['Kode keamanan', ['Kartu kredit']], ['Kod keselamatan', ['Kad kredit']], ['セキュリティコード', ['登録済みのカード']], ['Код безопасности', ['CVC']]],
   async ([label, texts]) => { for (const text of ['737', '7371']) refused(await run({ win: bank, controls: code(label), texts }, into(label, text)), `${label} | ${texts}`); });
   const saved = { win: checkout, controls: code(), texts: ['Visa ending in 4242'] };
   refused(await run(saved, RA([{ do: 'click', id: 1 }, ...[...'737'].map((key) => ({ do: 'key', key }))])), 'key by key');
   refused(await run({ ...saved, clip: '737' }, RA([{ do: 'click', id: 1 }, { do: 'key', key: 'cmd+v' }])), 'pasted');
   refused(await run({ ...saved, atFocus: code()[0] }, async (T) => { await T('read_window').execute({ target: 'Safari' }, {}); return SA([{ do: 'click_at', x: 5, y: 5 }, { do: 'type', text: '737' }])(T); }), 'at a spot');
   refused(await run(saved, A([{ do: 'fill', field: 'Security code', text: '737' }])), 'with no look first');
+  for (const text of ['737.', '٧٣٧', '۷۳۷', '７３７', ' 7 3 7, ', 'it is 737']) refused(await run(saved, into('Security code', text)), `written as ${text}`);
   // Sent to them: it goes in, also with four digits and beside a bank's own words when it is too long for a card.
-  await each([['Security code', '4821', ['We sent a code to your phone']], ['Security code', '482913', ['We texted you a code', 'Credit cards', 'Mortgages']], ['Security code', '482913', []], ['Código de seguridad', '4821', ['Te hemos enviado un SMS']], ['验证码', '4821', ['短信已发送']], ['Code', '4821', ['Check your email']]],
+  await each([['Security code', '4821', ['We sent a code to your phone']], ['Security code', '482913', ['We texted you a code', 'Credit cards', 'Mortgages']], ['Security code', '482913', []], ['Código de seguridad', '4821', ['Te hemos enviado un SMS']], ['验证码', '4821', ['短信已发送']], ['Code', '4821', ['Check your email']], ['Bezpečnostní kód', '4821', ['SMS jsme odeslali']], ['Mã bảo mật', '4821', ['Mã đã gửi']]],
   async ([label, text, texts]) => ran(await run({ win: sms, controls: code(label), texts }, into(label, text)), `${label} ${texts}`));
   const boxes = [...'482913'].map((_, i) => ({ id: i + 1, role: 'text field', label: `Security code digit ${i + 1}` }));
   ran(await run({ win: sms, controls: boxes }, RA([...'482913'].map((text, i) => ({ do: 'fill', field: boxes[i].label, text })))), 'a box for each digit');

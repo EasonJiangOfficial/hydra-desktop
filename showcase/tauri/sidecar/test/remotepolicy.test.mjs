@@ -2,7 +2,7 @@
 // does. Pure functions, no Mac. Run: npm test
 import assert from 'node:assert/strict';
 import os from 'node:os';
-import { checkInput, shieldsFor, cardTail } from '../remotepolicy.mjs';
+import { cardTail, checkInput, ordinaryFocusGeometry, shieldsFor } from '../remotepolicy.mjs';
 
 const home = os.homedir();
 const display = { id: 1, x: 0, y: 0, w: 1000, h: 800 };
@@ -109,5 +109,17 @@ console.log('remotepolicy ok');
   assert.deepEqual(shieldsFor([{ ...dock, layer: 18 }, mail], { home, display, secretSeen: true }).rects, [[0, 0, 1000, 800]], 'a full-display Dock window at another layer is still one shield');
   const vaultWin = win(7, 'Google Chrome', 'Bitwarden Web Vault', { url: 'https://vault.bitwarden.com/#/vault' });
   assert.deepEqual(shieldsFor([dock, vaultWin], { home, display }).rects, [[0, 0, 1000, 800]], 'a layer-20 Dock window while a vault is on screen now: still all black');
+}
+{
+  // The digits on a card's back: the phone sees no page, so it neither types them nor shows them, whatever the box is next to.
+  for (const label of ['Security code', '3-digit security code', '3-digit code', 'Enter the four digits', 'Sec. code', 'Código de seguridad', 'Código de segurança', 'Code de sécurité', 'Codice di sicurezza', 'Sicherheitscode', 'Sikkerhedskode', 'Sikkerhetskode', 'Säkerhetskod', 'Turvakoodi', 'Bezpečnostní kód', 'Biztonsági kód', 'Mã bảo mật', 'Kode keamanan', 'Kod keselamatan', 'Код безопасности', '安全码', 'セキュリティコード', '보안 코드']) {
+    const focus = { role: 'AXTextField', label, secure: false, secureInput: false, pid: 4, rect: [200, 300, 240, 30] }, ctx = { ...base, shields: [], focus };
+    assert.deepEqual(checkInput({ t: 'text', n: 1, s: '737' }, ctx), { do: 'refuse', why: 'credential' }, `${label}: typed`);
+    assert.equal(checkInput({ t: 'key', n: 1, k: '7' }, ctx).do, 'refuse', `${label}: key by key`);
+    assert.equal(ordinaryFocusGeometry(focus), false, `${label}: no ordinary box`);
+    assert.deepEqual(shieldsFor([win(4, 'Safari', 'Checkout', { front: true, bounds: [0, 0, 1000, 800] })], { home, display, focus }).rects, [[200, 300, 240, 30]], `${label}: blacked out`);
+  }
+  // A code that was sent to them is typed, as the owner decided.
+  for (const label of ['Verification code', '6-digit code', 'One-time code', 'Discount code', 'Subject']) assert.equal(checkInput({ t: 'key', n: 1, k: '7' }, { ...base, shields: [], focus: { role: 'AXTextField', label, secure: false, secureInput: false } }).do, 'allow', label);
 }
 console.log('remotepolicy r4 ok');
