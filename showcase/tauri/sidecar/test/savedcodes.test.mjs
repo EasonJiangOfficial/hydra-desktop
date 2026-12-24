@@ -2,7 +2,7 @@
 import './ownhome.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { forCloud, mayLeave } from '../leaves-mac.mjs';
+import { forCloud, mayLeave, secretSaid } from '../leaves-mac.mjs';
 
 const PAIRS = ['8273 1928', '1123 5813', '3344 1029', '7719 0043'];
 const FORMS = [PAIRS, PAIRS.map((code) => code.replace(' ', '')), ['482913', '118274', '559102', '730481'], ['ab12-cd34', 'ef56-gh78', 'kq91-zz27', '4mm0-xw15'], ['a1b2c-3d4e5', '9f8e7-d6c5b', '00aa1-1bb22', 'k2l3m-n4o5p']];
@@ -41,4 +41,11 @@ test('a code behind the words of a wallet, and a word given as a one-time passwo
   for (const text of [`${words} code 482913`, `${words} 482913`, `${words}\ncode 482913`]) assert.doesNotMatch(forCloud(text), /sausage/, text);
   assert.doesNotMatch(forCloud('One-time password: tigerlily'), /tigerlily/);
   for (const text of ['One-time password: 482913', 'Your one-time password is valid for 10 minutes']) assert.equal(forCloud(text), text);
+});
+test('the words of a wallet stay with a sentence around them', () => {
+  const words = 'legal winner thank year wave sausage worth useful legal winner thank yellow';
+  for (const text of [`${words} is my seed phrase`, `Legal${words.slice(5)} es mi frase`, `Write this down, ${words}, and keep it safe`, `My wallet: "${words}" okay?`, `Hi Ana\n${words}\nSee you`]) {
+    assert.ok(secretSaid(text), text); assert.doesNotMatch(forCloud(text), /sausage/, text);
+  }
+  for (const text of ['Find the best travel hotel near the beach and book a table for dinner', 'Legal winner thank year wave sausage']) assert.equal(forCloud(text), text);
 });

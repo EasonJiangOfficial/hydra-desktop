@@ -502,7 +502,9 @@ const BIP39 = new Set(BIP39_WORDS);
 const seedPhrase = (raw) => {
   const words = raw.trim().toLowerCase().replace(/(^|[\s,;])\d{1,2}[.):]/g, ' ').split(/[\s,;|]+/).filter((word) => /\D/.test(word)); // a code after it takes nothing away
   const n = [...SEED_LENGTHS].reverse().find((k) => k <= words.length && words.length - k <= 1);
-  return n && words.slice(0, n).every((x) => BIP39.has(x)) ? raw.trim() : null;
+  if (n && words.slice(0, n).every((x) => BIP39.has(x))) return raw.trim();
+  let run = 0; // said inside a sentence: twelve in a row are a wallet's, whatever stands around them
+  return words.some((x) => (run = BIP39.has(x.replace(/^\W+|\W+$/g, '')) ? run + 1 : 0) >= 12) ? raw.trim() : null;
 };
 // More providers' keys (case kept): GitLab runner tokens, Twilio account and key SIDs (AC/SK and 32 hex), Okta API
 // tokens (00 and 40), Square access tokens (EAAA), a Solana keypair typed as its 64-number array.

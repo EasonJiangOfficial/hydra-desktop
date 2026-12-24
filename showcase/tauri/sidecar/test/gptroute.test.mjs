@@ -3856,9 +3856,10 @@ test('a pause after whole words starts the thinking through the app, unless a se
   f.onVoice({ type: 'voice_partial', take: one, text: words });
   await wait(20);
   assert.equal(calls.length, 0);
-  f.onVoice({ type: 'voice_partial', take: one, text: words, paused: true });
+  const no = call({ 'What is on my calendar and who invited me': ['Two things.'] });
+  no.f.onVoice({ type: 'voice_partial', take: no.open(), text: words, paused: true, request: false });
   await wait(20);
-  assert.equal(calls.length, 0, 'the Mac did not call it a request');
+  assert.equal(no.calls.length, 0, 'the Mac did not call it a request');
   f.onVoice({ type: 'voice_partial', take: one, text: words, paused: true, request: true });
   await wait(20);
   assert.equal(calls.length, 1);
