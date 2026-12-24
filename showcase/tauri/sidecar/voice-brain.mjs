@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { z } from 'zod';
 import { createEarly } from './early.mjs';
+import { createNamedRings } from './namedrings.mjs';
 import { becauseOf, limitFrom, untilWords } from './limits.mjs';
 import { mayLeaveAtPause, mayLeaveUnfinished } from './cloudgate.mjs';
 import { KEPT_HERE, forCloud, manySaid, mayLeave } from './leaves-mac.mjs';
@@ -104,10 +105,10 @@ export const fellBackLine = ({ provider, kind, by, until }) => `${provider === '
  * routes(): the connected models in order. tools: createVoiceTools. context(): the screen now, { text, screen }: what the model reads, and the
  * same look for the tools, so that "it" stays what was there when they spoke. id: which sentence it is.
  * names(): the apps on this Mac and the names on the screen now, which may be said before the sentence is over.
- * point(bounds): the rings go there; what it gives back lets them go home again.
+ * point(bounds): the rings go there; what it gives back lets them go home again. named(text): the open window these words name, or null.
  * onMac(): the route of the model on this Mac, or null while it is off. It answers from what may not leave.
  */
-export function createVoiceBrain({ routes, tools, context, names = () => [], point = () => null, onMac = () => null, system, limits, run = runTurn, warm = warmModel, log = () => {}, now = Date.now, settleMs = SETTLE_MS, liveSettleMs = LIVE_SETTLE_MS, firstMs = FIRST_MS, aloneMs = ALONE_MS }) {
+export function createVoiceBrain({ routes, tools, context, names = () => [], point = () => null, named = () => null, homeMs, onMac = () => null, system, limits, run = runTurn, warm = warmModel, log = () => {}, now = Date.now, settleMs = SETTLE_MS, liveSettleMs = LIVE_SETTLE_MS, firstMs = FIRST_MS, aloneMs = ALONE_MS }) {
   let turns = [], lastAt = 0, active = null, guess = null, guesses = 0, timer = null, order = null;
   let lead = null, pageRead = false, anyRead = false;
   // All that was read in this conversation, for the check of an address: a live model still knows it when it is long gone from `turns`. Kept in memory only.
@@ -134,10 +135,12 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], poi
     return all;
   };
 
+  const rings = createNamedRings({ point, homeMs });
+  const nameIn = (text, id) => { if (hasWords(text)) rings.hears(id, named(text)?.bounds ?? null); };
   const hand = createEarly({ log }), scouts = new Set(); // scouts: guesses at fewer words than there are by now. They may still act early, and never answer.
   const planOf = (turn, tool, args, more) => Promise.resolve(tool.early?.(args, { early: true, shown: turn.shown, said: [turn.text, ...recall().map((t) => t.text)].join('\n'), signal: AbortSignal.timeout(EARLY_MS), ...more })).catch(() => null);
   /** The rings go to the window it is about, before anything happens to it. */
-  const aimed = (turn, tool, args) => { const to = tool.points?.(args, { shown: turn.next ?? turn.shown }); return to ? point(to) : null; };
+  const aimed = (turn, tool, args) => rings.step(turn.sentence, tool.points?.(args, { shown: turn.next ?? turn.shown }) ?? null);
   /** Everything it did can be seen, and it said itself that nothing is left to answer. */
   const plainToSee = (turn) => turn.steps.length > 0 && turn.steps.every((s) => s.ok && s.more === false && !/^WAITING/.test(s.result));
   /** Half a sentence names something that can be put back: it is done now, and stands until the whole sentence is known (early.mjs). */
@@ -255,7 +258,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], poi
         turn.on.stepEnd?.(entry);
         log('step', { tool: tool.name, ok: entry.ok, ms: Math.round(performance.now() - started), ...(entry.ok ? {} : { why: failKind(entry.result) }) });
       }
-    }).finally(() => home?.());
+    }).finally(() => home?.(turn.live));
     turn.queue = mine.catch(() => {}).then(() => { turn.open--; });
     return mine;
   }
@@ -433,6 +436,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], poi
       lead?.forgetTake(...ids);
       if (guess && mine(guess.sentence)) { drop(guess); guess = null; }
       dropScouts(mine);
+      rings.drop(mine);
       void hand.undo('dropped', mine);
     },
     /** What was just said to the live model was private, and it answers that together with the sentence before it. */
@@ -448,6 +452,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], poi
       const same = !!guess && guess.sentence === id && plain(guess.text) === plain(text);
       const said = sentenceOf(id);
       if (hasWords(text)) { said.at ??= now(); lead?.speaks?.(); }
+      nameIn(text, id);
       // It hears them itself, and knows best when they are done.
       if (lead?.hearing) { if (hasWords(text)) said.seen ??= shown ?? look(); return; }
       if (active?.live || same || sentences.keys().next().value !== id) return; // it waits for the sentence before it
@@ -473,6 +478,8 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], poi
       let turn = guess;
       guess = null;
       hand.ends(id);
+      nameIn(text, id);
+      rings.works(id);
       dropScouts();
       if (turn && turn.sentence !== id) { drop(turn); turn = null; }
       if (turn && plain(turn.text) !== plain(text)) { drop(turn); turn = null; }
@@ -505,6 +512,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], poi
         if (!hand.idle) await hand.undo('not asked for');
         signal?.removeEventListener('abort', halt);
         turn.live = false;
+        if (turn.stopped) rings.drop((said) => said === id); else rings.ends(id);
         sentences.delete(id);
         lead?.done(id);
       }
@@ -530,7 +538,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], poi
     /** How much of the last reply was really heard. */
     heard(part) { const last = turns.at(-1); if (last && last.reply.startsWith(part)) last.reply = `${part} (cut off here)`; },
     forget(texts) { turns = turns.filter((t) => !texts.some((x) => x.includes(t.text) || t.text.includes(x))); },
-    clear() { clearTimeout(timer?.at); if (guess) drop(guess); guess = null; guesses = 0; dropScouts(); void hand.undo('dropped'); turns = []; voice?.forget?.('another person'); nothingRead(); },
+    clear() { clearTimeout(timer?.at); if (guess) drop(guess); guess = null; guesses = 0; dropScouts(); rings.drop(); void hand.undo('dropped'); turns = []; voice?.forget?.('another person'); nothingRead(); },
     get turns() { return recall(); },
     /** What a model that gets this conversation handed over knows from outside. */
     get read() { recall(); return { read: [...allRead], unseen: lost }; },

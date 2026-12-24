@@ -6,7 +6,7 @@ import { moneySurface, signinPage } from './hardlimits-core.mjs';
 import { displayWords } from './otherscreen.mjs';
 import { ourId, secretSaid, withoutSecrets } from './leaves-mac.mjs';
 
-const PRIVATE = '(private window)';
+export const PRIVATE = '(private window)';
 /** Titles and addresses of vaults, sign-in pages and banks never reach a model; the window itself can still be moved or closed. */
 export function shownTitle(window, home = homedir()) {
   const verdict = checkWindow(window, home);

@@ -58,6 +58,7 @@ import { HydraVoice } from './hydravoice.mjs';
 import { KEY_NAME as SYNC_KEY, MIN_PASSPHRASE, checkFolder, folderReady, merge as syncMerge, newDevice, prepareFolder, readRemotes, suggestFolders, tooMuchGone, writeOwn } from './sync.mjs';
 import { EMOTES, EchoFilter, StreamingReply, FinalText, ReplyStream, stripEmotes } from './reply.mjs';
 import { downloadModel, isReady, modelDir, sizeLabel, totalBytes } from './voicemodel.mjs';
+import { windowNamed } from './namedrings.mjs';
 import { copyText, createTools, expand, fitImage, imageBlock, oneYesNoAtATime, pointRings, winOpen } from './tools.mjs';
 import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
@@ -454,6 +455,7 @@ const phoneConsent = createPhoneViewConsent({
 // when it's reading out stuff by just talking"). All on by default; each has a switch on the Listening page.
 const phraseOn = () => WAKE_OK && config.wakeWord !== false;
 const clapTalkOn = () => MAC && config.clapTalk !== false;
+const pointEarlyOn = () => MAC && config.pointEarly !== false;
 let bargeUnavailable = false; // the voice helper found no echo cancellation: barge-in is off this session
 let clapCalibrating = false; // the panel's "Clap twice" is listening
 // Its echo cancellation turns other apps' sound down a little while Hydra talks (voice/hydraout.swift asks macOS for the least).
@@ -4164,7 +4166,7 @@ function panelState(settingsOnly = false) {
     geminiModel: config.geminiModel, geminiModels: GEMINI_CHOICES,
     studio: tts().local ? studioState() : null,
     voice: VOICE_OK ? {
-      on: !!config.voice, lang: speechLangId(), langOnline: langInfo && langInfo.id === speechLangId() ? langInfo.online : null, studioSpeak: config.studioSpeak === 'full' || config.studioSpeak === 'medium' ? config.studioSpeak : 'short', keys: HOTKEYS_OK ? talkSymbols() : null, ready: voiceReady(), mac: MAC, autoListen: !!config.autoListen, listenEvery: !!config.listenEvery, listenSecs: listenSecs(), listenChoices: LISTEN_SECS, snoozeListen: !!config.snoozeListen, wake: WAKE_OK, wakeWord: phraseOn(), wakeName: wakeName(config), wakePhrase: wakePhraseNow(), clapTalk: clapTalkOn(), barge: bargeOn(), bargeNA: bargeUnavailable, sleepWord: sleepWordNow(),
+      on: !!config.voice, lang: speechLangId(), langOnline: langInfo && langInfo.id === speechLangId() ? langInfo.online : null, studioSpeak: config.studioSpeak === 'full' || config.studioSpeak === 'medium' ? config.studioSpeak : 'short', keys: HOTKEYS_OK ? talkSymbols() : null, ready: voiceReady(), mac: MAC, autoListen: !!config.autoListen, listenEvery: !!config.listenEvery, listenSecs: listenSecs(), listenChoices: LISTEN_SECS, snoozeListen: !!config.snoozeListen, wake: WAKE_OK, wakeWord: phraseOn(), wakeName: wakeName(config), wakePhrase: wakePhraseNow(), clapTalk: clapTalkOn(), pointEarly: pointEarlyOn(), barge: bargeOn(), bargeNA: bargeUnavailable, sleepWord: sleepWordNow(),
       // The mic picker: what the voice helper lists, the pick ('' is automatic) and the mic automatic uses now.
       mics: mics.list, mic: config.mic ?? '', micAuto: mics.list.find((x) => x.id === mics.auto)?.name ?? '',
       download: NEEDS_MODEL && config.voice && !voiceReady() ? { status: voiceModel.status, pct: voiceModel.total ? Math.floor((voiceModel.done / voiceModel.total) * 100) : 0, size: sizeLabel() } : null,
@@ -4510,7 +4512,7 @@ let macApps = null;
 const appsHere = () => (macApps ??= ['/Applications', '/System/Applications', '/System/Applications/Utilities', path.join(os.homedir(), 'Applications')]
   .flatMap((dir) => { try { return fs.readdirSync(dir); } catch { return []; } }).filter((name) => name.endsWith('.app')).map((name) => name.slice(0, -4)));
 const voiceBrain = MAC ? createVoiceBrain({
-  routes: brainRoutes, onMac: () => (macModel.state === 'ready' ? macRoute() : null), context: brainContext, names: () => [...appsHere(), ...screenNames(screenWatch?.latest)], point: (bounds) => pointRings(rings, bounds), system: brainSystem(userName), limits: voiceLimits,
+  routes: brainRoutes, onMac: () => (macModel.state === 'ready' ? macRoute() : null), context: brainContext, names: () => [...appsHere(), ...screenNames(screenWatch?.latest)], point: (bounds) => pointRings(rings, bounds), named: (text) => (pointEarlyOn() ? windowNamed(text, screenWatch?.latest, { called: wakePhraseNow() }) : null), system: brainSystem(userName), limits: voiceLimits,
   tools: () => { const own = voiceHydra.tools(); if (voiceControls[1] !== own) voiceControls = [[...voiceMac, ...own], own]; return voiceControls[0]; },
   log: (what, data) => logLine(`voice_${what}`, data),
 }) : null;
@@ -5243,6 +5245,7 @@ async function onMenu(id, via, localTurnId) {
   else if (id.startsWith('listensecs:') && LISTEN_SECS.includes(Number(id.slice(11)))) { config.listenSecs = Number(id.slice(11)); saveConfig(); menu(); }
   else if (id === 'snoozelisten') { config.snoozeListen = !config.snoozeListen; saveConfig(); menu(); }
   else if (id === 'wakeword' && WAKE_OK) { config.wakeWord = !phraseOn(); if (!config.wakeWord) endConversation(); saveConfig(); agentStale = true; voiceConfig(); menu(); }
+  else if (id === 'pointearly' && MAC) { config.pointEarly = !pointEarlyOn(); saveConfig(); menu(); }
   else if (id === 'claptalk' && MAC) { config.clapTalk = !clapTalkOn(); saveConfig(); voiceConfig(); menu(); }
   else if (id === 'barge' && MAC) { config.barge = !bargeOn(); saveConfig(); voiceConfig(); menu(); }
   else if (id.startsWith('wakephrase:') && WAKE_OK) {

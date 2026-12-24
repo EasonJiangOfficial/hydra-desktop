@@ -32,6 +32,7 @@ export const SETTINGS = [
   toggle('Key phrase', (s) => s.voice?.wakeWord, 'wakeword'),
   { name: 'Wake phrase', read: (s) => s.voice?.wakePhrase, id: (v) => `wakephrase:${v}`, words: true },
   toggle('Clap to talk', (s) => s.voice?.clapTalk, 'claptalk'),
+  toggle('Point as you speak', (s) => s.voice?.pointEarly, 'pointearly'),
   choice('Clap sensitivity', (s) => (s.hydra?.clap == null ? undefined : ['0.2', '0.5', '0.8'].reduce((a, b) => (Math.abs(b - s.hydra.clap) < Math.abs(a - s.hydra.clap) ? b : a))), () => [['0.2', 'low'], ['0.5', 'medium'], ['0.8', 'high']], (v) => `clapsens:${v}`),
   toggle('Interrupt by talking', (s) => s.voice?.barge, 'barge'),
   toggle('Auto-listen', (s) => s.voice?.autoListen, 'autolisten'),
