@@ -56,22 +56,23 @@ function mac({ slow = 0, media = 'it is quiet now' } = {}) {
   return { at, log, asked, tools, look, copy, raise };
 }
 /** says: what the model asks for, by the words it was given. ms: how long it thinks. */
-function rig(says, { ms = 5, route = { provider: 'openai', model: 'm' }, ...options } = {}) {
+function rig(says, { ms = 5, line = () => '.', route = { provider: 'openai', model: 'm' }, ...options } = {}) {
   const m = mac(options), calls = [];
   async function* run(_route, { text, content, tools, signal }) {
     const words = content.split('They said: ').at(-1); calls.push(words);
     await tick(typeof ms === 'function' ? ms(words) : ms); signal.throwIfAborted();
     yield { type: 'message_start' };
     for (const [name, args] of says(words) ?? []) await tools.find((t) => t.name === name).execute(args, { signal }).catch((error) => { if (signal.aborted) throw error; });
-    yield { type: 'text_delta', text: '.' }; yield { type: 'agent_done' };
+    yield { type: 'message_start' }; yield { type: 'text_delta', text: line(words) }; yield { type: 'agent_done' };
   }
-  const logged = [];
-  const brain = createVoiceBrain({ routes: async () => [route], tools: m.tools, context: async () => ({ text: 'screen', screen: await m.look() }), names: () => ['Spotify', 'Notes', 'Safari', 'Music', 'News', 'Weather'], system: '', run, warm() {}, settleMs: 5, log: (what, data) => logged.push([what, data]) });
+  const logged = [], rings = [];
+  const point = (bounds) => { rings.push(bounds.join()); return () => rings.push('home'); };
+  const brain = createVoiceBrain({ routes: async () => [route], tools: m.tools, context: async () => ({ text: 'screen', screen: await m.look() }), names: () => ['Spotify', 'Notes', 'Safari', 'Music', 'News', 'Weather'], system: '', run, warm() {}, point, settleMs: 5, log: (what, data) => logged.push([what, data]) });
   // Without a given wait: until nothing more happens, however busy this Mac is.
   const quiet = async () => { for (let seen = -1, same = 0, i = 0; same < 3 && i < 200; i++) { await tick(15); const now = calls.length ? calls.length + m.log.length : -i; same = now === seen ? same + 1 : 0; seen = now; if (!calls.length && i > 20) return; } };
   const half = async (text, id = 1, wait = null) => { brain.feed(text, true, id, { paused: true, request: true }); await (wait == null ? quiet() : tick(wait)); };
   const whole = (text, more = {}) => brain.finish(text, { id: 1, on: {}, ...more });
-  return { ...m, brain, calls, logged, half, whole };
+  return { ...m, brain, calls, logged, rings, half, whole };
 }
 const open = (app) => ['open', { target: app }];
 const naming = (words) => (/never mind/i.test(words) ? [] : /notes/i.test(words) ? [open('Notes')] : /spotify/i.test(words) ? [open('Spotify')] : []);
@@ -206,4 +207,45 @@ test('one word alone waits until the voice rests', async () => {
   assert.equal(r.calls.length, 0);
   r.brain.feed('Close this', true, 1); await tick(150);
   assert.equal(r.calls.length, 1);
+});
+
+// What happens is seen, so it is not told as well.
+const NOTHING_LEFT = { then_answer: false };
+async function said(words, says, line, options) {
+  const heard = [], r = rig(says, { line: () => line, ...options }), result = await r.whole(words, { on: { text: (t) => heard.push(t) } });
+  return { heard: heard.join(''), silent: result.silent, steps: result.steps, log: r.log };
+}
+test('a finished control says nothing when it can be seen', async () => {
+  const r = await said('Open Spotify', () => [['open', { target: 'Spotify', ...NOTHING_LEFT }]], 'Done, Spotify is open now.');
+  assert.deepEqual([r.heard, r.silent, r.log], ['', true, ['open Spotify']]);
+  assert.deepEqual(r.steps[0].args, { target: 'Spotify' }, 'its own answer is no part of the step');
+});
+for (const [name, words, says, line] of [
+  ['an answer they asked for too', 'Open Spotify, and what is two plus two', [['open', { target: 'Spotify', then_answer: true }]], 'Four.'],
+  ['a model that does not say', 'Open Spotify', [['open', { target: 'Spotify' }]], 'Four.'],
+  ['a question', 'Open Spotify and the list', [['open', { target: 'Spotify', ...NOTHING_LEFT }]], 'Which list do you mean?'],
+  ['a question in Chinese', 'Open Spotify and the list', [['open', { target: 'Spotify', ...NOTHING_LEFT }]], '哪个列表？'],
+  ['a failure', 'Close the calculator', [['window', { do: 'close', window: 'Calculator', ...NOTHING_LEFT }]], 'There is no calculator open.'],
+  ['one of two that failed', 'Open Spotify and close the calculator', [['open', { target: 'Spotify', ...NOTHING_LEFT }], ['window', { do: 'close', window: 'Calculator', ...NOTHING_LEFT }]], 'There is no calculator open.'],
+  ['what the Mac was asked', 'How loud is it', [['mac', { setting: 'volume', ...NOTHING_LEFT }]], 'It is at 60 percent.'],
+]) test(`${name}: still said`, async () => assert.equal((await said(words, () => says, line)).heard, line));
+
+test('the rings are at the window before it moves, wait for the end of the sentence, and go home once', async () => {
+  const r = rig(() => [['window', { do: 'minimize', window: 'Notes' }]]);
+  await r.half('Minimize Notes');
+  assert.deepEqual([r.rings, r.log], [['0,0,800,600'], ['minimize 9']]);
+  await r.whole('Minimize Notes');
+  assert.deepEqual(r.rings, ['0,0,800,600', 'home']);
+});
+test('the rings go where the last guess points, and home when it was nothing', async () => {
+  const r = rig((words) => (/never/.test(words) ? [] : [['app', { do: 'quit', name: /Safari/.test(words) ? 'Safari' : 'Notes' }]]));
+  await r.half('Quit Notes'); await r.half('Quit Notes no Safari');
+  assert.deepEqual(r.rings.filter((x) => x !== 'home'), ['0,0,800,600', '0,0,900,700']);
+  await r.whole('Quit Notes no Safari never mind');
+  assert.equal(r.rings.filter((x) => x === 'home').length, 2); assert.equal(r.rings.at(-1), 'home');
+});
+test('nothing on the screen to point at: the rings stay home', async () => {
+  const r = rig(naming);
+  await r.whole('Open Spotify');
+  assert.deepEqual(r.rings, []);
 });

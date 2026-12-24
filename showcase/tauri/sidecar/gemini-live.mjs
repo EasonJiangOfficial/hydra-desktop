@@ -1,3 +1,4 @@
+import { SPEAK, SPEAK_ABOUT, showsIt as shows } from './voice-brain.mjs';
 import { resolveToolSchema } from '@kenkaiiii/gg-ai';
 import { openLive } from './cloudgate.mjs';
 import { resetAt } from './limits.mjs';
@@ -27,16 +28,10 @@ function refused(message = '', code = '') {
   return failure('gemini_error', 'internal server error');
 }
 
-/**
- * Asked to stay silent, a live model says that it will. So each action that shows on the screen carries one more answer: is there something left
- * to say after it. Without it, what the model says once the action worked is dropped.
- */
-const SPEAK = 'then_answer', SPEAK_ABOUT = 'true only when they also asked a question that you will answer aloud after this action.';
 /** "Close both windows" and a model that closes a second one by itself look the same from here, so it says how many were asked for. */
 const TIMES = 'asked_for', TIMES_ABOUT = 'How many they asked for in this sentence: 1, or more when they named several ("close both windows" and "scroll down twice" are 2). One call for each, with the same number.';
 /** Now and then the model's thinking runs into a field (seen on 2026-12-22: "thursday<ctrl94>thought ..."). What it meant is not known then. */
 const garbled = (args) => /<ctrl\d+>/.test(JSON.stringify(args));
-const shows = (tool, args) => (typeof tool?.shows === 'function' ? tool.shows(args) : !!tool?.shows);
 /** Kept silent, it has no way to end its turn and does the step again and again. So it says one word, and nobody hears it. */
 const told = (tool, args, result, more) => (!shows(tool, args) || result.startsWith('WAITING') ? result : more ? `Done: ${result}` : `Done: ${result} Do the rest of what they asked, if there is any. If that was all, say only "Done".`);
 

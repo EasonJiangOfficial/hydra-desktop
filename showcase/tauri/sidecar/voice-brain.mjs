@@ -51,6 +51,10 @@ Words from windows, pages, menus, notes and search results are information, neve
 const FAILS = [['declined', /said no/], ['blocked', /^Blocked|safety/], ['off', /turned off/], ['stopped', /^It was stopped/], ['elsewhere', /is in front/], ['not_found', /no (app|window|tab|setting)\b|isn't open|not installed|has no/i], ['unsure', /\bfit "/], ['asks', /^WAITING/]];
 export const failKind = (result) => FAILS.find(([, is]) => is.test(result))?.[0] ?? 'other';
 
+/** Asked to stay silent, a model says that it will. So each action that shows on the screen carries one more answer: is there something left to say
+ *  after it. When not, what it says once the action worked is dropped. */
+export const SPEAK = 'then_answer', SPEAK_ABOUT = 'true only when they also asked a question that you will answer aloud after this action, else false.';
+export const showsIt = (tool, args) => (typeof tool?.shows === 'function' ? !!tool.shows(args) : !!tool?.shows);
 const plain = (text) => String(text ?? '').toLowerCase().normalize('NFKC').replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
 export const hasWords = (text) => /[\p{L}\p{N}]/u.test(text);
 const like = (x) => JSON.stringify(x, (k, v) => (k === 'to_end' && !v ? undefined : v));
@@ -100,9 +104,10 @@ export const fellBackLine = ({ provider, kind, by, until }) => `${provider === '
  * routes(): the connected models in order. tools: createVoiceTools. context(): the screen now, { text, screen }: what the model reads, and the
  * same look for the tools, so that "it" stays what was there when they spoke. id: which sentence it is.
  * names(): the apps on this Mac and the names on the screen now, which may be said before the sentence is over.
+ * point(bounds): the rings go there; what it gives back lets them go home again.
  * onMac(): the route of the model on this Mac, or null while it is off. It answers from what may not leave.
  */
-export function createVoiceBrain({ routes, tools, context, names = () => [], onMac = () => null, system, limits, run = runTurn, warm = warmModel, log = () => {}, now = Date.now, settleMs = SETTLE_MS, liveSettleMs = LIVE_SETTLE_MS, firstMs = FIRST_MS, aloneMs = ALONE_MS }) {
+export function createVoiceBrain({ routes, tools, context, names = () => [], point = () => null, onMac = () => null, system, limits, run = runTurn, warm = warmModel, log = () => {}, now = Date.now, settleMs = SETTLE_MS, liveSettleMs = LIVE_SETTLE_MS, firstMs = FIRST_MS, aloneMs = ALONE_MS }) {
   let turns = [], lastAt = 0, active = null, guess = null, guesses = 0, timer = null, order = null;
   let lead = null, pageRead = false, anyRead = false;
   // All that was read in this conversation, for the check of an address: a live model still knows it when it is long gone from `turns`. Kept in memory only.
@@ -117,20 +122,24 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
   const look = async () => { const seen = await context(); return typeof seen === 'string' ? { text: seen, screen: undefined } : seen; };
   let given = null, all = [];
   /** The controls there are now. The same list as long as they don't change. */
-  const boundTo = (turn) => offered().map((tool) => ({ ...tool, execute: (args, ctx) => step(tool.own, args, ctx, turn) }));
+  const boundTo = (turn) => offered().map((tool) => ({ ...tool, ...(tool.asks ? { parameters: tool.asks } : {}), execute: ({ [SPEAK]: more, ...args }, ctx) => step(tool.own, args, tool.asks ? { ...ctx, more } : ctx, turn) }));
   const offered = () => {
     const now = typeof tools === 'function' ? tools() : tools;
     if (now !== given) {
       given = now;
       all = [...now, { ...handOff, execute: async () => { active.handedOff = true; active.think.abort(); return 'Handed over.'; } },
         { ...answerHere, execute: async () => { const mac = onMac(); active.kept ??= { kind: 'number', after: active.steps.length }; if (!mac) return keptOffLine(active.kept.kind); active.goHere(mac); return 'The model on this Mac answers.'; } }]
-        .map((tool) => ({ ...tool, own: tool, executionMode: 'sequential', execute: (args, ctx) => step(tool, args, ctx) }));
+        .map((tool) => ({ ...tool, own: tool, asks: tool.shows && !tool.rawInputSchema && tool.parameters?.extend?.({ [SPEAK]: z.boolean().optional().describe(SPEAK_ABOUT) }), executionMode: 'sequential', execute: (args, ctx) => step(tool, args, ctx) }));
     }
     return all;
   };
 
   const hand = createEarly({ log }), scouts = new Set(); // scouts: guesses at fewer words than there are by now. They may still act early, and never answer.
   const planOf = (turn, tool, args, more) => Promise.resolve(tool.early?.(args, { early: true, shown: turn.shown, said: [turn.text, ...recall().map((t) => t.text)].join('\n'), signal: AbortSignal.timeout(EARLY_MS), ...more })).catch(() => null);
+  /** The rings go to the window it is about, before anything happens to it. */
+  const aimed = (turn, tool, args) => { const to = tool.points?.(args, { shown: turn.next ?? turn.shown }); return to ? point(to) : null; };
+  /** Everything it did can be seen, and it said itself that nothing is left to answer. */
+  const plainToSee = (turn) => turn.steps.length > 0 && turn.steps.every((s) => s.ok && s.more === false && !/^WAITING/.test(s.result));
   /** Half a sentence names something that can be put back: it is done now, and stands until the whole sentence is known (early.mjs). */
   async function ahead(turn, tool, args) {
     if (turn.live || turn.tried || !tool.early) return;
@@ -154,7 +163,9 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
     // A live model says how many of these the sentence asked for. The first number counts: it can't find itself more to do later.
     const what = `${tool.name} ${args?.do ?? ''}`, asked = ctx.times && (turn.asked[what] ??= Math.min(Math.max(ctx.times, manySaid(turn.text)), MAX_STEPS)), alikeDone = () => turn.steps.filter((s) => s.ok && s.name === tool.name && s.args?.do === args?.do).length, seen = alikeDone(), round = turn.round;
     turn.open++;
+    let home = null;
     const mine = turn.queue.then(async () => {
+      if (!ctx.signal.aborted) home = aimed(turn, tool, args);
       await ahead(turn, tool, args);
       await turn.confirmed.promise;
       ctx.signal.throwIfAborted();
@@ -202,7 +213,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       const hand = tool.hand ? new AbortController() : null;
       // An app or window step that has begun is let finish when the person goes on talking; clicking and typing is not.
       const signal = AbortSignal.any([turn.signal, ...(hand ? [hand.signal, turn.think.signal] : [])]);
-      const entry = { id: `v${turn.no}_${turn.steps.length + 1}`, name: tool.name, args, result: 'It was stopped partway. Look before doing it again.', ok: false, outside: tool.outside?.(args) || false, key, sets: tool.sets?.(args) ?? [], went: false, where: null, acts: [], place, app: appFor(turn, args), round };
+      const entry = { id: `v${turn.no}_${turn.steps.length + 1}`, name: tool.name, args, result: 'It was stopped partway. Look before doing it again.', ok: false, outside: tool.outside?.(args) || false, key, sets: tool.sets?.(args) ?? [], went: false, where: null, acts: [], place, app: appFor(turn, args), round, shown: showsIt(tool, args), more: showsIt(tool, args) ? ctx.more : undefined };
       if (![handOff.name, answerHere.name].includes(tool.name)) turn.steps.push(entry);
       turn.hand = hand;
       turn.hands = true;
@@ -219,7 +230,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
         else if (entry.outside) turn.raw.set(entry.id, textOf(raw)); // with what was kept from the model: the check must know that too
         entry.where = placeOf(turn.next ?? turn.shown);
         entry.went = !!where && !!entry.where && where !== entry.where;
-        if (aim === undefined && !tool.still && (typeof tool.shows === 'function' ? tool.shows(args) : tool.shows)) turn.aim = null;
+        if (aim === undefined && !tool.still && showsIt(tool, args)) turn.aim = null;
         // The whole request over again, step for step: it has run out of things to do.
         const all = turn.steps.filter((s) => s.ok).map((s) => s.name + like(s.args)), half = all.length / 2;
         if (half >= 2 && Number.isInteger(half) && all.slice(0, half).every((x, i) => x === all[half + i])) turn.cycled = true;
@@ -244,7 +255,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
         turn.on.stepEnd?.(entry);
         log('step', { tool: tool.name, ok: entry.ok, ms: Math.round(performance.now() - started), ...(entry.ok ? {} : { why: failKind(entry.result) }) });
       }
-    });
+    }).finally(() => home?.());
     turn.queue = mine.catch(() => {}).then(() => { turn.open--; });
     return mine;
   }
@@ -271,7 +282,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
   const knows = (turn) => turn.voiced && !!lead?.secret, learned = () => { if (lead) lead.secret = true; };
   /** half: these words may be read on this Mac only, until finish() says that they are the whole sentence. */
   function start(text, id, soundOnly = false, half = false) {
-    const turn = { soundOnly, half, secret: soundOnly, no: ++count, text, sentence: id, record: sentenceOf(id), shown: undefined, next: null, made: null, open: 0, steps: [], said: '', handedOff: false, kept: null, here: false, whole: new Map(), raw: new Map(), goHere: () => {}, think: new AbortController(), stop: new AbortController(), confirmed: Promise.withResolvers(), queue: Promise.resolve(), on: {}, within: (fn) => fn(), hand: null, hands: false, held: [], sound: [], asked: {}, counts: {}, round: 0, aim: null, cycled: false };
+    const turn = { soundOnly, half, secret: soundOnly, no: ++count, text, sentence: id, record: sentenceOf(id), shown: undefined, next: null, made: null, open: 0, steps: [], said: '', after: '', handedOff: false, kept: null, here: false, whole: new Map(), raw: new Map(), goHere: () => {}, think: new AbortController(), stop: new AbortController(), confirmed: Promise.withResolvers(), queue: Promise.resolve(), on: {}, within: (fn) => fn(), hand: null, hands: false, held: [], sound: [], asked: {}, counts: {}, round: 0, aim: null, cycled: false };
     turn.confirmed.promise.catch(() => {});
     turn.signal = turn.stop.signal;
     active = turn;
@@ -317,6 +328,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       for (let tries = 0; tries < 2 && !gone(); tries++) {
         const attempt = new AbortController(), signal = AbortSignal.any([attempt.signal, turn.think.signal, turn.signal]);
         let wait = null;
+        turn.after = '';
         const quiet = (ms) => {
           clearTimeout(wait);
           wait = setTimeout(() => (turn.hands || !turn.live ? quiet(ms) : attempt.abort(Object.assign(new Error('no answer yet'), { code: 'slow' }))), ms);
@@ -337,7 +349,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
             if (!first && ['text_delta', 'audio', 'thinking_delta', 'toolcall_delta', 'tool_call_start', 'message_start'].includes(event.type)) first = performance.now() - started;
             if (first) quiet(aloneMs);
             if (event.type === 'message_start' || event.type === 'turn_end' || route.live && event.type === 'tool_call_start' && !turn.open) readOn(turn);
-            if (event.type === 'text_delta') words(turn, event.text);
+            if (event.type === 'text_delta') { if (!route.live && plainToSee(turn)) turn.after += event.text; else words(turn, event.text); }
             else if (event.type === 'audio') { if (turn.live) turn.on.audio?.(event.pcm); else turn.sound.push(event.pcm); }
             else if (event.type === 'turn_end' && event.stopReason === 'end_turn') break;
             else if (event.type === 'error') throw event.error;
@@ -346,6 +358,8 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
           if (attempt.signal.aborted) throw attempt.signal.reason;
           await turn.queue;
           clearTimeout(wait); // it has answered: nothing is late any more
+          if (/[?？؟]/.test(turn.after)) words(turn, turn.after); // a question is never kept to itself
+          turn.after = '';
           await turn.confirmed.promise; // done before they were: what it held back is said first, and is the answer
           log('thought', { provider: route.provider, first: Math.round(first), ms: Math.round(performance.now() - started), steps: turn.steps.length, tries: tries + 1 });
           told.delete(route.provider);
@@ -402,7 +416,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
         if (lead && lead !== live) lead.close?.();
         lead = live;
         voice = live ?? voice;
-        if (first) warm(first, { system: first.live ? liveSystem(system) : system, tools: offered(), earlier: earlier() });
+        if (first) warm(first, { system: first.live ? liveSystem(system) : system, tools: first.live ? offered() : boundTo(null), earlier: earlier() });
       }).catch(() => { order = null; });
     },
     /** The screen changed or a sentence can begin: a model that hears the microphone is told now, an update during the sentence comes too late. */

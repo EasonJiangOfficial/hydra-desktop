@@ -58,7 +58,7 @@ import { HydraVoice } from './hydravoice.mjs';
 import { KEY_NAME as SYNC_KEY, MIN_PASSPHRASE, checkFolder, folderReady, merge as syncMerge, newDevice, prepareFolder, readRemotes, suggestFolders, tooMuchGone, writeOwn } from './sync.mjs';
 import { EMOTES, EchoFilter, StreamingReply, FinalText, ReplyStream, stripEmotes } from './reply.mjs';
 import { downloadModel, isReady, modelDir, sizeLabel, totalBytes } from './voicemodel.mjs';
-import { copyText, createTools, expand, fitImage, imageBlock, oneYesNoAtATime, winOpen } from './tools.mjs';
+import { copyText, createTools, expand, fitImage, imageBlock, oneYesNoAtATime, pointRings, winOpen } from './tools.mjs';
 import { describeMarks } from './marks.mjs';
 import { faviconFor } from './draw.mjs';
 import { QUESTIONS, openNote, answerTurn, wantsSkip, endsChat, splitTurn, plain, stripNote, tourBeats, goalFrom, showcaseBeats } from './intro.mjs';
@@ -1468,6 +1468,7 @@ function permitVisualReadback(signal) {
   return localRequestPair.getStore()?.visualReadback?.() === true;
 }
 
+const rings = MAC ? (event) => send({ type: 'ring_cursor', ...event }) : null;
 const { tools: macTools, hands, whereNow, frontNow: frontData, frontBounds, ink, nextTurn } = createTools({
   localOwner: () => {
     const request = localRequestPair.getStore();
@@ -1477,7 +1478,7 @@ const { tools: macTools, hands, whereNow, frontNow: frontData, frontBounds, ink,
   },
   voiceFloor: MAC ? voiceFloor : null,
   visualReadback: MAC ? permitVisualReadback : null,
-  ringCursor: MAC ? (event) => send({ type: 'ring_cursor', ...event }) : null,
+  ringCursor: rings,
   onAction: (name) => { if (busy && !relayAsk.getStore() && !answerSaid) turnProgress?.action(name); },
   focus: HANDS_OK ? { start: (m, t) => startFocus(m, t), stop: () => stopFocus() } : null,
   firedReminders: () => firedReminders,
@@ -4509,7 +4510,7 @@ let macApps = null;
 const appsHere = () => (macApps ??= ['/Applications', '/System/Applications', '/System/Applications/Utilities', path.join(os.homedir(), 'Applications')]
   .flatMap((dir) => { try { return fs.readdirSync(dir); } catch { return []; } }).filter((name) => name.endsWith('.app')).map((name) => name.slice(0, -4)));
 const voiceBrain = MAC ? createVoiceBrain({
-  routes: brainRoutes, onMac: () => (macModel.state === 'ready' ? macRoute() : null), context: brainContext, names: () => [...appsHere(), ...screenNames(screenWatch?.latest)], system: brainSystem(userName), limits: voiceLimits,
+  routes: brainRoutes, onMac: () => (macModel.state === 'ready' ? macRoute() : null), context: brainContext, names: () => [...appsHere(), ...screenNames(screenWatch?.latest)], point: (bounds) => pointRings(rings, bounds), system: brainSystem(userName), limits: voiceLimits,
   tools: () => { const own = voiceHydra.tools(); if (voiceControls[1] !== own) voiceControls = [[...voiceMac, ...own], own]; return voiceControls[0]; },
   log: (what, data) => logLine(`voice_${what}`, data),
 }) : null;
@@ -4571,7 +4572,8 @@ async function brainTurn(text, { signal, drawPair, listenEpoch, request, pairing
         else lines?.push(piece);
       },
       audio(pcm) { if (!voiceMuted && !namedInterruptedVoices.has(voice)) voice?.sound?.(pcm, 24_000); },
-      step({ id, name, args }) {
+      step({ id, name, args, shown }) {
+        if (shown) progress.touch(); // they see it happen: no "One sec." on top of it
         turnTrace.mark('route', { how: 'action' });
         turnTrace.mark('first_tool');
         turnActed = true;

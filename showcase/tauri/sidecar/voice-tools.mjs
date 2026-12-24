@@ -243,6 +243,9 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
     const fits = [...new Set([...named(which, all.map((w) => w.app)), ...named(which, all.map((w) => shownTitle(w)))])];
     return fits.length === 1 ? all[fits[0] - 1].id : null;
   }
+  const boundsOf = (id, { shown } = {}) => (id == null ? null : shown?.windows?.find((w) => w.id === id)?.bounds ?? null);
+  /** The top window of an app that is open, by the name they gave it. */
+  const windowOf = (name, { shown } = {}) => { const all = shown?.windows ?? [], fits = name ? named(name, all.map((w) => w.app)) : []; return all[fits[0] - 1]?.id ?? null; };
   /** The screen once the windows stand still: macOS tells a moved window's new place a little late, and it would look moved by the person. */
   async function stillScreen() {
     const places = (screen) => JSON.stringify([screen?.front?.window, screen?.windows?.map((w) => [w.id, w.bounds]), screen?.minimized?.map((w) => w.id), screen?.apps]);
@@ -340,6 +343,7 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       aims: ({ target, in_app }) => (in_app ? { app: in_app } : isWeb(target) ? { web: true } : /[/~]/.test(target) ? null : { app: target.replace(/\.app$/i, ''), maybe: true }),
       description: 'Open an app by name, a website, or a file or folder. The way to go to any address or search a site (open its search address). The home page of any site (mail.google.com for Gmail); a longer address only when they said it, it is on the screen or it came from search_web, never a guess. A tab that is open already is for the tab tool. in_app: only when a particular browser or app was named. another: true when they want one more of a site that is open already.',
       parameters: z.object({ target: z.string().max(2000), in_app: z.string().max(100).optional(), another: z.boolean().optional() }),
+      points: ({ target, in_app }, ctx) => boundsOf(windowOf(in_app ?? isApp(target), ctx), ctx),
       early: ({ target, in_app }, ctx) => {
         const app = in_app ? null : isApp(target);
         return app && !isPasswordApp(app) ? placed(`app ${app}`, () => tools.open({ target: app }, ctx)) : null;
@@ -371,6 +375,7 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       aims: ({ do: what, name }) => (what === 'switch' ? { app: name.replace(/\.app$/i, '') } : undefined),
       description: 'An open app as a whole. switch: bring it to the front. hide. quit: a normal quit, it still asks about unsaved work itself. force_quit: only when it is frozen.',
       parameters: z.object({ do: z.enum(['switch', 'hide', 'quit', 'force_quit']), name: z.string().max(100) }),
+      points: ({ name }, ctx) => boundsOf(windowOf(name, ctx), ctx),
       early: ({ do: what, name }, ctx) => {
         const running = (ctx.shown?.apps ?? []).map((a) => a.app), app = running[named(name, running)[0] - 1];
         if (!app || isPasswordApp(app)) return null;
@@ -392,6 +397,7 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       description: 'One window: close, minimize, restore (a minimized one), focus (bring forward), maximize (fill the screen), full_screen, exit_full_screen, left_half, right_half, top_half, bottom_half, center, next_display, cancel_question (press the Cancel button of a question the app shows). window: "this" for the one in front, else its app or its title ("Notes"), or its number when two are alike. Several windows: one call for each.',
       needs: ['window'],
       parameters: z.object({ do: z.enum(['close', 'minimize', 'restore', 'focus', 'full_screen', 'exit_full_screen', 'cancel_question', ...Object.keys(LAYOUTS)]), window: z.coerce.string().max(200).optional() }),
+      points: ({ window }, ctx) => boundsOf(windowSeen(window, ctx), ctx),
       early: ({ do: what, window }, ctx) => {
         const id = windowSeen(window, ctx), is = `window ${what} ${id}`;
         if (id == null) return null;
@@ -419,6 +425,7 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       description: 'Browser tabs: switch, close, new, reopen (the last closed one), back, forward, reload, list (when the browser is not in front). tab: "this" for the one in front, else words of its title, copied from the tabs in the screen lines ("Weather"). Several tabs: one call for each, each with its own title. "Go to the ... tab" is switch, never open. To go to an address, use open. window: the number of a browser window other than the front one. times: how often, for new, reopen, back and forward.',
       needs: ['tab'],
       parameters: z.object({ do: z.enum(['list', 'switch', 'close', 'new', 'reopen', 'back', 'forward', 'reload']), tab: z.coerce.string().max(200).optional(), window: z.number().int().optional(), times: z.coerce.number().int().min(1).max(MOST).optional() }),
+      points: ({ do: what, window }, ctx) => (what === 'list' ? null : boundsOf(window ?? (inBrowser(ctx.shown?.front?.app) ? ctx.shown.front.window : null), ctx)),
       early: ({ do: what, tab, window }, ctx) => {
         const front = ctx.shown?.moved ? null : ctx.shown?.front, tabs = front?.tabs ?? [];
         if (what !== 'switch' || tab == null || FRONT.test(tab) || !inBrowser(front?.app) || window != null && window !== front.window) return null;

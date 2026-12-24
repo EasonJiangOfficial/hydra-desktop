@@ -349,6 +349,14 @@ export function stepsText(steps, { clipboard } = {}) {
 let handsStep = null;
 export const setHandsStep = (f) => { handsStep = f; };
 let cursorSequence = 0;
+/** The rings at a window before anything happens to it. What comes back lets them go home, unless something else has them by then. */
+export function pointRings(ringCursor, bounds) {
+  if (!ringCursor || !(Array.isArray(bounds) && bounds.length === 4 && bounds.every(Number.isFinite) && bounds[2] > 0 && bounds[3] > 0)) return null;
+  const id = ++cursorSequence;
+  ringCursor({ id, on: true });
+  ringCursor({ id, on: true, i: 0, bounds });
+  return () => ringCursor({ id, on: false });
+}
 
 export function createTools({ localOwner = () => false, visualReadback = null, voiceFloor = null, ringCursor = null, onAction = null, allowActions, ui, ask, openUrl, onCommitments, focus = null, firedReminders = () => [], showList, fmtWhen, commitmentsText, userName, onPlan = () => {}, speak = () => false, onHandoff = () => {}, askShell = async () => ({ ok: false, error: 'Roamies isn\'t running.' }), workdir = HOME, own = null, sideSearch = async () => null, pointScale = () => 'pixels', jobs = null, skills = null, readClipboard = defaultClipboard, remote = () => false, onDrawn = () => {} }) {
   // Relative paths start in workdir: ~/Roamies for the chat, its own folder for an agent.
