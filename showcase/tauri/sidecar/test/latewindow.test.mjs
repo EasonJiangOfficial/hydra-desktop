@@ -27,21 +27,26 @@ after(() => dir && rmSync(dir, { recursive: true, force: true }));
 
 const SAFARI = { id: 7, app: 'Safari', title: 'Inbox', pid: 1, bounds: [0, 0, 900, 700] }, CHESS = { id: 40, app: 'Chess', title: 'Game', pid: 5, bounds: [0, 0, 500, 500] }, DOCK = 99, HYDRA = 98;
 
-/** windowMs: how long after the app its first window comes, null for never. */
-function mac({ windowMs, running = false }) {
+/** windowMs: how long after the app its first window comes, null for never. running: before anything is said, 'menu bar' for one that is no regular app until its window opens. */
+function mac({ windowMs, running = false, dated = true }) {
   const child = spawn(path.join(dir, 'rules'), { stdio: ['pipe', 'pipe', 'inherit'] }), lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   let line = Promise.resolve();
   const rules = (o) => (line = line.then(async () => { child.stdin.write(`${JSON.stringify(o)}\n`); return JSON.parse((await lines.next()).value); }));
-  const at = { chess: running, front: 1, shown: [SAFARI], keys: 100, clicks: 50, steps: null, late: null };
-  const running_ = () => [[1, 'Safari'], ...(at.chess ? [[5, 'Chess']] : []), ...(at.stickies ? [[6, 'Stickies']] : [])];
+  const at = { chess: !!running, regular: running !== 'menu bar', started: Date.now() - 60_000, front: 1, shown: [SAFARI], keys: 100, clicks: 50, steps: null, late: null };
+  const running_ = () => [[1, 'Safari'], ...(at.chess && at.regular ? [[5, 'Chess']] : []), ...(at.stickies ? [[6, 'Stickies']] : [])];
   const look = async () => {
     const all = at.keys + at.clicks, seen = await rules({ do: 'look', front: at.front, keys: at.keys, clicks: at.clicks }), top = at.shown.find((w) => w.pid === at.front);
     return { displays: 1, front: { app: running_().find(([pid]) => pid === at.front)?.[1] ?? '', pid: at.front, ...(top ? { window: top.id, title: top.title } : {}) }, windows: at.shown.map((w) => ({ ...w })), minimized: [],
-      apps: running_().map(([pid, app]) => ({ app, pid, hidden: false })), all: at.shown.map((w) => w.id), input: { all, watch: 9, ...seen } };
+      apps: running_().map(([pid, app]) => ({ app, pid, hidden: false, ...(dated ? { started: pid === 5 ? at.started : 1 } : {}) })), all: at.shown.map((w) => w.id), input: { all, watch: 9, ...seen } };
   };
   const adds = (w) => { at.shown = [w, ...at.shown]; };
   const comes = async (pid) => { at.front = pid; await look(); };
-  const opens = async () => { if (!at.chess) { at.chess = true; if (windowMs === 0) adds(CHESS); else if (windowMs != null) at.late = setTimeout(() => { if (at.chess) adds(CHESS); }, windowMs); } await comes(5); };
+  const opens = async () => {
+    if (!at.chess) at.started = Date.now();
+    at.chess = at.regular = true;
+    if (windowMs === 0) adds(CHESS); else if (windowMs != null) at.late = setTimeout(() => { if (at.chess) adds(CHESS); }, windowMs);
+    await comes(5);
+  };
   const helper = async (kind, json) => {
     if (kind !== 'place') return {};
     if (at.between) await at.between();
@@ -77,7 +82,7 @@ async function said({ between, waitMs = 0, late, ...of }) {
   } finally { m.end(); }
 }
 
-for (const windowMs of [0, 200, 400, 1000, 3000, null]) {
+for (const windowMs of [0, 200, 400, 1000, 1500, 3000, null]) {
   test(`first window ${windowMs == null ? 'never' : `${windowMs} ms after the app`}: Chess is gone again`, { skip }, async () => {
     const r = await said({ windowMs, waitMs: (windowMs ?? 500) + 60 });
     assert.deepEqual([r.open, r.at.steps], [false, ['quit', 'front']]);
@@ -104,8 +109,17 @@ for (const [what, between] of Object.entries(theirs)) for (const windowMs of [0,
 test('a key at the very last moment, after the look that found nothing: it stays open', { skip }, async () => {
   assert.equal((await said({ windowMs: 0, late: (m) => m.key() })).open, true);
 });
-test('it was running already: never quit, whatever window comes', { skip }, async () => {
-  for (const windowMs of [0, 400]) assert.equal((await said({ windowMs, running: true })).open, true);
+for (const [what, running] of [['in the menu bar', 'menu bar'], ['with no window', true]]) for (const windowMs of [0, 400, null]) {
+  test(`it was running already ${what} (window ${windowMs == null ? 'never' : `at ${windowMs} ms`}): only the front goes back`, { skip }, async () => {
+    const r = await said({ windowMs, running, waitMs: (windowMs ?? 0) + 60 });
+    assert.deepEqual([r.open, r.at.steps], [true, ['front']]);
+  });
+}
+test('its number belongs to another app by now: that one stays open', { skip }, async () => {
+  assert.equal((await said({ windowMs: 0, between: (m) => { m.at.started += 30; } })).open, true);
+});
+test('when it started is not known: it stays open', { skip }, async () => {
+  assert.equal((await said({ windowMs: 0, dated: false })).open, true);
 });
 for (const [what, between] of Object.entries({
   'they open Stickies from the Dock': async (m) => { await m.click(DOCK, { top: null, passes: true }); m.at.stickies = true; await m.comes(6); },

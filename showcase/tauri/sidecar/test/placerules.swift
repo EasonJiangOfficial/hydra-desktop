@@ -12,7 +12,7 @@ while let line = readLine() {
     case "click": touches.click(target: o["target"] as! Int, top: o["top"] as? Int, passes: o["passes"] as? Bool ?? false)
     default:
         func look(_ key: String) -> PlaceLook? { (o[key] as? [String: Any]).map(PlaceLook.init) }
-        said = placeSteps(before: look("before")!, after: look("after")!, now: look("now")!, act: PlaceAct(o["act"] as! [String: Any]), last: look("last")).map(\.what)
+        said = placeSteps(before: look("before")!, after: look("after")!, now: look("now")!, act: PlaceAct(o["act"] as! [String: Any]), began: o["began"] as? Int ?? 0, last: look("last")).map(\.what)
     }
     print(String(decoding: try! JSONSerialization.data(withJSONObject: said), as: UTF8.self)); fflush(stdout)
 }

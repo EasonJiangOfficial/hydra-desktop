@@ -4,11 +4,13 @@ import Foundation
 
 struct PlaceStep: Equatable {
     let what: String, pid: Int
+    var started = 0
     var window = 0, frame: [Int] = []
 }
 
 struct PlaceLook {
-    struct App: Equatable { let pid: Int, hidden: Bool }
+    /// started: when its process did, in milliseconds since 1970. 0: not known.
+    struct App: Equatable { let pid: Int, hidden: Bool, started: Int }
     struct Window: Equatable { let id: Int, pid: Int, frame: [Int] }
     var front = 0, frontWindow = 0
     var apps: [App] = [], shown: [Window] = [], minimized: [Window] = [], all: Set<Int>? = nil
@@ -18,7 +20,7 @@ struct PlaceLook {
         let at = o["front"] as? [String: Any]
         front = o["own"] as? Int ?? at?["pid"] as? Int ?? 0
         frontWindow = o["own"] == nil ? at?["window"] as? Int ?? 0 : 0
-        apps = (o["apps"] as? [[String: Any]] ?? []).map { App(pid: $0["pid"] as? Int ?? 0, hidden: $0["hidden"] as? Bool ?? false) }
+        apps = (o["apps"] as? [[String: Any]] ?? []).map { App(pid: $0["pid"] as? Int ?? 0, hidden: $0["hidden"] as? Bool ?? false, started: $0["started"] as? Int ?? 0) }
         let list = { (key: String) in (o[key] as? [[String: Any]] ?? []).map { Window(id: $0["id"] as? Int ?? 0, pid: $0["pid"] as? Int ?? 0, frame: $0["bounds"] as? [Int] ?? []) }.filter { $0.id != 0 } }
         shown = list("windows"); minimized = list("minimized"); all = (o["all"] as? [Int]).map(Set.init)
         input = (o["input"] as? [String: Any]).flatMap(PlaceInput.init)
@@ -89,8 +91,14 @@ func stillOurs(_ pid: Int, before: PlaceLook, last: PlaceLook?, now: PlaceLook) 
     return !here.touched.contains(pid) && (here.came[pid] ?? here.all) == then.all
 }
 
+/// Which app this act started, by its process: no list of windows or apps tells, an app in the menu bar is in none. began: when the act did. Not known: none.
+func startedBy(_ act: PlaceAct, began: Int, after: PlaceLook, now: PlaceLook) -> PlaceLook.App? {
+    guard act.openedApp != 0, began != 0, let made = after.app(act.openedApp), let here = now.app(act.openedApp), made.started >= began, here.started == made.started else { return nil }
+    return here
+}
+
 /// What to do so that `before` is there again, as far as `now` still equals `after`.
-func placeSteps(before: PlaceLook, after: PlaceLook, now: PlaceLook, act: PlaceAct, last: PlaceLook? = nil) -> [PlaceStep] {
+func placeSteps(before: PlaceLook, after: PlaceLook, now: PlaceLook, act: PlaceAct, began: Int = 0, last: PlaceLook? = nil) -> [PlaceStep] {
     var steps: [PlaceStep] = []
     for w in before.minimized where act.covers(w) && after.shows(w.id) != nil && now.shows(w.id) != nil { steps.append(PlaceStep(what: "minimize", pid: w.pid, window: w.id)) }
     for w in before.shown where act.covers(w) {
@@ -101,14 +109,9 @@ func placeSteps(before: PlaceLook, after: PlaceLook, now: PlaceLook, act: PlaceA
         guard let then = after.app(a.pid), let here = now.app(a.pid), then.hidden != a.hidden, here.hidden == then.hidden else { continue }
         steps.append(PlaceStep(what: a.hidden ? "hide" : "unhide", pid: a.pid))
     }
-    // Closed only when this act made it and it did not exist anywhere before: a window on another Space was merely out of sight.
-    if act.openedWindow != 0, let all = before.all, !all.contains(act.openedWindow), let w = after.shows(act.openedWindow), before.app(w.pid) != nil, now.shows(w.id) != nil {
-        steps.append(PlaceStep(what: "close", pid: w.pid, window: w.id))
-    }
-    // Quit only when this act started it and nobody has used it since.
-    if act.openedApp != 0, before.app(act.openedApp) == nil, after.app(act.openedApp) != nil, now.app(act.openedApp) != nil,
-       stillOurs(act.openedApp, before: before, last: last, now: now) {
-        steps.append(PlaceStep(what: "quit", pid: act.openedApp))
+    // Quit only when this act started it and nobody has used it since. An app that ran already keeps what it opened, and only goes behind again.
+    if let app = startedBy(act, began: began, after: after, now: now), stillOurs(app.pid, before: before, last: last, now: now) {
+        steps.append(PlaceStep(what: "quit", pid: app.pid, started: app.started))
     }
     guard !steps.isEmpty || !act.failed && act.pid != 0 && after.front == act.pid && (act.window == 0 || after.frontWindow == act.window) else { return steps }
     // In front of something that did not exist before and that this act did not make: the person opened it.

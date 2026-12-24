@@ -133,6 +133,10 @@ many keys and clicks there were since the look before the act, and which app the
 to the app in front; a click too, unless the helper saw it land in another app, the Dock or Hydra. Any doubt (no count, another `watch` process, a
 key while the app came forward, one more key or click just before the quit) leaves the app open. It also no longer quits one they typed or clicked in.
 Known: pressing Escape twice as Stop, or going away from the new app by a shortcut, are keys in that app, so it stays open.
+Whether Hydra started it is told by the process: its start (the earlier of the kernel's and Launch Services') has to be after the act began, and the
+same before the quit. Not known: it stays. A list of open apps can't tell, because an app in the menu bar is in none (found in review of 60693e8).
+An app that ran already is never quit and its window no longer closed; only what was in front comes back. A scroll counts for the app in front.
+Logged, not fixed: text dictated or typed from the phone, or a file dropped in, may not count as use when it sends no key, click or scroll there.
 Not tried on a real screen: that macOS names the app a click went to. If it doesn't, the app stays open. Test: `latewindow.test.mjs`.
 
 Logged on 52bd151, not fixed:

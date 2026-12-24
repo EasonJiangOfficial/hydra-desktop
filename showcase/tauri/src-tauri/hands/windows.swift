@@ -376,10 +376,19 @@ private func builtInDisplay() -> [Int]? {
 
 /// Only counted and listened to, never sent (byhand.test.mjs holds this).
 let HEARD_CLICKS: [CGEventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-/// How often the person pressed a key or a mouse button since they signed in, never which. A key Hydra sends may count too, which only leaves an app open.
+/// How often the person pressed a key, scrolled or pressed a mouse button since they signed in, never which. What Hydra sends may count too, which only
+/// leaves an app open. A scroll counts for the app in front, like a key.
 func inputs() -> (keys: Int, clicks: Int) {
     func count(_ of: [CGEventType]) -> Int { of.reduce(0) { $0 + Int(CGEventSource.counterForEventType(.hidSystemState, eventType: $1)) } }
-    return (count([.keyDown]), count(HEARD_CLICKS))
+    return (count([.keyDown, .scrollWheel]), count(HEARD_CLICKS))
+}
+
+/// When an app's process started, in milliseconds since 1970: the earlier of what the system and Launch Services say, 0 unless both know.
+func startedAt(_ run: NSRunningApplication) -> Int {
+    var info = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    guard let launched = run.launchDate, proc_pidinfo(run.processIdentifier, PROC_PIDTBSDINFO, 0, &info, size) == size else { return 0 }
+    return min(Int(launched.timeIntervalSince1970 * 1000), Int(info.pbi_start_tvsec) * 1000 + Int(info.pbi_start_tvusec) / 1000)
 }
 
 /// What is on screen, for the voice's context: the app and window in front, every open or minimized window, the front browser's tabs.
@@ -393,7 +402,7 @@ func screenNow() -> [String: Any] {
     o["screens"] = screens.map { ["bounds": $0, "builtIn": $0 == builtIn] as [String: Any] }
     var minimized: [[String: Any]] = [], apps: [[String: Any]] = []
     for run in NSWorkspace.shared.runningApplications where run.activationPolicy == .regular && !isRoamies(run.processIdentifier) {
-        apps.append(["app": run.localizedName ?? "", "pid": Int(run.processIdentifier), "bundle": run.bundleIdentifier ?? "", "hidden": run.isHidden])
+        apps.append(["app": run.localizedName ?? "", "pid": Int(run.processIdentifier), "bundle": run.bundleIdentifier ?? "", "hidden": run.isHidden, "started": startedAt(run)])
         let app = AXUIElementCreateApplication(run.processIdentifier)
         AXUIElementSetMessagingTimeout(app, 0.1)
         for w in axWindows(app) where flag(w, kAXMinimizedAttribute) {

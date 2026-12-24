@@ -259,7 +259,7 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
     return seen;
   }
   const pidOf = (screen, app) => { const all = (screen?.apps ?? []).filter((a) => a.app === app); return all.length === 1 ? all[0].pid : undefined; };
-  /** What opening this app made, by its number: the app when it did not run, or the one window it had none of. Null when that can't be told. */
+  /** What opening this app brought, by its number: the app when it was not among the open ones, or the one window it had none of. Null when that can't be told. Whether the app ran already, its process tells (hands/placerules.swift). */
   function madeBy(before, after, app, front) {
     const pid = pidOf(after, app), had = [...(before.windows ?? []), ...(before.minimized ?? [])];
     if (!pid || !before.apps) return null;
@@ -268,17 +268,18 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
     return before.all && !had.some((w) => w.pid === pid) && fresh.length === 1 && fresh[0].id === front?.window && !before.all.includes(fresh[0].id) ? { pid, window: fresh[0].id } : null;
   }
   /**
-   * Windows and apps moved, and the way back: only the one it was about, only what still stands as Hydra left it, and closed or quit only
-   * what this very act opened (hands/place.swift). of: { window } or { app }. opens: it can make that app or a window of it.
+   * Windows and apps moved, and the way back: only the one it was about, only what still stands as Hydra left it, and quit only
+   * an app this very act started (hands/place.swift). of: { window } or { app }. opens: it can make that app or a window of it.
    * real, show: only a stand-in was done (a window put away for one to be closed), and this is the act that is still to come.
    */
   const placed = (is, of, act, { opens = false, real, show } = {}) => ({ is, run: async () => {
     const before = await look();
     if (!before) throw new Error('The screen is not known.');
+    const began = Date.now();
     const about = (after) => ({ window: of.window, pid: of.window == null ? pidOf(before, of.app) ?? (opens ? pidOf(after, of.app) : undefined) : windowIn(before, of.window)?.pid });
     if (!opens && !about(null).pid) throw new Error('It is not clear which one that is.');
     // An app this act started: did the person use it since? Its first window can come long after, so only a new look tells.
-    const undo = async (after, more) => { if (after) await hands('place', JSON.stringify({ before, after, act: { ...about(after), ...more }, ...(more.opened && !more.opened.window ? { last: await look() } : {}) })); };
+    const undo = async (after, more) => { if (after) await hands('place', JSON.stringify({ before, after, began, act: { ...about(after), ...more }, ...(more.opened && !more.opened.window ? { last: await look() } : {}) })); };
     let result, front;
     try { result = await act((screen) => { front = screen?.front; }); } catch (error) { await undo(await stillScreen(), { failed: true }).catch(() => {}); throw error; }
     const after = await stillScreen(), back = () => undo(after, { opened: opens ? madeBy(before, after, of.app, front) : null });
