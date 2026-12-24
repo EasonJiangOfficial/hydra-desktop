@@ -98,7 +98,7 @@ func place(_ spec: [String: Any]) -> Never {
             case "raise": ok = AXUIElementPerformAction(win, kAXRaiseAction as CFString) == .success
             case "close":
                 guard !edited(win), let button = attr(win, kAXCloseButtonAttribute) else { break }
-                AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)
+                axPress(button as! AXUIElement)
                 ok = settles(1) { !axWindows(app).contains { windowNumber($0) == step.window } }
             default: break
             }
