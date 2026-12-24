@@ -246,8 +246,9 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
   let count = 0;
   /** The live conversation was told a secret: it may repeat it in any later answer or step. */
   const knows = (turn) => turn.voiced && !!lead?.secret, learned = () => { if (lead) lead.secret = true; };
-  function start(text, id, soundOnly = false) {
-    const turn = { soundOnly, secret: soundOnly, no: ++count, text, sentence: id, record: sentenceOf(id), shown: undefined, next: null, made: null, open: 0, steps: [], said: '', handedOff: false, kept: null, here: false, whole: new Map(), raw: new Map(), goHere: () => {}, think: new AbortController(), stop: new AbortController(), confirmed: Promise.withResolvers(), queue: Promise.resolve(), on: {}, within: (fn) => fn(), hand: null, hands: false, held: [], sound: [], asked: {}, counts: {}, round: 0, aim: null, cycled: false };
+  /** half: these words may be read on this Mac only, until finish() says that they are the whole sentence. */
+  function start(text, id, soundOnly = false, half = false) {
+    const turn = { soundOnly, half, secret: soundOnly, no: ++count, text, sentence: id, record: sentenceOf(id), shown: undefined, next: null, made: null, open: 0, steps: [], said: '', handedOff: false, kept: null, here: false, whole: new Map(), raw: new Map(), goHere: () => {}, think: new AbortController(), stop: new AbortController(), confirmed: Promise.withResolvers(), queue: Promise.resolve(), on: {}, within: (fn) => fn(), hand: null, hands: false, held: [], sound: [], asked: {}, counts: {}, round: 0, aim: null, cycled: false };
     turn.confirmed.promise.catch(() => {});
     turn.signal = turn.stop.signal;
     active = turn;
@@ -274,6 +275,8 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
     order = null;
     const blocked = (route) => limits?.infoFor({ provider: route.provider, spec: `${route.provider}:${route.model}` });
     const open = list.filter((route) => { const why = blocked(route); if (why) failures.push({ provider: route.provider, kind: why.kind, known: true }); return !why; });
+    const wholeFor = (route) => (turn.half && route && route.provider !== 'local' ? turn.confirmed.promise : null);
+    await wholeFor(open[0]);
     const said = turn.record, live = !!open[0]?.live, gone = () => turn.think.signal.aborted || turn.signal.aborted;
     // A live model hears the voice after the screen, so its look is the one from the first words. Any other gets the screen of this moment.
     const spoken = await said.seen, seen = live ? spoken ?? await (said.seen = look()) : await look(), was = spoken?.screen?.front, front = seen.screen?.front;
@@ -283,6 +286,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
     turn.sight = seen.text;
     const requestFor = (route) => `${route.live || route.provider === 'local' ? screen : forCloud(screen)}\n\nThey said: ${turn.text}`, before = recall().flatMap((t) => messagesOf(t, true));
     for (const [index, route] of open.entries()) {
+      await wholeFor(route);
       for (let tries = 0; tries < 2 && !gone(); tries++) {
         const attempt = new AbortController(), signal = AbortSignal.any([attempt.signal, turn.think.signal, turn.signal]);
         let wait = null;
@@ -313,6 +317,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
           }
           if (attempt.signal.aborted) throw attempt.signal.reason;
           await turn.queue;
+          await turn.confirmed.promise; // done before they were: what it held back is said first, and is the answer
           log('thought', { provider: route.provider, first: Math.round(first), ms: Math.round(performance.now() - started), steps: turn.steps.length, tries: tries + 1 });
           told.delete(route.provider);
           const refused = failures.find((f) => (!f.known || f.provider === 'gemini-live') && told.get(f.provider) !== f.kind && (f.provider === 'gemini-live' ? f.kind : ['limit', 'credit', 'auth'].includes(f.kind)));
@@ -391,9 +396,10 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
     renew() { lead?.renew(); },
     /**
      * Words so far. After a short quiet the turn starts thinking about them. may: false keeps them on the Mac until the sentence is whole.
-     * paused: the voice went quiet after words that can be a whole sentence, so thinking starts at once, unless mayLeaveAtPause keeps them for the end.
+     * paused: the voice went quiet after words that can be a whole sentence, so thinking starts at once: any model when they are a request already
+     * (request, mayLeaveAtPause), and else only the one on this Mac.
      */
-    feed(text, may = true, id, { paused = false } = {}) {
+    feed(text, may = true, id, { paused = false, request = false } = {}) {
       const same = !!guess && guess.sentence === id && plain(guess.text) === plain(text);
       const said = sentenceOf(id);
       if (hasWords(text)) { said.at ??= now(); lead?.speaks?.(); }
@@ -403,14 +409,14 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       clearTimeout(timer?.at);
       // They went on: what it began about the first half is stopped.
       if (guess) { drop(guess); guess = null; }
-      const rests = paused && mayLeaveAtPause(text);
-      if (!may || !(paused ? rests : mayLeaveUnfinished(text, names()))) return;
+      const leaves = paused ? mayLeaveAtPause(text, request, names()) : mayLeaveUnfinished(text, names());
+      if (!may || !leaves && !paused) return;
       if (!hasWords(text)) return;
       said.seen ??= look();
       said.seen.catch(() => { said.seen = null; });
       if (guesses >= MAX_GUESSES) return;
       // Quiet for a moment: it thinks now, unheard, while the Mac makes sure the sentence is over.
-      timer = { sentence: id, at: setTimeout(() => { guesses++; guess = start(text, id); }, rests ? 0 : lead ? liveSettleMs : settleMs) };
+      timer = { sentence: id, at: setTimeout(() => { guesses++; guess = start(text, id, false, !leaves); }, paused ? 0 : lead ? liveSettleMs : settleMs) };
       timer.at.unref?.();
     },
     /** The sentence is whole. on: { text, step, stepEnd }. signal: Stop, sleep, unpairing. */

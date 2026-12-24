@@ -3858,10 +3858,13 @@ test('a pause after whole words starts the thinking through the app, unless a se
   assert.equal(calls.length, 0);
   f.onVoice({ type: 'voice_partial', take: one, text: words, paused: true });
   await wait(20);
+  assert.equal(calls.length, 0, 'the Mac did not call it a request');
+  f.onVoice({ type: 'voice_partial', take: one, text: words, paused: true, request: true });
+  await wait(20);
   assert.equal(calls.length, 1);
   assert.equal(textOf(f.ui), '', 'nothing is said before the sentence is over');
   const two = call({ 'My password is purple monkey': ['Okay.'] }), take = two.open();
-  two.f.onVoice({ type: 'voice_partial', take, text: 'My password is purple monkey', paused: true });
+  two.f.onVoice({ type: 'voice_partial', take, text: 'My password is purple monkey', paused: true, request: true });
   await wait(20);
   assert.equal(two.calls.length, 0);
 });

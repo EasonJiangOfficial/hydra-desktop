@@ -30,6 +30,9 @@ enum TurnEnd {
     private static let whole: Set<String> = ["yes", "no", "yeah", "yep", "nope", "stop", "thanks", "okay", "ok", "cancel", "sure", "correct", "wait", "never mind", "thank you", "do it", "go ahead", "go back", "not now"]
     private static let things: Set<String> = ["it", "that", "this", "those", "these"], particles: Set<String> = ["on", "off", "up", "down", "in", "out"]
 
+    static func polite(_ word: String) -> Bool { politeOpeners.contains(word.lowercased()) }
+    static func asks(_ word: String) -> Bool { questions.contains(word.lowercased().replacingOccurrences(of: "’", with: "'")) }
+
     private static let endInAnd: Set<String> = ["thousand", "errand", "operand", "ampersand", "quicksand", "ferdinand", "fernand", "samarkand", "chateaubriand", "brigand", "versand",
         "leinwand", "aufwand", "einwand", "gewand", "rückwand", "pinnwand", "trennwand"]
     private static let andEndings = ["land", "hand", "stand", "band", "mand", "brand", "pand", "grand", "strand"]

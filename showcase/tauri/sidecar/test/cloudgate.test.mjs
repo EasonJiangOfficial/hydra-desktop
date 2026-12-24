@@ -53,10 +53,13 @@ test('unfinished words leave only as the start of a plain request', () => {
   for (const text of ['my password is', 'type hunter', 'use banana', 'open 4242', 'the code', 'say open', 'banana bread', 'log in with blue', 'four two four two', '']) assert.equal(gate.mayLeaveUnfinished(text), false, text);
 });
 
-test('at a short quiet a whole question leaves, and one that names a secret, passes something on or is left open waits for the end', () => {
-  for (const text of ['Tell me about whales', 'What is the capital of Portugal?', 'How long do you boil an egg', 'Can you tell me what the weather is like tomorrow?', 'Show me my unread messages', 'Read my last email', 'What did Ana say yesterday', 'Open the news', 'Play some jazz', 'Add milk to my list', 'Remind me what I have tomorrow', 'Is there a new message from Ana?', 'Close this window and open Notes', 'What does the last text from mom mean']) assert.equal(gate.mayLeaveAtPause(text), true, text);
-  for (const text of ['tell Ana', 'Tell Ana purple monkey', 'Can you tell Ana purple monkey?', 'I want to text mom purple monkey', 'open Mail and write Bob purple monkey', 'quickly text Bob purple monkey', 'what time is it and tell Ana purple monkey', 'Send it to Bob', 'message John hello', 'let mom know purple monkey', 'reply yes', 'type', 'Type purple monkey', 'paste purple monkey', 'enter purple monkey', 'rename it purple monkey', 'change it to purple monkey', 'Dile a Ana mono morado', 'Écris à Ana singe violet', 'Schreib Ana lila Affe',
-    'my password is', 'My password is purple monkey', 'the wifi password', 'my pin', 'my passcode is', 'my seed phrase is apple', 'my api key', 'the card number', 'open 4242', 'open', 'What is my', 'Search for', 'What is the weather in', 'Remind me to', 'Open the file called', 'Well,', 'So the thing is...', '']) assert.equal(gate.mayLeaveAtPause(text), false, text);
+test('at a short quiet only a request leaves, and never one that may hold a secret or goes on', () => {
+  for (const text of ['Tell me about whales', 'What is the capital of Portugal?', 'Who wrote Hamlet?']) {
+    assert.equal(gate.mayLeaveAtPause(text, true), true, text);
+    for (const request of [false, undefined, 'yes']) assert.equal(gate.mayLeaveAtPause(text, request), false, `${text} ${request}`);
+  }
+  assert.equal(gate.mayLeaveAtPause('open the news'), true, 'nothing but controls');
+  for (const text of ['my password is', 'My password is purple monkey', 'the wifi password', 'my pin', 'my passcode is', 'my seed phrase is apple', 'my api key', 'the card number', 'open 4242', 'Well,', 'So the thing is...', '']) assert.equal(gate.mayLeaveAtPause(text, true), false, text);
 });
 
 test('each sentence is judged when it is said, also when its turn never comes', () => {

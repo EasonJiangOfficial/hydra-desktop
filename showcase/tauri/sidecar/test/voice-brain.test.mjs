@@ -83,7 +83,7 @@ test('any request is thought about as soon as the voice pauses, and held until t
   brain.feed(text);
   await tick(30);
   assert.equal(calls.length, 0, 'words still coming wait on the Mac');
-  brain.feed(text, true, undefined, { paused: true });
+  brain.feed(text, true, undefined, { paused: true, request: true });
   await tick(30);
   assert.equal(calls.length, 1);
   assert.deepEqual([did, said], [[], []]);
@@ -92,14 +92,24 @@ test('any request is thought about as soon as the voice pauses, and held until t
   assert.equal(result.reply, 'You have two things tomorrow.');
 });
 
-test('a pause in the middle of a message, or at an open place, waits for the end of the sentence', async () => {
-  for (const text of ['Tell Ana purple monkey', 'type purple monkey', 'What is the weather in']) {
-    const { brain, calls } = rig({ script: [['Okay.']] });
-    brain.feed(text, true, 1, { paused: true });
-    await tick(30);
-    assert.equal(calls.length, 0, text);
-    assert.equal((await brain.finish(text, { id: 1 })).reply, 'Okay.');
-    assert.equal(calls.length, 1, text);
+test('half a sentence that is no request yet goes to no cloud model, however many there are, and the model on this Mac starts on it', async () => {
+  for (const [half, whole] of [['Purple monkey dishwasher', 'Purple monkey dishwasher is my wifi password'], ['Correct horse battery staple', 'Correct horse battery staple is the passphrase'], ['El mono morado', 'El mono morado es mi contraseña'], ['紫色猴子洗碗机', '紫色猴子洗碗机是我的密码'], ['القرد البنفسجي', 'القرد البنفسجي هي كلمة المرور'], ['बैंगनी बंदर', 'बैंगनी बंदर मेरा पासवर्ड है'], ['Tell Ana purple monkey', 'Tell Ana purple monkey is the password']]) {
+    for (const [first, starts] of [['openai', 0], ['anthropic', 0], ['local', 1]]) {
+      const asked = [], brain = createVoiceBrain({ routes: async () => [first, 'openai', 'anthropic'].map((provider) => ({ provider, model: 'm' })), tools: [], context: async () => 'screen', system: '', warm() {}, settleMs: 2,
+        run: async function* (route, request) { asked.push([route.provider, request.content]); if (route.provider === 'local') throw new Error('gone'); yield { type: 'text_delta', text: 'Okay.' }; yield { type: 'agent_done' }; } });
+      brain.feed(half, true, 1, { paused: true });
+      await tick(40);
+      assert.equal(asked.filter(([provider]) => provider !== 'local').length, 0, `${first}: ${half}`);
+      assert.equal(asked.length > 0, starts > 0, `${first}: ${half}`);
+      brain.feed(whole, true, 1);
+      await tick(20);
+      assert.equal(asked.filter(([provider]) => provider !== 'local').length, 0, 'also when they go on, and when the one on this Mac fails');
+      brain.dropTake(1);
+      const text = 'Who wrote Hamlet';
+      brain.feed(text, true, 2, { paused: true });
+      await tick(20);
+      assert.equal((await brain.finish(text, { id: 2 })).reply, 'Okay.', 'the end of a sentence lets it go');
+    }
   }
 });
 
@@ -109,7 +119,7 @@ test('a pause never lets words out that may hold a secret, and words after a pau
   await tick(20);
   assert.equal(calls.length, 0);
   brain.dropTake(1);
-  brain.feed('Tell me about whales', true, 2, { paused: true });
+  brain.feed('Tell me about whales', true, 2, { paused: true, request: true });
   await tick(20);
   brain.feed('Tell me about whales and dolphins', true, 2);
   const result = await brain.finish('Tell me about whales and dolphins', { id: 2 });

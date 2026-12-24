@@ -530,7 +530,7 @@ fn handle_voice(app: &AppHandle, msg: Value) {
         Some("level") => to_overlays(app, &ui),
         // The words as they're recognised, for the Hydra window's orb card too (bridge v3: heard).
         Some("partial") => {
-            to_sidecar(app, &json!({ "type": "voice_partial", "text": msg.get("text"), "take": msg.get("take"), "paused": msg.get("paused"), "onboarding": onboarding }));
+            to_sidecar(app, &json!({ "type": "voice_partial", "text": msg.get("text"), "take": msg.get("take"), "paused": msg.get("paused"), "request": msg.get("request"), "onboarding": onboarding }));
         }
         Some("final") => {
             if onboarding { to_voice(app, &json!({ "cmd": "handoff" })); }

@@ -4754,7 +4754,7 @@ function onVoice(m) {
       if (MAC && takeID !== null && take.voiceEpoch === voiceTakeEpoch) {
         take.earlyFront?.feed(m.text);
         if ((take.continuous || take.one) && !take.chatSpeech && !take.hadApproval && !take.nativeApproval && !take.onboarding && !take.captureDeclined) take.brain ??= startBrain(take);
-        if (take.brain) voiceBrain.feed(m.text, mayThinkEarly(m.text), takeID, { paused: m.paused === true });
+        if (take.brain) voiceBrain.feed(m.text, mayThinkEarly(m.text), takeID, { paused: m.paused === true, request: m.request === true });
       }
       return;
     }

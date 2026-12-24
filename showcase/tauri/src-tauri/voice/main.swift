@@ -1516,7 +1516,7 @@ final class Voice {
             if turn.ended { end(turn.quiet ? "pause" : "no new words"); finish(alreadyQuiet: turn.quiet) }
             else if best != restedOn, TurnEnd.rests(text: best, now: now, voiceAt: voiceAt) {
                 restedOn = best
-                emit(["type": "partial", "text": best, "take": currentTake ?? "", "paused": true])
+                emit(["type": "partial", "text": best, "take": currentTake ?? "", "paused": true, "request": Request.made(best, speech: speechLang == "auto" ? Locale.preferredLanguages.first : speechLang)])
             }
             else if best.isEmpty && now - listenAt > nothingWait {
                 if inConversation { refreshConversation(now) }
@@ -2897,5 +2897,6 @@ for sig in [SIGTERM, SIGINT, SIGHUP] {
 emit(["type": "ready", "engine": voice.engineName, "dryRun": dryRun, "permissionStatus": true])
 // An app run loop (no Dock icon) so the drawing panels get mouse events.
 NSApplication.shared.setActivationPolicy(.accessory)
+Task.detached(priority: .utility) { _ = Request.made("Open the window.", speech: "en") } // Apple's word reader loads once, before anybody waits for it
 PassQuitOn.install()
 NSApplication.shared.run()
