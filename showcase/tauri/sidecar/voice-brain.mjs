@@ -317,6 +317,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
           }
           if (attempt.signal.aborted) throw attempt.signal.reason;
           await turn.queue;
+          clearTimeout(wait); // it has answered: nothing is late any more
           await turn.confirmed.promise; // done before they were: what it held back is said first, and is the answer
           log('thought', { provider: route.provider, first: Math.round(first), ms: Math.round(performance.now() - started), steps: turn.steps.length, tries: tries + 1 });
           told.delete(route.provider);
