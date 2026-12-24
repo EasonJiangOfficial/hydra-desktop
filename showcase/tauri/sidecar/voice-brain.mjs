@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { z } from 'zod';
 import { becauseOf, limitFrom, untilWords } from './limits.mjs';
-import { mayLeaveUnfinished } from './cloudgate.mjs';
+import { mayLeaveAtPause, mayLeaveUnfinished } from './cloudgate.mjs';
 import { KEPT_HERE, forCloud, manySaid, mayLeave } from './leaves-mac.mjs';
 import { MISSING_LINE, OFFLINE_LINE, SLOW_LINE } from './ollama-live.mjs';
 import { landed, stillToDo } from './repeats.mjs';
@@ -389,7 +389,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
     renew() { lead?.renew(); },
     /**
      * Words so far. After a short quiet the turn starts thinking about them. may: false keeps them on the Mac until the sentence is whole.
-     * paused: the voice went quiet after words that can be a whole sentence, so they are read like one, and thinking starts at once.
+     * paused: the voice went quiet after words that can be a whole sentence, so thinking starts at once, unless mayLeaveAtPause keeps them for the end.
      */
     feed(text, may = true, id, { paused = false } = {}) {
       const same = !!guess && guess.sentence === id && plain(guess.text) === plain(text);
@@ -401,13 +401,14 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], onM
       clearTimeout(timer?.at);
       // They went on: what it began about the first half is stopped.
       if (guess) { drop(guess); guess = null; }
-      if (!may || !paused && !mayLeaveUnfinished(text, names())) return;
+      const rests = paused && mayLeaveAtPause(text);
+      if (!may || !(paused ? rests : mayLeaveUnfinished(text, names()))) return;
       if (!hasWords(text)) return;
       said.seen ??= look();
       said.seen.catch(() => { said.seen = null; });
       if (guesses >= MAX_GUESSES) return;
       // Quiet for a moment: it thinks now, unheard, while the Mac makes sure the sentence is over.
-      timer = { sentence: id, at: setTimeout(() => { guesses++; guess = start(text, id); }, paused ? 0 : lead ? liveSettleMs : settleMs) };
+      timer = { sentence: id, at: setTimeout(() => { guesses++; guess = start(text, id); }, rests ? 0 : lead ? liveSettleMs : settleMs) };
       timer.at.unref?.();
     },
     /** The sentence is whole. on: { text, step, stepEnd }. signal: Stop, sleep, unpairing. */

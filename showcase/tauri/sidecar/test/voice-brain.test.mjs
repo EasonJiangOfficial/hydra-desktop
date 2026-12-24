@@ -92,6 +92,17 @@ test('any request is thought about as soon as the voice pauses, and held until t
   assert.equal(result.reply, 'You have two things tomorrow.');
 });
 
+test('a pause in the middle of a message, or at an open place, waits for the end of the sentence', async () => {
+  for (const text of ['Tell Ana purple monkey', 'type purple monkey', 'What is the weather in']) {
+    const { brain, calls } = rig({ script: [['Okay.']] });
+    brain.feed(text, true, 1, { paused: true });
+    await tick(30);
+    assert.equal(calls.length, 0, text);
+    assert.equal((await brain.finish(text, { id: 1 })).reply, 'Okay.');
+    assert.equal(calls.length, 1, text);
+  }
+});
+
 test('a pause never lets words out that may hold a secret, and words after a pause drop the guess', async () => {
   const { brain, calls } = rig({ script: [['Okay.'], ['Sure.']] });
   brain.feed('my password is purple monkey', false, 1, { paused: true });

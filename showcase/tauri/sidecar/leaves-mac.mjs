@@ -354,6 +354,20 @@ export function maySaySecret(text) {
 export const onlyControlsSaid = (text, names) => mayGoEarly(text) && onlyControls(wordsOf(text), names);
 export const mayGoEarly = (text) => !maySaySecret(text) && !secretSaid(text);
 
+/** Asking to tell, send or type something: what comes last can still turn it into a secret. "Tell me about whales" asks Hydra itself, and "my last
+ *  email" or "what did Ana say" passes nothing on. */
+const PASSES_ON = new RegExp(`(?<=^|[^\\p{L}])(?<!(?:^|[^\\p{L}])(?:a|an|the|my|your|our|his|her|their|this|that|any|no|new|last|first|next|latest|unread|recent|of|by) )(?:${`tell|let|text|send|message|dm|e-?mail|mail|forward|reply|respond|answer|write|type|enter|input|paste|dictate|fill|say|remind|note|jot|rename|name|call|post|comment|tweet|share
+  dile|dime|manda|mandale|envia|enviale|escribe|escribele|responde|dis|dites|envoie|envoyez|ecris|ecrivez|reponds|sag|sage|schick|schicke|sende|schreib|schreibe|antworte|scrivi|invia|rispondi|di|diga|envie|escreva|digita|digite`.split(/\s+/).join('|')}|(?:change|set|edit) (?:it|this|that|(?:the|my) [\\p{L} ]+?) (?:to|as|into))(?=$|[^\\p{L}])(?!\\s+(?:me|us) (?:about|what|when|where|who|why|how|if|the|a|an|my|more|which)(?=$|[^\\p{L}]))`, 'gu'), QUESTION = /^(?:what|who|when|where|why|how|which|did|does|do|is|are|was|were|has|have)(?=$|[^\p{L}])/u, NEXT_STEP = /(?:^|[^\p{L}])(?:and|then|to|or|please|you|also|just|now)[ ,]+$/u;
+const passesOn = (words) => [...words.matchAll(PASSES_ON)].some((hit) => !QUESTION.test(words) || NEXT_STEP.test(words.slice(0, hit.index)));
+/** The last word leaves a place open: "open", "what is my", "play something by". */
+const LEFT_OPEN = new RegExp(`(?:^|[^\\p{L}])(?:${`a an the my your our his her their its this these those some any no and or but nor so then because if when while that which who whose than
+  to of for from with without in on at by as into onto over under about between near like is are was were be am has have will would can could should do does did it's i'm that's
+  called named titled saying says say said tell open go show find search look play read add make start close move use get give put set turn want need
+  y o el la los las un una de del en con por para mi tu su que es et ou le les des du au aux dans avec pour par mon ma mes est und oder der die das ein eine mit von zu im fur mein meine ist e il lo gli di con per mio mia os um uma do da no na com meu minha`.split(/\s+/).join('|')})$`, 'u');
+const folded = (text) => String(text).normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[’`]/g, "'").replace(/\s+/g, ' ').trim();
+/** Words that wait for the real end of the sentence, also when the voice has just gone quiet. */
+export const waitsForEnd = (text) => { const words = folded(text); return !words || !mayGoEarly(text) || passesOn(words) || /[,:;\-–—…]$|\.\.\.$/.test(words) || LEFT_OPEN.test(words.replace(/[^\p{L}\p{N}']+$/u, '')); };
+
 const LONG_RUN = /\d(?:[\s-]*\d){3,}/g;
 const PIECE = /(\n|\\n| \| )/;
 /** Where one of our own lines names a window. A page can write "window 482913" too, but then not with a title after it. */

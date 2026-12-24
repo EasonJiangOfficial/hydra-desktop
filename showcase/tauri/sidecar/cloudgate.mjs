@@ -1,7 +1,7 @@
 import { Agent as OpenAgent } from '@kenkaiiii/gg-agent';
 import { resolveToolSchema } from '@kenkaiiii/gg-ai';
 import { ClaudeCodeAgent as OpenClaude } from './claudecode.mjs';
-import { forCloud, onlyControlsSaid, withoutSecrets } from './leaves-mac.mjs';
+import { forCloud, onlyControlsSaid, waitsForEnd, withoutSecrets } from './leaves-mac.mjs';
 
 /**
  * The one way out to a model that is not on this Mac. What they said, the screen, what a tool found and the hand-off to the full agent all pass
@@ -14,6 +14,9 @@ import { forCloud, onlyControlsSaid, withoutSecrets } from './leaves-mac.mjs';
 /** Words of a sentence they are still saying wait here until the whole of it was read, unless every one of them is a control or a name that is
  *  known already (names: the apps here and what the screen shows). "Tell Ana purple monkey" waits: it can still end in "is the password". */
 export const mayLeaveUnfinished = onlyControlsSaid;
+/** The same at a short quiet, when the words can be a whole sentence. One that names a secret, passes something on to somebody or stops at an
+ *  open place ("tell Ana", "type", "my password is") still waits for the real end. */
+export const mayLeaveAtPause = (text) => !waitsForEnd(text);
 /** Words Hydra says through a voice service. */
 export const mayBeSpoken = (text) => withoutSecrets(text);
 
