@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline';
 import { homedir } from 'node:os';
 import { BLOCK, checkWindow, isPasswordApp } from './safety.mjs';
 import { moneySurface, signinPage } from './hardlimits-core.mjs';
+import { displayWords } from './otherscreen.mjs';
 import { ourId, secretSaid, withoutSecrets } from './leaves-mac.mjs';
 
 const PRIVATE = '(private window)';
@@ -91,12 +92,19 @@ export function screenText(screen, { home } = {}) {
   if (!screen) return 'Screen: not known right now. Use read to look.';
   const { front } = screen, lines = [];
   ourWindows(screen);
-  const place = (w) => (screen.displays > 1 ? `, display ${w.screen}` : '');
+  const place = (w) => (screen.displays > 1 && w.screen ? `, display ${w.screen}` : '');
   if (front) {
     const url = shownTitle(front, home) === PRIVATE ? '' : address(front.url);
-    lines.push(`In front: ${front.app}${front.window ? `, window ${front.window} ${said(shownTitle(front, home))}` : ', no window'}${url ? `, at ${url}` : ''}${front.fullscreen ? ', full screen' : ''}`);
+    lines.push(`In front: ${front.app}${front.window ? `, window ${front.window} ${said(shownTitle(front, home))}` : ', no window'}${url ? `, at ${url}` : ''}${front.fullscreen ? ', full screen' : ''}${place(front)}`);
     if (front.asking) lines.push(`${front.app} is asking: ${said(withoutSecrets(front.asking.text))} Buttons: ${front.asking.buttons.join(', ')}`);
     if (front.tabs?.length) lines.push(`Its tabs: ${front.tabs.map((t, i) => `${i + 1} ${said(shownTitle({ app: front.app, title: t.title }, home).slice(0, 60))}${t.selected ? ' (this one)' : ''}`).join(', ')}`);
+  }
+  if (screen.displays > 1 && screen.screens?.length) {
+    const words = displayWords(screen.screens.map((d) => d.bounds));
+    lines.push(`Displays: ${screen.screens.map((d, i) => {
+      const top = front?.screen === i + 1 && front.window ? front : screen.windows?.find((w) => w.screen === i + 1);
+      return `${[i + 1, words[i], d.builtIn ? 'built-in' : ''].filter(Boolean).join(' ')}, ${top ? `on top there: ${top.window ?? top.id} ${top.app}` : 'nothing open there'}`;
+    }).join('; ')}`);
   }
   const others = (screen.windows ?? []).filter((w) => w.id !== front?.window).slice(0, 14);
   if (others.length) lines.push(`Behind it, nearest first: ${others.map((w) => `${w.id} ${w.app} ${said(shownTitle(w, home).slice(0, 60))}${place(w)}`).join('; ')}`);

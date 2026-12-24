@@ -34,6 +34,12 @@ test('a window with no number is the one in front, and the plain words of the Ma
   assert.deepEqual(asked, []);
 });
 
+test('a window behind the one in front, or on another display, is read by its number', async () => {
+  const { did, call } = rig();
+  await call('read', {}); await call('read', { app: 9 }); await call('read', { app: 'Notes' });
+  assert.deepEqual(did.filter(([name]) => name === 'read_window').map(([, args]) => args.target), ['front', 'window:9', 'Notes']);
+});
+
 test("an app's own question is said and waits, and is not answered for the person", async () => {
   const asking = { text: 'Save changes?', buttons: ['Save', "Don't Save", 'Cancel'] };
   const { call } = rig({ answers: { manage_app: { app: 'Notes', asking }, tab: { ok: false, asking } } });

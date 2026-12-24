@@ -371,6 +371,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
   async function shotPoint(x, y) {
     const problem = shotProblem(lastShot, turn);
     if (problem) throw new Error(problem);
+    if (lastShot.display) await hands('locate', lastShot.display).catch(() => { throw new Error('That display is gone. Take a new screenshot first.'); });
     if (lastShot.win != null) {
       const now = await hands('locate', `window:${lastShot.win}`).catch(() => null);
       if (!sameBounds(now?.window?.bounds, lastShot.bounds)) throw new Error('That window moved or closed since the screenshot. Take a new screenshot first.');
@@ -727,9 +728,11 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
       Array.isArray(a.bounds) && a.bounds.length === 4 && a.bounds.every((v, i) => Number.isFinite(v) && v === b?.bounds?.[i]) &&
       a.bounds[2] > 0 && a.bounds[3] > 0;
   }
+  /** The main display, or "screen:2": one of several, counted from the left. */
+  const onScreen = (t) => t === 'screen' || /^screen:\d+$/.test(t);
   // The helper's screenshot: one window or app (even behind others), or the screen; shrunk by the helper itself.
   async function handsShot(file, t, ctx, verify = null) {
-    const spec = t === 'screen' || t === 'front' || t.startsWith('window:') ? t : `app:${t}`;
+    const spec = onScreen(t) || t === 'front' || t.startsWith('window:') ? t : `app:${t}`;
     const looked = spec.startsWith('app:') ? await bringForward(t, ctx, true) : null;
     // Shot straight away, with nothing played on screen (the Roamie only shows a "looking" tag).
     // 1568 px is Claude's own cap; a bigger image gets shrunk again and its coordinates drift. The helper shrinks it
@@ -749,7 +752,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
     try {
       if (Array.isArray(res.shown) && res.shown.length >= 60) throw new Error(TOO_MANY_WINDOWS);
       const shown = res.window ? [res.window] : Array.isArray(res.shown) ? res.shown : ((await screenWins()) ?? [null]);
-      await windowShows(shown, ctx, { looked, whole: remote() && t === 'screen' ? WHOLE_SCREEN : null });
+      await windowShows(shown, ctx, { looked, whole: remote() && onScreen(t) ? WHOLE_SCREEN : null });
     } catch (e) { await fs.unlink(file).catch(() => {}); throw e; }
     const size = Array.isArray(res.pixels) && res.pixels.length === 2 ? res.pixels : await fitImage(file);
     const bounds = res.window?.bounds ?? res.bounds;
@@ -759,8 +762,8 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
     // A picture that isn't the shape of the area it's said to show would point in the wrong place: refuse to point.
     // The model's way of pointing (pixels or a 0–1000 grid), read once per screenshot: the model can change between requests.
     const scale = pointScale();
-    const mapping = !size || !bounds ? null : shotFits(area, ...size) ? { ...shotMap(area, ...size, scale), bounds, win: res.window?.id ?? null, turn } : { unmapped: true, turn };
-    const what = res.window ? `the ${res.window.app} window${res.window.title ? ` "${res.window.title}"` : ''}` : 'the whole screen';
+    const mapping = !size || !bounds ? null : shotFits(area, ...size) ? { ...shotMap(area, ...size, scale), bounds, win: res.window?.id ?? null, display: spec.startsWith('screen:') ? spec : null, turn } : { unmapped: true, turn };
+    const what = res.window ? `the ${res.window.app} window${res.window.title ? ` "${res.window.title}"` : ''}` : t === 'screen' ? 'the whole screen' : `display ${t.slice(7)}, counted from the left`;
     if (verify) verify.mapping = mapping;
     else lastShot = mapping;
     const dims = mapping?.unmapped ? ` (it doesn't line up with the window on screen, so don't point or click by its pixels; use visible words)` : size ? shotUnits(...size, scale) : '';
@@ -772,7 +775,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
     const file = path.join(os.tmpdir(), `sidekick-${Date.now()}.jpg`);
     // Windows without the helper (or when it fails on the whole screen): PowerShell's screenshot below.
     const viaHands = process.platform === 'darwin' || (process.platform === 'win32' && HANDS);
-    const t = String(target || 'screen').trim();
+    const t = String(target || 'screen').trim().replace(/^(?:screen|display)[ :]?([1-9])$/i, 'screen:$1');
     const shot = viaHands ? await handsShot(file, t, ctx) : null;
     if (shot) return shot;
     // PowerShell and Linux take the whole screen, with no window list to check: a relay turn asks for it first (R11c-3).
@@ -1176,7 +1179,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
   const tools = [
     {
       name: 'take_screenshot',
-      description: "Look at the screen, only for what words can't show (images, layout, colours). target: 'front' (the window they're in: the default for 'this' or 'here'), an app name ('browser', 'Figma'; works behind other windows), 'window:<id>' from list_windows, or 'screen' (only when it must be everything).",
+      description: "Look at the screen, only for what words can't show (images, layout, colours). target: 'front' (the window they're in: the default for 'this' or 'here'), an app name ('browser', 'Figma'; works behind other windows), 'window:<id>' from list_windows, 'screen' (all of the main display, only when it must be everything), or 'screen 2' (another display, counted from the left).",
       parameters: z.object({ target: z.string().optional() }), execute: screenshot,
     },
     // The hands helper's tools: on macOS always (they explain what's missing), elsewhere when the helper is there.

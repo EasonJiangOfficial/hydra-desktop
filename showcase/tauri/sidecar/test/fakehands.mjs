@@ -39,6 +39,7 @@ function main(a) {
   const done = (o) => { console.log(JSON.stringify(o)); process.exit(0); };
   const fail = (e) => done({ ok: false, error: e });
   const B = (w) => w.bounds ?? [0, 0, 800, 600];
+  const display = (target) => [...(st.displays ?? [])].sort((p, q) => p[0] - q[0] || p[1] - q[1])[Number(target.slice(7)) - 1];
   // windows(): on-screen windows at layer 0 bigger than 80x60, front to back, never a hidden app's.
   const onScreen = st.wins.filter((w) => !hidden.has(w.app));
   const listed = onScreen.filter((w) => w.listed !== false);
@@ -157,7 +158,7 @@ function main(a) {
       done({ ok: true, done: { quit: `asked ${app} to quit`, force_quit: `force quit ${app}`, hide: `hid ${app}`, activate: `switched to ${app}`, close: `closed a ${app} window`, minimize: `minimised a ${app} window`, arrange: `put the ${app} window on the ${s.layout}` }[s.do] ?? s.do });
     }
     case 'locate': {
-      if (a[1] === 'screen') done({ ok: true, what: 'screen' });
+      if (a[1] === 'screen' || a[1].startsWith('screen:') && display(a[1])) done({ ok: true, what: 'screen' });
       const w = resolve(a[1]);
       done(w ? { ok: true, window: shows(w) } : { ok: false, error: noWindow(a[1]) });
     }
@@ -170,6 +171,11 @@ function main(a) {
       fs.writeFileSync(a[1], 'x');
       // main.swift: the screen with every window in it, at most 60 (shown); hands-win sends no list.
       if (a[2] === 'screen') done({ ok: true, file: a[1], what: 'screen', bounds: [0, 0, 1440, 900], ...(win ? {} : { shown: listed.slice(0, 60).map((w) => shows(w)) }), pixels: [1440, 900] });
+      // main.swift: one of several displays, counted from the left, with the windows that reach into it.
+      if (a[2].startsWith('screen:')) {
+        const [x, y, dw, dh] = display(a[2]) ?? fail(`There is no display ${a[2].slice(7)}. Connected now: ${(st.displays ?? []).length}.`);
+        done({ ok: true, file: a[1], what: 'screen', bounds: [x, y, dw, dh], shown: listed.filter((w) => { const [wx, wy, ww, wh] = B(w); return wx < x + dw && x < wx + ww && wy < y + dh && y < wy + wh; }).map((w) => shows(w)), pixels: [dw, dh] });
+      }
       const w = resolve(a[2]);
       if (!w) fail(noWindow(a[2]));
       done({ ok: true, file: a[1], window: shows(w), pixels: [800, 600] });

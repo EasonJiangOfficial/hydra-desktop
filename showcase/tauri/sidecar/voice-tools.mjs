@@ -391,10 +391,10 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
     {
       name: 'read',
       outside: ({ app }) => !isSettingsApp(app ?? latest()?.front?.app),
-      description: "Read what a window shows: its text and its controls with ids. Use it for any question about what is on screen, and before pressing something you can't name. app: leave out for the window in front.",
-      parameters: z.object({ app: z.string().max(100).optional() }),
+      description: "Read what a window shows: its text and its controls with ids. Use it for any question about what is on screen, and before pressing something you can't name. app: leave out for the window in front; a window's number for one behind it or on another display.",
+      parameters: z.object({ app: z.coerce.string().max(100).optional() }),
       execute: async ({ app }, ctx) => {
-        const before = latest()?.front, text = await tool('read_window').execute({ target: app ?? 'front' }, { ...ctx, saidIt: true });
+        const before = latest()?.front, text = await tool('read_window').execute({ target: app == null ? 'front' : isNumber(app) ? `window:${Number(app)}` : app }, { ...ctx, saidIt: true });
         await after(ctx, before);
         return text;
       },

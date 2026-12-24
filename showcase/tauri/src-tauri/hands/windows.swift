@@ -353,16 +353,36 @@ func menu(_ spec: [String: Any]) -> Never {
     out(o)
 }
 
+/// The displays the way a person counts them: from the left, and from the top where one stands on another.
+func leftToRight(_ displays: [[Int]]) -> [[Int]] { displays.sorted { ($0[0], $0[1]) < ($1[0], $1[1]) } }
+/// Which of them holds the middle of a window, counted from 1. A window dragged past every edge counts as on the one it still touches most.
+func displayHolding(_ r: CGRect, _ displays: [[Int]]) -> Int {
+    let areas = displays.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }
+    if let i = areas.firstIndex(where: { $0.contains(CGPoint(x: r.midX, y: r.midY)) }) { return i + 1 }
+    func shared(_ a: CGRect) -> CGFloat { let i = a.intersection(r); return i.isNull ? 0 : i.width * i.height }
+    return (areas.indices.max { shared(areas[$0]) < shared(areas[$1]) } ?? 0) + 1
+}
+/// "screen:2": that display's place, nil when there is none.
+func displayNamed(_ target: String, _ displays: [[Int]]) -> CGRect? {
+    guard target.hasPrefix("screen:"), let n = Int(target.dropFirst(7)), displays.indices.contains(n - 1) else { return nil }
+    let d = leftToRight(displays)[n - 1]
+    return CGRect(x: d[0], y: d[1], width: d[2], height: d[3])
+}
+private func builtInDisplay() -> [Int]? {
+    var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
+    CGGetActiveDisplayList(16, &ids, &n)
+    return ids.prefix(Int(n)).first { CGDisplayIsBuiltin($0) != 0 }.map { let b = CGDisplayBounds($0); return [Int(b.minX), Int(b.minY), Int(b.width), Int(b.height)] }
+}
+
 /// What is on screen, for the voice's context: the app and window in front, every open or minimized window, the front browser's tabs.
 func screenNow() -> [String: Any] {
     let list = windows(), front = NSWorkspace.shared.frontmostApplication
     let own = front.map { isRoamies($0.processIdentifier) } ?? true
     let pid = own ? list.first?.pid : front?.processIdentifier
-    let screens = displayBounds().sorted { ($0[0], $0[1]) < ($1[0], $1[1]) }
-    func screen(_ w: Win) -> Int {
-        (screens.firstIndex { w.x + w.w / 2 >= Double($0[0]) && w.x + w.w / 2 < Double($0[0] + $0[2]) && w.y + w.h / 2 >= Double($0[1]) && w.y + w.h / 2 < Double($0[1] + $0[3]) } ?? 0) + 1
-    }
+    let screens = leftToRight(displayBounds()), builtIn = builtInDisplay()
+    func screen(_ w: Win) -> Int { displayHolding(CGRect(x: w.x, y: w.y, width: w.w, height: w.h), screens) }
     var o: [String: Any] = ["displays": screens.count, "windows": list.prefix(30).map { w in winInfo(w).merging(["pid": Int(w.pid), "screen": screen(w)]) { a, _ in a } }]
+    o["screens"] = screens.map { ["bounds": $0, "builtIn": $0 == builtIn] as [String: Any] }
     var minimized: [[String: Any]] = [], apps: [[String: Any]] = []
     for run in NSWorkspace.shared.runningApplications where run.activationPolicy == .regular && !isRoamies(run.processIdentifier) {
         apps.append(["app": run.localizedName ?? "", "pid": Int(run.processIdentifier), "bundle": run.bundleIdentifier ?? "", "hidden": run.isHidden])
@@ -381,6 +401,7 @@ func screenNow() -> [String: Any] {
     let focused = attr(app, kAXFocusedWindowAttribute).map { $0 as! AXUIElement } ?? axWindows(app).first
     if let win = focused {
         if let id = windowNumber(win) { at["window"] = id }
+        if let place = frame(win) { at["screen"] = displayHolding(place, screens) }
         at["title"] = str(win, kAXTitleAttribute) ?? ""
         if flag(win, "AXFullScreen") { at["fullscreen"] = true }
         if let d = documentPath(win) { at["document"] = d }
@@ -428,6 +449,13 @@ final class ScreenWatch {
                   NSWorkspace.didHideApplicationNotification, NSWorkspace.didUnhideApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification] {
             center.addObserver(forName: n, object: nil, queue: .main) { _ in self.soon() }
         }
+        // A display plugged in or taken away: macOS moves the windows a moment later, so it looks twice.
+        CGDisplayRegisterReconfigurationCallback({ _, how, ref in
+            guard !how.contains(.beginConfigurationFlag), let ref else { return }
+            let me = Unmanaged<ScreenWatch>.fromOpaque(ref).takeUnretainedValue()
+            me.soon()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { me.soon() }
+        }, Unmanaged.passUnretained(self).toOpaque())
         // A number on stdin asks for a look now; the end of stdin means Hydra is gone.
         DispatchQueue.global().async {
             while let line = readLine() { if let n = Int(line) { DispatchQueue.main.async { self.follow(); self.say(n) } } }

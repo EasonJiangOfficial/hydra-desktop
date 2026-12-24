@@ -2677,6 +2677,14 @@ case "--self-test":
     let agreed = MenuTarget(window: 7, title: "Bills", selected: ["a.pdf"])
     check("a yes is to one window and one selection", MenuTarget(agreed.json) == agreed && MenuTarget(agreed.json) != MenuTarget(window: 7, title: "Bills", selected: ["b.pdf"])
           && MenuTarget(agreed.json) != MenuTarget(window: 8, title: "Bills", selected: ["a.pdf"]) && MenuTarget(NSNull()) == nil)
+    let desk = [[1512, 0, 2560, 1440], [0, 0, 1512, 982]], lefts = leftToRight([[0, 0, 1512, 982], [1512, -200, 2560, 1440], [-1920, -100, 1920, 1080]])
+    check("displays count from the left, wherever the menu bar is", leftToRight(desk).map { $0[0] } == [0, 1512] && lefts.map { $0[0] } == [-1920, 0, 1512]
+          && leftToRight([[0, 0, 1512, 982], [0, -1080, 1920, 1080]])[0][1] == -1080)
+    check("a window is on the display that holds its middle", displayHolding(CGRect(x: 1300, y: 100, width: 900, height: 600), leftToRight(desk)) == 2
+          && displayHolding(CGRect(x: 1200, y: 100, width: 500, height: 600), leftToRight(desk)) == 1 && displayHolding(CGRect(x: -1500, y: 0, width: 900, height: 700), lefts) == 1)
+    check("a window past every edge is on the display it still touches", displayHolding(CGRect(x: 3900, y: 1300, width: 900, height: 900), leftToRight(desk)) == 2)
+    check("a display that was unplugged is not there", displayNamed("screen:2", desk) == CGRect(x: 1512, y: 0, width: 2560, height: 1440) && displayNamed("screen:3", desk) == nil
+          && displayNamed("screen:0", desk) == nil && displayNamed("screen", desk) == nil && displayNamed("screen:2", [desk[1]]) == nil)
     check("one display has no next one", nextDisplay(CGRect(x: 0, y: 0, width: 400, height: 300), [areas[0]]) == nil)
     let fixture: [String: Any] = ["id": 7, "pid": 42, "app": "TextEdit", "bounds": [0, 0, 800, 600]]
     let proof = windowFingerprint(fixture)
@@ -3332,7 +3340,7 @@ case "resolve":
 
 case "locate":
     guard args.count >= 2 else { fail("usage: locate <target>") }
-    if args[1] == "screen" { out(["ok": true, "what": "screen"]) }
+    if args[1] == "screen" || displayNamed(args[1], displayBounds()) != nil { out(["ok": true, "what": "screen"]) }
     guard let w = resolve(args[1]) else { fail("No matching window is open\(args[1].hasPrefix("app:") ? " for \(args[1].dropFirst(4))" : "").") }
     if args[1] == "front", BROWSERS.contains(w.app), AXIsProcessTrusted() { _ = axApp(w) }
     let info = actionWindow(w)
@@ -3367,15 +3375,18 @@ case "capture":
     if !readback.isEmpty && (!target.hasPrefix("window:") || thumb != nil || maxPx != 1568) {
         fail("Expected one window.")
     }
-    if target == "screen" {
-        // The main display without Roamies on it (shared/shot.swift); older macOS: screencapture, Roamies and all.
-        let px = Shot.capture(nil, to: file, png: false, maxPx: maxPx)
-        if px == nil { guard run("/usr/sbin/screencapture", ["-x", "-t", "jpg", file]) == 0 else { fail("Screen capture failed. Hydra may need Screen Recording permission.") } }
+    let other = displayNamed(target, displayBounds())
+    if target.hasPrefix("screen:"), other == nil { fail("There is no display \(target.dropFirst(7)). Connected now: \(displayBounds().count).") }
+    if target == "screen" || other != nil {
+        // The main display, or the one asked for, without Roamies on it (shared/shot.swift); older macOS: screencapture, Roamies and all.
+        let px = Shot.capture(other, to: file, png: false, maxPx: maxPx)
+        let area = other.map { ["-R", "\(Int($0.minX)),\(Int($0.minY)),\(Int($0.width)),\(Int($0.height))"] } ?? []
+        if px == nil { guard run("/usr/sbin/screencapture", ["-x", "-t", "jpg"] + area + [file]) == 0 else { fail("Screen capture failed. Hydra may need Screen Recording permission.") } }
         // Its bounds (points) let the caller map pixels back.
-        let d = CGDisplayBounds(CGMainDisplayID())
+        let d = other ?? CGDisplayBounds(CGMainDisplayID())
         var o: [String: Any] = ["ok": true, "file": file, "what": "screen", "bounds": [Int(d.minX), Int(d.minY), Int(d.width), Int(d.height)]]
         // Every window in the picture, with the file or address it shows, for the sidecar to check (V8-5).
-        o["shown"] = windows().prefix(60).map { winShows($0) }
+        o["shown"] = windows().filter { w in other.map { $0.intersects(CGRect(x: w.x, y: w.y, width: w.w, height: w.h)) } ?? true }.prefix(60).map { winShows($0) }
         if let px = px ?? shrink() { o["pixels"] = px }
         makeThumb()
         out(o)
