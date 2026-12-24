@@ -63,7 +63,11 @@ final class LastWords {
         readers[2].cb.onText("Old"); readers[2].cb.onDone(); check("which then says nothing", last.text(voiceAt: 10.8) == nil && last.text(voiceAt: 11.8) == nil)
         last.stop(); readers[3].cb.onText("Late"); readers[3].cb.onDone(); check("nor after the take", last.text(voiceAt: 11.8) == nil && told == 2)
         look(13, 12.8, audio: 0); check("no sound, no look", readers.count == 4)
+        last.look(now: 13.5, voiceAt: 13.3, sound: { ([sound], "") }, make: { _ in nil }, done: { told += 1 })
+        check("a language that isn't on this Mac has only the first reader", last.text(voiceAt: 13.3) == nil && told == 2 && fuller("Abre", last.text(voiceAt: 13.3)) == "Abre")
         look(14, 13.8); readers[4].cb.onDone(); check("silence is no words", last.text(voiceAt: 13.8) == nil)
+        struct Broken: Error {}
+        look(15, 14.8); readers[5].cb.onText("Abre"); readers[5].cb.onError(Broken()); check("a look that fails says nothing", last.text(voiceAt: 14.8) == nil && told == 2)
         check("the longer reading is thought about", fuller("Open", "Open Safari") == "Open Safari" && fuller("Open Safari now", "Open Safari") == "Open Safari now" && fuller("Open Safari", "Open Sofia") == "Open Safari" && fuller("Open", nil) == "Open")
         check("a reading that lags behind is no news", behind("Open", "Open Safari.") && behind("open safari", "Open Safari.") && !behind("Close", "Open Safari") && !behind("Open Safari now", "Open Safari") && !behind("Open", nil) && !behind("", "Open"))
     }

@@ -208,6 +208,9 @@ struct SpeechInput {
 final class AnalyzerRecognizer: Recognizer {
     // One prepared task per locale (nil: the user's own languages, as before).
     private static var prepared: [String: Task<(Locale, AVAudioFormat?), Error>] = [:]
+    /// The languages whose model is on this Mac and loaded, asked and told on the main thread.
+    private static var loaded: Set<String> = []
+    static func isLoaded(_ locale: Locale?) -> Bool { loaded.contains(locale?.identifier ?? "") }
     static func prepare(locale given: Locale? = nil) -> Task<(Locale, AVAudioFormat?), Error> {
         let cacheKey = given?.identifier ?? ""
         if let p = prepared[cacheKey] { return p }
@@ -228,6 +231,7 @@ final class AnalyzerRecognizer: Recognizer {
             }
             let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [probe])
             log("speech analyzer ready: \(resolved.identifier) \(format.map { "\($0.sampleRate)Hz" } ?? "native")")
+            DispatchQueue.main.async { loaded.insert(cacheKey) }
             return (resolved, format)
         }
         prepared[cacheKey] = t
@@ -2190,7 +2194,7 @@ final class Voice {
     private func restingOn(_ now: Double) -> String? {
         let engine = takeEngine()
         if #available(macOS 26, *), engine.analyzer, voiceAt > listenAt + 0.05 {
-            last.look(now: now, voiceAt: voiceAt, sound: { let at = rec?.stretch; return (feed.sound(from: at?.start), at?.before ?? "") }, make: { AnalyzerRecognizer($0, locale: engine.locale) })
+            last.look(now: now, voiceAt: voiceAt, sound: { let at = rec?.stretch; return (feed.sound(from: at?.start), at?.before ?? "") }, make: { AnalyzerRecognizer.isLoaded(engine.locale) ? AnalyzerRecognizer($0, locale: engine.locale) : nil })
         }
         let known = LastWords.fuller(best, last.text(voiceAt: voiceAt).map(spoken))
         return TurnEnd.words(known) != TurnEnd.words(restedOn) && TurnEnd.rests(text: known, now: now, voiceAt: voiceAt) ? known : nil
