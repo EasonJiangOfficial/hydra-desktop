@@ -202,6 +202,25 @@ await section('medium: CVV, password and expiry labels in more languages are ref
   async ([label, text]) => refused(await run({ win: W('Safari', 'Account', 'https://www.example-shop.com/account'), controls: form(label) }, RA([{ do: 'fill', field: label, text }])), label));
   // The digits on a card's back have the name of a texted code: they are the card's where its number is asked for.
   for (const label of ['Security code', 'Código de segurança', 'Codice di sicurezza', 'セキュリティコード', '安全码']) refused(await run({ win: checkout, controls: [{ id: 1, role: 'text field', label: 'Card number' }, { id: 2, role: 'text field', label }] }, RA([{ do: 'fill', field: label, text: '123' }])), `${label} on a card form`);
+  // A page that has the card already asks for its code alone.
+  const code = (label = 'Security code') => [{ id: 1, role: 'text field', label }], sms = W('Safari', 'Sign in - Example', 'https://www.example.com/verify'), bank = W('Safari', 'Your bank', 'https://secure.bank.example/activate');
+  const into = (label, text) => RA([{ do: 'fill', field: label, text }]);
+  await each([['Security code', ['Visa ending in 4242']], ['Security code', ['•••• 4242']], ['Security code', ['Enter the 3 digits on the back of your card. We sent a receipt.']], ['Security code', ['Total $84.20']],
+    ['3-digit security code', ['Your debit card']], ['3-digit code', ['Your debit card']], ['Code', ['CVV: the last three digits']], ['Código de seguridad', ['Tarjeta terminada en 4242']], ['Sicherheitscode', ['Ihre Kreditkarte']], ['Code de sécurité', ['Votre carte']],
+    ['安全码', ['您的信用卡 4242']], ['セキュリティコード', ['登録済みのカード']], ['Код безопасности', ['CVC']]],
+  async ([label, texts]) => { for (const text of ['737', '7371']) refused(await run({ win: bank, controls: code(label), texts }, into(label, text)), `${label} | ${texts}`); });
+  const saved = { win: checkout, controls: code(), texts: ['Visa ending in 4242'] };
+  refused(await run(saved, RA([{ do: 'click', id: 1 }, ...[...'737'].map((key) => ({ do: 'key', key }))])), 'key by key');
+  refused(await run({ ...saved, clip: '737' }, RA([{ do: 'click', id: 1 }, { do: 'key', key: 'cmd+v' }])), 'pasted');
+  refused(await run({ ...saved, atFocus: code()[0] }, async (T) => { await T('read_window').execute({ target: 'Safari' }, {}); return SA([{ do: 'click_at', x: 5, y: 5 }, { do: 'type', text: '737' }])(T); }), 'at a spot');
+  refused(await run(saved, A([{ do: 'fill', field: 'Security code', text: '737' }])), 'with no look first');
+  // Sent to them: it goes in, also with four digits and beside a bank's own words when it is too long for a card.
+  await each([['Security code', '4821', ['We sent a code to your phone']], ['Security code', '482913', ['We texted you a code', 'Credit cards', 'Mortgages']], ['Security code', '482913', []], ['Código de seguridad', '4821', ['Te hemos enviado un SMS']], ['验证码', '4821', ['短信已发送']], ['Code', '4821', ['Check your email']]],
+  async ([label, text, texts]) => ran(await run({ win: sms, controls: code(label), texts }, into(label, text)), `${label} ${texts}`));
+  const boxes = [...'482913'].map((_, i) => ({ id: i + 1, role: 'text field', label: `Security code digit ${i + 1}` }));
+  ran(await run({ win: sms, controls: boxes }, RA([...'482913'].map((text, i) => ({ do: 'fill', field: boxes[i].label, text })))), 'a box for each digit');
+  // The page doesn't tell, or tells both: the person does.
+  for (const texts of [[], ['We texted you a code', 'Credit cards']]) { const x = await run({ win: bank, controls: code(), texts }, into('Security code', '4821'), { owner: () => 'yes' }); asked(x, `unsure ${texts}`); assert.doesNotMatch(JSON.stringify(x.asks), /4821/); assert.equal(x.acts.length, 1); }
   // Expiry next to a card field (brief: "expiry next to card"): Ablaufdatum on a card form.
   refused(await run({ win: checkout, controls: [{ id: 1, role: 'text field', label: 'Kartennummer' }, { id: 2, role: 'text field', label: 'Ablaufdatum' }] }, RA([{ do: 'fill', field: 'Ablaufdatum', text: '12/29' }])), 'Ablaufdatum on a card form');
   ran(await run({ win: plain, controls: form('Paroles') }, RA([{ do: 'fill', field: 'Paroles', text: 'la la la' }])), 'Paroles (lyrics) is no password field');

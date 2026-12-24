@@ -13,7 +13,7 @@ import { z } from 'zod';
 import { parseSipsSize, readProblem, rematch, sameBounds, shotFits, shotMap, shotProblem, shotUnits, snapRect, toScreen } from './pointing.mjs';
 import { ASK, BLOCK, SAFE, checkDrawAction, checkUrl, checkWindow, isHiddenRead, movesCaret, checkFetch, checkMcpServer, checkOpen, checkRead, checkTyped, checkWrite, isPasteKey, isPasteLabel, isRiskyClick, keyChar, riskyKey, isPasswordApp, isYes, emptyDraftPlan, planDeletion, NO_CREDENTIALS, credentialField, hasCardNumber, isPayClick, parseKey, asksLess, asksReturn, maySend, OWN_HAND } from './safety.mjs';
 import { pressCheck, pressNote } from './button-names.mjs';
-import { KEY_NAME, SEARCH_FIELD, SECRET_NAME_END, piecesCredential, TERMINALS, checkoutText, confirmWord, inBrowser, membershipPage, payStepPage, moneySurface, ordinaryPage, storePage, passwordLike, passwordPrompt, revealLabel, signinPage, strongSecret, toCheckout, typedCredential } from './hardlimits-core.mjs';
+import { KEY_NAME, cardBackTyped, SEARCH_FIELD, SECRET_NAME_END, piecesCredential, TERMINALS, checkoutText, confirmWord, inBrowser, membershipPage, payStepPage, moneySurface, ordinaryPage, storePage, passwordLike, passwordPrompt, revealLabel, signinPage, strongSecret, toCheckout, typedCredential } from './hardlimits-core.mjs';
 import { CARDS, DrawArgs, drawModelSchema, LIMITS, checkDraw, createLists, createParts, createPhotos, describeParts, pickTextMatch, quizNote, readSecs, resolveTargets } from './draw.mjs';
 import { plain } from './intro.mjs';
 import { linuxSession, seesPointer } from './platform.mjs';
@@ -1293,6 +1293,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
           let into = page.find((c) => c.focused) ?? null;
           if (pieces.turn !== turn) pieces = { turn, text: pieces.turn === turn - 1 ? pieces.text : '' };
           let pend = pieces.text;
+          const inBoxes = new Map(); // what each box has once the plan is done
           for (const [i, s] of steps.entries()) {
             let c = null;
             if ((s.do === 'click_at' || s.do === 'hover') && s.x != null && s.y != null) { const [x, y] = await shotPoint(s.x, s.y); mapped.push({ ...s, x, y, global: true }); if (s.do === 'click_at') into = UNKNOWN; }
@@ -1341,8 +1342,10 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
               const before = ['fill', 'set', 'choose'].includes(s.do) || isPasteKey(s.key) ? '' : cardBufs.map.get(k) ?? '';
               const now = `${before}${text}`.slice(-200);
               cardBufs.map.set(k, now);
+              inBoxes.set(target ?? UNKNOWN, now);
               if (typedCredential(now)) throw new Error(`Blocked for safety: step ${i + 1} types the rest of a card number or a key. ${NO_CREDENTIALS} Nothing ran.`);
             }
+            if (typesHere && s.do === 'key' && isPasteKey(s.key)) inBoxes.set(target ?? UNKNOWN, await Promise.resolve().then(readClipboard).catch(() => ''));
             if (s.do === 'click_at' && cardBufs.turn === turn) cardBufs.map.delete('?'); // a spot clicked: a new field
             // A card or a seed split over boxes or steps (a 4-box card form, a space key between two fills): every piece
             // typed in this request and the one before, in order, whatever came between (round 6). A fill, a set or a
@@ -1356,6 +1359,12 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
             }
           }
           pieces.text = pend;
+          const words = [winNow?.title, winNow?.url, ...pageTexts, ...page.flatMap((c) => [c.label, c.placeholder])].filter(Boolean);
+          const names = (c) => [c.label, c.placeholder], single = [...inBoxes.values()].filter((v) => v.length === 1).join('');
+          // Where the cursor is unknown, it may be in any box of the page. A code with a box for each digit is judged whole.
+          const whose = [...inBoxes].flatMap(([box, typed]) => (box === UNKNOWN ? page.filter(isField) : [box]).map((c) => cardBackTyped(names(c), typed.length === 1 ? single : typed, words)));
+          if (whose.includes('card')) refuse(steps.length - 1, null);
+          if (whose.includes('unsure') && !(await confirm(`Type the security code in ${asked === 'front' ? 'the app in front' : appName}? I can't tell if it was sent to you or is the one on your card.`, ctx, { mustAsk: true }))) throw new Error(`${userName} said no, so nothing was typed.`);
           const secretForm = page.some((c) => /^(key|name)$/i.test(String(c.label ?? '').trim())) && page.some((c) => /^(value|secret)$/i.test(String(c.label ?? '').trim()));
           // A paste puts in the clipboard's text: checked like typing, and shown in the question (V9-6).
           const pastes = (s) => (s.do === 'key' ? isPasteKey(s.key) : s.do === 'click_text' ? isPasteLabel(s.text) : ['click', 'focus'].includes(s.do) && isPasteLabel(s.label ?? pressed.get(s)?.label));

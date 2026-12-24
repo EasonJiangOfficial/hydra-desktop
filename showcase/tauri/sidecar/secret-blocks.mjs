@@ -4,12 +4,13 @@ import { asciiDigits, cardNumber } from './hardlimits-core.mjs';
  * What a screen, a note or a tool found, decided one whole block at a time: a note, a message, a mail, a table, the text of a window. A block that
  * names a secret and holds anything that could be its value stays on this Mac as a whole. Nothing is cut before that decision. Only a block that
  * names nothing is read for the shapes of card numbers and keys, and loses just those. A one-time, sign-in, door or gate code is no secret
- * (owner, 2026-12-23): it goes with the words around it.
+ * (owner, 2026-12-23): it goes with the words around it. Several of one form together are the codes somebody saved for later, and those stay.
  */
 export const TAKEN_OUT = '[kept on this Mac]';
 
-/** "One-time password" is the name of a code. */
-export const oneTimeIsCode = (text) => text.replace(/(?<!\p{L})(?:one[- ]time|single[- ]use) (?:pass ?(?:words?|codes?|phrases?)|pins?)(?!\p{L})|(?<!\p{L})(?:einmal-?(?:passw[oö]rt\p{L}*|kennwort)|contraseñas? de (?:un solo uso|uso único)|mots? de passe à usage unique|senhas? de uso único)(?!\p{L})|动态密码|動態密碼|一次性密[码碼]|ワンタイムパスワード|일회용 ?비밀번호/giu, 'one-time code');
+/** "One-time password" is the name of a code, unless a word is given for it. */
+export const oneTimeIsCode = (text) => text.replace(/(?<!\p{L})(?:one[- ]time|single[- ]use) (?:pass ?(?:words?|codes?|phrases?)|pins?)(?!\p{L})|(?<!\p{L})(?:einmal-?(?:passw[oö]rt\p{L}*|kennwort)|contraseñas? de (?:un solo uso|uso único)|mots? de passe à usage unique|senhas? de uso único)(?!\p{L})|动态密码|動態密碼|一次性密[码碼]|ワンタイムパスワード|일회용 ?비밀번호/giu,
+  (name, at, whole) => (typeof at === 'number' && /^["”']?\s*[:=：]\s*\p{L}{4,}\s*(?:$|[\n.,|])/u.test(whole.slice(at + name.length)) ? name : 'one-time code'));
 
 const START = String.raw`(?<![\p{L}\p{M}])`, END = String.raw`(?![\p{L}\p{M}])`;
 const GIVES = String.raw`["”']?\s*(?:[:=：→]|(?:is|are|was|ist|lautet|es|est|è|é|to|jest|er|är|là)${END})`;
@@ -261,6 +262,44 @@ function shapes(text, { ours, says, loud }) {
   }).join(''));
 }
 
+const LISTED = /^\s*(?:(?:Text on screen|Elsewhere on the page[^\n:]*): )?(?:(?:[-–•*·☐☑✓✔□◦]|\[[ x]\]|\p{N}{1,2}[.):])\s*(?=\S))?/u, ONE_CONTROL = /^\s*\[?\d{1,4}\]? \p{L}[\p{L} ]*?(?: "([^"]*)")?(?: = "([^"]*)")?(?: \(focused\))?\s*$/u;
+const CELLS = /\s*[,;\t，、；]\s*|\s{2,}|\s+[/·•]\s+/u, GROUPED = /^[\p{L}\p{N}]+(?:[ \p{Pd}·][\p{L}\p{N}]+){0,5}$/u;
+/** How a code is built, 4-4 or 8 say, or null when it can't be one of a list of codes: a day, a price, a phone number, a word. */
+function formOf(cell) {
+  const bare = cell.replace(/[^\p{L}\p{N}]/gu, '');
+  if (!GROUPED.test(cell) || bare.length < 6 || bare.length > 24 || !/^[a-z\d]+$/i.test(asciiDigits(bare))) return null;
+  if (EVERYDAY.some((plain) => cell.replace(plain, '').trim() === '')) return null;
+  const form = cell.split(/[^\p{L}\p{N}]/u).map((group) => group.length).join('-');
+  if (!/\p{L}/u.test(bare)) return form === '3-4' ? null : form;
+  return /\p{N}/u.test(bare) || !cell.split(/[^\p{L}]/u).every(sayable) ? form : null;
+}
+const masks = (cells) => new Set(cells.map((cell) => cell.replace(/\p{N}/gu, '0').replace(/\p{L}/gu, 'a'))).size;
+/** The codes that stand together in these lines, whatever the heading or its language: three of one form and nothing in common, or two that are called codes. */
+function codesIn(lines) {
+  const cells = lines.flatMap((line) => {
+    const [, label, given] = ONE_CONTROL.exec(line) ?? [], own = (given ?? label ?? line).replace(LISTED, '').trim(), list = own.split(CELLS);
+    return list.length > 1 ? [...(/^([^\p{N}]*[:：])\s*(.+)$/u.exec(list[0])?.slice(1) ?? [list[0]]), ...list.slice(1)] : list;
+  }).filter(Boolean);
+  const words = cells.filter((cell) => !/\p{N}/u.test(cell)), found = new Set();
+  // "Copy" or "Used" beside each of them.
+  const button = words.find((word, i) => word.length <= 12 && words.indexOf(word) !== i && !/\s|@/.test(word));
+  for (const all of button ? [cells, cells.filter((cell) => cell !== button)] : [cells]) for (let from = 0; from < all.length; from++) {
+    const form = formOf(all[from]);
+    if (!form) continue;
+    let to = from + 1;
+    while (to < all.length && formOf(all[to]) === form) to++;
+    const run = all.slice(from, to), plain = !run.some((code) => /\p{L}/u.test(code)), beside = [all[from - 1], all[to]].some((cell) => cell && /^[\p{N}.,' ]+%?$/u.test(cell) && !/^(?:19|20)\d\d$/.test(cell) && cell.replace(/\P{N}/gu, '').length >= 4);
+    from = to - 1;
+    const called = all.slice(Math.max(0, to - run.length - 3), to - run.length).some((cell) => CODE_NEAR.test(cell));
+    if (run.length < (called ? 2 : 3) || new Set(run).size < run.length || form === '3-3' && all !== cells) continue;
+    if (plain ? beside || new Set(run.map((code) => code.slice(0, 2))).size === 1 || run.every((code) => /00$|^(?:19|20)\d\d(?:0\d|1[0-2])[0-3]\d$/.test(code)) : !called && masks(run) < 2) continue;
+    for (const code of run) found.add(code);
+  }
+  return found;
+}
+const withoutCodes = (text, codes) => [...codes].reduce((left, code) => left.replaceAll(code, TAKEN_OUT), text);
+const CODE_KEYS = /^(?:codes?|text|value|content|body|title|name|label|line|note)$/i;
+
 const CONTROL = /^(\s*\[?\d{1,4}\]? )([\p{L}][\p{L} ]*?)(?: "((?:[^"\n]|"(?! = "|\s*(?:\(focused\))?\n|\s*(?:\(focused\))?$))*)")?(?: = "([^]*?)")?( \(focused\))?$(?=\n\s*\[?\d{1,4}\]? \p{L}|\n(?:Further down|Text on screen|Elsewhere on the page)|(?![^]))/gmu;
 /** Its label is a name to press, and says nothing about the words beside it. */
 const PRESSED = /button|link|tab|menu|row|check|radio|switch|toggle|slider|pop|disclosure/i;
@@ -271,13 +310,18 @@ const PRESSED = /button|link|tab|menu|row|check|radio|switch|toggle|slider|pop|d
  */
 export function judge(text, { says, loud, ours, shape = (value) => shapes(value, { says, loud, ours }) }) {
   let kept = null;
+  const codeless = (words) => { if ((words.match(/\p{N}/gu)?.length ?? 0) < 6) return words; const codes = codesIn(ours(words, () => ' ').split(PIECES)); if (codes.size) kept ??= 'key'; return withoutCodes(words, codes); };
   const block = (value, context = []) => {
     if (!/\p{L}/u.test(value) && (EVERYDAY.reduce((left, plain) => left.replace(plain, ''), value).match(/\p{N}/gu)?.length ?? 0) > 8) return TAKEN_OUT;
     const what = keeps(piecesOf(value), { says, context }); if (what) { kept ??= what; return TAKEN_OUT; } return shape(value); };
 
   /** In a chat, the two messages behind one that speaks of a password can be the answer to it. */
-  function rows(list, context) {
+  function rows(whole, context) {
     let near = 0;
+    const keys = [...new Set(whole.flatMap((row) => (row && typeof row === 'object' && !Array.isArray(row) ? Object.keys(row) : [])))].filter((key) => CODE_KEYS.test(key));
+    const codes = new Set([...codesIn(whole.filter((row) => typeof row !== 'object').map(String)), ...keys.flatMap((key) => [...codesIn(whole.flatMap((row) => (['string', 'number'].includes(typeof row?.[key]) ? [String(row[key])] : [])))])]);
+    if (codes.size) kept ??= 'key';
+    const list = !codes.size ? whole : whole.map((row) => (typeof row !== 'object' ? (codes.has(String(row)) ? TAKEN_OUT : row) : row && !Array.isArray(row) ? Object.fromEntries(Object.entries(row).map(([key, given]) => [key, keys.includes(key) && codes.has(String(given)) ? TAKEN_OUT : given])) : row));
     return list.map((row) => {
       if (!row || typeof row !== 'object') return row;
       const said = SENDER.some((key) => key in row), out = data(row, context, said && near > 0);
@@ -297,8 +341,8 @@ export function judge(text, { says, loud, ours, shape = (value) => shapes(value,
     const what = keeps(pieces, { says, context, asked });
     if (what) { kept ??= what; return { ...(value.id !== undefined && { id: value.id }), kept: TAKEN_OUT }; }
     const titles = [...context, ...pieces.filter((piece) => piece.length <= 80)];
-    const walk = (part, key) => (Array.isArray(part) ? (part.some((row) => row && typeof row === 'object') ? rows(part, titles) : part.map((row) => walk(row, key))) : part && typeof part === 'object' ? Object.fromEntries(Object.entries(part).map(([k, v]) => [k, walk(v, k)]))
-      : typeof part === 'string' ? shape(part) : typeof part === 'number' && !COUNTS.test(key) && shape(`${key}: ${part}`).includes(TAKEN_OUT) ? TAKEN_OUT : part);
+    const walk = (part, key) => (Array.isArray(part) ? (part.some((row) => row && typeof row === 'object') ? rows(part, titles) : rows(part, titles).map((row) => walk(row, key))) : part && typeof part === 'object' ? Object.fromEntries(Object.entries(part).map(([k, v]) => [k, walk(v, k)]))
+      : typeof part === 'string' ? shape(codeless(part)) : typeof part === 'number' && !COUNTS.test(key) && shape(`${key}: ${part}`).includes(TAKEN_OUT) ? TAKEN_OUT : part);
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v, k)]));
   }
 
@@ -340,6 +384,7 @@ export function judge(text, { says, loud, ours, shape = (value) => shapes(value,
     const value = JSON.parse(text), out = data(value, []);
     return { text: JSON.stringify(out) === JSON.stringify(value) ? text : JSON.stringify(out), kept };
   } catch { /* cut short: read as words */ }
+  text = codeless(text);
   if (/^(?:Tasks (?:open|done)|Events [\d-]+ to [\d-]+): \d+$/m.test(start.split('\n')[0]) || /^(?:Now: |In front: |Earlier in this call:|Behind it, nearest first: |Minimized: |Screen: )/.test(start)) return { text: eachLine(text), kept };
   if (/\n(?:Text on screen|Elsewhere on the page[^\n:]*): /.test(text) || /^\s*\[?\d{1,4}\]? \p{L}[\p{L} ]*?(?: "| = ")/mu.test(text)) return { text: page(text), kept };
   return { text: block(text), kept };
