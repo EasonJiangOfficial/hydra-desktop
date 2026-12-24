@@ -3761,7 +3761,7 @@ test('the relay reports Opus retention once, including on attached turns', async
 });
 
 /** A spoken call on the real loop and the real turn code: only the model's words, the Mac tools and the speaker are made up. */
-function call(script, { tools = {}, voiceOn = true, ...stubs } = {}) {
+function call(script, { tools = {}, voiceOn = true, apps = () => [], ...stubs } = {}) {
   const { f, partial, finish } = preparingVoice();
   const calls = [], did = [], lines = [];
   let sequence = 0, take = 0;
@@ -3781,7 +3781,7 @@ function call(script, { tools = {}, voiceOn = true, ...stubs } = {}) {
   const tool = (name) => ({ name, execute: async (args, ctx) => { did.push([name, args]); return tools[name] ? tools[name](args, ctx) : name === 'manage_app' ? `Done: ${args.do} worked.` : `${name} worked`; } });
   f.st.voiceBrain = createVoiceBrain({
     settleMs: 1, warm: noop, routes: async () => [{ provider: 'openai', model: 'fixture' }], context: async () => 'In front: TextEdit, window 7 "Notes"', system: brainSystem('Sam'),
-    tools: createVoiceTools({ tool, hands: async () => ({ ok: true }), look: async () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), latest: () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), show: () => tool('hydra_show'), confirm: async () => false, allowed: () => true }),
+    tools: createVoiceTools({ tool, hands: async () => ({ ok: true }), look: async () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), latest: () => ({ windows: [], front: { app: 'TextEdit', window: 7 } }), show: () => tool('hydra_show'), confirm: async () => false, apps, allowed: () => true }),
     run: async function* (route, { tools: given, content, messages, signal }) {
       const said = content.split('They said: ').at(-1).replace(/[.?!]+$/, '');
       calls.push({ said, messages });
@@ -3850,6 +3850,19 @@ test('a request for the full agent carries its words, what was done, and the cal
   assert.deepEqual(calls.at(-1).messages.slice(-2).map((m) => m.content), ['Close it and tell me what I spent.', 'Ready.']);
 });
 
+for (const muted of [false, true]) test(`half a sentence already opens the app, and nothing is said over it (${muted ? 'muted' : 'awake'})`, async () => {
+  const words = 'Open TextEdit', c = call({ [words]: [['open', { target: 'TextEdit', then_answer: false }], 'Done, TextEdit is open.'] }, { voiceMuted: muted, apps: () => ['TextEdit'], tools: { open: async () => { await wait(700); return 'Opened TextEdit.'; } } }), { f } = c, spoken = [];
+  const start = f.st.speech.start;
+  f.st.speech.start = () => ({ ...start(), beat: () => spoken.push('One sec.') });
+  Object.assign(f.st, { startProgress: (given) => voiceTurn.startProgress({ ...given, ms: 300 }) });
+  const take = c.open();
+  f.onVoice({ type: 'voice_partial', take, text: words, paused: true, request: true });
+  for (let i = 0; i < 100 && !c.did.length; i++) await wait(10);
+  assert.deepEqual(c.did, [['open', { target: 'TextEdit' }]], 'before the sentence is over');
+  c.finish(take, `${words}.`);
+  await f.st.running;
+  assert.deepEqual([c.did.length, spoken, c.lines, textOf(f.ui)], [1, [], [], '']);
+});
 test('a pause after whole words starts the thinking through the app, unless a secret may be in them', async () => {
   const { f, calls, open } = call({ 'What is on my calendar and who invited me': ['Two things.'], 'My password is purple monkey': ['Okay.'] });
   const one = open(), words = 'What is on my calendar and who invited me';

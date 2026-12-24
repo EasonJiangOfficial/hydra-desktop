@@ -4571,9 +4571,10 @@ async function brainTurn(text, { signal, drawPair, listenEpoch, request, pairing
         else if (here && speech.provider !== 'voicestudio') { if (!onScreen) lines?.push(" It's on your screen."); onScreen = true; }
         else lines?.push(piece);
       },
+      seen() { progress.touch(); }, // it happens before their eyes: no "One sec." on top of it
       audio(pcm) { if (!voiceMuted && !namedInterruptedVoices.has(voice)) voice?.sound?.(pcm, 24_000); },
       step({ id, name, args, shown }) {
-        if (shown) progress.touch(); // they see it happen: no "One sec." on top of it
+        if (shown) progress.touch();
         turnTrace.mark('route', { how: 'action' });
         turnTrace.mark('first_tool');
         turnActed = true;

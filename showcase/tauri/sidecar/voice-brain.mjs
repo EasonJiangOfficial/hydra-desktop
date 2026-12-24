@@ -466,7 +466,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], poi
       timer = { sentence: id, at: setTimeout(() => { guesses++; hand.begin(id); guess = start(text, id, false, !leaves); }, ripe ? 0 : lead ? liveSettleMs : settleMs) };
       timer.at.unref?.();
     },
-    /** The sentence is whole. on: { text, step, stepEnd }. signal: Stop, sleep, unpairing. */
+    /** The sentence is whole. on: { text, step, stepEnd, seen }. seen: something it did already shows, or is about to. signal: Stop, sleep, unpairing. */
     async finish(text, { signal, on = {}, id, soundOnly = false, from } = {}) {
       clearTimeout(timer?.at);
       guesses = 0;
@@ -487,6 +487,7 @@ export function createVoiceBrain({ routes, tools, context, names = () => [], poi
       turn.on = on;
       turn.within = AsyncLocalStorage.snapshot();
       turn.live = true;
+      if (!hand.idle) on.seen?.();
       for (const piece of turn.held.splice(0)) words(turn, piece);
       for (const pcm of turn.sound.splice(0)) on.audio?.(pcm);
       turn.confirmed.resolve();
