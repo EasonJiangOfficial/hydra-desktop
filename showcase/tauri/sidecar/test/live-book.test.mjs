@@ -46,7 +46,7 @@ const side = fs.readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8'
 const part = (from, to) => { const i = side.indexOf(from), j = side.indexOf(to, i); assert.ok(i >= 0 && j > i, from); return side.slice(i, j); };
 /** The app's own handling of the limit and the key (sidekick.mjs), with a stand-in for Google, the Keychain and the menu. */
 function app(book, { key = 'one', timers = [] } = {}) {
-  const env = { liveBook: book, voiceLimits: createLimits(), LIVE_SECRET: 's', secrets: {}, keyDoor: { opened() {} }, saveOver: async () => {}, deleteAll: async () => {}, testGeminiKey: async () => 'works', liveSound() {}, menu() {}, macMoved() {}, lookWhoAnswers: async () => {}, voiceBrain: { ready() { env.readied = true; } },
+  const env = { liveBook: book, voiceLimits: createLimits(), LIVE_SECRET: 's', secrets: {}, keyDoor: { opened() {} }, saveOver: async () => {}, config: {}, saveConfig() {}, deleteAll: async () => {}, testGeminiKey: async () => 'works', liveSound() {}, menu() {}, macMoved() {}, lookWhoAnswers: async () => {}, voiceBrain: { ready() { env.readied = true; } },
     forgot: [], geminiLive: { forget: (why) => { env.forgot.push(why); book.lost(why); } }, setTimeout: (run, ms) => { timers.push([run, ms]); return { unref() {} }; }, clearTimeout() {} };
   const made = new Function('env', `with (env) { let liveKey = ${JSON.stringify(key)}, liveState = 'works'; ${part('function liveNow(', 'async function removeLiveKey')} ${part('async function removeLiveKey', 'if (MAC) keyDoor.load(LIVE_SECRET')} return { liveFailed, liveRests, saveLiveKey, removeLiveKey, get state() { return liveState; } }; }`)(env);
   return { ...env, env, timers, made };
@@ -75,6 +75,6 @@ test('the same key again keeps the conversation and the limit; another key or no
 });
 test('the app keeps the book in its own folder, takes the limit up again at its start, and drops the conversation with the pairing', () => {
   assert.match(side, /createLiveBook\(\{ store: bookFile\(path\.join\(DATA_DIR, 'live-conversation\.json'\)\), log: logLine \}\)/);
-  assert.match(side, /liveKey = key; if \(liveBook\.fullUntil\) liveRests\(liveBook\.fullUntil\); else liveNow\('works'\);/);
+  assert.match(side, /liveKey = key; if \(liveBook\.fullUntil\) liveRests\(liveBook\.fullUntil\); else liveNow\(config\.liveKeyUntested \? 'untested' : 'works'\);/);
   assert.match(side, /if \(hydraKey\) geminiLive\.forget\('another Hydra'\);/);
 });

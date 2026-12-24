@@ -373,6 +373,7 @@ const DEFAULTS = {
   fishModel: FISH_CHOICES[0].id, // Drama 3 (most expressive) or S2.1 Pro (natural pace, cheaper)
   geminiVoices: {}, // look → the Gemini voice it speaks in, where picked in the setup guide or the panel (else GEMINI_LOOK_VOICES)
   liveVoice: 'google', // who hears and answers in a call once a Gemini key works: 'google', or 'mac' and nothing leaves this Mac
+  liveKeyUntested: false, // the saved Google key was never checked: Google could not be asked
   liveThinking: 'minimal', // how hard the live voice thinks (gemini-live.mjs THINKING)
   geminiModel: GEMINI_MODEL, // Flash Lite (quick, cheaper) or Flash (studio quality)
 };
@@ -4042,7 +4043,7 @@ function trayItems(selected = menuModel()) {
 }
 let menuSent = '';
 function sendMacMenu() {
-  const items = menuItems({ name: lookName(), talk: HOTKEYS_OK && VOICE_OK ? keys().talk : [], busy, jobs: agentJobs() });
+  const items = menuItems({ name: lookName(), talk: HOTKEYS_OK && VOICE_OK ? keys().talk : [], busy, jobs: agentJobs(), phone: remoteView.live() });
   const next = JSON.stringify(items);
   if (next === menuSent) return;
   menuSent = next;
@@ -4410,7 +4411,7 @@ const heldCounts = {
 };
 const battery = createBattery({ read: (done) => execFile('/usr/bin/pmset', ['-g', 'batt'], { timeout: 2000 }, done) });
 // ---------- the live voice (gemini-live.mjs) ----------
-// The key lives in the Keychain and in this variable only. State: missing, testing, works, refused, billing, limit, no_model, offline or unreadable.
+// The key lives in the Keychain and in this variable only. State: missing, testing, untested (saved while Google couldn't check it), works, refused, billing, limit, no_model, offline or unreadable.
 const LIVE_SECRET = 'gemini-live';
 let liveKey = null, liveState = 'missing';
 // The one conversation at Google and the day's count: an id and times, never words.
@@ -4489,19 +4490,26 @@ function anotherLiveKey(why) { clearTimeout(liveBack); voiceLimits.clear('gemini
 async function checkLiveKey(key = liveKey) {
   liveNow('testing');
   const state = await testGeminiKey(key);
+  if (state === 'works' && key === liveKey) liveKeyTested(true);
   if (key === liveKey || !liveKey) { if (state === 'works' && key === liveKey && liveBook.fullUntil) liveRests(liveBook.fullUntil); else liveNow(state); }
   return state;
 }
+/** The saved key's own mark, kept over a restart. */
+function liveKeyTested(tested) { if (config.liveKeyUntested !== !tested) { config.liveKeyUntested = !tested; saveConfig(); } }
+/** Answers 'unchecked' when Google couldn't be asked about a new key while there is one that may work: that one stays. */
 async function saveLiveKey(given) {
   const key = given.trim();
   const before = liveKey, was = liveState, keeps = before || was === 'unreadable';
   const fits = /^[\x21-\x7e]{8,512}$/.test(key), state = fits ? await checkLiveKey(key) : 'refused';
   if (['refused', 'no_model'].includes(state)) { liveNow(keeps ? was : state); return state; }
+  const unasked = ['offline', 'limit'].includes(state);
+  if (unasked && keeps && !['refused', 'billing', 'no_model'].includes(was)) { liveNow(was); return 'unchecked'; }
   try { await saveOver(secrets, LIVE_SECRET, key); } catch (error) { console.error('live key save', error.message); liveNow(keeps ? was : 'missing'); throw new Error('The key was not saved.'); }
   keyDoor.opened(LIVE_SECRET);
   if (key !== before) anotherLiveKey('another key');
   liveKey = key;
-  if (liveBook.fullUntil) liveRests(liveBook.fullUntil); else liveNow(state);
+  liveKeyTested(!unasked);
+  if (liveBook.fullUntil) liveRests(liveBook.fullUntil); else liveNow(unasked ? 'untested' : state);
   return liveState;
 }
 async function removeLiveKey() {
@@ -4509,12 +4517,13 @@ async function removeLiveKey() {
   keyDoor.opened(LIVE_SECRET);
   anotherLiveKey('the key was removed');
   liveKey = null;
+  liveKeyTested(true);
   liveNow('missing');
 }
 if (MAC) keyDoor.load(LIVE_SECRET, async (how) => {
   if (liveKey) return;
   const key = await readNewest(secrets, LIVE_SECRET, how);
-  if (key && !liveKey) { liveKey = key; if (liveBook.fullUntil) liveRests(liveBook.fullUntil); else liveNow('works'); }
+  if (key && !liveKey) { liveKey = key; if (liveBook.fullUntil) liveRests(liveBook.fullUntil); else liveNow(config.liveKeyUntested ? 'untested' : 'works'); }
   else if (!key && liveState === 'unreadable') liveNow('missing');
 }, 'live key').then(() => { if (keyDoor.shut.includes(LIVE_SECRET)) liveNow('unreadable'); });
 
@@ -4602,7 +4611,7 @@ async function brainTurn(text, { signal, drawPair, listenEpoch, request, pairing
         progress.touch();
         lastReply += piece;
         ui({ kind: 'agent', e: { type: 'text', text: piece } });
-        if (voiced && liveState === 'limit') liveNow('works');
+        if (voiced && ['limit', 'untested'].includes(liveState)) { liveKeyTested(true); liveNow('works'); }
         if (voiced) { if (voice?.sound) heardTrack.line(piece); }
         // A voice service would hear the secret: only a voice made on this Mac says it.
         else if (here && speech.provider !== 'voicestudio') { if (!onScreen) lines?.push(" It's on your screen."); onScreen = true; }
@@ -6302,7 +6311,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       .catch((e) => { const p = problem('key', e, { store: KEY_STORE }); panelNote(p.text, true, p); });
   } else if (m.type === 'panel_local_add' && typeof m.label === 'string' && typeof m.baseUrl === 'string') {
     addServer({ label: m.label.slice(0, 200), baseUrl: m.baseUrl.slice(0, 500), key: typeof m.key === 'string' ? m.key.trim().slice(0, 1000) : '', images: m.images === true }).catch((e) => console.error('add server', e));
-  } else if (m.type === 'panel_livekey' && typeof m.key === 'string') saveLiveKey(m.key.slice(0, 1000)).then((state) => { if (liveKey && ['refused', 'no_model'].includes(state)) panelNote('Google refused that key. The saved one is still in use.', true); }, (e) => panelNote(e.message, true));
+  } else if (m.type === 'panel_livekey' && typeof m.key === 'string') saveLiveKey(m.key.slice(0, 1000)).then((state) => { if (liveKey && ['refused', 'no_model'].includes(state)) panelNote('Google refused that key. The saved one is still in use.', true); else if (state === 'unchecked') panelNote('Google couldn’t check that key. The saved one is still in use.', true); }, (e) => panelNote(e.message, true));
   else if ((m.type === 'panel_fishkey' || m.type === 'panel_geminikey') && typeof m.key === 'string') voiceKeyLogin({ provider: m.type === 'panel_geminikey' ? 'gemini' : 'fish', given: m.key.slice(0, 1000), note: panelNote }).catch((e) => console.error('voice key', e));
   else if (m.type === 'answer') { pending.get(m.id)?.(m.text ?? null); pending.delete(m.id); }
   else if (m.type === 'app_quit') openTurn.end();

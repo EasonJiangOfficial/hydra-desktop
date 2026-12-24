@@ -2,6 +2,7 @@
 // choice that isn't ready never looks like it works.
 const GOOGLE = {
   missing: { short: 'needs a key', line: 'Google Gemini has no key yet.', fix: 'key' },
+  untested: { short: 'not tested yet', line: 'This Google key isn’t tested yet.' },
   unreadable: { short: 'needs your OK', line: 'Hydra can’t read its saved Google key.', fix: 'allow' },
   refused: { short: 'key refused', line: 'Google refused this key. Paste it again.', fix: 'key' },
   billing: { short: 'needs another key', line: 'Google wants billing on for this key. Use a free one.', fix: 'key' },

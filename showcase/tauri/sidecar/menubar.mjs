@@ -1,4 +1,4 @@
-// The menu bar menu: talk, the agents, and the three ways in and out. No settings. main.rs builds it; agent_menu.rs draws the faces.
+// The menu bar menu: talk, the agents, and the three ways in and out. No settings. While a phone sees this Mac, the way to end that comes first. main.rs builds it; agent_menu.rs draws the faces.
 import { face } from './faces.mjs';
 import { SUBAGENTS } from './subagents.mjs';
 
@@ -15,10 +15,11 @@ function agentRow({ id, label }, jobs, busy) {
   return { id: `agent:${id}`, label, rings: face(id), working: working && !asks, unread, said, ...(note && { note }) };
 }
 
-export function menuItems({ name = 'Hydra', talk = [], busy = false, jobs = [], agents = SUBAGENTS } = {}) {
+export function menuItems({ name = 'Hydra', talk = [], busy = false, jobs = [], phone = false, agents = SUBAGENTS } = {}) {
   const known = new Set(agents.map((a) => a.id));
   const hold = holdMask(talk);
   return [
+    ...(phone ? [{ id: 'phoneview:end', label: 'End Phone View' }, { sep: true }] : []),
     { id: 'talk', label: `Talk to ${name}`, ...(hold && { hold }) },
     { sep: true },
     agentRow({ id: 'hydra', label: name }, jobs.filter((a) => !known.has(a.sub)), busy),

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { face } from '../faces.mjs';
 import { menuItems } from '../menubar.mjs';
@@ -8,6 +9,15 @@ const row = (items, id) => items.find((i) => i.id === `agent:${id}`);
 test('the menu is talk, the agents, and the ways in and out, with no settings in it', () => {
   assert.deepEqual(menuItems({ talk: ['control', 'option'] }).map((i) => i.sep ? '-' : i.id),
     ['talk', '-', 'agent:hydra', 'agent:scout', 'agent:builder', 'agent:writer', 'agent:reviewer', 'agent:tidier', '-', 'open_main', 'settings', 'quit']);
+});
+test('while a phone sees this Mac, ending that is the first row, whatever else is going on', () => {
+  const live = menuItems({ phone: true });
+  assert.deepEqual(live.slice(0, 2), [{ id: 'phoneview:end', label: 'End Phone View' }, { sep: true }]);
+  assert.deepEqual(live.slice(2), menuItems());
+  // The app's own wiring: the menu is sent again as a session goes live and as it ends.
+  const side = readFileSync(new URL('../sidekick.mjs', import.meta.url), 'utf8');
+  assert.match(side, /menuItems\(\{[^\n]*phone: remoteView\.live\(\)/);
+  assert.match(side, /d\.event === 'live' \|\| d\.event === 'end'[^\n]*menu\(\)/);
 });
 test('a question is shown on its agent, never its words, and nothing in the menu answers it', () => {
   const items = menuItems({ jobs: [{ sub: 'builder', state: 'waiting', ask: { question: 'Delete the folder?' } }, { sub: 'builder', state: 'working' }] });

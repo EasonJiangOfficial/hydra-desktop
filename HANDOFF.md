@@ -154,7 +154,11 @@ Brief: `~/HydraDev/briefs/2026-12-24-menu-bar.md`. Table and pictures: `~/HydraD
   once, over stdin, never in an address, and no answer, error or log holds it (`macvoice.mjs`).
 - "Approve everything until I quit" is a switch in the Mac's own settings sheet, by a real click only.
 - Next: slice 2 (Voice and sound, Look, the rest of AI and connections), slice 3 (Account, Approvals, Developer, Memory, Skills), then the old panel goes.
+- A new Google key that could not be checked (offline, limited, failing) never replaces one that may work: `unchecked`. With none before it, it is
+  saved as `untested`, also after a restart, until a test or a spoken answer works.
+- "End Phone View" is the menu's first row, only while a phone session is live.
 - Known: Cmd+, works from the menu only while it is open.
+- Logged, not fixed: an app that relaunches itself and a clock set back (undo of an opened app), and the one-time id that changes on every panel refresh.
 
 ## Decisions
 

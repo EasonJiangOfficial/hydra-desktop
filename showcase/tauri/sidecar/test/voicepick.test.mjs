@@ -8,7 +8,7 @@ const LIST = [{ id: 'google', name: 'Google Gemini' }, { id: 'mac', name: 'This 
 const ready = { google: 'works', mac: { state: 'ready' } };
 assert.deepEqual(voiceChoices(LIST, ready).map(voiceLabel), ['Google Gemini', 'This Mac (free)']);
 assert.equal(voiceNeeds('google', { ...ready, google: 'testing' }), null);
-for (const state of ['missing', 'unreadable', 'refused', 'billing', 'no_model', 'limit', 'offline']) {
+for (const state of ['missing', 'untested', 'unreadable', 'refused', 'billing', 'no_model', 'limit', 'offline']) {
   const google = voiceChoices(LIST, { ...ready, google: state })[0];
   assert.match(voiceLabel(google), /^Google Gemini \(.+\)$/, state);
   assert.ok(google.needs.line.length > 10, state);

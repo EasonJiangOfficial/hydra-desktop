@@ -28,7 +28,7 @@ test('a key that could not be saved says so without its words, and the next chan
 
 const mac = process.platform === 'darwin' ? test : test.skip;
 const home = mkdtempSync(path.join(os.tmpdir(), 'hydra-mac-voice-'));
-const KEYS = { good: 'AIza-good-fixture', other: 'AIza-other-fixture', wrong: 'AIza-wrong-fixture', bill: 'AIza-billing-fixture' };
+const KEYS = { good: 'AIza-good-fixture', other: 'AIza-other-fixture', wrong: 'AIza-wrong-fixture', bill: 'AIza-billing-fixture', away: 'AIza-offline-fixture', full: 'AIza-limit-fixture', down: 'AIza-failing-fixture' };
 let child, all = '', next = 0;
 const waiting = new Map(), menus = [], pushes = [];
 const ask = (cmd, extra = {}) => new Promise((resolve, reject) => {
@@ -44,6 +44,8 @@ before(() => {
       const key = init.headers?.['x-goog-api-key'];
       if (!String(url).startsWith('https://generativelanguage.googleapis.com/') || String(url).includes('AIza')) throw new Error('no network in this test');
       if (key === K.good || key === K.other) return new Response('{}', { status: 200 });
+      if (key === K.away) throw new TypeError('fetch failed');
+      if (key === K.full || key === K.down) return new Response('later', { status: key === K.full ? 429 : 503 });
       return new Response(key === K.bill ? 'enable billing' : 'API key not valid', { status: 403 });
     };`;
   child = spawn(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, fileURLToPath(new URL('../sidekick.mjs', import.meta.url))], {
@@ -68,6 +70,23 @@ const stored = () => JSON.parse(readFileSync(files(home).find((f) => f.endsWith(
 const settings = () => JSON.parse(readFileSync(files(home).find((f) => f.endsWith('settings.json')), 'utf8'));
 const until = async (what) => { for (let i = 0; i < 80; i++) { const got = what(); if (got) return got; await new Promise((r) => setTimeout(r, 50)); } return assert.fail(String(what)); };
 
+mac('a key Google could not check never takes the place of one that works; with none before it, it is kept and not tested yet', async () => {
+  for (const value of [KEYS.away, KEYS.full, KEYS.down]) {
+    const first = await change({ do: 'key', value });
+    assert.deepEqual([first.key, first.saved, (await ask('macVoice')).key], ['untested', true, 'untested'], value);
+    assert.ok(Object.values(stored()).includes(value));
+    await until(() => settings().liveKeyUntested === true);
+    await change({ do: 'remove' });
+  }
+  await change({ do: 'key', value: KEYS.good });
+  await until(() => settings().liveKeyUntested === false);
+  for (const value of [KEYS.away, KEYS.full, KEYS.down]) {
+    const next = await change({ do: 'key', value });
+    assert.deepEqual([next.key, next.saved, (await ask('macVoice')).key], ['unchecked', true, 'works'], value);
+    assert.ok(Object.values(stored()).includes(KEYS.good) && !Object.values(stored()).includes(value));
+  }
+  await change({ do: 'remove' });
+});
 mac('a key is added, tested, changed and removed for real', async () => {
   const start = await ask('macVoice');
   assert.deepEqual([start.voice, start.key, start.saved, start.thinking], ['google', 'missing', false, 'minimal']);
