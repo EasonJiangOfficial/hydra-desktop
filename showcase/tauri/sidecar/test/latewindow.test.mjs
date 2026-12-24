@@ -4,7 +4,7 @@ import './ownhome.mjs';
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -27,15 +27,18 @@ after(() => dir && rmSync(dir, { recursive: true, force: true }));
 
 const SAFARI = { id: 7, app: 'Safari', title: 'Inbox', pid: 1, bounds: [0, 0, 900, 700] }, CHESS = { id: 40, app: 'Chess', title: 'Game', pid: 5, bounds: [0, 0, 500, 500] }, DOCK = 99, HYDRA = 98;
 
+/** What the helper counts for the app in front, read from its own code: a scroll it stops counting is one this Mac doesn't see either. */
+const COUNTED = /count\(\[([^\]]+)\]\), count\(HEARD_CLICKS\)/.exec(readFileSync(here('../../src-tauri/hands/windows.swift'), 'utf8'))[1].split(', ').map((what) => ({ '.keyDown': 'keys', '.scrollWheel': 'scrolls' })[what]);
+
 /** windowMs: how long after the app its first window comes, null for never. running: before anything is said, 'menu bar' for one that is no regular app until its window opens. */
 function mac({ windowMs, running = false, dated = true }) {
   const child = spawn(path.join(dir, 'rules'), { stdio: ['pipe', 'pipe', 'inherit'] }), lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   let line = Promise.resolve();
   const rules = (o) => (line = line.then(async () => { child.stdin.write(`${JSON.stringify(o)}\n`); return JSON.parse((await lines.next()).value); }));
-  const at = { chess: !!running, regular: running !== 'menu bar', started: Date.now() - 60_000, front: 1, shown: [SAFARI], keys: 100, clicks: 50, steps: null, late: null };
+  const at = { chess: !!running, regular: running !== 'menu bar', started: Date.now() - 60_000, front: 1, shown: [SAFARI], keys: 100, scrolls: 30, clicks: 50, steps: null, late: null };
   const running_ = () => [[1, 'Safari'], ...(at.chess && at.regular ? [[5, 'Chess']] : []), ...(at.stickies ? [[6, 'Stickies']] : [])];
   const look = async () => {
-    const all = at.keys + at.clicks, seen = await rules({ do: 'look', front: at.front, keys: at.keys, clicks: at.clicks }), top = at.shown.find((w) => w.pid === at.front);
+    const keys = COUNTED.reduce((n, what) => n + at[what], 0), all = keys + at.clicks, seen = await rules({ do: 'look', front: at.front, keys, clicks: at.clicks }), top = at.shown.find((w) => w.pid === at.front);
     return { displays: 1, front: { app: running_().find(([pid]) => pid === at.front)?.[1] ?? '', pid: at.front, ...(top ? { window: top.id, title: top.title } : {}) }, windows: at.shown.map((w) => ({ ...w })), minimized: [],
       apps: running_().map(([pid, app]) => ({ app, pid, hidden: false, ...(dated ? { started: pid === 5 ? at.started : 1 } : {}) })), all: at.shown.map((w) => w.id), input: { all, watch: 9, ...seen } };
   };
@@ -64,8 +67,9 @@ function mac({ windowMs, running = false, dated = true }) {
   }
   const log = [], brain = createVoiceBrain({ routes: async () => [{ provider: 'openai', model: 'm' }], tools, context: async () => ({ text: 's', screen: await look() }), names: () => ['Chess'], system: '', run, warm() {}, settleMs: 5, log: (what) => log.push(what) });
   const key = () => { at.keys++; };
+  const scroll = () => { at.scrolls++; };
   const click = async (target, { top = target, passes = false } = {}) => { at.clicks++; child.stdin.write(`${JSON.stringify({ do: 'click', target, top, passes })}\n`); await lines.next(); };
-  return { at, log, look, adds, comes, key, click, brain, end: () => { clearTimeout(at.late); child.kill(); } };
+  return { at, log, look, adds, comes, key, scroll, click, brain, end: () => { clearTimeout(at.late); child.kill(); } };
 }
 /** They say it; between: what they do before the "never mind". */
 async function said({ between, waitMs = 0, late, ...of }) {
@@ -95,6 +99,7 @@ const NEW = { id: 41, app: 'Chess', title: 'Game 2', pid: 5, bounds: [30, 30, 50
 const theirs = {
   'they press Cmd+N': async (m) => { m.key(); m.adds(NEW); },
   'they type in it': async (m) => m.key(),
+  'they scroll in it': async (m) => m.scroll(),
   'they click in it': async (m) => m.click(5),
   'they choose from its menu, wherever macOS says the click went': async (m) => m.click(97, { top: null }),
   'they click in it and nobody saw where': async (m) => { m.at.clicks++; },
