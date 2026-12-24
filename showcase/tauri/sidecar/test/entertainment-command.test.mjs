@@ -23,12 +23,13 @@ test('the Mac open tool cannot send a Hydra player URL to the OS launcher', { sk
     const open = tools.find((t) => t.name === 'open');
     const href = `${HYDRA_ORIGIN}/entertainment/play/movie/42`;
     const external = 'https://example.test/entertainment/play/movie/42';
+    const question = `Open ${external}? You didn't say this address yourself, and it may hold something I read.`;
     await open.execute({ target: external }, {});
-    assert.deepEqual(asks, [`Open ${external}?`], 'the ordinary external link still asks');
+    assert.deepEqual(asks, [question], 'the ordinary external link still asks');
     const error = await open.execute({ target: href }, {}).catch((e) => e.message);
     assert.deepEqual(fs.readFileSync(launched, 'utf8').trim().split('\n'), [external], 'the OS launcher never receives the Hydra player');
     assert.match(error, /Blocked for safety/);
-    assert.deepEqual(asks, [`Open ${external}?`], 'a patched call is blocked before an OS approval');
+    assert.deepEqual(asks, [question], 'a patched call is blocked before an OS approval');
   } finally {
     process.env.PATH = oldPath;
     delete process.env.HYDRA_TEST_OPEN_LOG;
