@@ -27,6 +27,7 @@ const LAYOUTS = { maximize: 'full', left_half: 'left', right_half: 'right', top_
 
 const given = ({ level, change, on, name }) => level ?? change ?? on ?? name;
 const stepLine = (s) => [s.do.replace('_', ' '), s.field, s.text ?? s.option ?? s.key ?? s.direction ?? (s.id == null ? '' : `control ${s.id}`)].filter(Boolean).join(' ');
+const isMac = (args) => `mac ${args.setting} ${args.change != null ? `by ${args.change}` : given(args)}`;
 const plainly = (v) => (v === true ? 'on' : v === false ? 'off' : v ?? 'not known');
 
 /** Which tab of the list the window has now is number i of the list the model read. null when that can't be told. */
@@ -75,8 +76,9 @@ const waitingLine = (app, { text, buttons }) => `WAITING: nothing is closed yet.
  * front, when it asked for both at once. ctx.saw(screen, left): what this step's answer tells it about the screen; left: the step took something away.
  * ctx.outside: the model has read a window or the web in this request, so what it asks for may be their words, not the person's.
  */
-export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: true }), tool, hands, look: watch, latest, show, confirm, allowed, hydra, apps = () => [] }) {
+export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: true }), tool, hands, look: watch, latest, show, confirm: asks, allowed, hydra, apps = () => [] }) {
   const look = async () => ourWindows(await watch());
+  const confirm = (question, ctx, kind) => { if (ctx?.early) throw new Error('Not before the sentence is over.'); return asks(question, ctx, kind); };
   const act = () => { if (!allowed()) throw new Error("Acting on the Mac is turned off in Hydra's settings. Say so."); };
   const windowIn = (screen, id) => [...(screen?.windows ?? []), ...(screen?.minimized ?? [])].find((w) => w.id === id);
   const called = (w) => `${w.app}, window ${w.window ?? w.id} "${shownTitle(w).slice(0, 80)}"`;
@@ -232,6 +234,28 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
     if (result.asking) return waitingLine(at.app, result.asking);
     return `${withoutTitles(result.done, at.app)}.${tabs ? ` Tabs now: ${tabs}.` : ''}`;
   }
+  /** The window they mean, read only off the screen as they spoke: the same answer before and after something was done early. */
+  function windowSeen(which, { shown } = {}) {
+    if (!shown) return null;
+    const front = shown.moved ?? shown.front, all = [...(shown.windows ?? []), ...(shown.minimized ?? [])];
+    if (which == null || FRONT.test(which)) return front?.window ?? null;
+    if (isNumber(which)) return all.find((w) => w.id === Number(which))?.id ?? null;
+    const fits = [...new Set([...named(which, all.map((w) => w.app)), ...named(which, all.map((w) => shownTitle(w)))])];
+    return fits.length === 1 ? all[fits[0] - 1].id : null;
+  }
+  /** Windows and apps moved, and the way back: only what still stands as Hydra left it (hands/place.swift). */
+  const placed = (is, act, final) => ({ is, final, run: async () => {
+    const before = await look();
+    if (!before) throw new Error('The screen is not known.');
+    const undo = async (after) => { if (after) await hands('place', JSON.stringify({ before, after })); };
+    let result;
+    try { result = await act(); } catch (error) { await undo(await look()).catch(() => {}); throw error; }
+    const after = await look();
+    return { result, undo: () => undo(after) };
+  } });
+  /** The real close or quit, after its window or app was put out of sight. When it asks something, that is shown again. */
+  const forReal = (run, show) => async function (_args, ctx) { const result = await run(ctx); if (String(result).startsWith('WAITING')) await show(ctx).catch(() => {}); return result; };
+  const isApp = (name) => (/[/~:]/.test(name) || isWeb(name) ? null : appMeant(name, apps()));
   /** Is what this step brought to the front still there? Asked before calling it done already. where: the window and address it left. */
   async function stands(args, where) {
     const front = (await look())?.front, aim = this.aims(args);
@@ -293,7 +317,7 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
     if (isSettingsApp(at.app)) await theirs(`In System Settings: ${steps.map(stepLine).join(', then ')}?`, ctx);
     return manual(await tool('act_in_app').execute({ target: app ?? `window:${at.window}`, steps }, { ...ctx, saidIt: true, checked: true }), ctx, before);
   }
-  return [
+  const controls = [
     {
       name: 'open',
       shows: true,
@@ -304,6 +328,10 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       aims: ({ target, in_app }) => (in_app ? { app: in_app } : isWeb(target) ? { web: true } : /[/~]/.test(target) ? null : { app: target.replace(/\.app$/i, ''), maybe: true }),
       description: 'Open an app by name, a website, or a file or folder. The way to go to any address or search a site (open its search address). The home page of any site (mail.google.com for Gmail); a longer address only when they said it, it is on the screen or it came from search_web, never a guess. A tab that is open already is for the tab tool. in_app: only when a particular browser or app was named. another: true when they want one more of a site that is open already.',
       parameters: z.object({ target: z.string().max(2000), in_app: z.string().max(100).optional(), another: z.boolean().optional() }),
+      early: ({ target, in_app }, ctx) => {
+        const app = in_app ? null : isApp(target);
+        return app && !isPasswordApp(app) ? placed(`app ${app}`, () => tools.open({ target: app }, ctx)) : null;
+      },
       execute: async ({ target, in_app, another }, ctx) => {
         act();
         if (!in_app && !isWeb(target) && !/[/~:]/.test(target)) target = appMeant(target, apps()) ?? target;
@@ -331,6 +359,13 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       aims: ({ do: what, name }) => (what === 'switch' ? { app: name.replace(/\.app$/i, '') } : undefined),
       description: 'An open app as a whole. switch: bring it to the front. hide. quit: a normal quit, it still asks about unsaved work itself. force_quit: only when it is frozen.',
       parameters: z.object({ do: z.enum(['switch', 'hide', 'quit', 'force_quit']), name: z.string().max(100) }),
+      early: ({ do: what, name }, ctx) => {
+        const running = (ctx.shown?.apps ?? []).map((a) => a.app), app = running[named(name, running)[0] - 1];
+        if (!app || isPasswordApp(app)) return null;
+        if (what === 'switch') return placed(`app ${app}`, () => manage({ do: 'switch', app }, ctx));
+        if (what === 'hide') return placed(`hide ${app}`, () => manage({ do: 'hide', app }, ctx));
+        return what === 'quit' ? placed(`quit ${app}`, () => manage({ do: 'hide', app }, ctx), forReal((real) => manage({ do: 'quit', app }, real), (real) => manage({ do: 'switch', app }, real))) : null;
+      },
       execute: ({ do: what, name }, ctx) => manage({ do: what, app: name }, ctx),
     },
     {
@@ -345,6 +380,14 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       description: 'One window: close, minimize, restore (a minimized one), focus (bring forward), maximize (fill the screen), full_screen, exit_full_screen, left_half, right_half, top_half, bottom_half, center, next_display, cancel_question (press the Cancel button of a question the app shows). window: "this" for the one in front, else its app or its title ("Notes"), or its number when two are alike. Several windows: one call for each.',
       needs: ['window'],
       parameters: z.object({ do: z.enum(['close', 'minimize', 'restore', 'focus', 'full_screen', 'exit_full_screen', 'cancel_question', ...Object.keys(LAYOUTS)]), window: z.coerce.string().max(200).optional() }),
+      early: ({ do: what, window }, ctx) => {
+        const id = windowSeen(window, ctx), is = `window ${what} ${id}`;
+        if (id == null) return null;
+        if (LAYOUTS[what]) return placed(is, () => manage({ do: 'arrange', layout: LAYOUTS[what], window: id }, ctx));
+        if (['focus', 'minimize', 'restore'].includes(what)) return placed(is, () => manage({ do: what === 'focus' ? 'switch' : what, window: id }, ctx));
+        const away = ctx.shown.minimized?.some((w) => w.id === id);
+        return what === 'close' && !away ? placed(is, () => manage({ do: 'minimize', window: id }, ctx), forReal((real) => manage({ do: 'close', window: id }, real), (real) => manage({ do: 'restore', window: id }, real))) : null;
+      },
       execute: async ({ do: what, window }, ctx) => {
         const id = await windowMeant(window, ctx);
         if (LAYOUTS[what]) return manage({ do: 'arrange', layout: LAYOUTS[what], window: id }, ctx);
@@ -364,6 +407,20 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       description: 'Browser tabs: switch, close, new, reopen (the last closed one), back, forward, reload, list (when the browser is not in front). tab: "this" for the one in front, else words of its title, copied from the tabs in the screen lines ("Weather"). Several tabs: one call for each, each with its own title. "Go to the ... tab" is switch, never open. To go to an address, use open. window: the number of a browser window other than the front one. times: how often, for new, reopen, back and forward.',
       needs: ['tab'],
       parameters: z.object({ do: z.enum(['list', 'switch', 'close', 'new', 'reopen', 'back', 'forward', 'reload']), tab: z.coerce.string().max(200).optional(), window: z.number().int().optional(), times: z.coerce.number().int().min(1).max(MOST).optional() }),
+      early: ({ do: what, tab, window }, ctx) => {
+        const front = ctx.shown?.moved ? null : ctx.shown?.front, tabs = front?.tabs ?? [];
+        if (what !== 'switch' || tab == null || FRONT.test(tab) || !inBrowser(front?.app) || window != null && window !== front.window) return null;
+        const fits = isNumber(tab) ? [Number(tab)] : named(tab, tabs.map((t) => shownTitle({ app: front.app, title: t.title }))), to = tabs[fits[0] - 1], from = tabs.findIndex((t) => t.selected);
+        if (fits.length !== 1 || !to || from < 0 || to.selected) return null;
+        const turnTo = (index, title) => hands('tab', JSON.stringify({ do: 'switch', window: front.window, index, title }));
+        return { is: `tab ${front.window} ${fits[0]} ${to.title}`, run: async () => ({
+          result: await moveTab('switch', { id: front.window, app: front.app, now: front }, { index: fits[0], title: to.title }, ctx),
+          undo: async () => {
+            const { tabs: now } = await hands('tab', JSON.stringify({ do: 'list', window: front.window })), at = now.findIndex((t) => t.selected);
+            if (now[at]?.title === to.title && now[from]?.title === tabs[from].title) await turnTo(from + 1, tabs[from].title); // else they went on in it themselves
+          },
+        }) };
+      },
       execute: async ({ do: what, tab, window, times = 1 }, ctx) => {
         act();
         const at = await browser(window, ctx);
@@ -444,6 +501,19 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
         setting: z.enum(['volume', 'muted', 'output', 'microphone', 'microphone_muted', 'input', 'brightness', 'dark_mode', 'wifi']),
         level: z.number().min(0).max(100).optional(), change: z.number().min(-100).max(100).optional(), on: z.boolean().optional(), name: z.string().max(100).optional(),
       }),
+      early: async (args, ctx) => {
+        const { setting, change } = args, to = given(args);
+        if (to === undefined || !['volume', 'muted', 'brightness', 'dark_mode'].includes(setting)) return null;
+        const was = (await hands('mac', JSON.stringify({ get: true }))).now[setting];
+        if (was === undefined || setting === 'muted' && to !== true || setting === 'volume' && !(change != null ? change < 0 : to < was)) return ctx.early === 'same' ? { is: isMac(args) } : null;
+        return { is: isMac(args), run: async () => {
+          const result = await tools.mac(args, ctx), set = (await hands('mac', JSON.stringify({ get: true }))).now[setting];
+          return { result, undo: async () => {
+            const { now } = await hands('mac', JSON.stringify({ get: true }));
+            if (now[setting] === set && set !== was) await hands('mac', JSON.stringify({ set: setting, value: was, ...(setting === 'volume' ? { seen: set } : {}) })); // else they changed it themselves
+          } };
+        } };
+      },
       execute: async (args, ctx) => {
         const { setting, change } = args, list = { output: 'outputs', input: 'inputs' }[setting], label = setting.replace('_', ' ');
         const { now } = await hands('mac', JSON.stringify({ get: true })), was = now[setting];
@@ -473,6 +543,11 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       rests: ({ do: what }) => (['play', 'pause'].includes(what) ? ['playing'] : []),
       acts: ({ do: what, times }) => (['play', 'pause'].includes(what) ? null : plainActs(what, times, true)),
       parameters: z.object({ do: z.enum(['play', 'pause', 'next', 'previous']), times: z.coerce.number().int().min(1).max(MOST).optional() }),
+      early: ({ do: what }) => (what === 'pause' ? { is: 'pause', run: async () => {
+        act();
+        const { done } = await hands('media', 'pause');
+        return { result: `${done}.`, undo: async () => { if (done === 'it is quiet now') await hands('media', 'play'); } };
+      } } : null),
       execute: async ({ do: what, times = 1 }, ctx) => { act(); if (what === 'play') await theirs('Start playing?', ctx); return often(['play', 'pause'].includes(what) ? 1 : times, async () => `${(await hands('media', what)).done}.`, ctx); },
     },
     {
@@ -553,4 +628,6 @@ export function createVoiceTools({ lookup = (host) => dns.lookup(host, { all: tr
       },
     },
   ];
+  const tools = Object.fromEntries(controls.map((t) => [t.name, t.execute]));
+  return controls;
 }

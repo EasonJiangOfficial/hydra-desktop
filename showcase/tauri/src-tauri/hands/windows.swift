@@ -393,6 +393,8 @@ func screenNow() -> [String: Any] {
         }
     }
     o["apps"] = apps
+    o["all"] = (CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []).filter { $0[kCGWindowLayer as String] as? Int == 0 }.compactMap { $0[kCGWindowNumber as String] as? Int }
+    if own, let front, front.processIdentifier != me { o["own"] = Int(front.processIdentifier) }
     o["minimized"] = Array(minimized.prefix(12))
     guard let pid, let run = NSRunningApplication(processIdentifier: pid) else { return o }
     let app = AXUIElementCreateApplication(pid), name = run.localizedName ?? ""

@@ -51,7 +51,7 @@ export function createScreenWatch({ command, launch = spawn, log = () => {}, cha
       if (child !== mine) return;
       let screen;
       try { screen = JSON.parse(line); } catch { return; }
-      const other = JSON.stringify({ ...screen, asked: 0 }) !== JSON.stringify({ ...latest, asked: 0 });
+      const other = JSON.stringify({ ...screen, asked: 0, all: 0 }) !== JSON.stringify({ ...latest, asked: 0, all: 0 });
       latest = screen;
       if (other) changed();
       at = now();

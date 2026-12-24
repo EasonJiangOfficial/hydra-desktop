@@ -596,6 +596,7 @@ export function createTools({ localOwner = () => false, visualReadback = null, v
   }
   async function confirm(question, ctx, { routine = false, deletion = false, sends = false, pay = false, secret = false, mustAsk = false, approvalTarget } = {}) {
     if (ctx?.signal?.aborted) return false;
+    if (ctx?.early) throw new Error('Not before the sentence is over.'); // what asks is never done on a guess
     // mustAsk: no switch answers it. On the web it goes as a send, which its own switch leaves alone too.
     if (mustAsk) deletion = sends = true;
     if (routine && !deletion && !pay && !secret && !remote() && localOwner()) {

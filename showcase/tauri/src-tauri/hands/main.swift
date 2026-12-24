@@ -2670,6 +2670,7 @@ case "--self-test":
     let areas = [CGRect(x: 0, y: 0, width: 1000, height: 800), CGRect(x: 1000, y: 0, width: 2000, height: 1000)]
     check("next display keeps the window's relative place", nextDisplay(CGRect(x: 500, y: 400, width: 400, height: 300), areas) == CGRect(x: 2000, y: 500, width: 400, height: 300))
     check("the last display goes round to the first, and the window fits it", nextDisplay(CGRect(x: 1000, y: 0, width: 1800, height: 900), areas) == CGRect(x: 0, y: 0, width: 1000, height: 800))
+    placeSelfTest(check)
     let sent = (try? JSONSerialization.jsonObject(with: Data(#"{"on":true,"off":false,"n":40,"s":"Desk"}"#.utf8))) as? [String: Any] ?? [:]
     let mute: Bool? = true, level: Int? = 40
     check("a setting read twice is the same setting, also through JSON", sameReading(mute as Any, sent["on"]!) && !sameReading(mute as Any, sent["off"]!) && sameReading(level as Any, sent["n"]!) && !sameReading(41, sent["n"]!) && sameReading("Desk", sent["s"]!) && !sameReading("Mic", sent["s"]!))
@@ -4118,6 +4119,11 @@ case "tab", "menu":
     guard AXIsProcessTrusted() else { fail("Hydra needs Accessibility permission to use \(cmd == "tab" ? "browser tabs" : "menus").") }
     if cmd == "tab" { tab(spec) }
     menu(spec)
+
+case "place":
+    guard args.count > 1, let data = args[1].data(using: .utf8), let spec = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { fail("place needs both looks") }
+    guard AXIsProcessTrusted() else { fail("Hydra needs Accessibility permission to put windows back.") }
+    place(spec)
 
 case "mac", "menu-bar", "settings-page":
     guard args.count > 1, let data = args[1].data(using: .utf8), let spec = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { fail("\(cmd) needs JSON") }
